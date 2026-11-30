@@ -116,18 +116,24 @@ def read_formation_overview(rows):
     return FormationOverview(layer, idol, title, turns, multipliers, stamina, number, (cx + 97, cy), None, recommended_plan)
 
 
-def _card_row_top(image, expected, first_x=154, *, through=10):
+def _card_row_top(image, expected, first_x=154, *, through=10, verify_height=False):
     """Align the six thumbnails by their shared upper border."""
     start, end = expected - 23, expected + through
-    gray = cv2.cvtColor(image[start:end], cv2.COLOR_BGR2GRAY)
-    edge = np.stack([(gray[:, x + 20:x + 62] < 155).mean(axis=1) for x in range(first_x, first_x + 546, 91)])
-    edge = (edge > .7).sum(axis=0) >= 3
-    endings = np.flatnonzero(edge[1:-1] & edge[:-2] & ~edge[2:]) + start + 1
-    return int(min(endings, key=lambda y: abs(y - expected))) if len(endings) else expected
+    gray = cv2.cvtColor(image[start:end + (85 if verify_height else 0)], cv2.COLOR_BGR2GRAY)
+    borders = np.stack([(gray[:, x + 20:x + 62] < 155).mean(axis=1) > .7
+                        for x in range(first_x, first_x + 546, 91)])
+    edge = borders[:, :end - start].sum(axis=0) >= 3
+    endings = np.flatnonzero(edge[1:-1] & edge[:-2] & ~edge[2:]) + 1
+    if verify_height:
+        # A lower border or a dark stripe inside the artwork can look like the
+        # first edge. Use matching lower borders at the height of the tiles.
+        endings = [y for y in endings if np.any(
+            (borders[:, y, None] & borders[:, y + 79:y + 85]).sum(axis=0) >= 3)]
+    return min((int(y) + start for y in endings), key=lambda y: abs(y - expected), default=None)
 
 
 def _deck_row_tops(image):
-    shift = _card_row_top(image, 471) - 471
+    shift = (_card_row_top(image, 471) or 471) - 471
     return (375 + shift, 471 + shift, 567 + shift)
 
 
@@ -146,6 +152,13 @@ def formation_deck_at_edge(image, toward_bottom):
     rail = image[edge:edge + 16, 705:709]
     return bool(((rail.max(axis=2) < 182) & (rail.min(axis=2) > 98)
                  & (np.ptp(rail, axis=2) <= 18)).mean() >= .65)
+
+
+def scrolled_formation_row_top(image, toward_bottom):
+    """Measure the full row that anchors the two visible rows at this edge."""
+    if toward_bottom:
+        return _card_row_top(image, 460, through=28, verify_height=True)
+    return _card_row_top(image, 375, 29, through=42, verify_height=True)
 
 
 def _active_formation_cell(cell):
@@ -167,21 +180,15 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
     """
     if image.shape != (1280, 720, 3):
         raise ValueError('idol road formation image must be canonical Maa BGR')
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    if after_scroll:
-        # The bottom row may only have one card. Align to the full row above
-        # it so its lower border cannot be mistaken for the bottom row's top.
-        # Search far enough below the nominal position to cover scroll offset.
-        third = _card_row_top(image, 460, through=28)
-        rows = ((2, 154, third), (3, 154, third + 96))
-    elif with_fourth:
-        # The scrollbar reaches the top while the list can still be
-        # springing back. The full first two rows move together.
-        first = _card_row_top(image, 375, 29, through=42)
-        rows = ((0, 29, first), (1, 154, first + 96))
+    if with_fourth or after_scroll:
+        top = scrolled_formation_row_top(image, after_scroll)
+        if top is None:
+            raise ValueError('idol_road_formation_deck_rows_unread')
+        rows = ((2, 154, top), (3, 154, top + 96)) if after_scroll else ((0, 29, top), (1, 154, top + 96))
     else:
         rows = tuple((row, start, top) for row, (start, top) in
                      enumerate(zip((29, 154, 154), _deck_row_tops(image), strict=True)))
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     cards = []
     for row, start, y in rows:
         for column in range(6):
@@ -197,7 +204,7 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
 
 
 @lru_cache(maxsize=1)
-def _formation_memory_icon_library(directory, size):
+def _formation_item_icon_library(directory, size):
     items = hiro_module('vision.items')
     folder = hiro_route_file(Path('assets/pack/icons/pitem/index.json')).parent
     library = items.IconLibrary.load(folder, size)
@@ -234,10 +241,10 @@ def _formation_memory_icon_library(directory, size):
     return library, items.MIN_SCORE, items.MIN_MARGIN
 
 
-def _formation_memory_item_asset(image, directory, left, top, size):
+def _formation_item_asset(image, directory, left, top, size):
     """Run Hiro's masked icon match at the formation tile size and position."""
     try:
-        library, min_score, min_margin = _formation_memory_icon_library(directory, size)
+        library, min_score, min_margin = _formation_item_icon_library(directory, size)
     except (ImportError, FileNotFoundError):
         return None
     crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5, 2)
@@ -251,7 +258,6 @@ def read_formation_fixed_item_assets(image, directory):
     if image.shape != (1280, 720, 3):
         raise ValueError('idol_road_formation_image_not_canonical')
     size = 44
-    references, _ = load_hud_references(directory, frozenset(), (size,))
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     assets = []
     for slot in range(4):
@@ -263,19 +269,30 @@ def read_formation_fixed_item_assets(image, directory):
         ribbon_empty = (12 <= ribbon_sat.min() <= ribbon_sat.max() <= 25
                         and 215 <= ribbon_value.min() <= ribbon_value.max() <= 232
                         and np.ptp(ribbon_sat) <= 5 and np.ptp(ribbon_value) <= 5)
+        # The two renders have different backgrounds. Ignore a few gray
+        # highlights in the lower tile while requiring the whole crop to be gray.
         tile_empty = (tile_sat.max() <= 10 and 210 <= tile_value.min() <= tile_value.max() <= 235
-                      and np.ptp(tile_value) <= 10)
+                      and np.ptp(np.percentile(tile_value, (5, 95))) <= 10)
         if ribbon_empty and tile_empty:
             continue
         if ribbon_empty or tile_empty:
             raise ValueError('idol_road_formation_fixed_items_unread')
-        (score, asset, _), (other, _, _) = rank_icons(image, references[size], *top, size)
-        (fixed_score, fixed_asset, _), (fixed_other, _, _) = rank_icons(image, references[size], *fixed, size)
-        # Both renders must support the same icon. The separation from their
-        # respective runner-ups is combined across the two tiles.
-        if asset != fixed_asset or min(score, fixed_score) < .50 or score + fixed_score - other - fixed_other < .15:
+        asset = _formation_item_asset(image, directory, *top, size)
+        fixed_asset = _formation_item_asset(image, directory, *fixed, size)
+        if asset is not None and asset == fixed_asset:
+            assets.append(asset)
+            continue
+        if asset is not None and fixed_asset is not None:
             raise ValueError('idol_road_formation_fixed_items_unread')
-        assets.append(asset)
+        # Keep the existing match for artwork that Hiro's icon pack cannot resolve.
+        references, _ = load_hud_references(directory, frozenset(), (size,))
+        (score, local, _), (other, _, _) = rank_icons(image, references[size], *top, size)
+        (fixed_score, local_fixed, _), (fixed_other, _, _) = rank_icons(image, references[size], *fixed, size)
+        if (local != local_fixed or min(score, fixed_score) < .50
+                or score + fixed_score - other - fixed_other < .15
+                or (asset or fixed_asset or local) != local):
+            raise ValueError('idol_road_formation_fixed_items_unread')
+        assets.append(local)
     return tuple(assets)
 
 
@@ -303,7 +320,7 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
                 saturation, value = hsv[y + 9:y + 53, x + 9:x + 53, 1:].transpose(2, 0, 1)
                 if saturation.max() <= 10 and 210 <= value.min() <= value.max() <= 235 and np.ptp(value) <= 4:
                     continue
-                asset = _formation_memory_item_asset(image, directory, x + 9, y + 9, size)
+                asset = _formation_item_asset(image, directory, x + 9, y + 9, size)
             else:
                 cell = hsv[y + 6:y + 57, x + 6:x + 57]
                 if not np.any(cell[:, :, 1] >= 100):

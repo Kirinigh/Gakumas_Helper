@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task410-p-item-text-v10",
+  "revision": "task410-p-item-text-v12",
   "source": {
     "repository": "https://github.com/vertesan/gakumasu-diff",
     "revision": "5b8969e363ae60cd1d9bf64560783b4b445f7da6",
@@ -376,6 +376,29 @@
         "好印象減少6": "好印象消費6"
       },
       "old_275_complete_rows_exact": true
+    },
+    "placeholder_detail_extension": {
+      "business_ids": [
+        520,
+        521,
+        522,
+        523
+      ],
+      "source_revision": "vertesan/gakumasu-diff@928da0de728506cac1e90deeffd4e0f9aa56fa27",
+      "catalog_revision": "surisuririsu/gakumas-tools@51746f3c0faec290e8f54a2ce199ac0ca882d67c",
+      "generator_revision": "task410-p-item-text-compiler-v1"
+    },
+    "catalog_trigger_rebind": {
+      "business_ids": [
+        402,
+        403
+      ],
+      "source_revision": "vertesan/gakumasu-diff@928da0de728506cac1e90deeffd4e0f9aa56fa27",
+      "catalog_revision": "surisuririsu/gakumas-tools@51746f3c0faec290e8f54a2ce199ac0ca882d67c",
+      "catalog_p_items_sha256": "4fba4e1590f3d9eb912d2a0f05aae616ce8f5103778efbf46b74b2625031d463",
+      "previous_reference_revision": "task410-p-item-text-v11",
+      "previous_reference_sha256": "cab02f29e278867f3dc3501b21dee0a8950e26a6a94e7fe4fd1c7958bb25c0e3",
+      "ui_paragraphs_unchanged": true
     }
   },
   "rows": [
@@ -5199,7 +5222,7 @@
         "（試験・ステージ内1回）"
       ],
       "active": {
-        "effects": "at:startOfStage { setScoreDebuff(0.2,4); limit:1 }; at:turn { if:turnsElapsed==3 { motivation+=2; cardUsesRemaining+=1 }; limit:1 }; at:turn { if:turnsElapsed==6 { goodImpressionTurns+=4 }; limit:1 }",
+        "effects": "at:startOfStage { setScoreDebuff(0.2,4); limit:1 }; at:turn { if:turnsElapsed==2 { motivation+=2; cardUsesRemaining+=1 }; limit:1 }; at:turn { if:turnsElapsed==5 { goodImpressionTurns+=4 }; limit:1 }",
         "id": 402,
         "mode": "stage",
         "name": "すべてを超えた先へ",
@@ -5223,7 +5246,7 @@
         "（試験・ステージ内1回）"
       ],
       "active": {
-        "effects": "at:startOfStage { setScoreDebuff(0.2,4); limit:1 }; at:turn { if:turnsElapsed==3 { motivation+=2; cardUsesRemaining+=1 }; limit:1 }; at:turn { if:turnsElapsed==6 { goodImpressionTurns+=4; cardUsesRemaining+=1 }; limit:1 }",
+        "effects": "at:startOfStage { setScoreDebuff(0.2,4); limit:1 }; at:turn { if:turnsElapsed==2 { motivation+=2; cardUsesRemaining+=1 }; limit:1 }; at:turn { if:turnsElapsed==5 { goodImpressionTurns+=4; cardUsesRemaining+=1 }; limit:1 }",
         "id": 403,
         "mode": "stage",
         "name": "すべてを超えた先へ+",
@@ -9047,6 +9070,99 @@
         "sourceType": "pIdol",
         "upgraded": true,
         "welfare": false
+      }
+    },
+    {
+      "id": 520,
+      "source_id": "pitem_01-3-394-0",
+      "name": "乖離する美学",
+      "paragraphs": [
+        "集中が13以上の場合、メンタルスキルカードを3回使用するごとに、",
+        "集中+6",
+        "（試験・ステージ内3回）"
+      ],
+      "active": {
+        "id": 520,
+        "name": "乖離する美学",
+        "rarity": "SSR",
+        "upgraded": false,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 167,
+        "welfare": false,
+        "effects": "at:mentalCardUsed { if:concentration>=13 { effectCounter+=1; if:effectCounter%3==2 { concentration+=6; limit:3 } } }"
+      }
+    },
+    {
+      "id": 521,
+      "source_id": "pitem_01-3-394-1",
+      "name": "乖離する美学+",
+      "paragraphs": [
+        "集中が13以上の場合、メンタルスキルカードを3回使用するごとに、",
+        "集中+6",
+        "元気+5",
+        "（試験・ステージ内3回）"
+      ],
+      "active": {
+        "id": 521,
+        "name": "乖離する美学+",
+        "rarity": "SSR",
+        "upgraded": true,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 167,
+        "welfare": false,
+        "effects": "at:mentalCardUsed { if:concentration>=13 { effectCounter+=1; if:effectCounter%3==2 { concentration+=6; genki+=5; limit:3 } } }"
+      }
+    },
+    {
+      "id": 522,
+      "source_id": "pitem_03-3-395-0",
+      "name": "轟く名前",
+      "paragraphs": [
+        "全力になった回数が1回以上の場合、強気効果のスキルカード使用後3回ごとに、",
+        "温存2段階目に変更",
+        "強気強化+30%",
+        "元気+6",
+        "（試験・ステージ内2回）"
+      ],
+      "active": {
+        "id": 522,
+        "name": "轟く名前",
+        "rarity": "SSR",
+        "upgraded": false,
+        "plan": "anomaly",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 168,
+        "welfare": false,
+        "effects": "at:afterCardUsed { if:fullPowerTimes>=1 & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(preservation2); setStrengthEffectBuff(0.3); genki+=6; limit:2 } } }"
+      }
+    },
+    {
+      "id": 523,
+      "source_id": "pitem_03-3-395-1",
+      "name": "轟く名前+",
+      "paragraphs": [
+        "全力になった回数が1回以上の場合、強気効果のスキルカード使用後3回ごとに、",
+        "温存2段階目に変更",
+        "強気強化+30%",
+        "元気+14",
+        "（試験・ステージ内2回）"
+      ],
+      "active": {
+        "id": 523,
+        "name": "轟く名前+",
+        "rarity": "SSR",
+        "upgraded": true,
+        "plan": "anomaly",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 168,
+        "welfare": false,
+        "effects": "at:afterCardUsed { if:fullPowerTimes>=1 & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(preservation2); setStrengthEffectBuff(0.3); genki+=14; limit:2 } } }"
       }
     }
   ]

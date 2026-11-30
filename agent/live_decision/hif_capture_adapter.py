@@ -37,12 +37,13 @@ class _Forwarder:
 
 
 class _CaptureJob(_Forwarder):
-    def __init__(self, wrapped, adapter, requested_at):
+    def __init__(self, wrapped, adapter, requested_at, window_size=None):
         super().__init__(wrapped)
         self._hif_adapter = adapter
         self._hif_requested_at = requested_at
         self._hif_captured_at = None
         self._hif_image = None
+        self._hif_window_size = window_size
 
     def wait(self):
         self._hif_wrapped.wait()
@@ -65,6 +66,7 @@ class _CaptureJob(_Forwarder):
             # timestamp is conservative; reading an old buffer must not freshen it.
             self._hif_captured_at = self._hif_requested_at
         raw = self._hif_wrapped.get()
+        self._hif_adapter._check_window_size(self._hif_window_size)
         self._hif_image = self._hif_adapter._normalize(raw, self._hif_captured_at)
         return self._hif_image
 
@@ -81,6 +83,7 @@ class HifCaptureAdapter(_Forwarder):
         self._hif_capture_count = 0
         self._hif_last_metadata = None
         self._hif_input_guard = None
+        self._hif_window_size = None
         if input_guard is not None:
             self.bind_input_guard(input_guard)
 
@@ -93,6 +96,19 @@ class HifCaptureAdapter(_Forwarder):
     def _authorise_input(self):
         if self._hif_input_guard is not None and self._hif_input_guard() is not True:
             raise HifCaptureAdapterError('HIF input ownership is not active')
+        if self._hif_window_size is not None:
+            self._check_input()
+            self._check_window_size(self._hif_latest._hif_window_size)
+
+    def bind_window_size(self, read_size):
+        """Allow a new size after a fresh capture, never for a previously mapped point."""
+        self._hif_window_size = read_size
+
+    def _check_window_size(self, expected):
+        if self._hif_window_size is not None:
+            current = self._hif_window_size()
+            if current != expected or min(current) <= 0:
+                raise HifCaptureAdapterError(f'{MAA_CAPTURE_ERROR_PREFIX}窗口尺寸已变化，请重新读取画面')
 
     @property
     def _gkh_hif_capture_adapter(self):
@@ -141,7 +157,11 @@ class HifCaptureAdapter(_Forwarder):
 
     def post_screencap(self, *args, **kwargs):
         requested_at = time.perf_counter()
-        job = _CaptureJob(self._hif_wrapped.post_screencap(*args, **kwargs), self, requested_at)
+        window_size = None
+        if self._hif_window_size is not None:
+            self._hif_latest = None
+            window_size = self._hif_window_size()
+        job = _CaptureJob(self._hif_wrapped.post_screencap(*args, **kwargs), self, requested_at, window_size)
         self._hif_latest = job
         return job
 

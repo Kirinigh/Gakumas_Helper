@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "revision": "task095-temporary-placeholder-935-v1",
-  "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+  "revision": "task095-skill-classification-935-ui-20261130",
+  "status": "OFFLINE_VALIDATED",
   "classification_rule": "game_facets_v1_all_legend_other",
   "runtime_filtering_enabled": false,
   "sources": {
-    "catalog_revision": "fc4f18a3f0c391cc69c0048e91537facba1f1f0c",
-    "catalog_sha256": "CAA2BA9C2855926A8400F95992DC9C0395B766A3E40A39FC6301735B0B4A1C2B",
-    "decoded_master_sha256": "5868399ABE5D5B6E52745D0CF01CAAA4384C5A88FAE819252A8294F612305660",
+    "catalog_revision": "51746f3c0faec290e8f54a2ce199ac0ca882d67c",
+    "catalog_sha256": "D75DB5625637302B9D03371B5ECB8384F6C0B7B9D0C46F5D2F12463BDDF7B3FA",
+    "decoded_master_sha256": "6B52762F23D5C62E5432175160005FAA3DC8182464E00BC3E4CF52DB0F8DD474",
     "datasets": [
       {
         "dataset_id": "task075-authoritative-705100:0036",
@@ -52,13 +52,12 @@
       {
         "dataset_id": "task095-skill-card-extension-pc-705100-0089-released928-ui-20261117",
         "manifest_sha256": "72762BF61E609526C71CA7C012F53B7312E57582F0443D3F1E14A4B4C3D329DC"
+      },
+      {
+        "dataset_id": "task095-skill-card-extension-pc-705100-0093-929-935-20261130",
+        "manifest_sha256": "FAF06670AE7EE19444B5C0DE9CC9342DF08020B36288F8ACCB3375463B4A0397"
       }
-    ],
-    "temporary_placeholder_catalog": {
-      "repository": "https://github.com/gakumas-tools/gakumas-tools",
-      "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-      "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-    }
+    ]
   },
   "facets": {
     "plan": {
@@ -21505,8 +21504,8 @@
       "internal_id": "p_card-01-ido-3_293",
       "asset_id": "img_general_skillcard_ido-3_293",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 167,
@@ -21518,22 +21517,7 @@
         "originSupportCardId": "",
         "originPrimaStellaIdolCardId": "",
         "originCharacterId": "",
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:929",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-            "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-          },
-          "official_identity_status": "FROZEN_DECODED_MASTER",
-          "decoded_master_sha256": "0FF8B394FEE094B6F6CBEB5BCF2E9E535370FDBF9944A08790843A5A9784269A",
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "kind_basis": "official_idol_origin"
       }
     },
     {
@@ -21543,8 +21527,8 @@
       "internal_id": "p_card-01-ido-3_293",
       "asset_id": "img_general_skillcard_ido-3_293",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 167,
@@ -21556,22 +21540,7 @@
         "originSupportCardId": "",
         "originPrimaStellaIdolCardId": "",
         "originCharacterId": "",
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:929",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-            "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-          },
-          "official_identity_status": "FROZEN_DECODED_MASTER",
-          "decoded_master_sha256": "0FF8B394FEE094B6F6CBEB5BCF2E9E535370FDBF9944A08790843A5A9784269A",
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "kind_basis": "official_idol_origin"
       }
     },
     {
@@ -21581,8 +21550,8 @@
       "internal_id": "p_card-03-ido-3_294",
       "asset_id": "img_general_skillcard_ido-3_294",
       "plan": "anomaly",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 168,
@@ -21594,22 +21563,7 @@
         "originSupportCardId": "",
         "originPrimaStellaIdolCardId": "",
         "originCharacterId": "",
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:931",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-            "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-          },
-          "official_identity_status": "FROZEN_DECODED_MASTER",
-          "decoded_master_sha256": "0FF8B394FEE094B6F6CBEB5BCF2E9E535370FDBF9944A08790843A5A9784269A",
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "kind_basis": "official_idol_origin"
       }
     },
     {
@@ -21619,8 +21573,8 @@
       "internal_id": "p_card-03-ido-3_294",
       "asset_id": "img_general_skillcard_ido-3_294",
       "plan": "anomaly",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 168,
@@ -21632,22 +21586,7 @@
         "originSupportCardId": "",
         "originPrimaStellaIdolCardId": "",
         "originCharacterId": "",
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:931",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-            "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-          },
-          "official_identity_status": "FROZEN_DECODED_MASTER",
-          "decoded_master_sha256": "0FF8B394FEE094B6F6CBEB5BCF2E9E535370FDBF9944A08790843A5A9784269A",
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "kind_basis": "official_idol_origin"
       }
     },
     {
@@ -21657,8 +21596,8 @@
       "internal_id": "p_card-01-sup-3_254",
       "asset_id": "img_general_skillcard_sup-3_254",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "support",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "support",
         "catalog_p_idol_id": null,
@@ -21670,22 +21609,7 @@
         "originSupportCardId": "s_card-3-0117",
         "originPrimaStellaIdolCardId": "",
         "originCharacterId": "",
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:933",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-            "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-          },
-          "official_identity_status": "FROZEN_DECODED_MASTER",
-          "decoded_master_sha256": "0FF8B394FEE094B6F6CBEB5BCF2E9E535370FDBF9944A08790843A5A9784269A",
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "kind_basis": "official_support_origin"
       }
     },
     {
@@ -21695,8 +21619,8 @@
       "internal_id": "p_card-01-sup-3_254",
       "asset_id": "img_general_skillcard_sup-3_254",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "support",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "support",
         "catalog_p_idol_id": null,
@@ -21708,22 +21632,7 @@
         "originSupportCardId": "s_card-3-0117",
         "originPrimaStellaIdolCardId": "",
         "originCharacterId": "",
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:933",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-            "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-          },
-          "official_identity_status": "FROZEN_DECODED_MASTER",
-          "decoded_master_sha256": "0FF8B394FEE094B6F6CBEB5BCF2E9E535370FDBF9944A08790843A5A9784269A",
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "kind_basis": "official_support_origin"
       }
     },
     {
@@ -21733,8 +21642,8 @@
       "internal_id": "p_card-03-ido-100_049",
       "asset_id": "img_general_skillcard_ido-100_049",
       "plan": "anomaly",
-      "rarity": "L",
       "kind": "other",
+      "rarity": "L",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 147,
@@ -21746,22 +21655,7 @@
         "originSupportCardId": "",
         "originPrimaStellaIdolCardId": "i_card-atbm-3-018",
         "originCharacterId": "",
-        "kind_basis": "user_rule_all_legend_other",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:935",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "10b0fb577ab38e05a1d986be8c674a6d4b9f2e59",
-            "sha256": "85B9EACD70F40C8982A3B837C9C0234BF4A917D9164F7C2923E5C53A4671E715"
-          },
-          "official_identity_status": "FROZEN_DECODED_MASTER",
-          "decoded_master_sha256": "0FF8B394FEE094B6F6CBEB5BCF2E9E535370FDBF9944A08790843A5A9784269A",
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "kind_basis": "user_rule_all_legend_other"
       }
     }
   ],
@@ -24628,32 +24522,26 @@
   "gallery_coverage": [
     {
       "component": "skill-base",
-      "manifest_sha256": "2D2A7FB3563D7F24370136C5772D44104D1AA434B818778ED25F4AABC5592C3B",
-      "gallery_sha256": "1D0CE39414D19310C7EC24A8000950FB75D70D419B02DF1765988995241482AD",
+      "manifest_sha256": "FB2BB573B1ACC8E98A48B9FB8B0F76C2EB6892DE347923C0468E00FBF896D8D3",
+      "gallery_sha256": "EEE71969831C23A3D3388E72E126BF03D2F1CF3E105D975D365FE9CE10806FAC",
       "row_count": 4381,
       "business_id_count": 935,
-      "enabled_business_id_count": 928,
-      "temporary_placeholder_business_id_count": 7,
       "join_key": "business_id"
     },
     {
       "component": "skill-arena",
-      "manifest_sha256": "5DF80836A6132A634C925F3BD806B716BEDDD6696D2B70968219AFCEEBA9592B",
-      "gallery_sha256": "D3C5486DA495CA12FE21BE3E2C73D5CC2CE7246315481FFD2CB217714A79FB6B",
+      "manifest_sha256": "31BD9FA3759F55478EFFF5EFA4BA840F1EA65AB5FF0EBB923510E7212B09AB33",
+      "gallery_sha256": "812F74023DF11D1E8577E2486BE92015B6718D6BC9E2276027426C61BFCA2487",
       "row_count": 8557,
       "business_id_count": 935,
-      "enabled_business_id_count": 928,
-      "temporary_placeholder_business_id_count": 7,
       "join_key": "business_id"
     },
     {
       "component": "badge-reference",
-      "manifest_sha256": "93F9B244B377345D8E9AE89F3955AE28EE9EFC3259C402BDB2E2E32F24F067C3",
-      "gallery_sha256": "0B27E1AB008A33F1E32111A51B12B370AD7946E89380035242775E355E67F416",
+      "manifest_sha256": "615B6F6CDF8B59539504BB413B3525541AC0D15F15518D57C5806146A04957A6",
+      "gallery_sha256": "C3FB538B2DB5E267EE99A903328DBBC4CB5502C11BAE4140D77756D618364DBD",
       "row_count": 3614,
       "business_id_count": 935,
-      "enabled_business_id_count": 928,
-      "temporary_placeholder_business_id_count": 7,
       "join_key": "business_id"
     }
   ]

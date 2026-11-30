@@ -36,6 +36,13 @@ except ModuleNotFoundError:  # Direct script execution from tools/deployment.
     from privacy_gate import PrivacyGateError, validate_tree
 
 try:
+    from tools.deployment.hiro_opencv_binding import HiroOpenCVBindingError, bind_hiro_opencv
+    from tools.deployment.hiro_cultivation_build_input import HiroCultivationBuildError, validate_hiro_cultivation_payload
+except ModuleNotFoundError:  # Direct script execution from tools/deployment.
+    from hiro_opencv_binding import HiroOpenCVBindingError, bind_hiro_opencv
+    from hiro_cultivation_build_input import HiroCultivationBuildError, validate_hiro_cultivation_payload
+
+try:
     from tools.deployment import promote_static_reference_handoff as static_handoff
     from tools.deployment.promote_static_reference_handoff import (
         StaticReferenceHandoffError,
@@ -2533,6 +2540,11 @@ def _validate_candidate(
             raise ReleaseBuildError(f"candidate critical file is missing: {relative}")
         if sha256_file(path).casefold() != expected_hash.casefold():
             raise ReleaseBuildError(f"candidate critical file hash mismatch: {relative}")
+    try:
+        bind_hiro_opencv(candidate)
+        validate_hiro_cultivation_payload(candidate, build)
+    except (HiroOpenCVBindingError, HiroCultivationBuildError) as error:
+        raise ReleaseBuildError(str(error)) from error
     return build, interface
 
 

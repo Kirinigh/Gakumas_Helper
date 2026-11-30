@@ -17,8 +17,10 @@ from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
 from .reader import ClickedSkillCard
 from .catalog import (
+    _TARGET_GROWTH_FIELD,
     _NUMERIC_EFFECT_LABELS,
     _OCR_EFFECT_VIEW_BOUNDARY,
+    _TARGET_GROWTH_SCOPE_ATOM,
     _ADDED_NUMERIC_EFFECT_MARKERS,
     ArenaCatalogError,
     ArenaEntityCatalog,
@@ -29,7 +31,7 @@ from ._reader_errors import ArenaReaderError
 from ._reader_visual import _box, _text
 from ._reader_evidence import _EffectRoiSourceBinding, _TitleBoundEffectRoiText, _SourceBackgroundOcrBudget
 from .recognition_probe import RecognitionProbe
-from ._detail_text_layout import NUMERIC_TOKEN_BOUNDARY, ErrorNumericLayoutRecovery, ErrorWrappedSignedRecovery, _inside_roi
+from ._detail_text_layout import NUMERIC_TOKEN_BOUNDARY, ErrorNumericLayoutRecovery, ErrorWrappedSignedRecovery, _inside_roi, _text_connected
 from ._skill_detail_domain import SkillDetailDomain, project_domain_items, attribute_skill_detail
 from ._detail_capture_evidence import _EvidenceClock, _FullFrameOcrEvidence, read_skill_detail_capture_text
 from ._skill_card_effect_recovery import (
@@ -615,6 +617,9 @@ class DetailEffectOcr:
             lookup = getattr(self.port, "_cached_full_frame_ocr_evidence", None)
             evidence = lookup(image) if lookup is not None else None
             if evidence is not None and evidence.image is image and evidence.hit:
+                card_id = self.port._card_detail_open_ids.get(key)
+                if card_id is not None:
+                    text = self._separate_wrapped_growth_atoms(text, image, card_id, evidence.all_items)
                 pairs = self._numeric_fragment_pairs(evidence.all_items)
                 if pairs:
                     return _SkillDetailTextWithNumericFragments(
@@ -626,6 +631,48 @@ class DetailEffectOcr:
         finally:
             self.port._increment(f"skill_card_detail_{phase}_ocr_reads")
             self.port._add_timing(f"skill_card_detail_{phase}_ocr", self.clock.perf_counter() - started)
+
+    def _separate_wrapped_growth_atoms(self, text, image, card_id, items):
+        """Retain disjoint atoms beside a wrapped growth scope in visual order."""
+        values = [_text(item) for item in items]
+        scopes = [
+            index for index, value in enumerate(values[:-2])
+            if _TARGET_GROWTH_SCOPE_ATOM.fullmatch(value.strip())
+        ]
+        if not scopes:
+            return text
+        try:
+            atoms = list(zip(values, map(_box, items), strict=True))
+            pattern = self.port.catalog.skill_card_title_anchor_pattern(card_id)
+        except (ArenaCatalogError, ArenaReaderError):
+            return text
+        titles = [box for value, box in atoms if re.fullmatch(pattern, value.strip())]
+        if len(titles) != 1:
+            return text
+        title = titles[0]
+        height, width = image.shape[:2]
+        roi = self.port._title_anchored_effect_roi_without_background_parameters(width, height, title, items)
+        moved = False
+        for index in scopes:
+            _, scope = atoms[index]
+            if not self._inside_detail_body(scope, title, roi):
+                continue
+            x, y, width, height = scope
+            for end in range(index + 1, len(atoms)):
+                value, box = atoms[end]
+                match = _TARGET_GROWTH_FIELD.fullmatch(_normalise_operand_atom(value))
+                if match is not None and match["value_label"]:
+                    if (end > index + 1 and not any(match[scope] for scope in ("hand", "held", "all", "self", "other"))
+                            and re.fullmatch(r"\+[0-9]+", match["amount"])
+                            and self._inside_detail_body(box, title, roi)
+                            and box[1] >= y + height and _text_connected(scope, box, title[0])):
+                        atoms[index:end] = [*atoms[index + 1:end], atoms[index]]
+                        moved = True
+                    break
+                bx, by, bw, bh = box
+                if by < y or by + bh > y + height or not (bx + bw <= x or bx >= x + width):
+                    break
+        return "\n".join(value for value, _ in atoms) if moved else text
 
     def _simd_detail_view_complete(self, image, rows, candidate_ids):
         try:
@@ -1181,18 +1228,33 @@ class DetailEffectOcr:
 
     @staticmethod
     def _numeric_fragment_pairs(items: Sequence[Any]) -> tuple[tuple[Any, Any], ...]:
-        """Find possible contiguous suffixes without interpreting either box."""
-        effects = []
-        for item in items:
-            value = _text(item).strip()
-            if _ADDED_NUMERIC_EFFECT_MARKERS.search(value) and re.search(r"[0-9]+$", value):
-                effects.append((item, _box(item)))
-        if not effects:
-            return ()
-        numbers = [(item, _box(item)) for item in items if re.fullmatch(r"[0-9]+", _text(item).strip())]
+        """Keep spatially adjoining pieces of an operand subject to validation."""
+        atoms = tuple((item, _text(item).strip()) for item in items)
         pairs = []
-        for item, (x, y, width, height) in effects:
-            for other, (a, b, _, h) in numbers:
+        for item, value in atoms:
+            if re.search(r"[0-9]+$", value) is None:
+                continue
+            numeric_effect = _ADDED_NUMERIC_EFFECT_MARKERS.search(value)
+            compact = _normalise_operand_atom(value) if "加" in value else ""
+            growth = next((
+                field for field in _TARGET_GROWTH_FIELD.finditer(compact)
+                if field["value_label"] and field["self"] is None and field["other"] is None
+                and field.end() == len(compact)
+                and re.fullmatch(r"\+[0-9]+", field["amount"])
+            ), None)
+            if numeric_effect is None and growth is None:
+                continue
+            x, y, width, height = _box(item)
+            for other, fragment in atoms:
+                if other is item:
+                    continue
+                if numeric_effect is None or re.fullmatch(r"[0-9]+", fragment) is None:
+                    if growth is None:
+                        continue
+                    extended = _TARGET_GROWTH_FIELD.match(compact + _normalise_operand_atom(fragment), growth.start())
+                    if extended is None or extended.end("amount") <= len(compact):
+                        continue
+                a, b, _, h = _box(other)
                 scale = min(height, h)
                 overlap = min(y + height, b + h) - max(y, b)
                 if (scale > 0 and max(height, h) <= 1.7 * scale

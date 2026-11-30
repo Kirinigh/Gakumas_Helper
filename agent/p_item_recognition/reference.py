@@ -446,16 +446,14 @@ class PItemRenderedReferenceGallery:
             if frame_width >= minimum_width and frame_height >= minimum_height:
                 return True
 
-            # MaaFW fixes the target short side and preserves the raw aspect
-            # ratio.  Its integer resize can therefore turn a raw 721x1281
-            # minimum-size window into a 720x1279 Agent frame.  Accept only
-            # that one-pixel rounding deficit on the profile's long axis; the
-            # short-axis minimum and the square-slot geometry above remain
-            # strict, and a two-pixel deficit still fails closed.
+            # Portrait captures can arrive slightly narrow at the full
+            # reference height (716x1280 in the saved arena capture).
+            # Use the existing profile for a width deficit of at most four
+            # pixels. Long-axis rounding still needs the full short side.
             if minimum_height > minimum_width:
                 return (
-                    frame_width >= minimum_width
-                    and frame_height == minimum_height - 1
+                    (frame_width >= minimum_width - 4 and frame_height >= minimum_height)
+                    or (frame_width >= minimum_width and frame_height == minimum_height - 1)
                 )
             if minimum_width > minimum_height:
                 return (

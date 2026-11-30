@@ -133,8 +133,7 @@ class ArenaPItemEligibility:
             self.facets[item_id] = facets
             self.sources[item_id] = "classification" if from_frozen else "active_catalog"
         self.unknown_ids = frozenset(item_id for item_id, facets in self.facets.items() if None in facets)
-        # The complete catalog keeps these IDs as inventory, while neither
-        # image coverage nor a detail title can enable a preview placeholder.
+        # Declared placeholders stay out of image matching and coverage.
         self.reference_placeholder_ids = frozenset(
             item_id for item_id in placeholders if frozen[item_id]["paired_business_id"] in placeholders
         )
@@ -157,3 +156,12 @@ class ArenaPItemEligibility:
             for plan, ids in self.candidate_sets.items()
             for slot, kind in enumerate(("p_idol", "support_inheritable", "support_inheritable", "support_inheritable"))
         }
+
+    def detail_candidates(self, plan: str | None, slot: int | None) -> frozenset[int]:
+        candidates = self.candidate_sets[plan] if slot is None else self.slot_candidate_sets[(plan, slot)]
+        if slot not in (None, 0):
+            return candidates
+        return candidates.union(
+            item_id for item_id in self.reference_placeholder_ids
+            if plan in (None, "free") or self.facets[item_id][0] in {"free", plan}
+        )

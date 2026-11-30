@@ -527,7 +527,8 @@ class PItemDetailTextIndex:
     ) -> tuple[int, ...]:
         family = self._title_scopes.get(normalize(title), ())
         if self._candidate_ids_by_plan is not None and plan in self._candidate_ids_by_plan:
-            plan_ids = self._candidate_ids_by_plan[plan]
+            # An explicit scope already includes the plan and may admit text-only IDs.
+            plan_ids = self._candidate_ids_by_plan[plan] if eligible_ids is None else eligible_ids
             family = tuple(item_id for item_id in family if item_id in plan_ids)
         else:
             family = tuple(item_id for item_id in family

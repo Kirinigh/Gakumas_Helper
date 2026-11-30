@@ -1197,6 +1197,7 @@ class MaaArenaReaderBackend:
         source_boxes: Sequence[tuple[int, int, int, int]] = (),
         plan: str | None = None,
         slot_index: int | None = None,
+        allow_placeholder_details: bool = False,
     ) -> int:
         return self._component_p_item_detail_workflow().confirm_detail(
             box,
@@ -1208,6 +1209,7 @@ class MaaArenaReaderBackend:
             source_boxes=source_boxes,
             plan=plan,
             slot_index=slot_index,
+            **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
         )
 
     def _confirm_p_item_detail_once(
@@ -1222,6 +1224,7 @@ class MaaArenaReaderBackend:
         source_boxes: Sequence[tuple[int, int, int, int]] = (),
         plan: str | None = None,
         slot_index: int | None = None,
+        allow_placeholder_details: bool = False,
     ) -> int:
         return self._component_p_item_detail_workflow().confirm_detail_once(
             box,
@@ -1233,6 +1236,7 @@ class MaaArenaReaderBackend:
             source_boxes=source_boxes,
             plan=plan,
             slot_index=slot_index,
+            **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
         )
 
     def _assert_p_item_reference_catalog_compatibility(self) -> None:

@@ -13,19 +13,19 @@
   "component": "task410_arena_card_reference",
   "evaluation": {
     "path": "hard_negative_evaluation.json",
-    "sha256": "4AE202D358EE9C92405A7244D613870C702F3B92860F94FB0BCBC418912B5133",
+    "sha256": "DEB07F96FFA257AA2078660DE8EA180559A32FE6B483F87354E54E88482A4BD2",
     "status": "PASS",
     "tool_contract": "task095-card-badge-hard-negative-evaluation-v1"
   },
   "gallery": {
-    "business_card_id_count": 928,
+    "business_card_id_count": 935,
     "normalization_size": [
       96,
       96
     ],
     "path": "badge_reference_gallery.npz",
-    "sha256": "4638CB6E6C17E255F8E96CDB64F02BA8F33A59B968C98A55B934B2C6533A2738",
-    "visual_group_count": 476
+    "sha256": "ABE079995CFA1DFA18A72ED5EDE2C4ED3EEBEF0A925677C820B40A6603C8AA7F",
+    "visual_group_count": 480
   },
   "production_handoff": {
     "reason": "private-live target, inherited rows, geometry stress, and authoritative hard negatives passed offline; independent live holdout remains PENDING",
@@ -42,180 +42,212 @@
   "source": {
     "added_reference_file_count": 1,
     "arena_component": "arena_custom_card_embedding",
-    "arena_component_manifest_sha256": "DAEE7A98F85594B39FF51DE64CAEED98985FD175E8D424AF95AE8F41FB96631F",
-    "arena_gallery_sha256": "CFB3A5EC6CE4A8C46E7A307D657A5E535A96794CB0EAD33482F901A19D074196",
-    "base_manifest_sha256": "A3ECEB5162C18B9FAF5648C933F08628EF6E741936F006A0897F46E890C11C99",
-    "base_reference_file_count": 3606,
+    "arena_component_manifest_sha256": "97CE61450CCF786923EC7FE0610C64824D0C4701FB207FBB8291CF1E8BD8F9BC",
+    "arena_gallery_sha256": "D7D13E5998B62604F5446A83C32F1779907B7C6F61FBABAE06D3484315BE6F62",
+    "base_manifest_sha256": "36AF582B34C63D659699953FBF4C8CBEBAF7E19F0D23FFC2C580214F1810CC54",
+    "base_reference_file_count": 3613,
     "catalog_license": "BSD-3-Clause",
-    "catalog_repository": "https://github.com/gakumas-tools/gakumas-tools",
-    "catalog_revision": "fc4f18a3f0c391cc69c0048e91537facba1f1f0c",
-    "extension_dataset_id": "task095-skill-card-extension-pc-705100-0089-released928-ui-20261117",
-    "extension_dataset_manifest_sha256": "72762BF61E609526C71CA7C012F53B7312E57582F0443D3F1E14A4B4C3D329DC",
-    "fixed_icon_provenance_sha256": "AA76B8C83D7F6A549CCFA2B438AF1C1107A1F346D43080F04E0C1D5DA5AECFF1",
+    "catalog_repository": "https://github.com/surisuririsu/gakumas-tools",
+    "catalog_revision": "51746f3c0faec290e8f54a2ce199ac0ca882d67c",
+    "extension_dataset_id": "task095-skill-card-extension-pc-705100-0093-929-935-20261130",
+    "extension_dataset_manifest_sha256": "FAF06670AE7EE19444B5C0DE9CC9342DF08020B36288F8ACCB3375463B4A0397",
+    "fixed_icon_provenance_sha256": "95EAE961DCCB4030DA2CC94793E418BA4A27CB0FF667FACD2C3882302BC2FBE4",
     "fixed_icons": {
       "references": {
-        "923": {
-          "business_id": 923,
+        "929": {
+          "business_id": 929,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            130,
-            130
+            96,
+            96
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-11-17",
+          "frozen_at": "2026-11-30",
           "kind": "skill_card",
-          "name": "柔らかな光の中で",
+          "name": "噛み合わない理屈",
           "original_dimensions": [
-            130,
-            130
+            96,
+            96
           ],
-          "original_file": "new-primary-skill-923-icons.png",
-          "original_sha256": "434BF4F70BC0ECD7A4E5F03BD69378656136556429E89DB0567F574F53E48B7A",
-          "original_size": 31800,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/923.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/923.png",
-          "png_sha256": "A1A58CB848C19669D4D792C80FA49C4A5A7412AE30CC11FCB92EB1DC589AF05F",
+          "original_file": "skill-929.png",
+          "original_sha256": "9255DE42513431B11A5D58B97F814B08DCBAA175002B0B1FCDD3C8460378149E",
+          "original_size": 23188,
+          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/929.png",
+          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/929.png",
+          "png_sha256": "96650C9B38BB15C97B5F67EB2320FFBA3FCCE73C70AF5E3CEADA1096A2089FFC",
           "publisher": "gakumas-tools/gakumas-tools",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "0A85A31B66203297366BB458B693E24003C243660B88764CC3CBFCBFDF173FDD",
-          "size": 31640,
+          "rgb_pixel_sha256": "CD5632DDA0EDBB4AF0594D87297FD29E537907126749E41350DB241CEDC52839",
+          "size": 29335,
           "upgraded": false
         },
-        "924": {
-          "business_id": 924,
+        "930": {
+          "business_id": 930,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            130,
-            130
+            96,
+            96
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-11-17",
+          "frozen_at": "2026-11-30",
           "kind": "skill_card",
-          "name": "柔らかな光の中で",
+          "name": "噛み合わない理屈",
           "original_dimensions": [
-            130,
-            130
+            96,
+            96
           ],
-          "original_file": "new-primary-skill-924-icons.png",
-          "original_sha256": "0C88198B229541494F18F4439B7DEFFC9FEFB88AB37724820D16AFFEA24C5F52",
-          "original_size": 32421,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/924.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/924.png",
-          "png_sha256": "12378F86A0EF555DF5783E61A1E4C7882F79E5CB389E72FCB628E7166307B30C",
+          "original_file": "skill-930.png",
+          "original_sha256": "F4366AE12AB98347E1C0EF67DA0A2BE32E0033B70C6F1499DF6294D13506E8AA",
+          "original_size": 23025,
+          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/930.png",
+          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/930.png",
+          "png_sha256": "D3203C5E0B81265A5270FD6D353813D0206371964F913CE976D4049657355E99",
           "publisher": "gakumas-tools/gakumas-tools",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "CBDFF85221B2641336C7FA8D5B4CDE07CCD2B5F4ABD8E88CE78CA22168191771",
-          "size": 32275,
+          "rgb_pixel_sha256": "20DFD456FAD0D34735B58DBE28EEC79C104024672204A6D44A090A7E3A598F19",
+          "size": 29490,
           "upgraded": true
         },
-        "925": {
-          "business_id": 925,
+        "931": {
+          "business_id": 931,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            130,
-            130
+            96,
+            96
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-11-17",
+          "frozen_at": "2026-11-30",
           "kind": "skill_card",
-          "name": "忠義を胸に",
+          "name": "噛み合わないプライド",
           "original_dimensions": [
-            130,
-            130
+            96,
+            96
           ],
-          "original_file": "new-primary-skill-925-icons.png",
-          "original_sha256": "E4A82825D941A73D18E1ACEE685D99E8DCD7BBDCC5C6A7CCC7BBB201C4AC470D",
-          "original_size": 29789,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/925.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/925.png",
-          "png_sha256": "8C43C9BFD02FF8CF67F71D26ADCEED3CA98199849D07E0A458C371D4257EAC04",
+          "original_file": "skill-931.png",
+          "original_sha256": "D1331C9D7D44CBAB185A1D53A0757932438EABD63AF5D692329A986F938D8B90",
+          "original_size": 23210,
+          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/931.png",
+          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/931.png",
+          "png_sha256": "2E63E0B8EFB2BD2E8380C55B639BB975FE5F925FC707151E1EE3D0753CDE7378",
           "publisher": "gakumas-tools/gakumas-tools",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "AEF64E3F20B275E21A8AFC431E989941F33CD269F6DE16B42B5545C35A0BC9C2",
-          "size": 29607,
+          "rgb_pixel_sha256": "CB9139663AD25AF0A2CFAB436DBF3658DF048B6CDC0B082CAA1FCB55585BF21B",
+          "size": 29828,
           "upgraded": false
         },
-        "926": {
-          "business_id": 926,
+        "932": {
+          "business_id": 932,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            130,
-            130
+            96,
+            96
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-11-17",
+          "frozen_at": "2026-11-30",
           "kind": "skill_card",
-          "name": "忠義を胸に",
+          "name": "噛み合わないプライド",
           "original_dimensions": [
-            130,
-            130
+            96,
+            96
           ],
-          "original_file": "new-primary-skill-926-icons.png",
-          "original_sha256": "CDC7E12A8D9D2F1E6A339EE7865896E13C09952009D8F7537EB2ACF0E911F717",
-          "original_size": 30006,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/926.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/926.png",
-          "png_sha256": "0CBC0B777F543A8F3CA859A80C58B4C3BB99F069D8AB8590A68F51859912BF02",
+          "original_file": "skill-932.png",
+          "original_sha256": "7D7F5A3256801CA2736D7882888DC9EA4539B5713FD9BC7EA4CAF0EF1CE4BF85",
+          "original_size": 23021,
+          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/932.png",
+          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/932.png",
+          "png_sha256": "C43452FE6FBC868CE98F50923155BCF23DCA0B90C9B6183A904DAA8ACB661F82",
           "publisher": "gakumas-tools/gakumas-tools",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "2C0D0792301EF4A48C4690597A8D360EFFE740AD3F9D3B3AC0611485CBB43462",
-          "size": 29819,
+          "rgb_pixel_sha256": "5F44E43C8A277E1A39B36399C34C885C371A6830CFB53683AECF4680B11744A1",
+          "size": 30118,
           "upgraded": true
         },
-        "927": {
-          "business_id": 927,
+        "933": {
+          "business_id": 933,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            130,
-            130
+            96,
+            96
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-11-17",
+          "frozen_at": "2026-11-30",
           "kind": "skill_card",
-          "name": "一途な従者",
+          "name": "勝たしてもらうで！",
           "original_dimensions": [
-            130,
-            130
+            96,
+            96
           ],
-          "original_file": "new-primary-skill-927-icons.png",
-          "original_sha256": "F4131963A1D06B7159808BDE229E61E0924A66BFF5F7C2BC81231BF277BB1DCF",
-          "original_size": 24059,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/927.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/927.png",
-          "png_sha256": "674D2AFF83004877BE2F543AFC2F67D4985C8C3BA721F1A03B433F0D820D6A9C",
+          "original_file": "skill-933.png",
+          "original_sha256": "4A0897EEAAD7F6D29F1F02787DD3015A2B9E9C912F873855728D9DE820228FA0",
+          "original_size": 23162,
+          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/933.png",
+          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/933.png",
+          "png_sha256": "EC3D8E1A6054A671538E186996CC5D8E1A930EB601508D065394E215044DFD56",
           "publisher": "gakumas-tools/gakumas-tools",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "664E44DA60CC1F910B3740F097F89693DD803F04D5B415CC0FA585F4D428815B",
-          "size": 23628,
+          "rgb_pixel_sha256": "9ABD23C922A70ADC7842321D6ECDBE0B50ECBAD88995DA71433BB3448836797A",
+          "size": 29915,
           "upgraded": false
         },
-        "928": {
-          "business_id": 928,
+        "934": {
+          "business_id": 934,
+          "capture_provenance": "UNKNOWN",
+          "crop_box": [
+            0,
+            0,
+            96,
+            96
+          ],
+          "dimensions": [
+            130,
+            130
+          ],
+          "frozen_at": "2026-11-30",
+          "kind": "skill_card",
+          "name": "勝たしてもらうで！",
+          "original_dimensions": [
+            96,
+            96
+          ],
+          "original_file": "skill-934.png",
+          "original_sha256": "836CA4228386F216D698CF2E11F7FA902C964232EDED47AC3CEB2CA814216727",
+          "original_size": 23085,
+          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/934.png",
+          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/934.png",
+          "png_sha256": "DB1A3AD28FC3D49258E1B97877D4A995DD179947393DC09E65DCEBB67AA9962D",
+          "publisher": "gakumas-tools/gakumas-tools",
+          "resampling": "PILLOW_BICUBIC",
+          "rgb_pixel_sha256": "50521EE8BB79768A4FC3C152C0ECAB3E312C59FB1750010D0C4F03DE0E68004C",
+          "size": 29738,
+          "upgraded": true
+        },
+        "935": {
+          "business_id": 935,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
@@ -227,24 +259,24 @@
             130,
             130
           ],
-          "frozen_at": "2026-11-17",
+          "frozen_at": "2026-11-30",
           "kind": "skill_card",
-          "name": "一途な従者",
+          "name": "恩に報いる一番星",
           "original_dimensions": [
             130,
             130
           ],
-          "original_file": "new-primary-skill-928-icons.png",
-          "original_sha256": "9B54B2BF12AA244EEF8A65E7AC9C9D9AE0DA24CEEF8E83A5EDAB4AAE61F23EAC",
-          "original_size": 24922,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/928.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/fc4f18a3f0c391cc69c0048e91537facba1f1f0c/packages/gakumas-images/images/skillCards/icons/928.png",
-          "png_sha256": "C065EA52F640EA2083FC3B846055481C61E631E790D406770F62E88F39110F32",
+          "original_file": "skill-935.png",
+          "original_sha256": "3C777B82F00502BCFD58F3C5C89973F96BA12B2D36958E98E9D7C1BCD979C5A9",
+          "original_size": 28982,
+          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/935.png",
+          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/skillCards/icons/935.png",
+          "png_sha256": "0F3AC753BBC92EBDFB9D81E87ABB8419BB2A5993AA9AEE3656965E6497ABCB39",
           "publisher": "gakumas-tools/gakumas-tools",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "39B55C6964E2D393B5F277633DA9BDF27B1594DCCD4FB73CEA249E633AF2AC99",
-          "size": 24500,
-          "upgraded": true
+          "rgb_pixel_sha256": "28D50BFE32E256451EC4A214257F674804AF849FA008591DD460F8E580058EF1",
+          "size": 28810,
+          "upgraded": false
         }
       },
       "schema_version": 1,
@@ -273,10 +305,10 @@
         ]
       }
     ],
-    "reference_file_count": 3607,
+    "reference_file_count": 3614,
     "reference_set_digest_contract": "sha256(base_reference_set_sha256 || public_dataset_id || NUL || public_dataset_revision || NUL || ordered(public_reference_name || NUL || business_id || NUL || visual_group_id || NUL || top_coarse_bytes || reused_green_mask_bytes))",
-    "reference_set_sha256": "43EBBF4503531FE0354B636744987713781AC40C352727B9DEC40D4E96D893A6",
+    "reference_set_sha256": "DD8EC991B77A7D319BA3BB45F4AA89CB2A70890A9A28E128BFBA53715024DD52",
     "replaced_reference_file_count": 0,
-    "retained_reference_file_count": 3606
+    "retained_reference_file_count": 3613
   }
 }

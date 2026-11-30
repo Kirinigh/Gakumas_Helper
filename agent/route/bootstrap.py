@@ -54,24 +54,28 @@ class _RecordSnapshot:
         self._active, self._record, self._raw = False, None, None
 
 
-def _endpoint(context, *, expected_maa=None, controller_info=None, require_calibrated_size=True):
-    """Read geometry/tokens only; every actual input still uses the Maa SDK."""
+def _maa_client_size(hwnd):
     import ctypes
     from ctypes import wintypes
 
+    user32 = ctypes.WinDLL('user32', use_last_error=True)
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetClientRect.restype = wintypes.BOOL
+    rect = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        raise ValueError('hif_product_game_window_unavailable')
+    return rect.right - rect.left, rect.bottom - rect.top
+
+
+def _endpoint(context, *, expected_maa=None, controller_info=None, require_calibrated_size=True):
+    """Read geometry/tokens only; every actual input still uses the Maa SDK."""
     from utils.maa_input import verify_maa_input_endpoints
 
     info = context.tasker.controller.info if controller_info is None else controller_info
     if (not isinstance(info, dict) or info.get('type') != 'win32'
             or type(info.get('hwnd')) is not int or info['hwnd'] <= 0):
         raise ValueError('hif_product_controller_unresolved')
-    user32 = ctypes.WinDLL('user32', use_last_error=True)
-    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-    user32.GetClientRect.restype = wintypes.BOOL
-    rect = wintypes.RECT()
-    if not user32.GetClientRect(info['hwnd'], ctypes.byref(rect)):
-        raise ValueError('hif_product_game_window_unavailable')
-    result = verify_maa_input_endpoints(info, expected_client_size=(rect.right - rect.left, rect.bottom - rect.top),
+    result = verify_maa_input_endpoints(info, expected_client_size=_maa_client_size(info['hwnd']),
                                         require_calibrated_size=require_calibrated_size)
     if (Path(result['maa']['executable']).resolve(strict=True) != (expected_maa or _product_paths()[2]).resolve(strict=True)
             or any(row.get('integrity_rid') != 0x3000 for row in result.values())):

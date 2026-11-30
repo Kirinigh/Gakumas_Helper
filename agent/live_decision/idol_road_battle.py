@@ -151,7 +151,8 @@ def read_idol_road_loadout(image, *, ocr, show_page, scroll_deck, identify, char
 
     ``show_page(point, number)`` uses the task's normal input and waits for
     that page, returning its current image. The final page is challenge-ready.
-    With a fourth memory, ``scroll_deck(toward_bottom)`` reveals the other rows.
+    With a fourth memory, ``scroll_deck(toward_bottom, swipe=...)`` waits for
+    stable rows at each edge, swiping only when needed.
     Card art is identified in the actual plan, independently of the policy.
     """
     overview = read_formation_overview(ocr(image))
@@ -180,9 +181,10 @@ def read_idol_road_loadout(image, *, ocr, show_page, scroll_deck, identify, char
 
     if has_fourth_formation_memory(image):
         if formation_deck_at_edge(image, True):
-            top, bottom = scroll_deck(False), image
+            bottom = scroll_deck(True, swipe=False)
+            top = scroll_deck(False)
         else:
-            top = image if formation_deck_at_edge(image, False) else scroll_deck(False)
+            top = scroll_deck(False, swipe=not formation_deck_at_edge(image, False))
             bottom = scroll_deck(True)
         cards = (read_formation_deck(top, identify_card, with_fourth=True)
                  + read_formation_deck(bottom, identify_card, after_scroll=True))

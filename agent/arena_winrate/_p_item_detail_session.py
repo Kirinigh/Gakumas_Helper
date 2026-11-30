@@ -30,6 +30,7 @@ class PItemDetailSession:
         source_images,
         unrepresented_ids,
         visual_tiebreak_ids,
+        allow_placeholder_details=False,
     ):
         self.backend = backend
         self.clock = clock
@@ -42,9 +43,12 @@ class PItemDetailSession:
         self.source_images = source_images
         self.unrepresented_ids = unrepresented_ids
         self.visual_tiebreak_ids = visual_tiebreak_ids
+        self.allow_placeholder_details = allow_placeholder_details
 
     def run(self):
         self.slot_scope = {} if self.slot_index is None else {"slot_index": self.slot_index}
+        if self.allow_placeholder_details:
+            self.slot_scope["allow_placeholder_details"] = True
         if not self.candidate_ids:
             raise ArenaReaderError(
                 "p_item_detail_candidates_missing",
@@ -373,7 +377,7 @@ class PItemDetailSession:
             return
         family, title = self.last_family_title
         ordinary = self._ordinary_id(family, title)
-        if ordinary is None or ordinary not in result.ids:
+        if ordinary is None or ordinary not in result.ids or ordinary in result.diagnostics.get("body_required_ids", ()):
             return
         self.resolved = ordinary
         self.ordinary_title_fallback = {

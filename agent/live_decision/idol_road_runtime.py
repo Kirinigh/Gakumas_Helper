@@ -39,6 +39,7 @@ class TowerFrame:
     skip_recovery: int | None = None
     statuses: tuple[tuple[str, int], ...] = ()
     status_slots: tuple[VisibleStatus, ...] = ()
+    explicit_upgrade_slots: frozenset[int] = frozenset()
 
 
 def _observed_fields(frame):

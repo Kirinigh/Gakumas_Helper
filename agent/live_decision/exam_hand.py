@@ -113,19 +113,58 @@ def read_hiro_upgrade_suffix(image, box, *, center_x=None):
         return None
 
 
+def _matching_letters(letters, box):
+    x, y, _, _ = box
+    return [i for i, letter in enumerate(letters)
+            if abs(letter.center.x - (x + 96)) <= 26 and abs(letter.y1 - (y + 200)) <= 24]
+
+
+def exam_hand_title_crops(image, boxes):
+    """Yield badge-anchored title crops, including the last fully visible title."""
+    if getattr(image, 'shape', ()) != (1280, 720, 3):
+        return
+    try:
+        with hiro_ui_templates():
+            locator = hiro_module('vision.hand_slots')
+            letters = sorted(locator.card_letters(image), key=lambda letter: letter.center.x)
+        hif = hiro_module('vision.hif')
+    except (ImportError, FileNotFoundError):
+        return
+
+    anchors = [_matching_letters(letters, box) for box in boxes]
+    for slot, (x, _, width, _) in enumerate(boxes):
+        current = anchors[slot]
+        if len(current) != 1:
+            continue
+        index, = current
+        letter = letters[index]
+        right = x + width
+        next_center = None
+        if slot + 1 < len(boxes):
+            if anchors[slot + 1] != [index + 1]:
+                continue
+            right = min(right, boxes[slot + 1][0])
+            next_center = min(letters[index + 1].center.x, right + hif.CARD_HALF_W)
+        elif index + 1 < len(letters):
+            continue  # The final detected slot must also be the final badge.
+        # Keep any detector/letter offset from bringing the previous card into Hiro's crop.
+        crop_left = max(0, letter.x1 + letter.w // 2 - 95)
+        crop = hif._name_crop(image, letter, next_center)[:, max(0, x - crop_left):right - crop_left]
+        if crop.size:
+            yield slot, crop
+
+
 def read_hiro_hand_slot(image, box, slot, ocr):
     """Read one card using Hiro's original artwork and title reader."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return None
     from .hiro_maa_device import hiro_maa_ocr
 
-    x, y, _, _ = box
     try:
         with hiro_ui_templates():
             locator = hiro_module('vision.hand_slots')
             letters = sorted(locator.card_letters(image), key=lambda letter: letter.center.x)
-            matches = [i for i, letter in enumerate(letters)
-                       if abs(letter.center.x - (x + 96)) <= 26 and abs(letter.y1 - (y + 200)) <= 24]
+            matches = _matching_letters(letters, box)
             if len(matches) != 1:
                 return None
             index, = matches

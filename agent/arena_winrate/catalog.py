@@ -166,14 +166,18 @@ _NUMERIC_EFFECT_LABEL_GUARDS = {
 }
 _ADDED_NUMERIC_INTEGER = re.compile(r"-?[0-9]+(?!\d|[.,．，。]\d)")
 _OCR_LINE_BREAK = r"[^\S\r\n]*(?:(?:\r\n|\r|\n)[^\S\r\n]*)+"
-_TARGET_GROWTH_OPERATOR_BOUNDARY = re.compile(
-    r"(?P<value>コ\s*ア\s*値\s*増\s*加\s*[+−-]*\s*[0-9]+)"
-    rf"{_OCR_LINE_BREAK}(?=[+−/／×-]|[xX]\s*\d)"
+_TARGET_GROWTH_VALUE_ATOM_END = re.compile(
+    r"(?P<value>(?:コ\s*ア|パ\s*ラ\s*メ\s*ー\s*タ)\s*値\s*増\s*加\s*[+−-]*\s*[0-9]+)"
+    rf"{_OCR_LINE_BREAK}"
 )
-_TARGET_GROWTH_FIELD = re.compile(
-    r"(?:(?P<hand>手札(?:にある|の)(?:スキルカードの)?)"
+_TARGET_GROWTH_SCOPE_PATTERN = (
+    r"(?P<hand>手札(?:にある|の)(?:スキルカードの)?)"
     r"|(?P<held>保留(?:にある|中の|の)(?:スキルカードの)?)"
     r"|(?P<all>(?:すべて|全て)の(?:スキルカードの)?)"
+)
+_TARGET_GROWTH_SCOPE_ATOM = re.compile(_TARGET_GROWTH_SCOPE_PATTERN)
+_TARGET_GROWTH_FIELD = re.compile(
+    rf"(?:{_TARGET_GROWTH_SCOPE_PATTERN}"
     r"|(?P<self>自身の|自分の)|(?P<other>の))?"
     r"(?:スコア|パラメータ|複コア|(?<![ァ-ヺ])コア)"
     # A complete value label speaks for itself. A shorter prefix is evidence
@@ -183,7 +187,7 @@ _TARGET_GROWTH_FIELD = re.compile(
     r"(?:[%％倍]|ターン|回|枚|個|以上|以下|未満|[+−/／×xX-][0-9]+)?)?)"
 )
 _TRAILING_TARGET_GROWTH_SCOPE = re.compile(
-    r"(?:(?P<hand>手札の)|(?P<held>保留(?:にある|中の|の))|(?P<all>(?:すべて|全て)の))"
+    r"\u2063?(?:(?P<hand>手札の)|(?P<held>保留(?:にある|中の|の))|(?P<all>(?:すべて|全て)の))"
     r"(?=$|[・、。\u2063\u241e])"
 )
 
@@ -251,10 +255,11 @@ def _normalise_effect_text(value: object) -> str:
         _OCR_NUMERIC_TOKEN_BOUNDARY,
         translated,
     )
-    # A complete score-growth value can be followed by a separate operator
-    # or signed overlay (such as ``+6\n+1``). Keep the value's boundary
-    # without changing ordinary wrapped text or leading title fragments.
-    protected = _TARGET_GROWTH_OPERATOR_BOUNDARY.sub(r"\g<value>" + _OCR_NUMERIC_TOKEN_BOUNDARY, protected)
+    # Skill detail serializers put each OCR atom on its own line. A complete
+    # growth operand ends at that atom's boundary, whatever the next box
+    # contains. The label and first value can still wrap across atoms. Any
+    # suffix already part of the value atom is left for numeric validation.
+    protected = _TARGET_GROWTH_VALUE_ATOM_END.sub(r"\g<value>" + _OCR_NUMERIC_TOKEN_BOUNDARY, protected)
     compact = "".join(protected.split())
     return normalize_score_effect_text(compact)
 
@@ -1054,6 +1059,19 @@ class ArenaEntityCatalog:
             raise ArenaCatalogError(f"invalid P-item screen slot index: {slot_index!r}")
         return eligibility.slot_candidate_sets[(plan, slot_index)]
 
+    def arena_p_item_detail_candidate_ids(
+        self, *, plan: str | None = None, slot_index: int | None = None,
+    ) -> frozenset[int]:
+        """Include declared missing-image P-idol items for independent detail confirmation."""
+        self.arena_p_item_candidate_ids(plan=plan, slot_index=slot_index)
+        return self._get_arena_p_item_eligibility().detail_candidates(plan, slot_index)
+
+    def _p_item_text_scope(self, plan, slot_index, allow_placeholder_details):
+        if slot_index is None and not allow_placeholder_details:
+            return {}
+        resolve = self.arena_p_item_detail_candidate_ids if allow_placeholder_details else self.arena_p_item_candidate_ids
+        return {"eligible_ids": resolve(plan=None if plan == "" else plan, slot_index=slot_index)}
+
     def _get_p_item_detail_text_index(self) -> PItemDetailTextIndex | None:
         """Build the full active-catalog text relation once, only when needed."""
 
@@ -1079,6 +1097,7 @@ class ArenaEntityCatalog:
         plan: str | None = None,
         slot_index: int | None = None,
         allow_one_substitution: bool = False,
+        allow_placeholder_details: bool = False,
     ) -> tuple[int, ...]:
         """Find the complete title family in the active catalog, before images.
 
@@ -1088,9 +1107,7 @@ class ArenaEntityCatalog:
         visual boundary for that approximate-title path only.
         """
 
-        scope = {} if slot_index is None else {
-            "eligible_ids": self.arena_p_item_candidate_ids(plan=plan, slot_index=slot_index),
-        }
+        scope = self._p_item_text_scope(plan, slot_index, allow_placeholder_details)
         index = self._get_p_item_detail_text_index()
         if index is None:
             return ()
@@ -1131,14 +1148,13 @@ class ArenaEntityCatalog:
 
     def retain_clicked_p_item_native_body_conflicts(
         self, atoms, *, title_index, source_frames, plan, slot_index=None, result,
+        allow_placeholder_details=False,
     ):
         """Check native negative evidence inside the original plan/slot scope."""
         index = self._get_p_item_detail_text_index()
         if index is None or type(title_index) is not int or not 0 <= title_index < len(atoms):
             return result
-        scope = {} if slot_index is None else {
-            "eligible_ids": self.arena_p_item_candidate_ids(plan=plan, slot_index=slot_index),
-        }
+        scope = self._p_item_text_scope(plan, slot_index, allow_placeholder_details)
         return index.retain_native_body_conflicts(
             atoms, title_index=title_index, source_frames=source_frames,
             plan=plan, result=result, **scope,
@@ -1160,6 +1176,7 @@ class ArenaEntityCatalog:
         panel_box: tuple[int, int, int, int] | None = None,
         detail_image: Any = None,
         detail_coordinate_size: tuple[int, int] | None = None,
+        allow_placeholder_details: bool = False,
     ) -> PItemDetailTextResult:
         """Resolve attributed detail text without image candidate preselection.
 
@@ -1168,9 +1185,7 @@ class ArenaEntityCatalog:
         never used to replace failed geometry from a real observation.
         """
 
-        scope = {} if slot_index is None else {
-            "eligible_ids": self.arena_p_item_candidate_ids(plan=plan, slot_index=slot_index),
-        }
+        scope = self._p_item_text_scope(plan, slot_index, allow_placeholder_details)
         index = self._get_p_item_detail_text_index()
         title_recovery = None
         if index is not None and allow_one_substitution:
@@ -1213,6 +1228,18 @@ class ArenaEntityCatalog:
                 **({"detail_image": detail_image} if detail_image is not None else {}),
                 **({"detail_coordinate_size": detail_coordinate_size} if detail_coordinate_size is not None else {}),
             )
+        placeholders = (
+            self._get_arena_p_item_eligibility().reference_placeholder_ids.intersection(result.ids)
+            if allow_placeholder_details else frozenset()
+        )
+        if placeholders and result.status == "unique":
+            item_id = result.ids[0]
+            effects = self._p_items_by_id[item_id].get("effects")
+            support = result.diagnostics.get("positive_support", {}).get(item_id, ())
+            if not isinstance(effects, str) or not effects.strip():
+                result = replace(result, status="ambiguous", reason="placeholder_effect_data_unavailable")
+            elif title_recovery is not None or not {"complete_reference_positive", "reference_difference"}.intersection(support):
+                result = replace(result, status="ambiguous", reason="placeholder_body_unconfirmed")
         return replace(
             result,
             diagnostics={
@@ -1220,6 +1247,7 @@ class ArenaEntityCatalog:
                 "visual_candidate_ids_diagnostic_only": tuple(candidate_p_item_ids),
                 "visual_tiebreak_ids_diagnostic_only": tuple(visual_tiebreak_p_item_ids),
                 "title_one_substitution_recovery": title_recovery,
+                **({"body_required_ids": tuple(sorted(placeholders))} if placeholders else {}),
             },
         )
 

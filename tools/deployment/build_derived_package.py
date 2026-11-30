@@ -26,6 +26,11 @@ from pathlib import Path
 from email.parser import Parser
 
 try:
+    from tools.deployment.hiro_opencv_binding import HiroOpenCVBindingError, bind_hiro_opencv
+except ModuleNotFoundError:  # Direct script execution from tools/deployment.
+    from hiro_opencv_binding import HiroOpenCVBindingError, bind_hiro_opencv
+
+try:
     from tools.deployment import file_update
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -1517,6 +1522,11 @@ def build_derived_package(
         _prune_dependency_tests(python_target)
         _prune_unused_video_backend(python_target)
         python_source_normalizations = _normalize_python_dependency_sources(python_target)
+
+        try:
+            bind_hiro_opencv(candidate, write=True)
+        except HiroOpenCVBindingError as error:
+            raise BuildError(str(error)) from error
 
         framework = None
         if framework_archive is not None:

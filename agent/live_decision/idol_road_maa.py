@@ -22,7 +22,13 @@ from .upgrade import compact_ocr_text, fold_card_ocr_title, normalize_upgrade_ti
 from .exam_hud import EXAM_STAMINA_ROI, valid_stamina, outlined_number_roi, battle_choice_buttons
 from .exam_hud import battle_dialog_header as _battle_dialog_header
 from .item_hud import read_bound_item_uses
-from .exam_hand import hand_row_ready, anchor_exam_hand, read_hiro_hand_slot, read_hiro_upgrade_suffix
+from .exam_hand import (
+    hand_row_ready,
+    anchor_exam_hand,
+    read_hiro_hand_slot,
+    exam_hand_title_crops,
+    read_hiro_upgrade_suffix,
+)
 from .exam_loop import (
     EXAM_STALL_TIMEOUT,
     ExamResult,
@@ -70,6 +76,7 @@ from .idol_road_formation import (
     read_formation_items,
     formation_deck_at_edge,
     read_formation_overview,
+    scrolled_formation_row_top,
     has_fourth_formation_memory,
     load_formation_thumbnail_matcher,
     read_formation_fixed_item_assets,
@@ -467,21 +474,23 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         raise ValueError('idol_road_entry_did_not_reach_target')
 
     def enter_challengeable_floor(self, tower_run=None, *, attempts=None, target_stars=3):
-        tower = hiro_module('runtime.tower_play') if attempts is not None else None
-        layers = hiro_module('vision.tower') if tower is not None else None
         if attempts is not None:
             target_stars = attempts.target_stars
-        idol_code = None
+        gap = hiro_module('exec.exam').STABLE_GAP
+        previous = None
 
         def read(image):
-            nonlocal idol_code
-            rows = self.ocr(image)
-            floor = read_floor_overview(image, rows, self.target('IdolRoadStartFlag', image))
-            if floor is not None and tower is not None and idol_code is None:
-                boxes = [(''.join(row.text.split()), (x, y, x + w, y + h))
-                         for row in rows for x, y, w, h in (row.box,)]
-                idol_code = tower.idol_code(layers._layers_fields(image, boxes).get('idol'))
-            return floor
+            nonlocal previous
+            floor = read_floor_overview(image, self.ocr(image), self.target('IdolRoadStartFlag', image))
+            if floor is None:
+                previous = None
+                return None
+            now = time.monotonic()
+            if previous is None or previous[0] != floor:
+                previous = floor, now
+            elif now - previous[1] >= gap:
+                return floor
+            return None
 
         floor = self.poll(read, 'floor-overview')
         origin = floor.number
@@ -499,7 +508,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             eligible = floor.challenge is not None and floor.stars < target_stars
             if eligible and tower_run is not None:
                 eligible = tower_run.pick_layer([dict(layer=floor.number, stars=floor.stars, unlocked=True)]) is not None
-            if eligible and (idol_code is None or attempts.floor_allowed(idol_code, floor.number)):
+            if eligible:
                 self.click(floor.challenge, purpose=f'floor-challenge-{floor.number}')
                 return
             inspected[floor.number] = floor
@@ -517,6 +526,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             if not job.succeeded:
                 raise ValueError('idol_road_floor_swipe_failed')
             time.sleep(1.5)
+            previous = None
             after = self.poll(read, 'floor-after-swipe')
             moved = abs(after.number - floor.number)
             measured = (step_distance + distance / moved) / 2 if moved else step_distance * 1.6
@@ -534,15 +544,32 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
         return self.poll(read, f'formation-page-{page}')
 
-    def scroll_formation_deck(self, toward_bottom):
-        start, end = (583, 430) if toward_bottom else (430, 583)
-        job = self.context.tasker.controller.post_swipe(550, start, 550, end, 350).wait()
-        purpose = 'scroll-formation-deck'
-        self.log(dict(event='idol_road_maa_input', purpose=purpose, frame_id=self.frame_id,
-                      job_id=job.job_id, succeeded=job.succeeded))
-        if not job.succeeded:
-            raise ValueError('idol_road_formation_deck_scroll_failed')
-        return self.poll(lambda frame: frame if formation_deck_at_edge(frame, toward_bottom) else None, purpose)
+    def scroll_formation_deck(self, toward_bottom, *, swipe=True):
+        if swipe:
+            start, end = (583, 430) if toward_bottom else (430, 583)
+            job = self.context.tasker.controller.post_swipe(550, start, 550, end, 350).wait()
+            self.log(dict(event='idol_road_maa_input', purpose='scroll-formation-deck', frame_id=self.frame_id,
+                          job_id=job.job_id, succeeded=job.succeeded))
+            if not job.succeeded:
+                raise ValueError('idol_road_formation_deck_scroll_failed')
+
+        gap = hiro_module('exec.exam').STABLE_GAP
+        previous = None
+
+        def stable_rows(frame):
+            nonlocal previous
+            row = scrolled_formation_row_top(frame, toward_bottom) if formation_deck_at_edge(frame, toward_bottom) else None
+            if row is None:
+                previous = None
+                return None
+            now = time.monotonic()
+            if previous is None or previous[0] != row:
+                previous = (row, now)
+            elif now - previous[1] >= gap:
+                return frame
+            return None
+
+        return self.poll(stable_rows, 'formation-deck-rows')
 
     def restore_formation_error_view(self, overview, *, row=None):
         """Leave the relevant slots visible for Maa's existing failure screenshot."""
@@ -917,11 +944,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
     def live_hand_titles(self, image, boxes):
         if not boxes or not getattr(self, 'hiro_policy_route', False):
-            return {}
+            return {}, frozenset(), {}
         result = self.read_hand_strip(image)
         rows = getattr(result, 'all_results', ()) or ()  # Includes titles when the SELECT filter has no hit.
-        if not rows:
-            return {}
         cards = self.kernel.cards
         cached = getattr(self, '_hand_title_catalog', None)
         if cached is None or cached[0] is not cards:
@@ -932,33 +957,86 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             cached = self._hand_title_catalog = cards, titles
         titles = cached[1]
         identified = {}
+        explicit_upgrades = set()
+        prefixes = {}
+        unresolved = {}
         tracked = None
+
+        def unique_tracked(forms):
+            nonlocal tracked
+            if len({cards[cid].base_card_id or cid for cid in forms}) != 1:
+                return set()
+            if tracked is None:
+                session = getattr(self, 'native_session', None)
+                tracked = set(self.deck_ids)
+                if session is not None:
+                    tracked.update(session.drawable_card_forms())
+            known = forms & tracked
+            return known if len(known) == 1 else set()
+
         for slot, (left, top, width, height) in enumerate(boxes):
             right = min(left + width, boxes[slot + 1][0]) if slot + 1 < len(boxes) else left + width
             clipped = right < left + width - 4
             matches = set()
+            marked = set()
+            edge_prefixes = set()
+            merged = False
             for row in rows:
                 x, y, w, h = row.box
-                if row.score >= .90 and left <= x < x + w <= right and top + height - 40 <= y + h / 2 <= top + height:
+                if row.score < .90 or not top + height - 40 <= y + h / 2 <= top + height:
+                    continue
+                if left <= x < x + w <= right:
                     key = normalize_upgrade_title(compact_ocr_text(row.text or ''))
                     exact = titles.get(key)
+                    at_edge = clipped and row.score >= .95 and right - (x + w) <= 8 and len(key) >= 4
+                    if at_edge and not key.endswith('+'):
+                        edge_prefixes.add(key)
                     if exact:
                         matches.update(exact)
-                    elif clipped and row.score >= .95 and right - (x + w) <= 8 and len(key) >= 4:
+                        if key.endswith('+'):
+                            marked.update(exact)
+                    elif at_edge:
                         # Hiro uses a prefix when the following card covers the end of the title.
                         forms = {cid for title, cids in titles.items() if title.startswith(key) for cid in cids}
-                        if len({cards[cid].base_card_id or cid for cid in forms}) == 1:
-                            if tracked is None:
-                                session = getattr(self, 'native_session', None)
-                                tracked = set(self.deck_ids)
-                                if session is not None:
-                                    tracked.update(session.drawable_card_forms())
-                            known = forms & tracked
-                            if len(known) == 1:
-                                matches.update(known)
+                        matches.update(unique_tracked(forms))
+                elif x < left < x + w or x < right < x + w:
+                    merged = True
             if len(matches) == 1:
                 identified[slot], = matches
-        return identified
+                if identified[slot] in marked:
+                    explicit_upgrades.add(slot)
+            elif not matches and (clipped or merged):
+                unresolved[slot] = clipped
+            if len(edge_prefixes) == 1:
+                prefixes[slot], = edge_prefixes
+
+        if unresolved:
+            cached = getattr(self, '_cropped_hand_titles', None)
+            if cached is None or cached[0] is not image or cached[1] != boxes:
+                reads = {slot: self.ocr(np.ascontiguousarray(crop), only_rec=True)
+                         for slot, crop in exam_hand_title_crops(image, boxes) if slot in unresolved}
+                cached = self._cropped_hand_titles = image, boxes, reads
+            for slot, clipped in unresolved.items():
+                local = cached[2].get(slot, ())
+                if len(local) != 1 or not local[0].score >= .90:
+                    continue
+                key = normalize_upgrade_title(compact_ocr_text(local[0].text or ''))
+                matches = titles.get(key, set())
+                if clipped and local[0].score >= .95 and len(key) >= 4 and not key.endswith('+'):
+                    if slot not in prefixes or prefixes[slot] == key:
+                        prefixes[slot] = key
+                    else:
+                        del prefixes[slot]
+                if clipped and not key.endswith('+') and (matches or (local[0].score >= .95 and len(key) >= 4)):
+                    # An unmarked crop can end before a longer name or its upgrade suffix.
+                    forms = {cid for title, cids in titles.items() if title.startswith(key) for cid in cids}
+                    if forms != matches:
+                        matches = unique_tracked(forms)
+                if len(matches) == 1:
+                    identified[slot], = matches
+                    if key.endswith('+'):
+                        explicit_upgrades.add(slot)
+        return identified, frozenset(explicit_upgrades), prefixes
 
     def prefer_live_hand_title(self, artwork, title):
         if title is None or artwork is None or title == artwork:
@@ -969,9 +1047,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return artwork
         return title
 
-    def hiro_card_id(self, image, box, slot, *, possible_forms=None):
+    def hiro_card_id(self, image, box, slot, *, possible_forms=None, require_artwork=False):
         row = read_hiro_hand_slot(image, box, slot, self.ocr)
-        if not row or not row.get('card_id'):
+        if (not row or not row.get('card_id')
+                or (require_artwork and row.get('source') not in ('art', 'art+name'))):
             return None
         identifier, grade = row['card_id'], row['upgrade']
         if row.get('plus') != grade:
@@ -1172,18 +1251,33 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 forms |= Counter(card.card_id for card in state.deck.hand)
         return self.read_overlapping_forms(image, fresh, forms)
 
-    def read_overlapping_forms(self, image, fresh, forms):
+    def read_overlapping_forms(self, image, fresh, forms, *, survivors=()):
         if not forms:
             return fresh
         frame = fresh.observation
         hand = list(frame.hand)
         known = set(forms)
-        titles = self.live_hand_titles(image, fresh.boxes)
+        titles, explicit_upgrades, prefixes = self.live_hand_titles(image, fresh.boxes)
+        retained_slots = set()
+        for slot, candidate in enumerate(survivors):
+            prefix = prefixes.get(slot)
+            if not prefix:
+                continue
+            cards = self.kernel.cards
+            name = normalize_upgrade_title(compact_ocr_text(cards[candidate].name))
+            title = titles.get(slot)
+            if title not in (None, candidate) and (slot in explicit_upgrades
+                    or (cards[title].base_card_id or title) != (cards[candidate].base_card_id or candidate)):
+                continue
+            if name.startswith(prefix) and self.hiro_card_id(
+                    image, fresh.boxes[slot], slot, possible_forms={candidate}, require_artwork=True) == candidate:
+                hand[slot] = candidate
+                retained_slots.add(slot)
         if isinstance(forms, Counter) and (excess := Counter(hand) - forms):
             unused = forms - Counter(hand)
             repairs = {}
             for slot, card in enumerate(hand):
-                if card not in excess or card not in known:
+                if slot in retained_slots or card not in excess or card not in known:
                     continue
                 replacement = self.hiro_card_id(image, fresh.boxes[slot], slot, possible_forms=unused)
                 if replacement is not None and self.prefer_live_hand_title(replacement, titles.get(slot)) == replacement:
@@ -1193,6 +1287,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 for slot, card in repairs.items():
                     hand[slot] = card
         for slot, box in enumerate(fresh.boxes):
+            if slot in retained_slots:
+                continue
             right = fresh.boxes[slot + 1][0] if slot + 1 < len(fresh.boxes) else None
             clipped = right is not None and right < box[0] + box[2] - 4
             if isinstance(forms, Counter):
@@ -1211,7 +1307,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                         possible_forms=admissible, dimmed=slot not in frame.playable)
             if card is not None:
                 hand[slot] = self.prefer_live_hand_title(card, titles.get(slot))
-        return replace(fresh, observation=replace(frame, hand=tuple(hand)))
+        return replace(fresh, observation=replace(frame, hand=tuple(hand), explicit_upgrade_slots=frozenset(
+            slot for slot in explicit_upgrades if hand[slot] == titles[slot])))
 
     def hand_boxes(self, image):
         result = self.recognition('ProduceRecognitionCards', image)
@@ -1337,7 +1434,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         hand = tuple(self.card_id(image, box, i, dimmed=i not in playable, visible_right=boxes[i + 1][0]
                      if i + 1 < len(boxes) and boxes[i + 1][0] < box[0] + box[2] - 4 else None)
                      for i, box in enumerate(boxes))
-        titles = self.live_hand_titles(image, boxes)
+        titles, explicit_upgrades, _ = self.live_hand_titles(image, boxes)
         hand = tuple(self.prefer_live_hand_title(cid, titles.get(i)) for i, cid in enumerate(hand))
         if any(cid is None for cid in hand):
             return None
@@ -1362,7 +1459,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             statuses.update(hiro_primary_statuses(status_slots))
         observation = TowerFrame(self.frame_id, turns, attribute, score, stamina, genki,
             hand, drinks, playable, available, skip_recovery=recovery, statuses=tuple(statuses.items()),
-            status_slots=status_slots)
+            status_slots=status_slots, explicit_upgrade_slots=frozenset(
+                slot for slot in explicit_upgrades if hand[slot] == titles[slot]))
         return TowerScreen(observation, boxes, skip, visible_bottles)
 
     def play_card(self, slot, *, before=None, action=None):
@@ -1555,7 +1653,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return None
 
         target_id = before.hand[slot]
-        titles = self.live_hand_titles(image, boxes)
+        titles, _, _ = self.live_hand_titles(image, boxes)
         # Try the expected physical slot first. Identity comparison catches a
         # same-width reorder, which geometry alone cannot see.
         def read_id(index):
@@ -2028,11 +2126,12 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         screen_idol = getattr(self, 'screen_tower_idol', None)
         cache = getattr(self, '_tower_result_cache', None)
         receipt = cache.active_id() if cache is not None else None
+        series = cache.retry_series_id() if cache is not None else None
         if screen_run is None:
-            verdict = attempts.hiro_result(self.loadout, result, stars=stars, receipt=receipt)
+            verdict = attempts.hiro_result(self.loadout, result, stars=stars, receipt=receipt, series=series)
         elif layer is not None and screen_idol is not None:
             verdict = attempts.stage_result(attempts.stage_path(screen_idol, layer), layer, result,
-                                            stars=stars, receipt=receipt)
+                                            stars=stars, receipt=receipt, series=series)
         else:
             if layer is not None and None in screen_run.tries:
                 screen_run.tries[layer] = screen_run.tries.pop(None)
@@ -2252,13 +2351,26 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 first_visible_successor = False
             if self.native_session:
                 step = self.native_session.observe_frame(before, action, frame, **turn_receipt)
+                same_turn_upgrade = (confirmation is not None and frame.turns == previous_frame.turns
+                                     and frame.explicit_upgrade_slots)
+                if step is None and same_turn_upgrade:
+                    # Use the new title evidence before narrowing the artwork
+                    # reader to the forms the simulation already knows.
+                    step = self.native_session.observe_frame(before, action, frame, confirmed_card=True,
+                                                             previous_frame=previous_frame)
                 if step is None:
-                    forms = self.native_session.overlapping_hand_forms(before, action, frame)
-                    corrected = self.read_overlapping_forms(image, fresh, forms)
-                    if corrected != fresh:
+                    confirmed_play = (confirmation is not None and frame.end_available
+                                      and previous_frame.frame_id == before.snapshot_id
+                                      and frame.frame_id != previous_frame.frame_id and frame.turns == previous_frame.turns
+                                      and frame.attribute == previous_frame.attribute)
+                    forms, survivors = self.native_session.overlapping_hand_forms(
+                        before, action, frame, confirmed_play=confirmed_play)
+                    corrected = self.read_overlapping_forms(image, fresh, forms, survivors=survivors)
+                    frame_changed = corrected != fresh
+                    if frame_changed:
                         fresh, frame = corrected, corrected.observation
                         step = self.native_session.observe_frame(before, action, frame, **turn_receipt)
-                    if step is None and confirmation is not None:
+                    if step is None and confirmation is not None and (frame_changed or not same_turn_upgrade):
                         step = self.native_session.observe_frame(before, action, frame, confirmed_card=True,
                                                                  previous_frame=previous_frame)
                 if step:
@@ -2373,18 +2485,19 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self.client_size = client_size
         self.algorithm = algorithm
 
-        def check_attempts():
+        def check_retry_budget():
             nonlocal attempts
             if attempts is None:
                 return
             try:
-                allowed = attempts.allowed(self.loadout)
+                series = saved[0].retry_series_id() if saved is not None else None
+                allowed = attempts.allowed(self.loadout, series=series)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 self.log(dict(event='idol_road_daily_attempts_unread', reason=str(error)))
                 attempts = None
                 return
             if not allowed:
-                raise ValueError('idol_road_daily_attempts_exhausted')
+                raise ValueError('idol_road_retry_limit_reached')
 
         retrying = retry is not None or (saved is not None and saved[1])
         read_opening = self.stable_tower_opening()
@@ -2393,7 +2506,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 self.__dict__.update(vars(retry))
             else:
                 self.prepare(algorithm, cached=saved[0].load(require_verified=True))
-            check_attempts()
+            check_retry_budget()
             if saved is not None:
                 saved[0].update_opening(None)
             self.enter_same_formation_retry()
@@ -2405,7 +2518,6 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                     self.prepare(algorithm)
                 else:
                     self.prepare(algorithm, remember=saved[0])
-                check_attempts()
             target = self.poll(lambda image: self.target('IdolRoadStart', image), 'challenge')
             self.click(_center(target), purpose='challenge')
             self.live_screen = self.poll(read_opening, 'opening-hud')
@@ -2423,7 +2535,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             from .hiro_maa_exam import run_maa_exam
 
             self._restored_exam_box = None
-            return run_maa_exam(self, restored, self.native_legal_reader(), label=hiro_label, session=hiro_session)
+            return run_maa_exam(self, restored, self.native_legal_reader(), label=hiro_label, session=hiro_session,
+                                formation_max_stamina=self.loadout.overview.max_stamina)
         items = self.opening_item_uses()
         if isinstance(self.kernel, TowerCardKernel):
             self.kernel.use_stage_timeline(self.timeline)
@@ -2458,7 +2571,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         if hiro_label is not None:
             from .hiro_maa_exam import run_maa_exam
 
-            result = run_maa_exam(self, box, legal, label=hiro_label, session=hiro_session)
+            result = run_maa_exam(self, box, legal, label=hiro_label, session=hiro_session,
+                                 formation_max_stamina=self.loadout.overview.max_stamina)
         else:
             result = run_exam(box, legal_actions=legal, execute=self.submit, feedback=self.action_feedback, poll=self.poll,
                               force_skip=True, on_forced_skip=lambda: self.log(dict(
@@ -2466,7 +2580,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                               allow_unranked=bool(exam and exam.get('lesson')))
         if attempts is not None and result is not None and hiro_label is None:
             try:
-                count = attempts.record(self.loadout, result)
+                cache = getattr(self, '_tower_result_cache', None)
+                series = cache.retry_series_id() if cache is not None else None
+                count = attempts.record(self.loadout, result, series=series)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 self.log(dict(event='idol_road_daily_attempt_not_saved', reason=str(error)))
             else:

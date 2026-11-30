@@ -1393,6 +1393,8 @@ def _report_idol_road(row):
 _IDOL_ROAD_STOP_REASONS = {
     'idol_road_no_progress:formation-page-1': '未能切换到编成第 1 页。',
     'idol_road_no_progress:formation-page-2': '未能切换到编成第 2 页。',
+    'idol_road_no_progress:formation-deck-rows': '编成第 2 页的卡行未稳定，请核对画面。',
+    'idol_road_formation_deck_rows_unread': '无法确认编成第 2 页的卡行位置。',
     'idol_road_native_gimmick_variant_unread': '无法确认当前楼层的场地效果。',
     'idol_road_formation_fixed_items_unread': '无法确认编成中的固定 P 道具。',
     'idol_road_formation_fixed_items_mismatch': '编成的固定 P 道具与场地规则不一致。',
@@ -1401,7 +1403,7 @@ _IDOL_ROAD_STOP_REASONS = {
     'idol_road_retry_saved_formation_missing': '找不到本次挑战的编成。',
     'idol_road_retry_saved_formation_version': '已保存的编成无法用于重试，请返回编成页重新开始。',
     'idol_road_retry_dialog_shows_cost': '重试界面显示需要消耗资源。',
-    'idol_road_daily_attempts_exhausted': '本层今日挑战已达上限。',
+    'idol_road_retry_limit_reached': '本轮自动重试已达设定上限。',
     'idol_road_displayed_result_unread': '无法读取游戏结算。',
     'idol_road_maa_capture_failed': '无法读取游戏画面，请确认游戏窗口可用。',
     'idol_road_entry_did_not_reach_target': '未找到所选偶像的挑战页面。',
@@ -1422,9 +1424,10 @@ def _report_idol_road_stop(context, phase, error):
 
 
 def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=False):
-    from route.bootstrap import _endpoint, _PinnedContext, _product_paths
+    from route.bootstrap import _endpoint, _PinnedContext, _product_paths, _maa_client_size
 
     from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
+    from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
     maa = _product_paths()[2]
     require_calibrated_size = require_calibrated_size or factory is not None
@@ -1433,18 +1436,30 @@ def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=F
         # Use the same current handle for Hiro, formation capture and input checks.
         context = _PinnedContext(context)
     controller = context.tasker.controller
-    endpoint = _endpoint(context, expected_maa=maa, controller_info=controller.info,
+    controller_info = controller.info
+    endpoint = _endpoint(context, expected_maa=maa, controller_info=controller_info,
                          require_calibrated_size=require_calibrated_size)
     if controller.set_screenshot_target_long_side(1280) is not True:
         raise ValueError('idol_road_maa_screenshot_profile_unavailable')
 
+    def identity(verified):
+        return {**verified, 'game': {key: value for key, value in verified['game'].items()
+                                    if not key.endswith('client_size')}}
+
     def verify_input(bound_controller):
-        return _endpoint(context, expected_maa=maa, controller_info=bound_controller.info,
-                         require_calibrated_size=require_calibrated_size) == endpoint
+        current_info = bound_controller.info
+        if not require_calibrated_size and current_info != controller_info:
+            return False
+        current = _endpoint(context, expected_maa=maa, controller_info=current_info,
+                            require_calibrated_size=require_calibrated_size)
+        return current == endpoint if require_calibrated_size else identity(current) == identity(endpoint)
 
     if factory is not None:
         return factory(context, verify_input, log=log,
                        client_size=tuple(endpoint['game']['observed_client_size'])), endpoint
+    if not require_calibrated_size:
+        context = adapt_hif_context(context)
+        context.gkh_hif_capture_adapter.bind_window_size(lambda: _maa_client_size(controller_info['hwnd']))
     return IdolRoadMaaBattle(context, verify_input, log=log), endpoint
 
 

@@ -615,13 +615,19 @@ def game_recommendation(host, *, opening_drinks=False):
     return choose
 
 
-def run_maa_exam(host, box, legal, *, label, session=None):
+def run_maa_exam(host, box, legal, *, label, session=None, formation_max_stamina=None):
     exam = hiro_module('exec.exam')
     memory = hiro_module('brain.state').ExamMemory
     bridge = MaaExam(exam, host, box, legal)
     binding = SimpleNamespace(screen=SimpleNamespace(shot=bridge.screenshot), device=bridge,
                               checkpoint=bridge.checkpoint, clock=time.monotonic, sleep=time.sleep)
-    brain = SimpleNamespace(profile=None, new_memory=lambda name: memory(exam=name), commit=lambda *_: None)
+    def new_memory(name):
+        state = memory(exam=name)
+        if formation_max_stamina is not None and state.set_max_hp(formation_max_stamina, 'tower_formation'):
+            host.log(dict(event='exam_max_hp', exam=name, max_hp=state.max_hp, source=state.max_hp_source))
+        return state
+
+    brain = SimpleNamespace(profile=None, new_memory=new_memory, commit=lambda *_: None)
     recorder = SimpleNamespace(log=lambda event, **data: host.log(dict(event=event, **{
         key: value for key, value in data.items() if key != 'image'})))
     strategy = hiro_module('strategy')

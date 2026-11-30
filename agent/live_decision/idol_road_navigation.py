@@ -253,6 +253,11 @@ class TowerLoadoutCache:
             return json.loads(self.path.read_bytes()).get('active')
         return None
 
+    def retry_series_id(self):
+        if self.path.is_file():
+            return json.loads(self.path.read_bytes()).get('retry_series')
+        return None
+
     def active_loadout(self):
         if self.active_id() is not None:
             return self.load()[0]
@@ -269,7 +274,10 @@ class TowerLoadoutCache:
             else:
                 raw.pop('committed_position', None)
                 raw['opening'] = self._opening_key(frame)
-                raw['active'] = uuid4().hex
+                receipt = uuid4().hex
+                if not raw.get('active'):
+                    raw['retry_series'] = receipt
+                raw['active'] = receipt
             write_hif_record(self.path, raw)
 
     def finish(self):
@@ -278,6 +286,7 @@ class TowerLoadoutCache:
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes())
             if raw.pop('active', None) is not None:
+                raw.pop('retry_series', None)
                 raw.pop('opening', None)
                 raw.pop('committed_position', None)
                 write_hif_record(self.path, raw)
@@ -332,27 +341,28 @@ class TowerAttempts:
             return []
         return json.loads(path.read_bytes())['results']
 
-    def allowed(self, formation):
-        return len(self._results(self._path(formation))) < self.limit
+    def allowed(self, formation, *, series=None):
+        return sum(row.get('series') == series for row in self._results(self._path(formation))) < self.limit
 
-    def floor_allowed(self, idol_code, layer):
-        return len(self._results(self.stage_path(idol_code, layer))) < self.limit
-
-    def record(self, formation, result):
+    def record(self, formation, result, *, series=None):
         from route.ownership import write_hif_record, locked_hif_record
 
         path = self._path(formation)
         with locked_hif_record(path):
             results = self._results(path)
-            results.append(dict(rank=result.rank, score=result.score))
+            entry = dict(rank=result.rank, score=result.score)
+            if series is not None:
+                entry['series'] = series
+            results.append(entry)
             write_hif_record(path, dict(results=results))
-        return len(results)
+        return sum(row.get('series') == series for row in results)
 
-    def hiro_result(self, formation, result, *, stars, receipt=None):
+    def hiro_result(self, formation, result, *, stars, receipt=None, series=None):
         """Feed persisted game results and the new result into Hiro's TowerRun."""
-        return self.stage_result(self._path(formation), formation.overview.layer, result, stars=stars, receipt=receipt)
+        return self.stage_result(self._path(formation), formation.overview.layer, result, stars=stars,
+                                 receipt=receipt, series=series)
 
-    def stage_result(self, path, layer, result, *, stars, receipt=None):
+    def stage_result(self, path, layer, result, *, stars, receipt=None, series=None):
         from route.ownership import write_hif_record, locked_hif_record
 
         from .hiro_runtime import hiro_module
@@ -362,7 +372,11 @@ class TowerAttempts:
             results = self._results(path)
             matched = next((index for index, trial in enumerate(results)
                             if receipt is not None and trial.get('receipt') == receipt), None)
-            prior = results[:matched]
+            if matched is not None:
+                series = results[matched].get('series')
+            # Keep the daily settlement history. Only outcomes from this
+            # sequence of a fresh challenge and its retries spend its budget.
+            prior = [row for row in results[:matched] if row.get('series') == series]
             run.tries[layer] = len(prior)
             if any(trial['rank'] in (1, 2, 3) or trial.get('stars', 0) > 0 for trial in prior):
                 run.cleared.add(layer)
@@ -377,6 +391,8 @@ class TowerAttempts:
             cleared = not getattr(result, 'failed', False) and (stars > 0 or result.rank in (1, 2, 3))
             verdict = self.verdict(run, layer, cleared, stars)
             entry = dict(rank=result.rank, score=result.score, stars=stars)
+            if series is not None:
+                entry['series'] = series
             if receipt is not None:
                 entry.update(receipt=receipt, verdict=verdict)
             results.append(entry)

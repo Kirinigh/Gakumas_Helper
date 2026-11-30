@@ -150,6 +150,7 @@ class PItemPageObservation:
     @without_vulkan_cold_wait()
     def ocr_observation(
         self, image: Any, *, source_images=(), source_frames=(), plan=None, slot_index=None,
+        allow_placeholder_details=False,
     ) -> _PItemOcrObservation:
         """OCR one frame once and retain full text, title geometry and anchors."""
 
@@ -166,7 +167,8 @@ class PItemPageObservation:
         def panel_ready(rows):
             catalog = self.port.catalog
             panel = self.port._p_item_detail_panel_rows(image, rows)
-            titles = [row for row in panel if catalog.p_item_detail_title_family_ids(row[0])]
+            scope = {"allow_placeholder_details": True} if allow_placeholder_details else {}
+            titles = [row for row in panel if catalog.p_item_detail_title_family_ids(row[0], **scope)]
             if len(panel) < 2 or len(titles) != 1:
                 return False
             title, box, components = titles[0]
@@ -184,6 +186,7 @@ class PItemPageObservation:
                 catalog.resolve_clicked_p_item_text, atoms,
                 image=image, source_images=source_images, title_index=title_index,
                 source_frames=source_frames, plan=plan, slot_index=slot_index,
+                **scope,
             )
             return result.status == "unique" and len(result.ids) == 1
 

@@ -327,23 +327,36 @@ class NativeTowerSession:
         trial = self._fork(before, action, None)
         return trial if isinstance(trial, NativeChoice) else None
 
-    def overlapping_hand_forms(self, before, action, frame):
+    def overlapping_hand_forms(self, before, action, frame, *, confirmed_play=False):
         trial = self._fork(before, action, frame, observed_draws=frame.turns == before.state.turns_remaining)
         if (isinstance(trial, NativeChoice) or trial.ended or trial.remain_turn != frame.turns
                 or len(trial.zone('hand')) != len(frame.hand)):
-            return ()
+            return Counter(), ()
         refs = self._cards(trial, before.state, frame.hand)
+        hand = trial.zone('hand')
         older_discards = set(self.native.zone('grave'))
-        return Counter(refs[guid].card_id for guid in (
-            trial.zone('hand') + trial.zone('deck') +
+        forms = Counter(refs[guid].card_id for guid in (
+            hand + trial.zone('deck') +
             [guid for guid in trial.zone('grave') if guid in older_discards]))
+        survivors = ()
+        if (confirmed_play and action is not None and action.kind is ActionKind.PLAY_CARD
+                and trial.current_turn == self.native.current_turn and frame.turns == before.state.turns_remaining
+                and action.card_instance_id not in hand):
+            # Hiro aligns existing hand instances before looking in other piles.
+            # A slot hint is valid only if the effect kept their original order
+            # at the front of the hand and appended any new cards after them.
+            retained = [card.instance_id for card in before.state.deck.hand if card.instance_id in hand]
+            if hand[:len(retained)] == retained:
+                survivors = tuple(refs[guid].card_id for guid in retained)
+        return forms, survivors
 
     def idle_hand_forms(self, before, frame):
         if frame.turns == before.state.turns_remaining:
             deck = before.state.deck
             return Counter(card.card_id for card in (*deck.hand, *deck.draw_pile))
         if frame.turns == before.state.turns_remaining - 1:
-            return self.overlapping_hand_forms(before, None, frame)
+            forms, _ = self.overlapping_hand_forms(before, None, frame)
+            return forms
         return ()
 
     def drawable_card_forms(self):
@@ -565,6 +578,8 @@ class NativeTowerSession:
             step = self._match(before, action, frame, predicted)
         if step is None and self._align_observed_draw(before, frame, predicted):
             step = self._match(before, action, frame, predicted)
+        if step is None:
+            step = self._match_confirmed_turn_draw(before, action, frame, predicted, previous_frame, confirmed_card)
         if (step is None and confirmed_card and action.kind is ActionKind.PLAY_CARD
                 and frame.turns == before.state.turns_remaining - 1
                 and predicted.current_turn == self.native.current_turn
@@ -577,6 +592,9 @@ class NativeTowerSession:
             if not isinstance(advanced, NativeChoice):
                 self._align_observed_draw(before, frame, advanced)
                 step = self._match(before, action, frame, advanced)
+                if step is None:
+                    step = self._match_confirmed_turn_draw(before, action, frame, advanced, previous_frame,
+                                                           confirmed_card)
                 if step is None and not advanced.ended and advanced.remain_turn == frame.turns:
                     learned = self._align_partial_formation(before, frame, advanced, confirmed_draw=True)
                     if learned:
@@ -615,13 +633,56 @@ class NativeTowerSession:
         return step
 
     def _match_confirmed_same_turn(self, before, action, frame, predicted, previous_frame):
-        if (not self._confirmed_same_turn_play(before, action, frame, predicted, previous_frame)
-                or not self._align_observed_draw(before, frame, predicted, rebind_survivors=True)):
+        if not self._confirmed_same_turn_play(before, action, frame, predicted, previous_frame):
             return None
-        step = self._match(before, action, frame, predicted)
+        step = self._match_same_turn_upgrades(before, action, frame, predicted, previous_frame)
+        if step is None and self._align_observed_draw(before, frame, predicted, rebind_survivors=True):
+            step = self._match(before, action, frame, predicted)
         if step is not None:
             self.observed_delta['hand_rebound'] = 1
         return step
+
+    def _match_same_turn_upgrades(self, before, action, frame, predicted, previous_frame):
+        played = action.card_instance_id
+        hand = predicted.zone('hand')
+        if (not frame.explicit_upgrade_slots or predicted.ended or not frame.end_available or played in hand
+                or previous_frame is None or previous_frame.frame_id != before.snapshot_id
+                or previous_frame.frame_id == frame.frame_id or previous_frame.attribute != frame.attribute
+                or frame.turns != previous_frame.turns or frame.turns != predicted.remain_turn
+                or len(hand) != len(frame.hand)):
+            return None
+        refs = self._cards(predicted, before.state, frame.hand)
+        visible = Counter(frame.hand)
+        missing = visible - Counter(refs[guid].card_id for guid in hand)
+        explicit = Counter(frame.hand[slot] for slot in frame.explicit_upgrade_slots)
+        if not missing or missing - explicit:
+            return None
+
+        # Upgrade surviving instances only when the whole hand still agrees by
+        # card family. Do not infer an upgrade across a draw or a duplicate.
+        families = Counter(self._base_card_id(cid) for cid in frame.hand)
+        if families != Counter(self._base_card_id(refs[guid].card_id) for guid in hand):
+            return None
+        survivors = set(self.native.zone('hand')) & set(hand)
+        old_grave = set(self.native.zone('grave')) & set(predicted.zone('grave'))
+        if missing.keys() & {refs[guid].card_id for guid in (*predicted.zone('deck'), *old_grave)}:
+            return None  # An existing upgraded copy can explain the visible draw.
+        trial = predicted.clone()
+        for cid in missing:
+            base = self._base_card_id(cid)
+            if cid == base or families[base] != 1:
+                return None
+            matches = [guid for guid in survivors if self._base_card_id(refs[guid].card_id) == base]
+            if len(matches) != 1 or not self._upgrade_observed_card(trial, matches[0], cid):
+                return None
+        return self._match(before, action, frame, trial)
+
+    def _upgrade_observed_card(self, trial, guid, cid):
+        wire, current = trial.card_info(guid)[:2]
+        grade = current + 1
+        upgrade = getattr(trial, 'set_card_upgrade', None)
+        return (tuple(self.rules.cards.get((wire, grade), ())) == (cid,) and upgrade is not None
+                and upgrade(guid, grade) and trial.card_info(guid)[:2] == (wire, grade))
 
     def _confirmed_same_turn_play(self, before, action, frame, predicted, previous_frame):
         if action.kind is not ActionKind.PLAY_CARD or predicted.current_turn != self.native.current_turn:
@@ -679,12 +740,21 @@ class NativeTowerSession:
         pool = predicted_hand + predicted.zone('deck')
         missing = Counter(frame.hand) - Counter(refs[guid].card_id for guid in pool)
         limit = self.unread_formation_cards
-        if not self.rules.kernel.cards.keys() >= missing.keys():
+        if not missing or not self.rules.kernel.cards.keys() >= missing.keys():
             return 0
+        known = {card.card_id for card in refs.values()}
+        same_turn = predicted.current_turn == self.native.current_turn
+        if self.exam['produce'] == 'tower' and (same_turn or confirmed_draw):
+            old_hand = set(self.native.zone('hand')) if same_turn else set()
+            tracked = {refs[guid].card_id for guid in predicted_hand if guid in old_hand} if same_turn else known
+            families = {self._base_card_id(cid) for cid in tracked}
+            if any(self._base_card_id(cid) in families for cid in missing.keys() - known):
+                # A known card with a different grade must be rebound to its
+                # instance by the action receipt, without adding a second copy.
+                return 0
         if limit is not None and missing.total() > limit:
             # Hiro registers visible cards missing from its tracked pools.
             # Keep the confirmed play and surviving slots while correcting an unseen draw.
-            known = {card.card_id for card in refs.values()}
             if not confirmed_draw or known & missing.keys() or len(frame.hand) != len(predicted_hand):
                 return 0
             if predicted.current_turn == self.native.current_turn:
@@ -710,7 +780,49 @@ class NativeTowerSession:
             predicted.set_zone('deck', pool)
         return learned
 
-    def _align_observed_draw(self, before, frame, predicted, *, rebind_survivors=False):
+    def _match_confirmed_turn_draw(self, before, action, frame, predicted, previous_frame, confirmed_card):
+        if (self.exam['produce'] != 'tower' or predicted.ended or not frame.end_available or not frame.hand
+                or previous_frame is None or previous_frame.frame_id != before.snapshot_id
+                or frame.frame_id == previous_frame.frame_id
+                or frame.turns != previous_frame.turns - 1 or frame.turns != before.state.turns_remaining - 1
+                or predicted.remain_turn != frame.turns or predicted.current_turn != self.native.current_turn + 1):
+            return None
+        hand = predicted.zone('hand')
+        played = action.card_instance_id
+        if (len(hand) != len(frame.hand) or (action.kind is not ActionKind.END_TURN
+                and (action.kind is not ActionKind.PLAY_CARD or not confirmed_card or played in hand))):
+            return None
+
+        # Hiro searches tracked piles by official card identity. Use the action
+        # projection to distinguish prior cards or this effect's new discards.
+        old_hand = set(self.native.zone('hand'))
+        old_ids = {guid for guid, *_ in self.native.cards_info()}
+        grave = predicted.zone('grave')
+        new_discards = sorted((guid for guid in grave if guid != played and (guid in old_hand or guid not in old_ids)),
+                              key=lambda guid: guid not in old_ids)
+        eligible_grave = (set(grave) & set(self.native.zone('grave'))).union(new_discards)
+        pool = hand + predicted.zone('deck') + sorted(eligible_grave)
+        refs = self._cards(predicted, before.state, frame.hand)
+        visible = Counter(frame.hand)
+        missing = visible - Counter(refs[guid].card_id for guid in pool)
+        trial = predicted.clone()
+        for cid in missing.elements():
+            base = self._base_card_id(cid)
+            if cid == base or visible[base]:
+                return None
+            matches = [guid for guid in pool if guid != played and refs[guid].card_id == base]
+            if len(matches) != 1:
+                return None
+            if not self._upgrade_observed_card(trial, matches[0], cid):
+                return None
+        if not self._align_observed_draw(before, frame, trial, extra_discards=new_discards):
+            return None
+        step = self._match(before, action, frame, trial)
+        if step is not None:
+            self.observed_delta['hand_rebound'] = 1
+        return step
+
+    def _align_observed_draw(self, before, frame, predicted, *, rebind_survivors=False, extra_discards=()):
         """Bind the visible hand from tracked pools after the action resolves."""
         hand, deck = predicted.zone('hand'), predicted.zone('deck')
         if predicted.ended or predicted.remain_turn != frame.turns:
@@ -750,9 +862,14 @@ class NativeTowerSession:
             if guid is not None:
                 deck.remove(guid)
             else:
-                guid = next((guid for guid in grave if guid in older_discards and refs[guid].card_id == cid), None)
-                if guid is None:
+                matches = [guid for guid in grave if guid in older_discards and refs[guid].card_id == cid]
+                if not matches:
+                    matches = [guid for guid in extra_discards if guid in grave and refs[guid].card_id == cid]
+                    if len({refs[guid].semantic_key for guid in matches}) > 1:
+                        return False
+                if not matches:
                     return False
+                guid = matches[0]
                 if shortfall:
                     grave.remove(guid)
                 else:

@@ -433,6 +433,11 @@ class PItemReadWorkflow:
         screen_resolved_ids: list[int] = []
         screen_diagnostics: list[dict[str, Any]] = []
         global_detail_candidates = self.port.catalog.arena_p_item_reference_required_ids(plan=plan) if global_detail_slots else ()
+        resolve_detail_scope = getattr(catalog, "arena_p_item_detail_candidate_ids", None)
+        binding_candidates = (
+            resolve_detail_scope(plan=plan, slot_index=0)
+            if (confirm_binding or confirm_primary) and 1 in detail_by_slot and callable(resolve_detail_scope) else None
+        )
         for screen_slot, (box, decision) in enumerate(
             zip(boxes, decisions, strict=True),
             start=1,
@@ -443,8 +448,10 @@ class PItemReadWorkflow:
                 detail_candidates = global_detail_candidates if use_global_detail else decision.candidates
                 if slot_domains is not None:
                     detail_candidates = tuple(item_id for item_id in detail_candidates if item_id in slot_domains[screen_slot - 1])
-                decision_observed_ids = (decision.p_item_id,) if decision.accepted and decision.p_item_id is not None else decision.candidates
                 binding_detail = (confirm_binding or confirm_primary) and screen_slot == 1
+                if binding_detail and binding_candidates is not None:
+                    detail_candidates = tuple(sorted(binding_candidates))
+                decision_observed_ids = (decision.p_item_id,) if decision.accepted and decision.p_item_id is not None else decision.candidates
                 visual_tiebreak_ids = decision_observed_ids if decision.accepted and not binding_detail else ()
                 self.port._begin_detail_diagnostics(
                     target=target,
@@ -464,6 +471,7 @@ class PItemReadWorkflow:
                     source_boxes=boxes,
                     plan=plan,
                     **({} if slot_domains is None else {"slot_index": screen_slot - 1}),
+                    **({"allow_placeholder_details": True} if binding_detail and binding_candidates is not None else {}),
                 )
                 screen_resolved_ids.append(resolved_id)
                 screen_diagnostics.append(
@@ -510,7 +518,8 @@ class PItemReadWorkflow:
             )
         if eligible_ids is not None:
             for screen_slot, resolved_id in enumerate(screen_resolved_ids, start=1):
-                if resolved_id != 0 and resolved_id not in slot_domains[screen_slot - 1]:
+                domain = binding_candidates if screen_slot == 1 and binding_candidates is not None else slot_domains[screen_slot - 1]
+                if resolved_id != 0 and resolved_id not in domain:
                     raise ArenaReaderError(
                         "p_item_unknown",
                         f"P-item screen slot {screen_slot}: ID {resolved_id} is outside the {plan} arena domain",
@@ -593,6 +602,7 @@ class PItemDetailWorkflow:
         source_boxes: Sequence[tuple[int, int, int, int]] = (),
         plan: str | None = None,
         slot_index: int | None = None,
+        allow_placeholder_details: bool = False,
     ) -> int:
         started = self.clock.perf_counter()
         failed_before = len(getattr(self.port, "_runtime_duration_samples", {}).get("p_item_detail_failed_transaction", ()))
@@ -622,6 +632,7 @@ class PItemDetailWorkflow:
                 source_boxes=source_boxes,
                 plan=plan,
                 **({} if slot_index is None else {"slot_index": slot_index}),
+                **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
             )
         except Exception as error:
             if len(getattr(self.port, "_runtime_duration_samples", {}).get("p_item_detail_failed_transaction", ())) == failed_before:
@@ -664,6 +675,7 @@ class PItemDetailWorkflow:
         source_boxes: Sequence[tuple[int, int, int, int]] = (),
         plan: str | None = None,
         slot_index: int | None = None,
+        allow_placeholder_details: bool = False,
     ) -> int:
         return self.session_factory(
             self.port,
@@ -677,4 +689,5 @@ class PItemDetailWorkflow:
             source_images=source_images,
             unrepresented_ids=unrepresented_ids,
             visual_tiebreak_ids=visual_tiebreak_ids,
+            **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
         ).run()
