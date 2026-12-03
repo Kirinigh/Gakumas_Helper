@@ -38,7 +38,8 @@
   "IdolRoadResumeSaved": {
     "recognition": "Custom",
     "custom_recognition": "IdolRoadSavedChallenge",
-    "action": "Click",
+    "action": "Custom",
+    "custom_action": "IdolRoadTap",
     "next": [
       "IdolRoadResumeDate",
       "IdolRoadResumeBattle",
@@ -288,8 +289,10 @@
       }
     },
     "action": {
-      "type": "Click",
-      "param": {}
+      "type": "Custom",
+      "param": {
+        "custom_action": "IdolRoadTap"
+      }
     },
     "next": [
       "IdolRoadFormationAuto",
@@ -317,8 +320,10 @@
       }
     },
     "action": {
-      "type": "Click",
-      "param": {}
+      "type": "Custom",
+      "param": {
+        "custom_action": "IdolRoadTap"
+      }
     },
     "next": [
       "IdolRoadAutoDecide"
@@ -333,12 +338,14 @@
       }
     },
     "action": {
-      "type": "Click",
-      "param": {}
+      "type": "Custom",
+      "param": {
+        "custom_action": "IdolRoadTap"
+      }
     },
     "next": [
       "IdolRoadStart",
-      "[JumpBack]CloseButton"
+      "[JumpBack]IdolRoadClose"
     ],
     "post_wait_freezes": 500
   },
@@ -350,8 +357,10 @@
       }
     },
     "action": {
-      "type": "Click",
-      "param": {}
+      "type": "Custom",
+      "param": {
+        "custom_action": "IdolRoadTap"
+      }
     },
     "next": [
       "IdolRoadResumeDate",
@@ -377,10 +386,9 @@
     "post_delay": 100,
     "next": [
       "IdolRoadResumeDate",
-      "IdolRoadAutoNext",
-      "IdolRoadRetry",
-      "IdolRoadAuto",
-      "[JumpBack]Click_1"
+      "IdolRoadFloorOverview",
+      "IdolRoadFormationPage",
+      "IdolRoadStartNextFlag"
     ]
   },
   "IdolRoadRetry": {
@@ -415,13 +423,17 @@
     "action": {
       "type": "Custom",
       "param": {
-        "custom_action": "IdolRoadContinueRetry"
+        "custom_action": "IdolRoadPolicyBattle",
+        "custom_action_param": {
+          "retry": true
+        }
       }
     },
     "next": [
       "IdolRoadResumeDate",
-      "IdolRoadAuto",
-      "IdolRoadStart"
+      "IdolRoadFloorOverview",
+      "IdolRoadFormationPage",
+      "IdolRoadStartNextFlag"
     ],
     "post_wait_freezes": 500,
     "focus": {
@@ -526,8 +538,10 @@
       }
     },
     "action": {
-      "type": "Click",
-      "param": {}
+      "type": "Custom",
+      "param": {
+        "custom_action": "IdolRoadTap"
+      }
     },
     "next": [
       "IdolRoadFloorOverview",
@@ -595,5 +609,14 @@
         ]
       }
     }
+  },
+  "IdolRoadClose": {
+    "recognition": "And",
+    "all_of": [
+      "CloseButton"
+    ],
+    "box_index": 0,
+    "action": "Custom",
+    "custom_action": "IdolRoadTap"
   }
 }

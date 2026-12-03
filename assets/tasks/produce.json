@@ -140,11 +140,25 @@
           "name": "HIF 非战斗推进",
           "label": "$HIF 非战斗推进",
           "pipeline_override": {
-            "ProduceHifAdvanceEntry": {
+            "LocalDataConfigureProduce": {
+              "next": [
+                "ProduceHiroCampaignEntry"
+              ]
+            },
+            "ProduceHiroCampaignEntry": {
               "custom_action_param": {
-                "schema_version": 1,
-                "mode": "advance",
-                "preset": "hif-main-current-v1"
+                "hif": true,
+                "hif_segment": "main"
+              }
+            },
+            "ProduceHiroStartSettings": {
+              "attach": {
+                "mode": "resume"
+              }
+            },
+            "ProduceHiroHifFinalsSettings": {
+              "attach": {
+                "battle_policy": "inherit"
               }
             }
           }

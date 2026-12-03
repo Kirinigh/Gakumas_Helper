@@ -10,6 +10,8 @@ from .inventory import _inventory_ocr
 from .hif_session import resolve_hif_round_context
 from .hif_profiles import supported_hif_identity
 
+HIF_FINAL_OUTCOMES = {'敗退': 'defeat', '突破': 'passed', '優勝': 'victory', '準優勝': 'runner_up'}
+
 
 class _ResultNotReady(ValueError):
     pass
@@ -37,7 +39,7 @@ def _read_hif_result(rows, *, idol, round_context=None):
     heading = ''.join(headings)
     # Native R2 victory/defeat replaces the round heading with total + increment.
     # Its round must come from the bound notebook evidence, never a default.
-    outcomes = [value for value in headings if value in ('敗退', '優勝')]
+    outcomes = [HIF_FINAL_OUTCOMES[value] for value in headings if value in HIF_FINAL_OUTCOMES]
     ranked_result = bool(outcomes)
     heading_error = 'HIF result heading does not confirm its explicit round'
     if ranked_result:
@@ -84,8 +86,7 @@ def _read_hif_result(rows, *, idol, round_context=None):
             total, score = (int(part.replace(',', '').replace('.', '')) for part in match.groups())
             if total < score:
                 raise ValueError('HIF cumulative result is below its round increment')
-            scores.append(dict(score=score, cumulative_score=total,
-                               outcome='victory' if outcomes[0] == '優勝' else 'defeat'))
+            scores.append(dict(score=score, cumulative_score=total, outcome=outcomes[0]))
         else:
             scores.append(dict(score=int(value.replace(',','').replace('.',''))))
     if not scores:
@@ -120,8 +121,13 @@ def read_displayed_terminal_frame(context, frame, expected, *, frame_identifier,
     profile = supported_hif_identity(run.idol, run.plan)
     if getattr(frame, 'shape', None) != (1280, 720, 3):
         raise ValueError('HIF result requires a calibrated frame')
-    rows = _inventory_ocr(context, frame, 'HifRoundResult', roi=[0, 60, 720, 700])
-    reading = _read_hif_result(rows, idol=profile.idol, round_context=round_context)
+    # The product runs all finals through Hiro's player column and round-score
+    # reader. An unread result can still use the original named-player row.
+    reader = getattr(context, 'gkh_hif_result_reader', None)
+    reading = reader(frame) if reader is not None else None
+    if reading is None:
+        rows = _inventory_ocr(context, frame, 'HifRoundResult', roi=[0, 60, 720, 700])
+        reading = _read_hif_result(rows, idol=profile.idol, round_context=round_context)
     raw_scores = sorted({state.score for state in expected if state.terminal
                          and not state.pending_choice and not state.resolution_stack})
     expected_scores = sorted({hif_registered_score(score, round_number=round_number) for score in raw_scores})

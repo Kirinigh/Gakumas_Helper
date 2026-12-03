@@ -212,6 +212,21 @@
         ],
         "previous_reference_revision": "task410-p-item-text-v7",
         "description": "The production catalog corrects six names to their already frozen native item names. All native paragraphs, source identities and other active fields are unchanged. The previous primary-branch P193 name update is retained."
+      },
+      {
+        "repository": "https://github.com/gakumas-tools/gakumas-tools",
+        "revision": "2164a788a0c392ac59f193ec0d39b09fcb00cfdc",
+        "file": "packages/gakumas-data/csv/p_items.csv",
+        "sha256": "5A3E5DB6284F02616BC0CAB0ACDA5BCF0D65DC88AB517A7BC5F07574A1548045",
+        "git_blob_sha1": "f894b97fdaa83b2fd51b2d5a8edc5a0d7d577d00",
+        "business_ids": [
+          402,
+          403
+        ],
+        "previous_reference_revision": "task410-p-item-text-v11",
+        "previous_reference_sha256": "a4f6306fffd392431ebba7106ace31706fde73f2092540230be75e31edde3a4f",
+        "evidence_commit": "4f5bca02d9de9e6fc30b4bd52985e5799091372f",
+        "description": "Preserve the native 3-turn and 6-turn text. Bind the production catalog effects to its corrected elapsed indices 2 and 5 for the third and sixth turns."
       }
     ],
     "reviewed_binding_refresh": {
@@ -387,18 +402,6 @@
       "source_revision": "vertesan/gakumasu-diff@928da0de728506cac1e90deeffd4e0f9aa56fa27",
       "catalog_revision": "surisuririsu/gakumas-tools@51746f3c0faec290e8f54a2ce199ac0ca882d67c",
       "generator_revision": "task410-p-item-text-compiler-v1"
-    },
-    "catalog_trigger_rebind": {
-      "business_ids": [
-        402,
-        403
-      ],
-      "source_revision": "vertesan/gakumasu-diff@928da0de728506cac1e90deeffd4e0f9aa56fa27",
-      "catalog_revision": "surisuririsu/gakumas-tools@51746f3c0faec290e8f54a2ce199ac0ca882d67c",
-      "catalog_p_items_sha256": "4fba4e1590f3d9eb912d2a0f05aae616ce8f5103778efbf46b74b2625031d463",
-      "previous_reference_revision": "task410-p-item-text-v11",
-      "previous_reference_sha256": "cab02f29e278867f3dc3501b21dee0a8950e26a6a94e7fe4fd1c7958bb25c0e3",
-      "ui_paragraphs_unchanged": true
     }
   },
   "rows": [

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from dataclasses import asdict
 
+from route.ownership import publish_flushed_record
 from route.battle_policy import FORMAL_PROFILES, UINET21_PROFILE, NETWORK_PROFILES
 
 from .exam_loop import ExamCycle, ExamOutcome, run_exam_session
@@ -326,17 +327,7 @@ class HifLiveHost:
             stream.flush()
             written_at = time.perf_counter()
             os.fsync(stream.fileno())
-        # A Windows reader can briefly deny deletion of the old record. Retry
-        # only publication of these already-flushed bytes, never the action.
-        # The original input deadline is still checked after persistence.
-        for delay in (0.02, 0.05, 0.1, None):
-            try:
-                temporary.replace(self.output)
-                break
-            except PermissionError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
+        publish_flushed_record(temporary, self.output)
         persisted_at = time.perf_counter()
         # Returned to the existing input receipt after this write; no extra I/O.
         return dict(snapshot_ms=(snapshot_finished - started) * 1000,
@@ -732,6 +723,15 @@ class HifLiveHost:
     def _component(self, event):
         # The regular logger records full decisions; this hook ensures the
         # accepted business boundary is durable before another decision starts.
+        if self.automatic_control is not None and getattr(self.context, 'gkh_hif_result_reader', None):
+            header = (event.get('components') or {}).get('turns') or {}
+            percentages = header.get('score_percentages') or ()
+            if (event.get('accepted') is True and header.get('accepted') is True
+                    and len(percentages) == 3 and all(type(value) is int and value > 0 for value in percentages)):
+                # The last hand only has one turn left. Carry the actual three
+                # header columns across action receipts for Hiro's interval.
+                self.automatic_control['observed_attr_permil'] = dict(zip(
+                    ('Vo', 'Da', 'Vi'), (value * 10 for value in percentages), strict=True))
         self.result.setdefault('published_components', []).append(event)
         self._persist()
 
@@ -949,6 +949,14 @@ class HifLiveHost:
         from .extended_opening import observe_extended_opening
 
         context = self.context
+        if (read_result := getattr(context, 'gkh_hif_result_reader', None)) is not None:
+            def recorded_result(image):
+                reading = read_result(image)
+                if reading is not None:
+                    self._retain_frame(image, 'HifRoundResult')
+                return reading
+
+            context.gkh_hif_result_reader = recorded_result
         context.gkh_hif_information_boundary_execution = True
         context.gkh_hif_gray_preview_only = False
         context.gkh_hif_mcts_retrieval_ready = True

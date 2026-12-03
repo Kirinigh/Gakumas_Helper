@@ -1,6 +1,7 @@
 """Bind the active Maa cultivation task and its local run state."""
 from __future__ import annotations
 
+import os
 import re
 import json
 import uuid
@@ -24,7 +25,9 @@ def _product_paths():
     from utils.local_data import DEFAULT_RUNTIME_ROOT, PROJECT_ROOT
 
     runtime = DEFAULT_RUNTIME_ROOT / 'hif'
-    return runtime / 'current-hif-host.json', runtime, PROJECT_ROOT / 'MaaGakumasu.exe'
+    executable = ('runtimes/win-x64/native/MaaPiCli.exe' if os.environ.get('GKH_HIF_RESUME_CLI') == '1'
+                  else 'MaaGakumasu.exe')
+    return runtime / 'current-hif-host.json', runtime, PROJECT_ROOT / executable
 
 
 class _RecordSnapshot:

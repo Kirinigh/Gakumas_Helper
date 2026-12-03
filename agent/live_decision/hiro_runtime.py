@@ -115,3 +115,9 @@ def hiro_binding(binding):
             yield
         finally:
             active.use(parent)
+
+
+# Maa registers both top-level and package-qualified readers in the same
+# interpreter. Hiro's active device, OCR and templates are process globals.
+if __name__ == 'live_decision.hiro_runtime':
+    sys.modules[__name__] = import_module('agent.live_decision.hiro_runtime')

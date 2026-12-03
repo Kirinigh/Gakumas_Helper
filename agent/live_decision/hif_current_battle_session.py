@@ -1,6 +1,7 @@
 """Use the existing game input lock and native battle receipts on a live battle page."""
 from __future__ import annotations
 
+import re
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -23,6 +24,13 @@ def _reports(runtime, run_id, game_pid):
             yield report
 
 
+def latest_formal_attempt(runtime, trace_run, number):
+    prefix = f'{trace_run}-r{number}-exam'
+    pattern = re.compile(rf'result-\d+-{re.escape(prefix)}([1-9]\d*)-current-battle-live(?:-step-\d+)?\.json')
+    return max((int(match[1]) for item in Path(runtime).glob(f'result-*-{prefix}*-current-battle-live*.json')
+                if (match := pattern.fullmatch(item.name))), default=0)
+
+
 def current_battle_round(runtime, run_id, game_pid):
     """Return the last locally started, still unfinished round for this game."""
     started, finished = set(), set()
@@ -33,6 +41,58 @@ def current_battle_round(runtime, run_id, game_pid):
                 if report.get('status') == 'TERMINAL_VERIFIED':
                     finished.add(number)
     return max(started - finished, default=None)
+
+
+def settled_current_battle(path, runtime, run_id, game_pid, number):
+    """Read a proven terminal receipt under the policy that actually produced it."""
+    _, settled, _ = formal_attempt_state(path, runtime, run_id, game_pid, number)
+    return settled
+
+
+def _verified_terminal(report, path, runtime, run_id, game_pid, number):
+    profile = (report.get('handoff_opening') or {}).get('policy_profile')
+    if not profile:
+        raise ValueError('current battle terminal report has no opening policy')
+    # Restore only business data under the caller's route lock. No input
+    # owner is opened to inspect a completed attempt.
+    session = CurrentBattleSession(path, runtime=runtime, run_id=run_id, game_pid=game_pid,
+                                   round_number=number, policy_profile=profile, plan='sense')
+    session._restore(report)
+    return session.completed
+
+
+def formal_attempt_state(path, runtime, run_id, game_pid, number):
+    """Read the selected policy, verified closure and action ownership of this attempt."""
+    from .hif_live_recovery import business_actions_used
+
+    profile, dispatched = None, False
+    for row in _reports(runtime, run_id, game_pid):
+        if row.get('handoff_id') != _battle_id(run_id, number):
+            continue
+        recorded = ((row.get('formal_params') or {}).get('hif_policy_profile')
+                    or (row.get('handoff_opening') or {}).get('policy_profile'))
+        if recorded:
+            if profile is not None and profile != recorded:
+                raise ValueError('current battle receipt belongs to a different policy')
+            profile = recorded
+        if row.get('status') == 'TERMINAL_VERIFIED' and _verified_terminal(row, path, runtime, run_id, game_pid, number):
+            return profile, True, False
+        dispatched = dispatched or business_actions_used([row], runtime) > 0
+    return profile, False, dispatched
+
+
+def unfinished_formal_finals(runtime, trace_run, game_pid):
+    """Is a real or uncertain dispatch still owned by this cultivation's original policy?"""
+    for number in (1, 2):
+        attempt = latest_formal_attempt(runtime, trace_run, number)
+        if not attempt:
+            continue
+        run_id = f'{trace_run}-r{number}-exam{attempt}'
+        _, _, dispatched = formal_attempt_state(Path(runtime) / f'result-{trace_run}.battle.json',
+                                               runtime, run_id, game_pid, number)
+        if dispatched:
+            return True
+    return False
 
 
 class CurrentBattleSession:
@@ -110,6 +170,9 @@ class CurrentBattleSession:
 
     def _restore(self, report):
         handoff = self._record['handoff']
+        profile = (report.get('formal_params') or {}).get('hif_policy_profile')
+        if profile is not None and profile != handoff['policy_profile']:
+            raise ValueError('current battle receipt belongs to a different policy')
         opening = report.get('handoff_opening')
         if opening is None:
             return

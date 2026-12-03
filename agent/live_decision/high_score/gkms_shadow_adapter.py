@@ -265,7 +265,7 @@ def _grow_ids(kind, amount):
     """Exact numerical decomposition into real fixed-master growth records."""
     _require(type(amount) is int and amount >= 0, f'card_growth_integer_required:{kind}')
     result = []
-    for value, identifier in reversed(GROW_EFFECTS[kind]):
+    for value, identifier in reversed(GROW_EFFECTS.get(kind, ())):
         count, amount = divmod(amount, value)
         result.extend([identifier] * count)
     _require(amount == 0, f'card_growth_not_representable:{kind}:{amount}')
@@ -334,6 +334,7 @@ def _card(card: CardRef, *, kernel=None, support_count=None, evidence=None, nati
     _require(type(typed) is int, 'card_growth_integer_required:typed_cost_delta')
     prefix = {'NORMAL': 'Cost', 'STAMINA': 'CostPenetrate', 'CONCENTRATION': 'CostLessonBuff',
               'GOOD_CONDITION': 'CostParameterBuff', 'GOOD_IMPRESSION': 'CostReview',
+              'EXCELLENT_CONDITION': 'CostParameterBuffMultiplePerTurn',
               'MOTIVATION': 'CostAggressive', 'FULL_POWER': 'CostFullPowerPoint'}[cost_kind]
     for name, amount in (('Cost', generic), (prefix, typed)):
         if amount:

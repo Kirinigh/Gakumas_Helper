@@ -119,6 +119,19 @@ def _matching_letters(letters, box):
             if abs(letter.center.x - (x + 96)) <= 26 and abs(letter.y1 - (y + 200)) <= 24]
 
 
+def hiro_hand_click_box(image, box):
+    """Use Hiro's left-half target for a Maa card bound to its letter badge."""
+    if getattr(image, 'shape', ()) != (1280, 720, 3):
+        return box
+    try:
+        with hiro_ui_templates():
+            slots = hiro_module('vision.hand_slots').hand_slots(image)
+    except (ImportError, FileNotFoundError):
+        return box
+    matches = _matching_letters([slot.letter for slot in slots], box)
+    return slots[matches[0]].rect.xywh if len(matches) == 1 else box
+
+
 def exam_hand_title_crops(image, boxes):
     """Yield badge-anchored title crops, including the last fully visible title."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
@@ -158,7 +171,7 @@ def read_hiro_hand_slot(image, box, slot, ocr):
     """Read one card using Hiro's original artwork and title reader."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return None
-    from .hiro_maa_device import hiro_maa_ocr
+    from .hiro_maa_device import hiro_maa_vision
 
     try:
         with hiro_ui_templates():
@@ -168,9 +181,31 @@ def read_hiro_hand_slot(image, box, slot, ocr):
             if len(matches) != 1:
                 return None
             index, = matches
+            letter = letters[index]
             next_center = letters[index + 1].center.x if index + 1 < len(letters) else None
-            with hiro_maa_ocr(ocr):
-                return hiro_module('vision.hif')._read_card(image, slot, letters[index], next_center)
+            with hiro_maa_vision(ocr):
+                hif = hiro_module('vision.hif')
+                row = hif._read_card(image, slot, letter, next_center)
+                cx, top = letter.center.x, letter.y1
+                if next_center is None or row.get('card_id') or next_center - hif.CARD_HALF_W >= box[0] + box[2]:
+                    return row
+                # The larger hand artwork in a 720p exam still ends at the same
+                # letter badge. Resample just its visible half for Hiro's reader;
+                # keep the original title, grade glyphs and availability pixels.
+                import cv2
+
+                width = hif.CARD_OFFSET[0] - min(dx for dx, _ in hif.ART_SHIFTS)
+                height = hif.CARD_OFFSET[1] - min(dy for _, dy in hif.ART_SHIFTS)
+                left, upper = cx - round(width * 1.10), top - round(height * 1.10)
+                if left < box[0] or upper < box[1] or cx > next_center - hif.CARD_HALF_W:
+                    return row
+                sample = image.copy()
+                sample[top - height:top, cx - width:cx] = cv2.resize(
+                    image[upper:top, left:cx], (width, height), interpolation=cv2.INTER_AREA)
+                scaled = hif._read_card(sample, slot, letter, next_center)
+                if scaled.get('source') in ('art', 'art+name') and scaled['art_score'] >= hif.ART_SURE:
+                    return scaled
+                return row
     except (ImportError, FileNotFoundError):
         return None
 

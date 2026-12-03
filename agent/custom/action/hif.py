@@ -114,7 +114,7 @@ class ProduceRunHiroCultivation(CustomAction):
     def run(self, context, argv):
         from pathlib import Path
 
-        from route.bootstrap import _endpoint, _product_paths, _instance_endpoint
+        from route.bootstrap import _endpoint, _PinnedContext, _product_paths, _instance_endpoint
 
         from agent.route.hiro_hif import _read_ocr
         from agent.route.hiro_exam import play_cultivation_exam
@@ -132,12 +132,6 @@ class ProduceRunHiroCultivation(CustomAction):
 
         try:
             task, settings = _cultivation_option(context, argv)
-            try:
-                hiro_route_file(Path('assets/pack/ui/templates.json'))
-            except (FileNotFoundError, ImportError):
-                # Installed packages may carry only the pinned battle module.
-                # Keep their existing Maa route and opening receipt.
-                return True
             entry = _cultivation_entries[task]
             algorithm = settings['algorithm']
             hajime = hiro_module('runtime.hajime').MODES
@@ -150,17 +144,27 @@ class ProduceRunHiroCultivation(CustomAction):
                 if any(attach.get(f'focus_{stage}') for stage in (1, 2, 3)):
                     # Retain the player's explicit manual audition choice.
                     return True
+            try:
+                hiro_route_file(Path('assets/pack/ui/templates.json'))
+            except (FileNotFoundError, ImportError) as error:
+                _report_cultivation_stop(context, '自动培育', error, message='自动培育已停止：无法加载 Hiro 培育识别资源。')
+                return False
             failure = 'ProduceNIAFailedFlag' if mode == 'nia' else 'ProduceFailedFlag'
             retry = 'ProduceFailedStop' not in maa_next_nodes(context, failure)
             _cultivation_entries.pop(task)
             maa = _product_paths()[2]
-            endpoint = _instance_endpoint(_endpoint(context, expected_maa=maa))
+            context = _PinnedContext(context)
+
+            def current_endpoint():
+                return _instance_endpoint(_endpoint(context, expected_maa=maa, require_calibrated_size=False))
+
+            endpoint = current_endpoint()
 
             def authorize():
                 current = context.get_task_job()
                 if current.job_id != task or not current.status.running or context.tasker.stopping:
                     raise ValueError('current Maa Produce task is no longer running')
-                if _instance_endpoint(_endpoint(context, expected_maa=maa)) != endpoint:
+                if current_endpoint() != endpoint:
                     raise ValueError('current Maa Produce input endpoint changed')
 
             logger.info(f'{"初" if mode == "hajime" else "NIA"}自动培育开始。')

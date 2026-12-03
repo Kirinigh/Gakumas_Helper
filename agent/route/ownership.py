@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import json
+import time
 import tempfile
 from copy import deepcopy
 from pathlib import Path
@@ -53,7 +54,19 @@ def locked_hif_record(path):
             msvcrt.locking(lease.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def write_hif_record(path, raw, *, create=False):
+def publish_flushed_record(temporary, path):
+    """Publish the same completed file when a reader briefly holds the old record."""
+    for delay in (0.02, 0.05, 0.1, None):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
+def write_hif_record(path, raw, *, create=False, retry_publication=False):
     """Existing atomic replacement/exclusive creation, without a second ledger."""
     path = Path(path)
     data = json.dumps(raw, ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -68,6 +81,8 @@ def write_hif_record(path, raw, *, create=False):
             os.fsync(stream.fileno())
         if create:
             os.link(temporary, path)
+        elif retry_publication:
+            publish_flushed_record(temporary, path)
         else:
             os.replace(temporary, path)
     finally:

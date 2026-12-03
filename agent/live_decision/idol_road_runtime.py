@@ -40,6 +40,8 @@ class TowerFrame:
     statuses: tuple[tuple[str, int], ...] = ()
     status_slots: tuple[VisibleStatus, ...] = ()
     explicit_upgrade_slots: frozenset[int] = frozenset()
+    estimated_upgrade_slots: frozenset[int] = frozenset()
+    rejected_score: int | None = None
 
 
 def _observed_fields(frame):

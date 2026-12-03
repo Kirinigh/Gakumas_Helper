@@ -82,7 +82,7 @@ def known_hif_role(idol, plan):
     return True
 
 
-def active_hif_role(host):
+def active_hif_role(host, *, default=(SUPPORTED_IDOL, 'sense')):
     """Use the role bound to the same cultivation's creation or notebook."""
     from .new_run import start_record
 
@@ -104,7 +104,7 @@ def active_hif_role(host):
         return selected
     # Preliminary route navigation has no confirmed identity yet. The start
     # transaction reads the selected role independently before spending AP.
-    return SUPPORTED_IDOL, 'sense'
+    return default
 
 
 def decide_hif(observation: Observation, config: HifConfig = HifConfig()) -> Decision:

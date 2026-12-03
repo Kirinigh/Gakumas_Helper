@@ -98,6 +98,7 @@ class ExamResult:
     rank: int | None
     score: int
     terminal_step: BattleStep | None = None
+    failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -233,7 +234,7 @@ def run_exam(box, *, legal_actions, execute, feedback, poll, force_skip=False, o
             else:
                 box.observe_transition(before.state, action, observed.terminal_step)
                 box.record_final_score(observed.score)
-            return ExamSettlement(observed.rank, box.final_score, box.request.state.score)
+            return ExamSettlement(observed.rank, box.final_score, box.request.state.score, failed=observed.failed)
 
         if observed.terminated:
             raise ValueError('idol_road_displayed_result_unread')

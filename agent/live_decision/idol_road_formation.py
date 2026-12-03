@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from functools import lru_cache
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 
 import cv2
 import numpy as np
@@ -171,6 +171,12 @@ def _active_formation_cell(cell):
     return high - low > 8 or (interior[..., 1] > 12).mean() >= .02
 
 
+def _thumbnail_upgraded(hsv_patch):
+    hue, saturation, value = hsv_patch.transpose(2, 0, 1)
+    red = ((hue <= 8) | (hue >= 172)) & (saturation >= 150) & (value >= 170)
+    return bool(np.count_nonzero(red) >= 15)
+
+
 def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=False):
     """Read the active card cells on formation page 2 in formation order.
 
@@ -195,9 +201,7 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
             x = start + 91 * column
             if not _active_formation_cell(hsv[y:y + 84, x:x + 82]):
                 continue
-            hue, saturation, value = hsv[y + 20:y + 44, x + 57:x + 82].transpose(2, 0, 1)
-            red = ((hue <= 8) | (hue >= 172)) & (saturation >= 150) & (value >= 170)
-            upgraded = bool(np.count_nonzero(red) >= 15)
+            upgraded = _thumbnail_upgraded(hsv[y + 20:y + 44, x + 57:x + 82])
             card_id = identify(image, (x, y, 82, 84), upgraded, column)
             cards.append(FormationCard(row, column, card_id, upgraded))
     return tuple(cards)
@@ -241,7 +245,7 @@ def _formation_item_icon_library(directory, size):
     return library, items.MIN_SCORE, items.MIN_MARGIN
 
 
-def _formation_item_asset(image, directory, left, top, size):
+def _formation_item_asset(image, directory, left, top, size, *, compatible_assets=None):
     """Run Hiro's masked icon match at the formation tile size and position."""
     try:
         library, min_score, min_margin = _formation_item_icon_library(directory, size)
@@ -250,7 +254,28 @@ def _formation_item_asset(image, directory, left, top, size):
     crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5, 2)
              for x in range(left - 4, left + 5, 2)]
     (score, asset), (other, _) = max(library.match_many(crops), key=lambda ranked: ranked[0][0])
-    return asset if score >= min_score and score - other >= min_margin else None
+    if score >= min_score and score - other >= min_margin:
+        return asset
+    if not compatible_assets:
+        return None
+
+    # Memory tiles can sit between coarse-grid samples. Use the same Hiro
+    # matcher at single-pixel offsets, and confirm the full-library winner first.
+    crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5)
+             for x in range(left - 4, left + 5)]
+    index, ((score, asset), (other, _)) = max(enumerate(library.match_many(crops)), key=lambda row: row[1][0][0])
+    if score < min_score or asset not in compatible_assets:
+        return None
+    if score - other >= min_margin:
+        return asset
+
+    # A different Plan can explain the low margin, but it cannot make a
+    # weaker match win. Keep both upgrade forms eligible until the badge check.
+    indices = [i for i, key in enumerate(library.keys) if key in compatible_assets]
+    restricted = replace(library, keys=[library.keys[i] for i in indices], templates=library.templates[indices],
+                         masks=library.masks[indices], counts=library.counts[indices])
+    (score, compatible), (other, _) = restricted.match(crops[index])
+    return asset if compatible == asset and score >= min_score and score - other >= min_margin else None
 
 
 def read_formation_fixed_item_assets(image, directory):
@@ -309,6 +334,9 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
     result = [item['id'] for item in fixed_items or ()]
     fixed_ids = frozenset(result)
     references, crosswalk = load_hud_references(directory, frozenset(metadata_by_id.keys() - fixed_ids), (size,))
+    allowed_ids = {identifier for identifier, (item_plan, _) in metadata_by_id.items()
+                   if item_plan in ('free', plan.value.lower())}
+    compatible_assets = {asset for asset, identifiers in crosswalk.items() if allowed_ids.intersection(identifiers)}
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     # The caller supplies the fixed rows after matching the formation icons.
     # Generic icon-to-item lookup is for memory items or the older local path.
@@ -320,7 +348,7 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
                 saturation, value = hsv[y + 9:y + 53, x + 9:x + 53, 1:].transpose(2, 0, 1)
                 if saturation.max() <= 10 and 210 <= value.min() <= value.max() <= 235 and np.ptp(value) <= 4:
                     continue
-                asset = _formation_item_asset(image, directory, x + 9, y + 9, size)
+                asset = _formation_item_asset(image, directory, x + 9, y + 9, size, compatible_assets=compatible_assets)
             else:
                 cell = hsv[y + 6:y + 57, x + 6:x + 57]
                 if not np.any(cell[:, :, 1] >= 100):
@@ -333,8 +361,7 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
             red = ((hue <= 8) | (hue >= 172)) & (saturation >= 150) & (value >= 170)
             upgraded = np.count_nonzero(red) >= 15
             eligible = [identifier for identifier in crosswalk.get(asset, ())
-                        if identifier in metadata_by_id and metadata_by_id[identifier][0] in ('free', plan.value.lower())
-                        and metadata_by_id[identifier][1] == upgraded]
+                        if identifier in allowed_ids and metadata_by_id[identifier][1] == upgraded]
             if len(eligible) != 1:
                 raise ValueError(f'idol_road_formation_item_identity_unread:{asset}')
             result.append(eligible[0])
@@ -365,6 +392,28 @@ class FormationThumbnailMatcher:
 
     def identify_target(self, image, box, plan, possible):
         return self._identify(image, box, self.plan_scopes[plan] | possible, possible=possible)
+
+    def identify_visible_target(self, image, box, plan):
+        """Read a square move-list card whose instance has not yet appeared in battle."""
+        x, y, w, h = box
+        cell = cv2.resize(image[y:y + h, x:x + w], (82, 84), interpolation=cv2.INTER_AREA)
+        badge = cv2.cvtColor(cell, cv2.COLOR_BGR2HSV)[20:44, 57:82]
+        return self._identify(image, box, self.plan_scopes[plan], upgraded=_thumbnail_upgraded(badge))
+
+    def identify_deck_family(self, cell):
+        """Use the full gallery for identity. Hiro reads the grade from the original cell."""
+        height, width = cell.shape[:2]
+        base = self._identify(cell, (0, 0, width, height), self.cards.keys(), upgraded=False)
+        if base is None:
+            return None
+        row = self.cards[int(base)]
+        if wire := row.get('internal_id'):
+            return wire
+        # The source-tree CSV carries the localized name instead of the packaged crosswalk.
+        plan_type = next((wire for wire, plan in _PLANS.items() if plan.value.lower() == row['plan']),
+                         'ProducePlanType_Common' if row['plan'] == 'free' else None)
+        return _only(card._id for card in hiro_module('master').cards() if not card.upgrade_count
+                     and card.name == row['name'] and card.plan_type == plan_type)
 
     def native_card_aliases(self, missing, cards, plan, master):
         """Join gallery forms to the official IDs used by Hiro's battle catalog."""
@@ -421,7 +470,7 @@ def load_formation_thumbnail_matcher():
     else:
         catalog = resolve_runtime_path('assets/data/skill_cards.csv', 'data/skill_cards.csv')
         with catalog.open(encoding='utf-8-sig', newline='') as stream:
-            cards = [dict(business_id=int(row['id']), plan=row['plan'],
+            cards = [dict(business_id=int(row['id']), name=row['name'], plan=row['plan'],
                           kind=_SOURCE_KIND.get(row['sourceType']), upgraded=row['upgraded'].upper() == 'TRUE')
                      for row in csv.DictReader(stream)]
     return FormationThumbnailMatcher(reference, embedding, cards)

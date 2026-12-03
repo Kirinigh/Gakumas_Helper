@@ -1,9 +1,13 @@
 """Run the pinned Hiro page dispatcher inside the current Maa Produce task."""
 
+import os
+import json
 import time
 import logging
+from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from functools import partial
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 
@@ -38,6 +42,7 @@ def _capture_sink(log):
             log(dict(event='hiro_capture_unavailable', reason=str(error)))
         return None
 
+    save.screenshots_enabled = mode == 'screenshot'
     return save
 
 
@@ -54,8 +59,19 @@ def nia_fallback(context, authorize):
             if not target or not target.hit:
                 return False
             authorize()
-            action = context.run_action(node, box=target.best_result.box)
-            if not action or action.success is not True:
+            box = target.best_result.box
+            action = None
+            try:
+                action = context.run_action(node, box=box)
+            except (OSError, RuntimeError) as error:
+                # Hiro retries ordinary handler exceptions; a submitted SDK action may have reached the game.
+                raise hiro_module('devices.base').DeviceError('Maa NIA fallback outcome is unknown') from error
+            finally:
+                success = getattr(action, 'success', None) is True
+                rt.raw_device.log(dict(event='hiro_maa_input', operation='run_action', node=node, box=list(box),
+                                       frame=rt.raw_device.sequence, action_id=getattr(action, 'action_id', None),
+                                       sdk_success=True if success else None))
+            if not success:
                 raise hiro_module('devices.base').DeviceError('Maa NIA fallback outcome is unknown')
             return True
         return False
@@ -142,6 +158,7 @@ def _hiro_captures(trace):
         scope.enter_context(_replace(card_ops._change_run, 't', 0.))
         scope.enter_context(_replace(card_ops, '_STAGE2_CANCELS', {}))
         scope.enter_context(_replace(card_ops, 'LAST_CHANGED', None))
+        scope.enter_context(_replace(hiro_module('exec.exam'), 'SCHEDULE_PROBED', set()))
         yield
 
 
@@ -162,18 +179,114 @@ def _mark_deck_pending(state):
     state.field_status['produce.deck'] = 'pending'
 
 
+def _reward_discard_outline(region):
+    """Center of the short white button in the detail sheet's first row."""
+    import cv2
+
+    if not region.size:
+        return None
+    edges = cv2.Canny(cv2.cvtColor(region, cv2.COLOR_BGR2GRAY), 35, 90)
+    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True):
+        x, y, w, h = cv2.boundingRect(contour)
+        if (100 <= w <= 136 and 32 <= h <= 55 and cv2.contourArea(contour) > .70 * w * h
+                and region[y + h // 2, x + 12].min() >= 225):
+            return x + w // 2, y + h // 2
+    return None
+
+
+@contextmanager
+def _hiro_reward_drink_button():
+    """Locate the discard button on the moving detail panel during Hiro's reward swap."""
+    swap = hiro_module('produce.drink_swap')
+    original = swap.discard_owned
+    crop_ocr = hiro_module('vision.ocr').ocr_boxes
+
+    def discard(run, slot, slots=None):
+        wait, tap = run.until_text, run.tap_confirmed
+        button = bottle = None
+
+        def target(image, rows):
+            point = swap.find_text(rows, swap.DISCARD_TEXT)
+            if point is None:
+                title = swap.find_text(rows, swap.DETAIL_TITLE)
+                if title is None:
+                    return None
+                # The discard pill is on the right of the first row below the sheet header.
+                left, top = 520, title[1] + 20
+                region = image[top:top + 110, left:690]
+                local = swap.find_text(crop_ocr(region), swap.DISCARD_TEXT) or _reward_discard_outline(region)
+                if local is None:
+                    return None
+                point = left + local[0], top + local[1]
+            # While sliding up, the discard pill crosses the footer. It is above the
+            # footer in the complete detail sheet (Cancel / Use are below the body).
+            return point if point[1] < swap.DIALOG_BUTTONS[1] else None
+
+        def name_at(rows, point):
+            if swap.find_text(rows, swap.DETAIL_TITLE) is None:
+                return None
+            return next((txt for txt, _, (x1, y1, x2, y2) in rows
+                         if 160 <= (x1 + x2) // 2 < 510 and y1 <= point[1] <= y2), None)
+
+        def locate(image):
+            nonlocal button, bottle
+            rows = run.ocr(image)
+            button = target(image, rows)
+            if button is None:
+                return False
+            bottle = name_at(rows, button)
+            return True
+
+        def wait_for_button(needles, timeout, **kwargs):
+            if needles != swap.DISCARD_TEXT + swap.DETAIL_TITLE:
+                return wait(needles, timeout, **kwargs)
+            # The sheet header may appear before the button. Keep Hiro's original deadline.
+            _, image = run.until(locate, timeout)
+            return button, image
+
+        def tap_button(point, done, timeout, *, what):
+            if what != '捨てる' or button is None:
+                return tap(point, done, timeout, what=what)
+            retargeted = False
+
+            def confirmed(image):
+                nonlocal retargeted
+                if done(image):
+                    return True
+                if not retargeted and bottle:
+                    rows = run.ocr(image)
+                    moved = target(image, rows)
+                    # The same bottle is still open and the entire button moved
+                    # above the original hit point. Keep the original acknowledgement deadline.
+                    if moved and button[1] - moved[1] > 55 and name_at(rows, moved) == bottle:
+                        retargeted = True
+                        run.tap(moved)
+                return False
+
+            return tap(button, confirmed, timeout, what=what)
+
+        with _replace(run, 'tap_confirmed', tap_button), _replace(run, 'until_text', wait_for_button):
+            return original(run, slot, slots)
+
+    with _replace(swap, 'discard_owned', discard):
+        yield
+
+
 @contextmanager
 def _hiro_card_changes():
     """Adapt explicit selection conflicts and actual exchange receipts to the pinned Hiro flow."""
     card_ops = hiro_module('produce.card_ops')
     vision = hiro_module('vision.deck')
     ledger = hiro_module('loop.events')
+    exam = hiro_module('exec.exam')
     prediction = hiro_module('state.events')
     session = hiro_module('loop.session').Session
     event_class = hiro_module('contracts').Event
     original_change = card_ops.change_stage2
     original_events = ledger.events_from_step
     original_apply = ledger._apply_deck
+    original_r1_deck = exam.r1_deck_to_note
     original_predict = prediction.PREDICTORS['CARD_CHANGE']
     original_record = session.record
     logger = logging.getLogger(card_ops.__name__)
@@ -239,6 +352,11 @@ def _hiro_card_changes():
             return []
         return original_predict(produce, args, seq)
 
+    def r1_deck(exam, session, context):
+        if session is not None and 'produce.deck' in session.state.pending_review:
+            return None
+        return original_r1_deck(exam, session, context)
+
     def record(self, obs=None, *, execution=None, **kwargs):
         if execution is not None and execution.ok and execution.action.args.get('confirm_late'):
             ledger._CHANGE_IN.clear()
@@ -252,6 +370,7 @@ def _hiro_card_changes():
         _replace(card_ops, 'change_stage2', change),
         _replace(ledger, 'events_from_step', events),
         _replace(ledger, '_apply_deck', apply),
+        _replace(exam, 'r1_deck_to_note', r1_deck),
         _replace(prediction, 'PREDICTORS', {**prediction.PREDICTORS, 'CARD_CHANGE': predict}),
         _replace(session, 'record', record),
     ):
@@ -319,7 +438,7 @@ class _Trace:
                           events=events))
 
 
-def _retry_unscored_failure(core, label, mode):
+def _retry_visible_failure(core, label, mode):
     """Use the current Hiro result page and its original retry rules."""
     image = hiro_module('devices.active').device.screenshot()
     texts = hiro_module('vision.ocr').screen_texts(image)
@@ -336,25 +455,93 @@ def _retry_unscored_failure(core, label, mode):
     core.exam_restarted = True
     core.exam_count -= 1
     type(core).exams_done = core.exam_count
+    core.s.note(f'{label} 不合格，使用再挑戦（{kind}）')
     core.rec.log('exam_retry', exam=label, retry_kind=kind)
     return True
 
 
-def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fallback, log, retry, reward_policy):
+def _hiro_consult_decision(core):
+    """Give the pinned decider the service availability Hiro already observes."""
+    decide = core.deciders.decide
+
+    def with_services(page, state, **kwargs):
+        if page == 'CONSULT' and (services := state.page_fields.get('services')):
+            # The pinned version reads "交換済" and tracks completed services for
+            # this visit, but its ordinary policy only checks "available".
+            done = getattr(core, '_consult_done', ())
+            unavailable = {name for name, service in services.items() if service.get('used') or name in done}
+            if unavailable:
+                state.page_fields = {**state.page_fields, 'services': {
+                    name: {**service, 'available': False} if name in unavailable else service
+                    for name, service in services.items()
+                }}
+        return decide(page, state, **kwargs)
+
+    return with_services
+
+
+def _hiro_interval_loop(core, loop):
+    def with_decision_target(*args, hp_target, **kwargs):
+        def target(max_hp):
+            if (getattr(core.deciders, 'interval_target_hp', None) is not None
+                    or getattr(core.profile, 'interval_hp_target', None)):
+                return hp_target(max_hp)
+            if not core.s.state.page_fields.get('interval'):
+                return max_hp  # Hiro's unread-shelf rule asks for a full recovery.
+            # The ordinary decider takes its budget and recovery target from the character rule.
+            return hiro_module('state.knowledge').interval_hp_target(getattr(core.profile, 'idol_id', None), max_hp)
+
+        return loop(*args, hp_target=target, **kwargs)
+
+    return with_decision_target
+
+
+def _advance_cultivation(advance, rt, frame, hit):
+    if hit.name == 'DIALOG':
+        dialog = frame.dialog or {}
+        if not dialog.get('danger') and 'サポートイベント効果' in dialog.get('title', '').replace(' ', ''):
+            guidance = hiro_module('produce.special_guidance')
+            if guidance.dismiss_info_popup(SimpleNamespace(tap=lambda point: rt.device.tap(*point)), frame.boxes):
+                return True
+    return advance(rt, frame, hit)
+
+
+def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fallback, log, retry, reward_policy,
+                 resume_exam_label=None, opening_submitted=None):
     play = hiro_module('runtime.play')
     nia = hiro_module('runtime.nia_sample')
     hif = hiro_module('produce.hif')
     session = hiro_module('loop.session').Session(trace, clock=rt.clock, sleep=rt.sleep)
     rt.session = session
 
-    unscored_failure = None
+    failed_exam = None
+
+    def finish_nia_attempt():
+        try:
+            core.next_exam_file.unlink(missing_ok=True)
+        except OSError as error:
+            logging.getLogger(__name__).warning('NIA 选档记录清理失败：%s', error)
 
     def battle(_brain, label, _recorder, ended, *, session, advisor):
-        nonlocal unscored_failure
-        unscored_failure = None
+        nonlocal failed_exam
+        failed_exam = None
+        position = getattr(trace, 'native_position', None)
+        if (getattr(rt, 'gkh_resume_exam', False) and label.startswith('hajime-lesson')
+                and position is not None and position.is_file()):
+            # The lesson HUD shows its attribute; SP / hard was selected on
+            # the preceding screen. Keep the original kind for that lesson.
+            saved = json.loads(position.read_bytes())['label']
+            if saved.startswith('hajime-lesson-') and (getattr(rt, 'gkh_resume_panel_label', None) == saved
+                    or hajime.lesson_kind(saved)[0] == hajime.lesson_kind(label)[0]):
+                label = session.state.exam_session.label = saved
         result = play_exam(rt, label, session, ended)
-        if getattr(result, 'failed', False) and result.score is None:
-            unscored_failure = label
+        if getattr(result, 'failed', False):
+            if mode == 'qualify':
+                failed_exam = session.state.exam_session.label or label
+            elif mode == 'nia' or result.score is None:
+                failed_exam = label
+        elif mode == 'nia' and result is not None:
+            finish_nia_attempt()
         return result
 
     if mode == 'hajime':
@@ -370,24 +557,119 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         parent = hif.HifCore
 
     class Core(parent):
+        def on_hif_round_interval(self, ctx=None):
+            interval = hiro_module('produce.interval')
+            with _replace(interval, 'interval_loop', _hiro_interval_loop(self, interval.interval_loop)):
+                return super().on_hif_round_interval(ctx)
+
+        def _battle_label(self, context):
+            position = getattr(trace, 'native_position', None)
+            label = None
+            if getattr(rt, 'gkh_resume_exam', False) and position is not None and position.is_file():
+                # A resumed task may have lost its exam counter. The native
+                # callback verifies the same exam against a fresh frame.
+                label = json.loads(position.read_bytes())['label']
+            if mode == 'nia':
+                selected = super()._battle_label(context)
+                if not (label and label.startswith('nia-')):
+                    label = selected
+                stage, _, tier = label.partition('#audition-')
+                if stage in nia.STAGES:
+                    self.exam_count = type(self).exams_done = nia.STAGES.index(stage) + 1
+                    # A confirmed retry skips the selection page. Keep Hiro's
+                    # selection through the exam and the retry confirmation.
+                    with _replace(self, 'nia_stage', stage.removeprefix('nia-')), \
+                            _replace(self, 'nia_audition_number', int(tier) if tier else None):
+                        nia_pages._save_next_exam()
+                return label
+            if label and not label.startswith('hajime-lesson-') and (
+                    label.startswith(('qualify-', 'hajime-')) or label in ('r1', 'r2')):
+                if label in ('r1', 'r2'):
+                    self.exam_count = type(self).exams_done = int(label[-1])
+                elif label.startswith('qualify-'):
+                    self.exam_count = type(self).exams_done = int(label.rsplit('-', 1)[1])
+                else:
+                    if mode == 'hajime' and label == hajime.FINAL_LABEL:
+                        # The final is the last exam. Its binding supersedes an
+                        # older action-page header for the rest of this save.
+                        self.last_exam_next = 'final'
+                        self.exam_count = 1
+                    super()._battle_label(context)
+                return label
+            if (mode == 'main' and getattr(rt, 'gkh_resume_exam', False)
+                    and os.environ.get('GKH_HIF_RESUME_CLI') == '1'):
+                from .hiro_hif_exam import finals_opening_round
+
+                label = resume_exam_label
+                if label is None and (opening := finals_opening_round(rt.screen.shot().img)) is not None:
+                    label = f'r{opening}'
+                if label is not None:
+                    self.exam_count += 1
+                    type(self).exams_done = self.exam_count
+                    return label
+            if mode == 'main' and opening_submitted is not None and opening_submitted():
+                from .hiro_hif_exam import finals_opening_round
+
+                vision = hiro_module('vision.hif')
+                read_exam = vision.read_hif_exam
+
+                def read_opening(image):
+                    fields = read_exam(image)
+                    # Hiro checks the saved R1 result before reading opponents. On a paid start,
+                    # use the player's zero-score opening on this same frame to resolve a bad NPC digit.
+                    if (fields.get('remaining_turns') == 9 and fields.get('finals_round') == 2
+                            and finals_opening_round(image) == 1):
+                        return {**fields, 'finals_round': 1}
+                    return fields
+
+                with _replace(vision, 'read_hif_exam', read_opening):
+                    return super()._battle_label(context)
+            return super()._battle_label(context)
+
         def _exam_advisor(self, llm):
             # The shared Maa battle adapter supplies the GKH policy.
             return None
 
         def _r1_done_in_trace(self):
-            return trace.r1_recorded
+            return trace.r1_recorded or super()._r1_done_in_trace()
 
-        def _retry_if_failed(self, label, **kwargs):
-            nonlocal unscored_failure
-            if mode in ('hajime', 'nia') and label == unscored_failure:
-                unscored_failure = None
-                return retry and _retry_unscored_failure(self, label, mode)
-            return retry and super()._retry_if_failed(label, **kwargs)
+        def _finals_retry(self, image, label):
+            return retry and super()._finals_retry(image, label)
 
         def _retries_so_far(self, label):
-            # Hiro's CLI counts previous Step notes on disk. The Maa trace
-            # avoids those files and retains the confirmed retry event instead.
+            if getattr(trace, 'native_position', None) is not None:
+                # The formal Produce trace keeps Hiro's notes across Maa restarts.
+                return super()._retries_so_far(label)
+            # The direct exam callback has no steps.jsonl after its notes are consumed.
             return trace.exam_retries.get(label, 0)
+
+        def _retry_if_failed(self, label, **kwargs):
+            nonlocal failed_exam
+            if mode == 'nia' and label == failed_exam:
+                failed_exam = None
+                if retry and _retry_visible_failure(self, label, mode):
+                    return True
+                finish_nia_attempt()
+                return False
+            if retry and label == failed_exam:
+                failed_exam = None
+                if mode == 'hajime':
+                    return _retry_visible_failure(self, label, mode)
+                if mode == 'qualify' and label.startswith('qualify-'):
+                    from .hiro_hif_exam import read_qualifier_result
+
+                    vision = hiro_module('vision.hif')
+                    template = vision.is_hif_result
+
+                    def same_result(image):
+                        if template(image):
+                            return True
+                        result = read_qualifier_result(image, title_only=True)
+                        return result is not None and not result['passed'] and f"qualify-{result['exam']}" == label
+
+                    with _replace(vision, 'is_hif_result', same_result):
+                        return super()._retry_if_failed(label, **kwargs)
+            return retry and super()._retry_if_failed(label, **kwargs)
 
     class Recorder:
         dir = trace.dir
@@ -399,6 +681,10 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             if event == 'exam_retry':
                 label = data['exam']
                 trace.exam_retries[label] = trace.exam_retries.get(label, 0) + 1
+                # Hiro's finals note has no round. Its counter otherwise misses
+                # the pending note and counts it for both rounds after restart.
+                if data.get('finals') and session.notes and session.notes[-1].startswith('本战敗退'):
+                    session.notes[-1] = label + ' ' + session.notes[-1].removeprefix('本战')
             log(dict(event=event, **data))
 
     Core.session = session
@@ -408,6 +694,8 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     Core.lessons_done = 0
     Core.main_attr = main_attr
     core = Core(scenario='main' if mode == 'main' else 'qualify', idol=skin)
+    if mode in ('qualify', 'main'):
+        core.deciders.decide = _hiro_consult_decision(core)
     if reward_policy == 'recommended':
         original = core.deciders.select_card
         contracts = hiro_module('contracts')
@@ -426,18 +714,33 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     rt.idle_stop_s = play.IDLE_STOP_S
     rt.landscape = hiro_module('loop.landscape').LandscapeGuard(active=False)
     if mode in ('hajime', 'nia'):
+        import cv2
+        import numpy as np
+
         class Classifier(nia.Sampler):
             def __init__(self, classify):
                 self.classify, self.nia = classify, mode == 'nia'
                 self.out = trace.dir
+                self.last_thumb, self.last_page = None, None
+                self.screenshots = trace.save is not None and getattr(trace.save, 'screenshots_enabled', True)
 
             def save(self, img, hit, force=False):
-                if trace.save:
-                    trace.save_frame(trace.next_seq(), img)
+                if not self.screenshots or img is None:
+                    return
+                # Sampler.save couples its frame filter to its own JPEG and JSONL files.
+                # Keep its sampling rule, then send the frame to the configured Maa store.
+                thumb = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (90, 160)).astype(np.float32)
+                if not force and self.last_page == hit.name and self.last_thumb is not None:
+                    if np.abs(thumb - self.last_thumb).mean() < nia.FRAME_DIFF:
+                        return
+                trace.save_frame(trace.next_seq(), img)
+                self.last_thumb, self.last_page = thumb, hit.name
 
         rt.classify = classifier = Classifier(rt.classify)
         if mode == 'nia':
-            rt.handlers.update(hiro_module('produce.nia').NiaPages(core, persist=None).handlers())
+            core.next_exam_file = trace.dir / 'next-exam.json'
+            nia_pages = hiro_module('produce.nia').NiaPages(core, persist=core.next_exam_file)
+            rt.handlers.update(nia_pages.handlers())
             original = nia.make_advance(classifier)
 
             def advance(runtime, frame, hit):
@@ -447,17 +750,72 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
                 return original(runtime, frame, hit)
 
             rt.advance = advance
+    rt.advance = partial(_advance_cultivation, rt.advance)
     return battle
+
+
+def _resume_native_exam_page(rt, trace, device):
+    """Hand a known in-exam overlay or result to Hiro before home recovery handles an unknown page."""
+    from agent.live_decision.cultivation_maa_exam import pending_exam_panel
+
+    path = getattr(trace, 'native_position', None)
+    if path is None or not path.is_file():
+        return False
+    saved = json.loads(path.read_bytes())
+    frame = rt.screen.shot()
+    hit = rt.classify(frame.img)
+    if hit.name == 'home':
+        # Hiro rechecks the checkpoint after opening the save from home.
+        return False
+    label = saved['label']
+    result = hit.name == 'HIF_EXAM_RESULT'
+    if label.startswith('qualify-') and hit.name in ('unknown', 'commu'):
+        from .hiro_hif_exam import read_qualifier_result
+
+        result = read_qualifier_result(frame.img, title_only=True) is not None
+    if hit.name == 'HIF_FINALS_RANKING' and label in ('r1', 'r2'):
+        from .hiro_hif_exam import finals_round_score
+
+        result = finals_round_score(device.context, frame.img, int(label[1])) is not None
+    if not result and saved.get('pending'):
+        result = pending_exam_panel(device.context, frame.img, saved)
+    if (not result and label.startswith(('nia-', 'hajime-'))
+            and hit.name in ('NIA_AUDITION_RESULT', 'unknown', 'commu', 'DIALOG')):
+        from agent.live_decision.exam_hud import read_exam_ranking, exam_failed_header
+        from agent.live_decision.inventory import _inventory_ocr
+        from agent.live_decision.cultivation_maa_exam import read_lesson_result
+
+        def ocr(image, **kwargs):
+            return _inventory_ocr(device.context, image, 'IdolRoadOCR', **kwargs)
+
+        if label.startswith('hajime-lesson-'):
+            attr, _ = hiro_module('runtime.hajime').lesson_kind(label)
+            attribute = {'Vo': 'vocal', 'Da': 'dance', 'Vi': 'visual'}.get(attr)
+            result = attribute and read_lesson_result(ocr(frame.img), attribute)
+        else:
+            stage = (hit.fields or {}).get('stage') if hit.name == 'NIA_AUDITION_RESULT' else None
+            if not stage or label.partition('#')[0] == f'nia-{stage}':
+                result = read_exam_ranking(frame.img, ocr) or exam_failed_header(frame.img, ocr)
+    if not result:
+        return False
+    rt.gkh_resume_exam = True
+    rt.gkh_resume_panel_label = label
+    try:
+        rt.handlers['PRACTICE' if label.startswith('hajime-lesson-') else 'HIF_EXAM'](rt, frame, hit)
+    finally:
+        rt.gkh_resume_panel_label = None
+    return True
 
 
 def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_attr=None, enter=None,
                          play_exam, log, fallback=None, save_frame=None, retry=True,
-                         opening_submitted=None, reward_policy='hiro', resume_saved=False,
-                         clock=time.monotonic, sleep=time.sleep):
+                         opening_submitted=None, reward_policy='hiro', resume_saved=False, entered_save=False,
+                         resume_exam_label=None, settled_finals_round=None, trace_root=None, clock=time.monotonic, sleep=time.sleep):
     """Enter a mode and use its original handlers through settlement.
 
-    The caller owns the confirmed opening and its AP receipt. After Hiro
-    returns from title, only the current save is resumed.
+    The caller owns the confirmed opening and its AP receipt. An opening
+    that reveals a live save returns 'resume' to use the same recovery path
+    as a task launched in resume mode.
     """
     if mode not in ('qualify', 'main', 'hajime', 'nia'):
         raise ValueError('unknown Hiro cultivation mode')
@@ -467,7 +825,9 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
     finish = hiro_module('runtime.finish')
     date = hiro_module('loop.date_change')
     nia = hiro_module('runtime.nia_sample')
-    with TemporaryDirectory(prefix='gkh-hiro-') as directory, ExitStack() as scope:
+    with ExitStack() as scope:
+        directory = (scope.enter_context(TemporaryDirectory(prefix='gkh-hiro-')) if trace_root is None
+                     else Path(trace_root) / mode)
         rt = scope.enter_context(hiro_maa_route(device, read_ocr, clock=clock, sleep=sleep))
         scope.enter_context(_hiro_diagnostics(log))
         if mode in ('qualify', 'main'):
@@ -476,35 +836,69 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
             scope.enter_context(_replace(hiro_module('vision.card_select'), 'select_card_options',
                                          hif_reward_options(skin)))
         trace = _Trace(directory, mode, log, save_frame)
+        trace.r1_recorded = mode == 'main' and settled_finals_round in (1, 2)
+        if trace_root is not None:
+            # Let Hiro read its own steps, finals context and exam memory when
+            # a new Maa task resumes this cultivation. Keep screenshots on the
+            # existing Maa capture sink, which observes the user's settings.
+            writer = hiro_module('contracts.trace').TraceWriter(Path(trace_root), mode)
+            scope.callback(writer.close)
+            trace.seq = writer.seq
+            record = trace.write
+
+            def write(step):
+                writer.write(step)
+                record(step)
+
+            trace.write = write
+            trace.native_position = Path(directory) / 'native-exam.json'
+            trace.produce_run_id = getattr(device, 'produce_run_id', None)
         finals = hiro_module('state.finals_context')
-        scope.enter_context(_replace(finals, 'CONTEXT', {}))
+        # Hiro's interval simulator imports the dictionary itself. Isolate
+        # runs without detaching that reference from the R1 recorder.
+        context = finals.CONTEXT
+        scope.callback(context.update, context.copy())
+        scope.callback(context.clear)
+        context.clear()
         scope.enter_context(_hiro_captures(trace))
+        scope.enter_context(_hiro_reward_drink_button())
         scope.enter_context(_hiro_card_changes())
         scope.enter_context(_hiro_memory_indexes())
         scope.enter_context(_replace(hiro_module('produce.schedule_probe'), 'enabled', lambda: False))
-        # The client's settings above choose the cultivation policy. Hiro's
-        # standalone strategy file must not override it or activate a plugin.
+        # Keep the task's cultivation policy and retry ownership inside Maa.
         scope.enter_context(_replace(hiro_module('brain.plugin_gate'), 'produce_decide',
                                      lambda *args, **kwargs: (None, None)))
         scope.enter_context(_replace(hiro_module('runtime.retry_handoff'), 'enabled', lambda: False))
         scope.enter_context(_replace(nia, '_save_stop_frame', lambda rt, sampler, frame, hit:
             trace.save('failure_scene', trace.next_seq(), frame.img) if trace.save else None))
         battle = _new_runtime(rt, trace, mode=mode, difficulty=difficulty, skin=skin, main_attr=main_attr,
-                              play_exam=play_exam, fallback=fallback, log=log, retry=retry, reward_policy=reward_policy)
+                              play_exam=play_exam, fallback=fallback, log=log, retry=retry, reward_policy=reward_policy,
+                              resume_exam_label=resume_exam_label, opening_submitted=opening_submitted)
         scope.enter_context(_replace(hiro_module('produce.hif'), 'run_exam', battle))
         started = enter is None
         for attempt in range(play.MAX_DATE_CHANGES + 1):
             try:
                 if attempt:
                     play.recover_date_change(rt, rt.session)
+                should_resume = started
                 if not started:
-                    enter(rt)
+                    should_resume = enter(rt) == 'resume'
+                    if should_resume:
+                        resume_saved = True
                     started = True
-                elif attempt or enter is None:
-                    finish.resume_produce(rt)
-                    if resume_saved and not attempt:
+                if should_resume:
+                    position = getattr(trace, 'native_position', None)
+                    from_saved = (resume_saved and not attempt
+                                  or bool(attempt and position is not None and position.is_file()))
+                    resumed_exam = from_saved and _resume_native_exam_page(rt, trace, device)
+                    if not resumed_exam and (attempt or not entered_save):
+                        opened = finish.resume_produce(rt)
+                        if from_saved and opened == 'resumed':
+                            resumed_exam = _resume_native_exam_page(rt, trace, device)
+                    if from_saved and not resumed_exam:
                         scene = rt.classify(rt.screen.shot().img)
-                        rt.gkh_resume_exam = scene.name in ('EXAM', 'HIF_EXAM', 'TOWER_EXAM', 'unknown')
+                        rt.gkh_resume_exam = (scene.name in ('EXAM', 'HIF_EXAM', 'TOWER_EXAM', 'unknown')
+                                              or scene.name == 'PRACTICE' and position is not None and position.is_file())
                 rt.run(until=lambda: getattr(rt, 'finished', False))
                 return rt.screen.frame
             except date.DateChanged:

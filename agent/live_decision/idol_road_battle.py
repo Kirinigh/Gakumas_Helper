@@ -96,7 +96,7 @@ def read_idol_road_result(rows, *, idol_name=None):
             ranks = [rank for y, rank in labels if 4 <= rank <= 6 and abs(y - own) < 52]
             points = [score for y, score in scores if 0 < y - own < 70]
             if len(ranks) == len(points) == 1:
-                return {'rank': ranks[0], 'score': points[0]}
+                return {'rank': ranks[0], 'score': points[0], 'failed': True}
         return None
     if len(badges) != 1:
         return None
@@ -130,7 +130,10 @@ def read_idol_road_result_frame(ocr, image, *, idol_name=None, hiro=False):
             else:
                 own = [row for row in fields['rows'] if row['rank'] == fields['my_rank']]
             if len(own) == 1:
-                return dict(rank=own[0]['rank'], score=own[0]['score'])
+                result = dict(rank=own[0]['rank'], score=own[0]['score'])
+                if fields.get('failed'):
+                    result['failed'] = True
+                return result
     if (result := read_idol_road_result(labels + scores, idol_name=idol_name)) is not None:
         return result
     rows = tuple(ocr(image))

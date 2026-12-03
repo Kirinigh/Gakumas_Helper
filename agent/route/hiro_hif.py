@@ -30,9 +30,28 @@ def _read_hiro_memory(campaign, device):
         tools.open_tool_device, campaign.sys = factory, system
 
 
+def _resume_button_visible(finish, frame):
+    return finish.rr.resume_button(frame.texts) is not None or finish.nav.find(frame, 'Produce.ButtonResume') is not None
+
+
+def _resume_entry(finish, frame, hit, qualifier_memory):
+    # A visible resume button owns an active save, even if OCR missed the label.
+    if _resume_button_visible(finish, frame):
+        return finish.resume_produce
+    at_login = (hit.name == 'TRANSITION' and (hit.fields or {}).get('kind') == 'login_bonus'
+                or finish.at_title([t.text for t in frame.texts]))
+    # The qualifier has ended. The main save can still appear after leaving
+    # the title screen or opening Produce from home.
+    if qualifier_memory is not None:
+        return finish._leave_title if at_login else None
+    if at_login or hit.name == 'home' or finish.nav.at_home(frame):
+        return finish.resume_produce
+    return None
+
+
 def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
                           main_attr=None, standalone_memory=None, save_frame=None, opening_submitted=None,
-                          reward_policy='hiro', resume_qualifier=False):
+                          reward_policy='hiro', resume_qualifier=False, resume_segment=None, trace_root=None):
     """Run Hiro's qualifier → confirmed memory → finals campaign in Maa.
 
     enter receives the current runtime, segment and Hiro's verified memory
@@ -43,15 +62,30 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
     campaign = hiro_hif_campaign()
     loop = hiro_module('runtime.loop')
     device_errors = hiro_module('devices.base')
+    entered_save = False
 
     def segment(mode, trace, common, extra):
         memory = tuple(extra[1].split(',')) if extra else ()
+
+        def setup(rt):
+            try:
+                enter(rt, mode, memory)
+            except loop.ResumeBlocked:
+                # An ordinary home screen can reveal an existing save only
+                # after Hiro opens Produce. Continue through its normal resume.
+                if (mode == 'main' and resume_qualifier and standalone_memory is not None
+                        and _resume_button_visible(hiro_module('runtime.finish'), rt.screen.shot())):
+                    log(dict(event='hiro_hif_resume_segment', segment='main', scene='Produce.ButtonResume'))
+                    return 'resume'
+                raise
+
         try:
-            setup = None if resume_qualifier and mode == 'qualify' else lambda rt: enter(rt, mode, memory)
+            resuming = mode == resume_segment or (mode == 'qualify' and resume_qualifier)
             run_hiro_cultivation(device, read_ocr, mode=mode, skin=skin, main_attr=main_attr,
-                enter=setup, play_exam=play_exam, log=log, save_frame=save_frame,
+                enter=None if resuming else setup, play_exam=play_exam, log=log, save_frame=save_frame,
                 opening_submitted=(lambda: opening_submitted(mode)) if opening_submitted is not None else None,
-                reward_policy=reward_policy, resume_saved=setup is None)
+                reward_policy=reward_policy, resume_saved=resuming,
+                entered_save=entered_save and resuming, trace_root=trace_root)
         except (loop.ResumeBlocked, device_errors.DeviceError) as error:
             log(dict(event='hiro_hif_segment_stopped', mode=mode, reason=str(error)))
             return 3
@@ -70,9 +104,65 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
     args = ['--idol', skin, '--no-settings-check']
     if main_attr:
         args.extend(('--main-attr', main_attr))
-    if standalone_memory is not None:
-        args.extend(('--main-only', '--memory', ','.join(map(str, standalone_memory))))
-    with hiro_maa_route(device, read_ocr), ExitStack() as scope:
+    with hiro_maa_route(device, read_ocr) as rt, ExitStack() as scope:
+        if resume_qualifier:
+            frame = rt.screen.shot()
+            hit = rt.classify(frame.img)
+            scene = hit.name
+            known_main = resume_segment == 'main' or (opening_submitted and opening_submitted('main'))
+            finish = hiro_module('runtime.finish')
+            resume_entry = None if known_main else _resume_entry(finish, frame, hit, standalone_memory)
+            if resume_entry is not None:
+                # Both saves share the same home screen. Use Hiro's resume
+                # flow before choosing which segment owns the visible exam.
+                def landing():
+                    nonlocal frame, scene, entered_save
+                    frame = rt.screen.shot()
+                    hit = rt.classify(frame.img)
+                    entered_save = resume_entry is finish.resume_produce
+                    if not entered_save and _resume_button_visible(finish, frame):
+                        # After title or login rewards the resume dialog can
+                        # first become visible on the landing screen.
+                        finish.resume_produce(rt)
+                        entered_save = True
+                        frame = rt.screen.shot()
+                        hit = rt.classify(frame.img)
+                    scene = hit.name
+                    if entered_save and scene in ('LOADING', 'TRANSITION', 'unknown'):
+                        # The resume button can disappear during loading.
+                        # Hiro's second pass recognizes the in-produce page.
+                        finish.resume_produce(rt)
+                        frame = rt.screen.shot()
+                        scene = rt.classify(frame.img).name
+
+                recovery = SimpleNamespace(recover=lambda kind, detail:
+                    log(dict(event='hiro_runtime_diagnostic', level='WARNING', source=kind, message=detail)))
+                try:
+                    hiro_module('runtime.play').segment_with_date_changes(rt, recovery, new=None,
+                        resume=lambda: resume_entry(rt), play_until=landing)
+                except (loop.ResumeBlocked, device_errors.DeviceError, hiro_module('loop.date_change').DataLinkBlocked) as error:
+                    log(dict(event='hiro_hif_segment_stopped', mode='resume', reason=str(error)))
+                    return 3
+            opening = hiro_module('runtime.opening')
+            start_confirmation = opening.on_start_confirm(frame)
+            after_memory = standalone_memory is not None and (entered_save or scene in opening.IN_PRODUCE_PAGES)
+            if known_main:
+                if start_confirmation:
+                    log(dict(event='hiro_hif_segment_stopped', mode='main', reason='本战开始已提交，仍显示开始确认页。'))
+                    return 3
+                resume_segment = 'main'
+            elif not start_confirmation and (after_memory or scene in ('HIF_FINALS_RANKING', 'HIF_ROUND_INTERVAL') or
+                    scene in ('EXAM', 'HIF_EXAM') and hiro_module('vision.hif').is_finals_strip(frame.img)):
+                resume_segment = 'main'
+            if resume_segment == 'main':
+                # Hiro's resume --mode main needs neither setup nor the memory
+                # probe, which reads only the pre-charge confirmation screen.
+                log(dict(event='hiro_hif_resume_segment', segment='main', scene=scene))
+                return segment('main', None, None, ())
+            if start_confirmation and standalone_memory is None:
+                args.append('--main-only')
+        if standalone_memory is not None:
+            args.extend(('--main-only', '--memory', ','.join(map(str, standalone_memory))))
         # Replace the command-line process boundaries only. All game input is
         # mediated by the same Maa task and the original campaign decides when
         # the second segment may start.
@@ -81,8 +171,7 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
         scope.enter_context(_replace(campaign, '_probe', probe))
         scope.enter_context(_replace(campaign, 'print',
             lambda message, **_: log(dict(event='hiro_hif_campaign_message', message=message))))
-        # Hiro's public CLI also applies its own close-game setting at exit.
-        # Maa owns the game window, so run only the cultivation orchestration.
+        # The standalone CLI owns game shutdown. Maa owns this window and session.
         return campaign._main(args)
 
 

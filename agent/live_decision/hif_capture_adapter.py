@@ -104,6 +104,14 @@ class HifCaptureAdapter(_Forwarder):
         """Allow a new size after a fresh capture, never for a previously mapped point."""
         self._hif_window_size = read_size
 
+    def refresh_for_tap(self, take_shot):
+        """A guard may refresh the pixels, but the pending point belongs to the preceding capture."""
+        original = self._hif_latest
+        frame = take_shot()
+        if self._hif_window_size is not None and original is not None:
+            self._check_window_size(original._hif_window_size)
+        return frame
+
     def _check_window_size(self, expected):
         if self._hif_window_size is not None:
             current = self._hif_window_size()
@@ -316,8 +324,9 @@ class _ContextProxy(_Forwarder):
         node = deepcopy(node)
         if node.get('action') == 'Click' and set(node) == {'action', 'target'}:
             node['target'] = self._hif_adapter._rect(node['target'])
-        elif node.get('action') == 'Swipe' and set(node) == {'action', 'begin', 'end', 'duration'}:
-            if type(node['duration']) is not int or node['duration'] <= 0:
+        elif node.get('action') == 'Swipe' and set(node) - {'end_hold'} == {'action', 'begin', 'end', 'duration'}:
+            hold = node.get('end_hold', 0)
+            if type(node['duration']) is not int or node['duration'] <= 0 or type(hold) is not int or hold < 0:
                 return _unsupported_pipeline()
             node['begin'] = self._hif_adapter._rect(node['begin'])
             node['end'] = self._hif_adapter._rect(node['end'])

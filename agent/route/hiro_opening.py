@@ -9,14 +9,22 @@ from agent.live_decision.hiro_runtime import hiro_module
 from .hiro_cultivation import _replace
 
 
-def start_ap_quote(frame, cost):
+def _ap_prices(rows):
     prices = set()
-    for row in frame.texts:
+    for row in rows:
         if not 1035 <= row.rect.center.y <= 1190:
             continue
         text = ''.join(unicodedata.normalize('NFKC', row.text).split())
         if match := re.fullmatch(r'(\d{1,3})→(\d{1,3})', text):
             prices.add(tuple(map(int, match.groups())))
+    return prices
+
+
+def start_ap_quote(frame, cost):
+    prices = _ap_prices(frame.texts)
+    if not prices:
+        # Whole-frame OCR can join the AP icon to the price. Re-read the same pixels.
+        prices = _ap_prices(hiro_module('vision.ocr').screen_texts(frame.img, (0, 1035, frame.img.shape[1], 155)))
     if len(prices) != 1:
         raise ValueError('Hiro opening AP quote is unreadable')
     before, after = prices.pop()
@@ -32,7 +40,8 @@ class HiroOpening:
         self.costs, self.persist, self.refill = costs, persist, refill
         self.starts = {}
 
-    def enter(self, rt, mode, *, skin, difficulty=None, memory=(), formation=None, setup=None, verify_idol=None):
+    def enter(self, rt, mode, *, skin, difficulty=None, memory=(), formation=None, setup=None,
+              verify_idol=None, select_memory=None):
         opening = hiro_module('runtime.opening')
         nav = hiro_module('runtime.nav')
         blocked = hiro_module('runtime.loop').ResumeBlocked
@@ -65,12 +74,13 @@ class HiroOpening:
             if mode in self.starts:
                 raise blocked('The charged start was already submitted')
             try:
-                if verify_idol is not None:
-                    verify_idol(current)
+                confirmed_idol = verify_idol(current) if verify_idol is not None else None
                 quote = start_ap_quote(current, self.costs[mode])
             except ValueError as error:
                 raise blocked(str(error)) from error
             receipt = dict(quoted_ap=quote, sdk_success=None, job_id=None)
+            if confirmed_idol is not None:
+                receipt['confirmed_idol'] = confirmed_idol
             self.starts[mode] = receipt
             self.persist(self.starts)
             receipt.update(job_id=point(x, y), sdk_success=True)
@@ -104,6 +114,14 @@ class HiroOpening:
                             if (number := (plan.get(kind) or {}).get('set')) is not None:
                                 prepare[f'{kind}_set'] = number
             if mode == 'main':
+                if select_memory is not None:
+                    check_main_memory = opening.check_main_memory
+
+                    def choose_memory(runtime, expected):
+                        check_main_memory(runtime, expected)
+                        select_memory(runtime)
+
+                    scope.enter_context(_replace(opening, 'check_main_memory', choose_memory))
                 opening.new_produce(rt, mode, expect_memory=memory, **prepare)
                 if verify_idol is not None and mode not in self.starts:
                     raise blocked('已有本战在培育中，请使用「继续存档」。')

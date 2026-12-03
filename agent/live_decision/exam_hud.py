@@ -88,10 +88,15 @@ def read_exam_ranking(image, ocr):
             if (rank := read_exam_rank_label(row.text)) is not None:
                 labels.add(rank)
     if len(labels) == 1:
-        return dict(rank=labels.pop(), score=score)
-    if len(labels) > 1 or not 2 <= len(scores) <= 6 or abs(scores[0][0] - 332) > 20:
+        rank = labels.pop()
+    elif not labels and 2 <= len(scores) <= 6 and abs(scores[0][0] - 332) <= 20:
+        rank = next(i for i, (row_y, _) in enumerate(scores, 1) if row_y == y)
+    else:
         return None
-    return dict(rank=next(i for i, (row_y, _) in enumerate(scores, 1) if row_y == y), score=score)
+    result = dict(rank=rank, score=score)
+    if exam_failed_header(image, ocr):
+        result['failed'] = True
+    return result
 
 
 def battle_dialog_header(image):
@@ -121,7 +126,7 @@ def battle_dialog_header(image):
 
 
 def battle_choice_buttons(image):
-    """Locate the pale choice panel and its paired footer buttons in one frame."""
+    """Read choice controls. A mandatory move has no cancel and starts with a disabled confirm."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return None
 
@@ -136,6 +141,21 @@ def battle_choice_buttons(image):
     if (fill(cancel, *white) >= .62 and fill(confirm, (0, 52, 145), (28, 255, 255)) >= .62
             and fill((39, 120, 650, 195), *white) >= .80):
         return cancel, confirm
+    # Hiro's move title and check mark also identify the single-button version.
+    # The check itself remains visible while disabled, before a card is picked.
+    if fill((305, 1145, 25, 30), (0, 52, 145), (30, 255, 255)) >= .62:
+        from .hiro_runtime import hiro_ui_templates
+        from .hif_choice_panel import _choice_confirm_enabled
+
+        with hiro_ui_templates() as ui:
+            if ui.tpl('InProduce.IconTitleSkillCardMove').exists(image, region=(0, 15, 150, 85)):
+                check = ui.tpl('Common.IconButtonCheck').find(image, region=(228, 1115, 270, 86))
+                if check is not None:
+                    try:
+                        enabled = _choice_confirm_enabled(image)
+                    except ValueError:
+                        enabled = False
+                    return None, tuple(check.rect.xywh) if enabled else None
     return None
 
 

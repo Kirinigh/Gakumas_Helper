@@ -6,6 +6,9 @@ import base64
 import logging
 from pathlib import Path
 from functools import cache
+from threading import Lock
+
+_worker_setup_lock = Lock()
 
 
 @cache
@@ -23,7 +26,8 @@ def read_native_cpu_ocr(image, options):
     """Return the CPU response, or None if the private CPU resource cannot run."""
     if options.get('model') or options.get('color_filter'):
         return None
-    worker = _configured_worker()
+    with _worker_setup_lock:
+        worker = _configured_worker()
     if worker is None or not worker.available:
         return None
     try:

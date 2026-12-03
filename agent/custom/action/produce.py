@@ -10,6 +10,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
 
+from agent.route.battle_policy import FAST_PROFILE, STRONG_PROFILE, UINET21_PROFILE
 from agent.live_decision.ocr_nodes import read_ocr_node
 from agent.live_decision.hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX
 
@@ -82,7 +83,42 @@ _CULTIVATION_STOP_REASONS = {
     'exam_scene_unresolved': '无法确认当前选拔画面。',
     'qualifier_memory_unread': '无法读取选拔回忆。',
     'exam_no_progress': '游戏画面未继续推进。',
+    'cultivation_unsettled_hif_segment:main': '本战仍有未结算的考试记录，请从本战入口继续。',
+    'cultivation_unsettled_hif_segment:qualify': '选拔仍有未结算的考试记录，请从选拔入口继续。',
 }
+
+_EXAM_RECOVERY_MESSAGES = {
+    '沿用存档策略只能继续已有的本战。',
+    '原本战出牌回执尚未结算。',
+    '原本战回执属于另一局。',
+    '原本战存档未记录已确认的偶像。',
+    '最近的本战存档已结束或属于另一位偶像。',
+    '原培育仍有待核的页面或资源派发，已保留原始记录。',
+    '当前本战记录缺少原出牌策略。',
+    '没有找到与当前游戏和偶像对应的未结束本战存档。',
+    '上次考试输入的 Maa 回执缺失，无法核销。',
+    '当前考试画面与上次已结算的手牌或状态不符。',
+    '当前选择页与上次已派发的效果不符。',
+    '上次考试的状态效果与当前画面无法对账。',
+    '存档的选牌回执与当前待结算效果不符。',
+    '本战开始已提交，仍显示开始确认页。',
+    '本战缺少当前场次的策略回执，画面也未确认是开场。',
+}
+
+
+def _cultivation_stop_reason(detail):
+    if detail.startswith(MAA_CAPTURE_ERROR_PREFIX) or detail in _EXAM_RECOVERY_MESSAGES:
+        return detail
+    if detail.startswith('cultivation_exam_record_write_failed: '):
+        return '无法保存本次考试的动作记录，已停止后续操作。'
+    if re.fullmatch(r'上次考试输入 \d+ 已派发，当前后态尚不能核销。', detail):
+        return '上次操作已发送，当前画面还无法确认结果。'
+    if match := re.fullmatch(r'当前考试仍有 ([\w.-]+) 的未结算记录，请用该策略续跑。', detail):
+        labels = {FAST_PROFILE: '快速', STRONG_PROFILE: '高分参考', UINET21_PROFILE: 'UINet 2.1',
+                  'uinet-2.1': 'UINet 2.1', 'uinet-1.1': 'UINet 1.1', 'recommended': '游戏推荐'}
+        prior = labels.get(match[1])
+        return f'上次考试尚未结算，请选择「{prior}」继续。' if prior else '上次考试尚未结算，请选择原出牌策略继续。'
+    return _CULTIVATION_STOP_REASONS.get(detail, '请核对当前游戏画面。')
 
 
 def _report_cultivation_stop(context, phase, error, *, message=None):
@@ -90,8 +126,7 @@ def _report_cultivation_stop(context, phase, error, *, message=None):
     log_diagnostic(json.dumps(dict(event='cultivation_stopped', phase=phase, reason=detail), ensure_ascii=False))
     if getattr(getattr(context, 'tasker', None), 'stopping', False):
         return
-    reason = (detail if detail.startswith(MAA_CAPTURE_ERROR_PREFIX)
-              else _CULTIVATION_STOP_REASONS.get(detail, '请核对当前游戏画面。'))
+    reason = _cultivation_stop_reason(detail)
     logger.error(message or f'{phase}已停止：{reason}')
 
 
@@ -158,7 +193,13 @@ class ProduceBindCultivationExam(CustomAction):
         click_params = {'target_offset': [0, 0, 0, -10]} if argv.node_name in (
             'ProduceButton', 'ProduceNIAButton') else {}
         original = {'action': {'type': 'Click', 'param': click_params}}
-        action = context.run_action(argv.node_name, box=argv.box, pipeline_override={argv.node_name: original})
+        action = None
+        try:
+            action = context.run_action(argv.node_name, box=argv.box, pipeline_override={argv.node_name: original})
+        finally:
+            _report_cultivation(dict(event='cultivation_entry_input', node=argv.node_name,
+                                     action_id=getattr(action, 'action_id', None),
+                                     succeeded=getattr(action, 'success', None)))
         return bool(action and action.success)
 
 
@@ -734,14 +775,67 @@ class ProduceCardsAuto(CustomAction):
         context: Context,
         argv: CustomAction.RunArg,
     ) -> bool:
+        raw_live_params = argv.custom_action_param
         try:
-            live_params = json.loads(argv.custom_action_param or "{}")
+            if raw_live_params is None:
+                live_params = {}
+            elif type(raw_live_params) is dict:
+                live_params = raw_live_params
+            elif type(raw_live_params) is str:
+                live_params = json.loads(raw_live_params or "{}")
+                if live_params is None:
+                    live_params = {}
+            else:
+                raise TypeError("custom_action_param must be an object or JSON string")
         except (json.JSONDecodeError, TypeError):
-            live_params = {}
-        if live_params is None:
-            live_params = {}
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "live_decision_custom_stop",
+                        "reason": "invalid_custom_action_params",
+                        "fallback": "disabled",
+                        "executed": False,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return False
+        if not isinstance(live_params, dict):
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "live_decision_custom_stop",
+                        "reason": "custom_action_params_not_object",
+                        "fallback": "disabled",
+                        "executed": False,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return False
         live_mode = live_params.get("live_decision_mode")
-        if live_mode == "observe":
+        if live_params and live_mode not in (
+            "observe",
+            "selection_observe",
+            "shadow_transaction",
+            "debug_execute",
+        ):
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "live_decision_custom_stop",
+                        "reason": "unsupported_live_decision_mode",
+                        "fallback": "disabled",
+                        "executed": False,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return False
+        if live_mode in {"observe", "selection_observe", "shadow_transaction"}:
             from .live_decision import ProduceLiveDecisionObserve
 
             return ProduceLiveDecisionObserve().run(context, argv)
@@ -758,37 +852,38 @@ class ProduceCardsAuto(CustomAction):
                     sort_keys=True,
                 )
             )
-            if not self._wait_until_playable(context):
-                logger.success("事件: 自定义决策等待期间已退出出牌")
-                return True
-            self.start_time = time.time()
-            while not context.tasker.stopping:
-                from .live_decision import ProduceLiveDecisionObserve
+            from .live_decision import ProduceLiveDecisionObserve
 
-                image = context.tasker.controller.post_screencap().wait().get()
-                if not self._is_playing_card(context, image):
-                    logger.success("事件: 自定义决策完成出牌")
-                    return True
-                executed = ProduceLiveDecisionObserve().run(context, argv)
-                if not executed:
-                    logger.error(
-                        json.dumps(
-                            {
-                                "event": "live_decision_custom_stop",
-                                "mode": "debug_execute",
-                                "fallback": "disabled",
-                                "reason": "custom_decision_not_executed",
-                                "executed": False,
-                            },
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        )
+            executed = ProduceLiveDecisionObserve().run(context, argv)
+            if not executed:
+                logger.error(
+                    json.dumps(
+                        {
+                            "event": "live_decision_custom_stop",
+                            "mode": "debug_execute",
+                            "fallback": "disabled",
+                            "reason": "custom_decision_not_executed",
+                            "executed": False,
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
                     )
-                    return False
-                time.sleep(1)
-                self._wait_until_playable(context)
-                self.start_time = time.time()
-            return True
+                )
+                return False
+            logger.info(
+                json.dumps(
+                    {
+                        "event": "single_play_committed_stop",
+                        "mode": "debug_execute",
+                        "fallback": "disabled",
+                        "reason": "business_delta_confirmed",
+                        "executed": True,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return False
         else:
             from agent.live_decision.high_score.policy_factory import supports_native_policy
 
@@ -802,6 +897,7 @@ class ProduceCardsAuto(CustomAction):
         return self._run_recommended_exam(context, use_opening_drinks=True)
 
     def _run_recommended_cultivation(self, context):
+        from agent.route.hiro_exam import standalone_cultivation_exam
         from agent.live_decision.exam_hud import read_exam_ranking, exam_failed_header, lesson_turns_shown
         from agent.live_decision.exam_loop import ExamSettlement
         from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
@@ -809,11 +905,12 @@ class ProduceCardsAuto(CustomAction):
         from agent.live_decision.cultivation_maa_exam import _lesson_attribute, read_lesson_result
 
         try:
-            hiro_route_file(Path('assets/pack/ui/templates.json'))
-        except (ImportError, FileNotFoundError):
-            return None
+            hiro_route_file('assets/pack/ui/templates.json')
+        except (ImportError, FileNotFoundError) as error:
+            _report_cultivation_stop(context, '游戏推荐出牌', error, message='游戏推荐出牌已停止：无法加载 Hiro 考试识别资源。')
+            return False
         try:
-            battle, _ = _open_idol_road_maa(context, _report_cultivation, require_calibrated_size=True)
+            battle, _ = _open_idol_road_maa(context, _report_cultivation, guard_tower_controls=False)
             lesson = None
 
             def read_result(image):
@@ -831,11 +928,18 @@ class ProduceCardsAuto(CustomAction):
                     return ExamSettlement(result['rank'], result['score'], None, failed=result.get('failed', False))
                 if exam_failed_header(image, battle.ocr):
                     return ExamSettlement(None, None, None, failed=True)
+                if lesson is None:
+                    # A task can join at the result. The displayed gain is
+                    # enough without the attribute from an earlier turn.
+                    result = read_lesson_result(battle.ocr(image), None)
+                    if result is not None:
+                        return ExamSettlement(None, result['score'], None)
                 return None
 
             classifier = hiro_module('vision.classify').classify
-            result = run_maa_screen_exam(battle, read_result, label='cultivation-recommended',
-                                        classify=classifier, policy='recommended', opening_drinks=True)
+            with standalone_cultivation_exam(battle, _report_cultivation, screen=True) as (session, capture):
+                result = run_maa_screen_exam(battle, read_result, label='cultivation-recommended', session=session,
+                                            capture=capture, classify=classifier, policy='recommended', opening_drinks=True)
             _report_cultivation(dict(event='produce_exam_result', rank=result.rank, score=result.score,
                                      failed=result.failed))
             return True
@@ -844,26 +948,10 @@ class ProduceCardsAuto(CustomAction):
             return False
 
     def _run_recommended_tower(self, context, node):
-        from agent.live_decision.hiro_maa_exam import run_maa_screen_exam
-        from agent.live_decision.idol_road_maa import TowerDateChanged
-        from agent.live_decision.idol_road_navigation import tower_game_day
-
-        day = tower_game_day()
-        try:
-            battle, _ = _open_idol_road_maa(context, _report_idol_road)
-            battle.tower_date_watch = True
-            try:
-                battle.screen_clear = None
-                run_maa_screen_exam(battle, battle.read_hiro_tower_settlement, label='tower-recommended', capture=battle.capture,
-                                    policy='recommended', opening_drinks=True)
-                return True
-            except TowerDateChanged:
-                return _resume_idol_road_after_date(context, node, battle, day)
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
-            _report_idol_road_stop(context, '挑战', error)
-            return False
+        return IdolRoadPolicyBattle.run_challenge(context, node, {'resume': True})
 
     def _run_cultivation_policy(self, context, task, algorithm):
+        from agent.route.hiro_exam import standalone_cultivation_exam
         from agent.live_decision.cultivation_maa_exam import CultivationMaaExam
 
         from .live_decision import _ocr_live_score, _locate_live_self_rank
@@ -883,7 +971,9 @@ class ProduceCardsAuto(CustomAction):
 
             logger.info('培育考试开始。')
             battle, _ = _open_idol_road_maa(context, _report_cultivation, factory=factory)
-            result = battle.run_cultivation()
+            with standalone_cultivation_exam(battle, _report_cultivation) as (session, capture):
+                battle.capture, battle.session = capture, session
+                result = battle.run_cultivation(hiro_session=session)
             if result is None:
                 _report_cultivation_stop(context, '培育考试', 'Maa exam returned without a settlement')
                 return False
@@ -900,9 +990,7 @@ class ProduceCardsAuto(CustomAction):
         if result_reader is None and authorize is None and capture is None:
             info = getattr(getattr(context.tasker, 'controller', None), 'info', None)
             if isinstance(info, dict) and info.get('type') == 'win32':
-                shared = self._run_recommended_cultivation(context)
-                if shared is not None:
-                    return shared
+                return self._run_recommended_cultivation(context)
 
         from live_decision.exam_hud import read_lesson_goal, read_exam_ranking, lesson_turns_shown
         from live_decision.exam_hand import anchor_exam_hand
@@ -1306,60 +1394,6 @@ class ProduceCardsAuto(CustomAction):
         #     return True
         return False
 
-    def _wait_until_playable(self, context: Context, confirmation_count=1):
-        """
-        等待直到处于可出牌状态
-
-        Args:
-            context: maa的Context类
-            confirmation_count：重复核对的次数，用来应对识别对象一闪而过的假True情况（主要存在于喝饮料的时候）
-
-        Returns:
-            bool: 处于出牌场景时，返回True；不处于出牌场景时，返回False
-        """
-        count_playable = 0
-        count_exit = 0
-        move_confirmed = False
-        while True:
-            image = context.tasker.controller.post_screencap().wait().get()
-
-            # 通过跳过回合按钮检测是否处于可出牌状态
-            reco_detail = context.run_recognition("ProduceRecognitionSkipRound", image)
-            if reco_detail and reco_detail.hit:
-                count_playable += 1
-                if count_playable >= confirmation_count:
-                    return True
-
-            # 检测血条是否存在，如连续n次检查不到血条，则认为已退出出牌场景
-            # 如果识别时间太长，2次就够了，主要避免CLEAR效果遮住血条的情况
-            # 如果识别时间太短，导致提前出函数，CLEAR转PERFECT的那一回合出牌计时会差很远。如果出现这种情况，就设置为3次
-            reco_detail = context.run_recognition("ProduceRecognitionHealthFlag", image)
-            if not (reco_detail and reco_detail.hit):
-                count_exit += 1
-                if count_exit >= 2:
-                    return False
-            else:
-                count_exit = 0
-
-            # 解决莫名其妙的误触问题
-            reco_detail = context.run_recognition("ProduceButton", image)
-            if reco_detail and reco_detail.hit:
-                _record_recommended_input('close-dialog', context.run_task("ProduceButton"))
-
-            # 处理移动卡片界面
-            move_stage = self._handle_move_cards(context, image, confirmed=move_confirmed)
-            move_confirmed = move_stage == 'confirmed'
-            if move_stage:
-                count_playable = 0
-                count_exit = 0
-
-            # 检测任务中止的情况，防止卡死，检测成功时返回False
-            if context.tasker.stopping:
-                return False
-
-            # 睡一会
-            time.sleep(1)
-
 
 def _report_idol_road(row):
     log_diagnostic(json.dumps(row, ensure_ascii=False))
@@ -1423,17 +1457,19 @@ def _report_idol_road_stop(context, phase, error):
     logger.error(f'偶像之路{phase}已停止：{reason}')
 
 
-def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=False):
+def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=False, guard_tower_controls=True):
     from route.bootstrap import _endpoint, _PinnedContext, _product_paths, _maa_client_size
 
     from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
     from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
     maa = _product_paths()[2]
-    require_calibrated_size = require_calibrated_size or factory is not None
-    if factory is None:
-        # Maa replaces its borrowed RemoteController on each raw lookup.
-        # Use the same current handle for Hiro, formation capture and input checks.
+    # Tower navigation can resize between captures. Cultivation holds one
+    # endpoint and size while Hiro normalizes its frames and maps its taps.
+    track_window_size = factory is None and guard_tower_controls and not require_calibrated_size
+    # A raw lookup replaces Maa's borrowed RemoteController. The cultivation
+    # factory and the tower both share that handle with the Hiro screen loop.
+    if not isinstance(context, _PinnedContext):
         context = _PinnedContext(context)
     controller = context.tasker.controller
     controller_info = controller.info
@@ -1448,19 +1484,21 @@ def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=F
 
     def verify_input(bound_controller):
         current_info = bound_controller.info
-        if not require_calibrated_size and current_info != controller_info:
+        if track_window_size and current_info != controller_info:
             return False
         current = _endpoint(context, expected_maa=maa, controller_info=current_info,
                             require_calibrated_size=require_calibrated_size)
-        return current == endpoint if require_calibrated_size else identity(current) == identity(endpoint)
+        return identity(current) == identity(endpoint) if track_window_size else current == endpoint
 
     if factory is not None:
         return factory(context, verify_input, log=log,
                        client_size=tuple(endpoint['game']['observed_client_size'])), endpoint
-    if not require_calibrated_size:
+    if track_window_size:
         context = adapt_hif_context(context)
         context.gkh_hif_capture_adapter.bind_window_size(lambda: _maa_client_size(controller_info['hwnd']))
-    return IdolRoadMaaBattle(context, verify_input, log=log), endpoint
+    battle = IdolRoadMaaBattle(context, verify_input, log=log)
+    battle.guard_tower_controls = guard_tower_controls
+    return battle, endpoint
 
 
 def _tower_step(context, argv, battle, action):
@@ -1515,7 +1553,8 @@ class IdolRoadChooseFloor(CustomAction):
             navigation, _ = _open_idol_road_maa(context, _report_idol_road)
             params = getattr(argv, 'custom_action_param', None)
             params = json.loads(params) if isinstance(params, str) else params
-            if params and params.get('hiro'):
+            if (params or {}).get('hiro', True):
+                params = params or {}
                 from agent.live_decision.hiro_runtime import hiro_module
                 from agent.live_decision.idol_road_navigation import tower_game_day
 
@@ -1531,6 +1570,17 @@ class IdolRoadChooseFloor(CustomAction):
                     target_stars=_tower_target_stars(context)))
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             _report_idol_road_stop(context, '选层', error)
+            return False
+
+
+@AgentServer.custom_action("IdolRoadTap")
+class IdolRoadTap(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        try:
+            battle, _ = _open_idol_road_maa(context, _report_idol_road)
+            return _tower_step(context, argv, battle, lambda: battle.tap_visible_control(argv.node_name))
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
+            _report_idol_road_stop(context, '导航', error)
             return False
 
 
@@ -1553,16 +1603,18 @@ class IdolRoadNavigate(CustomAction):
 @AgentServer.custom_action("IdolRoadPolicyBattle")
 class IdolRoadPolicyBattle(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        return self.run_challenge(context, getattr(argv, 'node_name', 'IdolRoadStart'), argv.custom_action_param)
+
+    @staticmethod
+    def run_challenge(context, node, params):
         from agent.live_decision.idol_road_maa import TowerDateChanged
         from agent.live_decision.idol_road_navigation import tower_game_day
 
         day = tower_game_day()
         try:
-            params = argv.custom_action_param
             params = json.loads(params) if isinstance(params, str) else params
             algorithm = params.get('algorithm')
             is_retry = params.get('retry') is True
-            unbound_retry = is_retry and params.get('unbound') is True
             resume = params.get('resume') is True
             battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
             battle.tower_date_watch = True
@@ -1573,8 +1625,9 @@ class IdolRoadPolicyBattle(CustomAction):
 
             directory = DEFAULT_RUNTIME_ROOT / 'idol-road'
             cache = TowerLoadoutCache(directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
+            unbound_retry = is_retry and (not algorithm or not cache.active_id())
             client_size = tuple(endpoint['game']['observed_client_size'])
-            if params.get('hiro') or resume or (is_retry and not cache.path.is_file()):
+            if params.get('hiro') or resume or unbound_retry:
                 from agent.live_decision.hiro_runtime import hiro_module
 
                 hiro_module('exec.exam')  # Resolve the pinned executor before challenging the floor.
@@ -1584,28 +1637,32 @@ class IdolRoadPolicyBattle(CustomAction):
                 restored = bool(resume and algorithm and battle.restore_tower_position(algorithm, client_size, cache))
                 opening = bool(resume and not restored and algorithm and battle.restore_tower_opening(
                     algorithm, client_size, cache))
-                screen_mode = (resume and not (restored or opening)) or (is_retry and (
-                    unbound_retry or not cache.path.is_file()))
-                if screen_mode and cache.committed_position() is not None:
+                screen_mode = (resume and not (restored or opening)) or unbound_retry
+                if screen_mode and algorithm and cache.committed_position() is not None:
                     cache.record_position(None)
                 screen_run = tower_runtime.TowerRun(tower_id='idol-road') if screen_mode else None
                 if screen_mode:
                     if unbound_retry:
                         screen_run.tries[None] = 1  # One result was observed before entering the retry dialog.
-                    active = None if unbound_retry else cache.active_loadout()
+                    active = cache.active_loadout() if algorithm and not unbound_retry else None
                     if active is not None:
                         battle.screen_tower_idol = active.idol.idol_card_id.split('-')[1]
                         battle.last_settled_layer = active.overview.layer
                         battle._tower_result_cache = cache
-                    _report_idol_road(dict(event='idol_road_screen_resume',
-                        reason='current_exam' if resume else 'formation_cache_missing'))
+                    if algorithm:
+                        _report_idol_road(dict(event='idol_road_screen_resume',
+                            reason='current_exam' if resume else 'formation_cache_missing'))
                 while True:
                     if restored:
                         restored = False
                         result = battle.run_live_exam(hiro_label=f'tower-{battle.loadout.overview.layer}')
                         verdict = battle.settle_hiro_tower(result, attempts)
                     elif screen_mode:
-                        result = battle.run_hiro_screen_tower(retry=is_retry)
+                        if algorithm:
+                            result = battle.run_hiro_screen_tower(retry=is_retry)
+                        else:
+                            result = battle.run_hiro_screen_tower(retry=is_retry, recommended=True,
+                                                                  opening_drinks=is_retry or node == 'IdolRoadAuto')
                         verdict = battle.settle_hiro_tower(result, attempts, screen_run=screen_run)
                     else:
                         result = battle.run(algorithm, client_size=client_size, attempts=attempts, saved=(cache, is_retry))
@@ -1628,7 +1685,7 @@ class IdolRoadPolicyBattle(CustomAction):
             return True
         except TowerDateChanged:
             try:
-                return _resume_idol_road_after_date(context, argv.node_name, battle, day)
+                return _resume_idol_road_after_date(context, node, battle, day)
             except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
                 _report_idol_road_stop(context, '日切恢复', error)
                 return False
@@ -1661,17 +1718,6 @@ def _resume_idol_road_after_date(context, node, battle, interrupted_day):
     if tower_game_day() != start.get('progress_day', interrupted_day):
         override['IdolRoadFloorOverview'] = {'custom_action_param': dict(start, advanced_floors=[])}
     return context.override_pipeline(override)
-
-
-@AgentServer.custom_action("IdolRoadContinueRetry")
-class IdolRoadContinueRetry(CustomAction):
-    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        try:
-            battle, _ = _open_idol_road_maa(context, _report_idol_road)
-            return _tower_step(context, argv, battle, battle.enter_same_formation_retry)
-        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
-            _report_idol_road_stop(context, '重试', error)
-            return False
 
 
 @AgentServer.custom_action("IdolRoadResumeDate")
@@ -1708,22 +1754,24 @@ class IdolRoadResultContinue(CustomAction):
         from agent.live_decision.idol_road_maa import TowerDateChanged
         from agent.live_decision.idol_road_navigation import TowerLoadoutCache, tower_game_day
 
-        if node not in ('IdolRoadResumeRanking', 'IdolRoadResumeFailedRanking',
+        if node not in ('IdolRoadAutoNext', 'IdolRoadRetry', 'IdolRoadResumeRanking', 'IdolRoadResumeFailedRanking',
                         'IdolRoadResumeClearRetry', 'IdolRoadResumeClear'):
-            return None
+            return False
         get_node = getattr(context, 'get_node_data', lambda _: None)
-        floor = get_node('IdolRoadFloorOverview')
-        if not floor:
-            return None
+        floor = get_node('IdolRoadFloorOverview') or {}
         config = floor.get('custom_action_param') or {}
         config = json.loads(config) if isinstance(config, str) else config
         attempts = _tower_attempts(context)
         battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
-        cache = TowerLoadoutCache(attempts.directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
         battle.hiro_policy_route = True
         battle.tower_date_watch = True
-        active = cache.active_loadout() if config.get('hiro') else None
-        if active is not None:
+        resume_node = get_node('IdolRoadResumeBattle') or {}
+        resume = resume_node.get('custom_action_param') or {}
+        resume = json.loads(resume) if isinstance(resume, str) else resume
+        native = bool(resume.get('algorithm'))
+        if native:
+            cache = TowerLoadoutCache(attempts.directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
+        if native and (active := cache.active_loadout()) is not None:
             battle.loadout = active
             battle.last_settled_layer = active.overview.layer
             battle.screen_tower_idol = active.idol.idol_card_id.split('-')[1]
@@ -1733,72 +1781,27 @@ class IdolRoadResultContinue(CustomAction):
         try:
             result = battle.read_hiro_tower_settlement(battle.capture())
             if result is None:
-                return None
+                return False
             run = hiro_module('runtime.tower').TowerRun(tower_id='idol-road')
             verdict = battle.settle_hiro_tower(result, attempts, screen_run=run)
         except TowerDateChanged:
             return _resume_idol_road_after_date(context, node, battle, day)
         if verdict == 'stop':
             return False
-        if (verdict == 'next' and config.get('hiro')
+        if (verdict == 'next' and config.get('hiro', True)
                 and not _advance_tower_floor(context, battle.last_settled_layer, day)):
             return False
         overrides = {node: {'next': ['IdolRoadResumeDate', 'IdolRoadRetryConfirm']
             if verdict == 'retry' else ['IdolRoadResumeDate', 'IdolRoadFloorOverview',
                                        'IdolRoadFormationPage', 'IdolRoadStartNextFlag']}}
-        if verdict == 'retry' and config.get('hiro'):
-            retry = (get_node('IdolRoadRetryConfirm') or {}).get('custom_action_param') or {}
-            retry = json.loads(retry) if isinstance(retry, str) else retry
-            overrides['IdolRoadRetryConfirm'] = {'custom_action_param': dict(retry, unbound=active is None)}
         return context.override_pipeline(overrides)
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        from live_decision.inventory import _inventory_ocr
-        from live_decision.idol_road_battle import read_idol_road_result_frame
-
         try:
-            continued = self._settle_recorded_result(context, argv.node_name)
+            return self._settle_recorded_result(context, argv.node_name)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             _report_idol_road_stop(context, '结算', error)
             return False
-        if continued is not None:
-            return continued
-
-        target = None
-        if argv.node_name == 'IdolRoadRetry':
-            x, y, w, h = argv.box
-            target = [x + w // 2, y + h // 2, 1, 1]
-        try:
-            frame = context.tasker.controller.post_screencap().wait().get()
-
-            def ocr(image, **kwargs):
-                return _inventory_ocr(context, image, 'IdolRoadResultOCR', **kwargs)
-
-            if argv.node_name in ('IdolRoadResumeClearRetry', 'IdolRoadResumeClear'):
-                from live_decision.idol_road_navigation import read_tower_clear_stars
-
-                stars = read_tower_clear_stars(frame, ocr(frame), ocr=ocr) if frame is not None else None
-                goal = _tower_target_stars(context)
-                if stars is None or (stars < goal) != (argv.node_name == 'IdolRoadResumeClearRetry'):
-                    return False
-
-            if target is not None and frame is not None:
-                # Match Hiro's retry button text inside the recognized button.
-                for row in ocr(frame, roi=(x, y, w, h)):
-                    if '再挑戦' in ''.join(row.text.split()):
-                        left, top, width, height = row.box
-                        target = [left + width // 2, top + height // 2, 1, 1]
-                        break
-            result = read_idol_road_result_frame(ocr, frame) if frame is not None else None
-            _report_idol_road(dict(event='idol_road_result_seen', result=result))
-        except (ValueError, RuntimeError, TypeError) as error:
-            log_diagnostic(json.dumps(dict(event='idol_road_result_unread', reason=str(error)), ensure_ascii=False))
-            logger.warning('偶像之路未能读取结算分数。')
-            if argv.node_name in ('IdolRoadResumeClearRetry', 'IdolRoadResumeClear'):
-                return False
-        original = {'action': {'type': 'Click', 'param': {'target': target} if target else {}}}
-        action = context.run_action(argv.node_name, box=argv.box, pipeline_override={argv.node_name: original})
-        return bool(action and action.success)
 
 
 @AgentServer.custom_action("ProduceChooseWorkAuto")
@@ -2113,7 +2116,8 @@ class ProduceChooseMirrorAuto(CustomAction):
             stage = mirror_idx or self._read_mirror_index(context, image)
 
         log_diagnostic(f"当前投票: {vote:,}, 目标分数: {target_threshold:,}, 点击坐标: ({x}, {y - 20})")
-        self._double_click(context, x, y - 20)
+        if not self._double_click(context, x, y - 20):
+            return False
         if stage and target_threshold in thresholds:
             entry.round_key = {1: 'mid1', 2: 'mid2', 3: 'final'}[stage]
             entry.audition_number = sorted(thresholds).index(target_threshold) + 1
@@ -2232,11 +2236,24 @@ class ProduceChooseMirrorAuto(CustomAction):
                 log_diagnostic("投票数据解析失败")
                 return None
 
-    def _double_click(self, context: Context, x: int, y: int):
-        """执行双击操作"""
-        context.tasker.controller.post_click(x, y).wait()
-        time.sleep(self.CLICK_DELAY)
-        context.tasker.controller.post_click(x, y).wait()
+    def _double_click(self, context: Context, x: int, y: int) -> bool:
+        controller = context.tasker.controller
+        for step in ('select', 'confirm'):
+            job = None
+            success = None
+            try:
+                job = controller.post_click(x, y)
+                success = job.wait().succeeded
+            except (OSError, RuntimeError) as error:
+                log_diagnostic(f'NIA 试镜选择未收到点击回执：{error}')
+            finally:
+                _report_cultivation(dict(event='nia_audition_input', step=step,
+                                         job_id=getattr(job, 'job_id', None), succeeded=success))
+            if success is not True:
+                return False
+            if step == 'select':
+                time.sleep(self.CLICK_DELAY)
+        return True
 
 
 @AgentServer.custom_action("ProduceKeepDrinkAuto")

@@ -20,6 +20,7 @@ _TYPED_COSTS = {
     'FULL_POWER': 'ExamFullPowerPoint',
     'CONCENTRATION': 'ExamLessonBuff',
     'GOOD_CONDITION': 'ExamParameterBuff',
+    'EXCELLENT_CONDITION': 'ExamParameterBuffMultiplePerTurn',
     'GOOD_IMPRESSION': 'ExamReview',
     'MOTIVATION': 'ExamCardPlayAggressive',
 }

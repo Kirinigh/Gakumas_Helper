@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 import json
 import atexit
 import base64
@@ -13,6 +14,7 @@ from queue import Empty, Queue
 from types import SimpleNamespace
 from pathlib import Path
 from functools import cache, partial
+from importlib import import_module
 from threading import Lock, Timer, Thread
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -25,7 +27,7 @@ from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_r
 
 VULKAN_COLD_WAIT_SECONDS = 1.0
 _wait_for_vulkan_cold = ContextVar("wait_for_vulkan_cold", default=True)
-_vulkan_setup_lock = Lock()
+_worker_setup_lock = Lock()
 
 
 @contextmanager
@@ -283,10 +285,8 @@ class VulkanOcr(SimdOcr):
 
 
 def configured_simd_ocr(backend='cpu'):
-    if backend != 'vulkan':
-        return _configured_simd_ocr(backend)
     # The cache alone permits duplicate first calls from different threads.
-    with _vulkan_setup_lock:
+    with _worker_setup_lock:
         return _configured_simd_ocr(backend)
 
 
@@ -333,3 +333,9 @@ def read_optional_simd_ocr(image, params, *, prefer_gpu=False, index=0, accept=b
             # when its rows are empty or fail the caller's evidence checks.
             break
     return ()
+
+
+# Maa's top-level inventory reader and its package-qualified OCR nodes use
+# the same worker processes and per-call Vulkan cold-start preference.
+if __name__ == 'live_decision.simd_ocr':
+    sys.modules[__name__] = import_module('agent.live_decision.simd_ocr')

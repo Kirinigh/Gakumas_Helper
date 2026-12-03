@@ -1,21 +1,30 @@
 """The full Hiro campaign under a single real Maa Produce task."""
 
 import os
+import re
 import json
 from types import SimpleNamespace
 from pathlib import Path
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, nullcontext, contextmanager
 
 from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
-from agent.live_decision.hiro_maa_device import HiroMaaDevice
-from agent.live_decision.cultivation_maa_exam import CultivationEntry, cultivation_idol
+from agent.live_decision.hiro_maa_device import HiroMaaDevice, hiro_maa_ocr
+from agent.live_decision.cultivation_maa_exam import CultivationEntry, cultivation_idol, pending_exam_panel
 from agent.live_decision.high_score.tower_gnrpa import load_native_tower
 from agent.live_decision.high_score.policy_factory import uses_hif_transaction, supports_native_policy
 
 from .hiro_hif import _read_ocr, run_hiro_hif_campaign
 from .hiro_exam import play_cultivation_exam
 from .hiro_opening import HiroOpening, start_ap_quote
-from .hiro_hif_exam import play_hif_exam, play_formal_hif_finals
+from .hiro_hif_exam import (
+    play_hif_exam,
+    hif_result_anchors,
+    read_finals_result,
+    finals_opening_round,
+    play_formal_hif_finals,
+    observed_finals_round_score,
+    resume_open_finals_schedule,
+)
 from .hiro_formation import formation_assets, auto_formation_selected, build_qualifier_formation
 from .hiro_cultivation import _replace, nia_fallback, _capture_sink, maa_next_nodes, run_hiro_cultivation, selected_reward_policy
 
@@ -120,12 +129,167 @@ def _selected_skin(context, master):
     return skin, idol
 
 
+def _idol_from_title_and_name(rows, tables):
+    try:
+        return cultivation_idol(rows, tables)
+    except ValueError:
+        from agent.live_decision.idol_road_formation import find_idol_card
+
+        # The song above the idol's name can end in the same UI ellipsis as a tower formation.
+        candidates = {
+            card['id'] for title in rows for name in rows if title.rect.center.y < name.rect.center.y
+            if (card := find_idol_card(name.text, title.text.strip('[]【】'), characters=tables['Character'],
+                                      idol_cards=tables['IdolCard'], allow_truncated_title=True)) is not None
+        }
+        if len(candidates) != 1:
+            raise
+        return candidates.pop()
+
+
+def _finals_idol(frame, tables):
+    def read(rows):
+        return _idol_from_title_and_name(
+            [row for row in rows if row.rect.center.x >= 355 and 104 <= row.rect.center.y < 219], tables)
+
+    try:
+        return read(frame.texts)
+    except ValueError:
+        if getattr(frame, 'img', None) is None:
+            raise
+        # Read the title and name together at their original scale on the same confirmation frame.
+        rows = hiro_module('vision.ocr').screen_texts(frame.img, (295, 101, 420, 117))
+        return read(rows)
+
+
 def verify_finals_idol(frame, master, expected):
-    # Reuse the identity displayed on the existing HIF start confirmation.
-    rows = [row for row in frame.texts if row.rect.center.x >= 355 and 104 <= row.rect.center.y < 219]
-    tables = {key: master.rows(key) for key in ('Character', 'IdolCard')}
-    if cultivation_idol(rows, tables) != expected:
+    actual = _finals_idol(frame, {key: master.rows(key) for key in ('Character', 'IdolCard')})
+    if actual != expected:
         raise ValueError('本战确认页的偶像与客户端所选偶像不一致，请检查游戏中的编成。')
+    return actual
+
+
+def select_finals_memory(rt, master, expected):
+    """Use the visible memory header in Hiro's usual sorted, paged selector."""
+    from .prestart_memory import _match
+
+    tables = {key: master.rows(key) for key in ('Character', 'IdolCard')}
+    try:
+        current = _finals_idol(rt.screen.frame, tables)
+    except ValueError:
+        # Let the ordinary paid-button check read its own frame as the page settles.
+        return
+    if current == expected:
+        return
+    memory = hiro_module('produce.memory_select')
+    picker = hiro_module('produce.memory_picker')
+    opening = hiro_module('runtime.opening')
+    blocked = hiro_module('runtime.loop').ResumeBlocked
+    observed = None
+
+    def selected_card(image):
+        rows = hiro_module('vision.ocr').screen_texts(image, (292, 12, 267, 75))
+        try:
+            return [_idol_from_title_and_name(rows, tables)]
+        except ValueError:
+            return []
+
+    def shoot():
+        nonlocal observed
+        observed = rt.screen.shot()
+        return observed.img
+
+    def list_frame():
+        if observed is None:
+            shoot()
+        if opening.on_start_confirm(observed):
+            raise blocked('选拔回忆列表已返回开始确认页。')
+        return observed
+
+    def click(x, y):
+        nonlocal observed
+        if (x, y) in memory.MEMORY_CELLS:
+            frame = list_frame()
+            # The finals list starts higher than Hiro's ordinary memory picker.
+            with _replace(picker, 'GRID_Y', (405, 840)):
+                cells = picker.grid_cells(frame.img)
+            for cell in cells:
+                left, top, width, height = cell['rect']
+                if left <= x < left + width and top <= y < top + height:
+                    if picker.cell_selected(frame.img, cell):
+                        return  # A second tap on the selection would confirm it.
+                    break
+        # The list's OK overlaps the paid start on the underlying confirmation page.
+        if (x, y) == memory.MEMORY_OK_BTN:
+            frame = rt.screen.shot()
+            roi = (235, 1025, 245, 125)
+            labels = hiro_module('vision.ocr').screen_texts(frame.img, roi)
+            for row in labels:
+                if row.text.strip().upper() == 'OK':
+                    return rt.device.tap(*row.rect.center)
+            if _match(frame.img, 'ok_1', roi) is None:
+                raise blocked('当前画面没有选拔回忆列表的 OK 按钮，未派发确认。')
+        observed = None
+        return rt.device.tap(x, y)
+
+    def swipe(x1, y1, x2, y2, duration):
+        nonlocal observed
+        list_frame()
+        observed = None
+        return rt.device.swipe(x1, y1, x2, y2, duration=duration)
+
+    found = memory.select_memory(
+        (expected,), shoot=shoot, click=click, sleep=rt.sleep, swipe=swipe,
+        texts_of=selected_card)
+    if not found:
+        raise blocked('选拔回忆列表未找到客户端所选偶像卡。')
+
+
+def _review_hif_resume_deck(device, ocr, capture_dir, plan_type):
+    """Use Hiro's read-only deck panel while the current exam is open."""
+    from agent.live_decision.hiro_maa_device import hiro_maa_route
+
+    from .hiro_exam_deck import finish_exam_deck, read_exam_deck_page, exam_deck_card_reader
+
+    review = hiro_module('produce.deck_review')
+    ops = hiro_module('produce.ops')
+    deck = hiro_module('vision.deck')
+    counts = {}
+
+    def read_page(image):
+        return read_exam_deck_page(image, counts)
+
+    with (hiro_maa_route(device, ocr) as rt, _replace(review, 'SAVE_DIR', capture_dir),
+          _replace(deck, 'match_grid_card', exam_deck_card_reader(deck.match_grid_card, plan_type)),
+          _replace(deck, 'read_deck_list', read_page), _replace(deck, 'merge_deck_list', finish_exam_deck)):
+        def texts(image):
+            return [(text, ((x1 + x2) // 2, (y1 + y2) // 2))
+                    for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)]
+
+        return review.review_deck(shoot=lambda: rt.screen.shot().img, click=rt.device.tap,
+                                  swipe=rt.device.swipe, ocr_texts=texts)
+
+
+def _read_hif_resume_position(runtime, game, idol, profile):
+    position = json.loads((runtime / 'resume-position.json').read_bytes())
+    prefix = f"hiro-{game['pid']}-{game['created_at_100ns']}-"
+    source_run = position['source_run']
+    deck_review = position['deck_review']
+    if (position['game_pid'] != game['pid'] or position['created_at_100ns'] != game['created_at_100ns']
+            or position['idol'] != idol or position['exam'] != 'r1'
+            or any(not name.startswith(prefix) or not name.replace('-', '').isalnum()
+                   for name in (source_run, deck_review))):
+        raise ValueError('HIF resume evidence belongs to a different game')
+    source = json.loads((runtime / f'result-{source_run}.json').read_bytes())
+    review = json.loads((runtime / f'result-{deck_review}.json').read_bytes())
+    if (source['status'] != 'stopped' or source['finals_policy_profile'] != profile
+            or source['idol'] != idol or review['idol'] != idol or review['status'] != 'reviewed'
+            or not review['deck_review']['page']['zones']['hand']['complete']
+            or not any(row.get('job_id') == position['drink_job'] and row.get('succeeded') is True
+                       for row in source['inputs'])
+            or sum(row.get('execution', {}).get('action', {}).get('kind') == 'UseDrink'
+                   and row['execution'].get('ok') is True for row in source['events']) != 1):
+        raise ValueError('HIF resume evidence has no matching successful drink and deck review')
+    return position
 
 
 def prepare_auto_qualifier(context, ui, options, report):
@@ -159,9 +323,9 @@ def prepare_auto_qualifier(context, ui, options, report):
 
 
 def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
-    from .bootstrap import _endpoint, _product_paths, _instance_endpoint
+    from .bootstrap import _endpoint, _PinnedContext, _product_paths, _instance_endpoint
     from .ownership import write_hif_record, locked_hif_record
-    from .battle_policy import FAST_PROFILE, STRONG_PROFILE, selected_profile, preflight_strong_provider
+    from .battle_policy import FAST_PROFILE, STRONG_PROFILE, UINET21_PROFILE, selected_profile, preflight_strong_provider
 
     hiro_route_file(Path('assets/pack/ui/templates.json'))
     node = context.get_node_data('ProduceCultivationScenarioSettings') or {}
@@ -170,6 +334,11 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     algorithm = (settings.get('attach') or {}).get('algorithm', 'uinet-2.1')
     start = (context.get_node_data('ProduceHiroStartSettings') or {}).get('attach') or {}
     resume = start.get('mode') == 'resume'
+    cli_resume = os.environ.get('GKH_HIF_RESUME_CLI') == '1'
+    review_deck = cli_resume and start.get('review_deck') is True
+    restore_position = cli_resume and start.get('restore_position') is True
+    if cli_resume and not (campaign and hif_segment == 'main' and resume):
+        raise ValueError('The fixed HIF MaaCLI entry only continues an existing finals save')
     if hif_segment not in (None, 'qualify', 'main') or hif_segment is not None and not campaign:
         raise ValueError('unknown standalone HIF segment')
     if campaign:
@@ -183,7 +352,9 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     _, tables = load_native_tower()
     master = tables.master()
     skin, idol = _selected_skin(context, master)
+    path, runtime, maa = _product_paths()
     profile = None
+    inherit_policy = False
     qualifier_policy = 'uinet-2.1'
     if campaign and hif_segment != 'main':
         choice = (context.get_node_data('ProduceHifQualifierBattleSettings') or {}).get('attach') or {}
@@ -192,7 +363,17 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             raise ValueError('unknown qualifier exam policy')
     if campaign and hif_segment != 'qualify':
         config = (context.get_node_data('ProduceHiroHifFinalsSettings') or {}).get('attach') or {}
-        profile = selected_profile(config.get('battle_policy', 'uinet-2.1'))
+        selection = config.get('battle_policy', 'uinet-2.1')
+        inherit_policy = selection == 'inherit'
+        if inherit_policy:
+            if hif_segment != 'main' or not resume:
+                raise ValueError('沿用存档策略只能继续已有的本战。')
+        else:
+            profile = selected_profile(selection)
+        if cli_resume and profile != UINET21_PROFILE:
+            raise ValueError('The fixed HIF MaaCLI entry requires UINet 2.1')
+
+    def prepare_profile():
         if uses_hif_transaction(profile):
             row, = (row for row in master.rows('IdolCard') if row['id'] == idol)
             if row['planType'] != 'ProducePlanType_Plan1':
@@ -201,8 +382,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             preflight_strong_provider()
         elif profile == FAST_PROFILE:
             from live_decision.hif_gkms_runtime import require_resources
-
             require_resources()
+
+    if not inherit_policy:
+        prepare_profile()
     prices = {row['id']: row['actionPointQuantity'] for row in master.rows('Produce')}
     costs = {mode: prices[produce]}
     if campaign and hif_segment is None:
@@ -222,16 +405,38 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     refill = 'ProduceLackAPRestore' in maa_next_nodes(context, 'ProduceLackAP')
     reward = selected_reward_policy(context)
 
-    path, runtime, maa = _product_paths()
     task = argv.task_detail
     if (task.entry != 'Produce' or not task.status.running or type(task.task_id) is not int
             or argv.node_name != 'ProduceHiroCampaignEntry' or argv.custom_action_name != 'ProduceRunHiroCampaign'):
         raise ValueError('Hiro cultivation requires the current native Produce task')
-    endpoint = _instance_endpoint(_endpoint(context, expected_maa=maa))
+    # Both the Hiro route and the Maa exam borrow this same SDK controller.
+    context = _PinnedContext(context)
+
+    def current_endpoint():
+        return _instance_endpoint(_endpoint(context, expected_maa=maa,
+                                            require_calibrated_size=uses_hif_transaction(profile)))
+
+    endpoint = current_endpoint()
     game = endpoint['game']
+    if cli_resume and str(game['pid']) != os.environ.get('GKH_HIF_RESUME_GAME_PID'):
+        raise ValueError('The MaaCLI game process differs from the requested HIF session')
+    position = _read_hif_resume_position(runtime, game, idol, profile) if restore_position else None
+    resume_max_stamina = None
+    if cli_resume and not review_deck and position is None and (runtime / 'resume-position.json').is_file():
+        try:
+            # The finals share the same stamina limit. Use only that value
+            # across rounds, with the original process and receipts verified.
+            resume_max_stamina = _read_hif_resume_position(runtime, game, idol, profile)['max_stamina']
+        except (OSError, KeyError, ValueError):
+            pass
     run_id = f"hiro-{game['pid']}-{game['created_at_100ns']}-{task.task_id}"
+    # Both GUI and CLI task counters restart with their Maa process.
+    owner = 'cli' if cli_resume else 'maa'
+    run_id += f"-{owner}-{endpoint['maa']['created_at_100ns']}"
     report = dict(run_id=run_id, task_id=task.task_id, produce=produce, idol=idol, status='running',
                   starts={}, exams=[], events=[], inputs=[], reward_policy=reward)
+    report['exam_policies'] = ({'qualify': qualifier_policy, 'main': profile}
+                               if campaign else {mode: algorithm})
     if campaign:
         report['finals_policy_profile'] = profile
     if resume:
@@ -245,55 +450,141 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             data = dict(data, through_event=sum(row['segment'] == data['segment'] for row in report['events']))
         log(data)
         if data['event'] in ('cultivation_exam_result', 'finals_round_result',
-                             'hiro_hif_selected_qualifier_memory', 'hiro_exam_deck', 'hiro_formal_hif_result',
+                             'hiro_hif_selected_qualifier_memory', 'hiro_exam_deck', 'hiro_formal_hif_attempt',
                              'exam_retry'):
             report['exams'].append(data)
+        elif data['event'] == 'hiro_hif_resume_segment':
+            report['resume_segment'] = data['segment']
+            write_hif_record(record_file, report)
+        elif data['event'] == 'hiro_hif_segment_stopped':
+            report['reason'] = data['reason']
         elif data['event'] == 'hiro_cultivation_events':
             report['events'].append(data)
         elif data['event'] in ('hiro_maa_input', 'idol_road_maa_input'):
             report['inputs'].append(data)
+        if data['event'] == 'hiro_hif_selected_qualifier_memory' and data.get('memory'):
+            report['qualifier_memory'] = list(data['memory'])
+            write_hif_record(record_file, report)
 
     def authorize():
         current = context.get_task_job()
         if context.tasker.stopping or current.job_id != task.task_id or not current.status.running:
             raise ValueError('the active Maa Produce task changed')
-        if _instance_endpoint(_endpoint(context, expected_maa=maa)) != endpoint:
+        if current_endpoint() != endpoint:
             raise ValueError('the active Maa input endpoint changed')
 
     def quote_receipt(starts):
         report['starts'] = starts
         write_hif_record(record_file, report)
 
-    with locked_hif_record(path):
+    with ExitStack() as scope:
+        lock = scope.enter_context(ExitStack())
+        lock.enter_context(locked_hif_record(path))
+        scope.enter_context(hif_result_anchors() if campaign else nullcontext())
+        legacy_round = None
+        prior = _latest_hiro_cultivation(runtime, game) if resume else None
+        if inherit_policy:
+            source, profile, legacy = _inherited_hif_finals(path, runtime, game, idol, master, prior)
+            report['inherited_finals_source'] = source
+            report['finals_policy_profile'] = report['exam_policies']['main'] = profile
+            prepare_profile()
+            if legacy is not None:
+                # An older Hiro run may share the process and idol. Its
+                # checkpoint cannot become the continuation of this old save.
+                prior = None
+                if legacy['ownership']['owner'] == 'task275':
+                    authorize()
+                    legacy = _finish_original_hif_round(context, legacy, lock, path, runtime,
+                        attempt_id=f'{task.task_id}-{run_id}-resume', client_size=tuple(game['observed_client_size']))
+                from .terminal_source import bind_terminal_return
+                _, terminal = bind_terminal_return(legacy, runtime)
+                if terminal is not None:
+                    legacy_round = terminal['terminal_settlement']['round_number']
+                    report['inherited_round'] = dict(round_number=legacy_round, score=terminal['terminal_settlement']['score'],
+                                                     source=terminal['id'])
         if campaign and path.is_file():
             active = json.loads(path.read_bytes())
             if (active['ownership']['owner'] == 'task275' or active['transition']['pending'] is not None
                     or (active.get('ledger') or {}).get('pending') is not None):
-                raise ValueError('the existing HIF input receipt is unresolved')
+                if not inherit_policy or _legacy_game_matches(active, game):
+                    raise ValueError('the existing HIF input receipt is unresolved')
+        # A separate Maa task may resume the same game. A new cultivation,
+        # another idol or a settled run starts its own Hiro trace.
+        report['trace_run'] = _trace_run(runtime, game, report, mode, resume, full_hif=campaign and hif_segment is None,
+                                         prior=prior)
+        if 'inherited_round' in report:
+            legacy_round = report['inherited_round']['round_number']
+        trace_root = runtime / report['trace_run']
         write_hif_record(record_file, report, create=True)
         try:
             authorize()
             if context.tasker.controller.set_screenshot_target_long_side(1280) is not True:
                 raise ValueError('the Maa Produce viewport could not be configured')
             device = HiroMaaDevice(context, authorize, log=report_event)
+            device.produce_run_id = run_id
+            resume_schedule = None
+            if cli_resume:
+                image = device.screenshot()
+                saved_file = trace_root / 'main' / 'native-exam.json'
+                saved_exam = json.loads(saved_file.read_bytes()) if saved_file.is_file() and not review_deck else None
+                if saved_exam and (saved_exam['label'] not in ('r1', 'r2') or saved_exam['algorithm'] != profile
+                        or saved_exam['binding']['exam']['idol'] != idol):
+                    saved_exam = None
+                if saved_exam:
+                    resume_max_stamina = None  # This exam already bound stamina and its schedule.
+                elif resume_max_stamina is not None:
+                    image, resume_schedule = resume_open_finals_schedule(device, lambda img: _read_ocr(context, img), image)
+                    if resume_schedule is not None:
+                        report_event(dict(event='hiro_exam_opening_schedule', exam='r2', opened=True, closed=True,
+                                          current_turn=1, multipliers=resume_schedule['permil']))
+                if (not hiro_module('vision.hif').is_finals_strip(image)
+                        and not (saved_exam and pending_exam_panel(context, image, saved_exam))):
+                    result = read_finals_result(context, image) if (saved_exam or position is None) and not review_deck else {}
+                    observed_round = result.get('finals_round') if result.get('kind') == 'final' else result.get('round_result')
+                    number = int(saved_exam['label'][1]) if saved_exam else observed_round
+                    if number not in (1, 2) or observed_finals_round_score(result, number) is None:
+                        raise ValueError('The fixed HIF MaaCLI entry requires the current finals exam or its observed round result')
+                    if not saved_exam:
+                        report_event(dict(event='finals_round_result', exam=f'r{number}', page_kind=result['kind'],
+                                          **{key: result[key] for key in
+                                             ('finals_round', 'rank', 'score', 'round_score', 'entries')}))
+                elif resume_max_stamina is not None and resume_schedule is None:
+                    with hiro_maa_ocr(lambda img: _read_ocr(context, img)):
+                        if finals_opening_round(image) != 2:
+                            resume_max_stamina = None
             opening = HiroOpening(costs=costs, persist=quote_receipt, refill=refill)
+            opening.starts.update(report['starts'])
 
             def opening_submitted(segment):
                 return segment in opening.starts
 
             def enter(rt, segment=mode, memory=()):
+                if segment != 'main' or not hiro_module('runtime.opening').on_start_confirm(rt.screen.shot()):
+                    hiro_module('runtime.finish').finish_produce_end(rt, go_home=True)
+
                 def setup(runtime):
                     return product_formation(runtime, segment, context, device, settings, report,
                                              skin=skin, formation=formation)
 
                 def verify_idol(frame):
-                    verify_finals_idol(frame, master, idol)
+                    return verify_finals_idol(frame, master, idol)
 
                 opening.enter(rt, segment, skin=skin, difficulty=difficulty, memory=memory, formation=formation,
-                              setup=setup, verify_idol=verify_idol if hif_segment == 'main' else None)
+                              setup=setup, verify_idol=verify_idol if hif_segment == 'main' else None,
+                              select_memory=(lambda runtime: select_finals_memory(runtime, master, idol))
+                              if hif_segment == 'main' else None)
 
             def ocr(image):
                 return _read_ocr(context, image)
+
+            if review_deck:
+                plan_type = next((row['planType'] for row in master.rows('IdolCard') if row['id'] == idol), None)
+                result = _review_hif_resume_deck(device, ocr, runtime / run_id / 'exam-deck', plan_type)
+                report['deck_review'] = result
+                report['status'] = 'reviewed' if result['opened'] and result['closed'] else 'stopped'
+                if not result['closed']:
+                    raise ValueError('Hiro did not confirm closing the HIF deck panel')
+                return report
 
             if campaign:
                 report['qualifier_policy'] = qualifier_policy if hif_segment != 'main' else None
@@ -303,22 +594,30 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     # The parent holds the shared route lock. This scoped
                     # battle session retains its own receipts under this run
                     # instead of overwriting the legacy cultivation record.
-                    finals = play_formal_hif_finals(context, path=record_file.with_suffix('.battle.json'),
-                        runtime=runtime, run_id=run_id, game=game, profile=profile, idol=idol,
+                    finals = play_formal_hif_finals(context, runtime=runtime, trace_run=report['trace_run'],
+                        game=game, profile=profile,
                         authorize=authorize, log=report_event)
-                    finals_policy = 'uinet-2.1'  # Existing screen resume when no HIF receipt can be attached.
+                play_options = {} if position is None else {'recovered_position': position}
+                if resume_max_stamina is not None:
+                    play_options['resume_max_stamina'] = resume_max_stamina
+                if resume_schedule is not None:
+                    play_options['resume_schedule'] = resume_schedule
                 play = play_hif_exam(context, idol, log=report_event, play_finals=finals,
-                                      qualifier_policy=qualifier_policy, finals_policy=finals_policy)
+                                      qualifier_policy=qualifier_policy, finals_policy=finals_policy, **play_options)
                 if hif_segment is None:
                     code = run_hiro_hif_campaign(device, ocr, skin=skin, enter=enter, play_exam=play, log=report_event,
                         main_attr=formation['main_attr'], save_frame=_capture_sink(report_event),
-                        opening_submitted=opening_submitted, reward_policy=reward, resume_qualifier=resume)
+                        opening_submitted=opening_submitted, reward_policy=reward, resume_qualifier=resume,
+                        resume_segment=report.get('resume_segment'), standalone_memory=report.get('qualifier_memory'),
+                        trace_root=trace_root)
                     report['status'] = 'settled' if code == 0 else 'stopped'
                 else:
                     run_hiro_cultivation(device, ocr, mode=mode, skin=skin, main_attr=formation['main_attr'],
                         enter=None if resume else enter, play_exam=play, log=report_event,
-                        save_frame=_capture_sink(report_event),
-                        opening_submitted=lambda: opening_submitted(mode), reward_policy=reward, resume_saved=resume)
+                        save_frame=_capture_sink(report_event), retry=not cli_resume,
+                        opening_submitted=lambda: opening_submitted(mode), reward_policy=reward, resume_saved=resume,
+                        resume_exam_label=position['exam'] if position is not None else None, trace_root=trace_root,
+                        **({'settled_finals_round': legacy_round} if legacy_round is not None else {}))
                     report['status'] = 'settled'
             else:
                 battle = play_cultivation_exam(context, CultivationEntry(produce, idol, None), algorithm,
@@ -329,7 +628,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     enter=None if resume else enter,
                     play_exam=battle, log=report_event, save_frame=_capture_sink(report_event), retry=retry,
                     opening_submitted=lambda: opening_submitted(mode), reward_policy=reward, resume_saved=resume,
-                    fallback=nia_fallback(context, authorize) if mode == 'nia' else None)
+                    fallback=nia_fallback(context, authorize) if mode == 'nia' else None, trace_root=trace_root)
                 report['status'] = 'settled'
         except Exception as error:
             report.update(status='stopped', reason=str(error))
@@ -337,3 +636,153 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         finally:
             write_hif_record(record_file, report)
     return report
+
+
+def _latest_hiro_cultivation(runtime, game):
+    prefix = f"hiro-{game['pid']}-{game['created_at_100ns']}-"
+    identity = re.compile(re.escape(prefix) + r'[0-9]+(?:-(?:cli|maa)-[0-9]+)?')
+    reports = (p for p in runtime.glob(f'result-{prefix}*.json')
+               if identity.fullmatch(p.stem.removeprefix('result-')))
+    last = max(reports, key=lambda p: p.stat().st_mtime_ns, default=None)
+    if last is not None:
+        try:
+            prior = json.loads(last.read_bytes())
+        except (OSError, ValueError):
+            return last, None
+        if not isinstance(prior, dict):
+            return last, None
+        trace = prior.get('trace_run')
+        continues = (prior.get('status') in ('running', 'stopped') or
+                     prior.get('status') == 'reviewed' and (prior.get('deck_review') or {}).get('closed') is True)
+        if (isinstance(trace, str) and identity.fullmatch(trace)
+                and prior.get('run_id') == last.stem.removeprefix('result-')
+                and continues):
+            return last, prior
+        return last, None
+    return None
+
+
+def _finish_original_hif_round(context, record, lock, path, runtime, *, attempt_id, client_size):
+    from live_decision.hif_battle_entry import HifBattleRequest, run_hif_battle
+
+    from .ownership import locked_hif_record
+
+    # Only the original round owner can close its input receipts. That call
+    # takes its own lease; it returns before Hiro advances the cultivation.
+    source = record['run_id']
+    request = HifBattleRequest.from_record(record, attempt_id=attempt_id, client_size=client_size)
+    lock.close()
+    outcome = run_hif_battle(context, request=request, path=path, runtime=runtime, authorised_run_id=source)
+    if outcome.get('status') != 'TERMINAL_VERIFIED' or outcome.get('returned_to_nonbattle') is not True:
+        raise ValueError(outcome.get('stop_reason') or '原本战出牌回执尚未结算。')
+    lock.enter_context(locked_hif_record(path))
+    current = json.loads(path.read_bytes())
+    if current['run_id'] != source:
+        raise ValueError('原本战回执属于另一局。')
+    return current
+
+
+def _legacy_game_matches(record, game):
+    from .host import windows_route_clock
+    from .new_run import start_record
+    from .cultivation_factory import _factory_bound_game
+
+    if record['ownership']['game_pid'] != game['pid']:
+        return False
+    start = start_record(record.get('handoff')) or {}
+    if not start.get('creation_task'):
+        # Until an older owner is identified, its pending receipt remains
+        # protected by the same exclusive lock as other HIF entries.
+        return True
+    saved, _ = _factory_bound_game(record, now=windows_route_clock().now())
+    return all(saved.get(key) == game[key] for key in ('pid', 'created_at_100ns'))
+
+
+def _inherited_hif_finals(path, runtime, game, idol, master, latest):
+    from live_decision.hif_current_battle_session import unfinished_formal_finals
+
+    from agent.live_decision.hif_profiles import supported_hif_identity
+
+    from .hif import active_hif_role
+    from .host import windows_route_clock
+    from .new_run import start_record
+    from .cultivation import _budget_container
+    from .battle_policy import FORMAL_PROFILES, retained_profile
+    from .nonbattle_date import navigation_closed
+    from .cultivation_factory import _factory_bound_game
+
+    last, prior = latest or (None, None)
+    if path.is_file() and (last is None or path.stat().st_mtime_ns > last.stat().st_mtime_ns):
+        record = json.loads(path.read_bytes())
+        start = start_record(record.get('handoff')) or {}
+        if record['ownership']['game_pid'] == game['pid'] and start.get('status') == 'complete':
+            saved_game, _ = _factory_bound_game(record, now=windows_route_clock().now())
+            if all(saved_game.get(k) == game[k] for k in ('pid', 'created_at_100ns')):
+                role = active_hif_role(record, default=None)
+                if role is None:
+                    raise ValueError('原本战存档未记录已确认的偶像。')
+                identity = supported_hif_identity(*role)
+                names = [SimpleNamespace(text=value) for value in (identity.idol, identity.song)]
+                tables = {key: master.rows(key) for key in ('Character', 'IdolCard')}
+                budget = (_budget_container(record.get('handoff')) or {}).get('automatic_cultivation') or {}
+                if (cultivation_idol(names, tables) != idol or budget.get('status') == 'complete'
+                        or (record['handoff'].get('closing') or {}).get('state') == 'complete'):
+                    raise ValueError('最近的本战存档已结束或属于另一位偶像。')
+                if (record['transition']['pending'] is not None or (record.get('ledger') or {}).get('pending') is not None
+                        or not navigation_closed(record)):
+                    raise ValueError('原培育仍有待核的页面或资源派发，已保留原始记录。')
+                return record['run_id'], retained_profile(record['handoff']), record
+    if prior and prior.get('idol') == idol and prior.get('produce') in ('produce-007', 'produce-008'):
+        trace = prior['trace_run']
+        if (prior['produce'] == 'produce-008' or 'main' in (prior.get('starts') or {})
+                or prior.get('resume_segment') == 'main' or (runtime / trace / 'main/native-exam.json').is_file()
+                or unfinished_formal_finals(runtime, trace, game['pid'])):
+            policy = (prior.get('exam_policies') or {}).get('main') or prior.get('finals_policy_profile')
+            if policy in FORMAL_PROFILES:
+                return trace, policy, None
+            raise ValueError('当前本战记录缺少原出牌策略。')
+    raise ValueError('没有找到与当前游戏和偶像对应的未结束本战存档。')
+
+
+def _trace_run(runtime, game, report, mode, resume, *, full_hif=False, prior=...):
+    run_id = report['run_id']
+    if not resume:
+        return run_id
+    if prior is ...:
+        prior = _latest_hiro_cultivation(runtime, game)
+    _, prior = prior or (None, None)
+    if prior is not None and prior.get('idol') == report['idol'] and (prior.get('produce') == report['produce'] or
+                              {prior.get('produce'), report['produce']} == {'produce-007', 'produce-008'}):
+        trace = prior['trace_run']
+        starts = prior.get('starts') or {}
+        memory = prior.get('qualifier_memory')
+        from live_decision.hif_current_battle_session import unfinished_formal_finals
+
+        def unfinished(segment):
+            return ((runtime / trace / segment / 'native-exam.json').is_file()
+                    or segment == 'main' and unfinished_formal_finals(runtime, trace, game['pid']))
+
+        if not full_hif and mode in ('qualify', 'main'):
+            other = 'main' if mode == 'qualify' else 'qualify'
+            if unfinished(other):
+                raise ValueError(f'cultivation_unsettled_hif_segment:{other}')
+        resume_main = full_hif and (prior.get('resume_segment') == 'main' or 'main' in starts
+                                    or unfinished('main'))
+        segment = 'main' if resume_main else mode
+        previous_policy = (prior.get('exam_policies') or {}).get(segment)
+        if previous_policy != report['exam_policies'][segment]:
+            if unfinished(segment):
+                raise ValueError(f'当前考试仍有 {previous_policy} 的未结算记录，请用该策略续跑。')
+            if not full_hif and not starts and not (runtime / trace / segment / 'steps.jsonl').is_file():
+                return run_id
+        if starts:
+            report['starts'] = dict(starts)
+        if mode == 'main' and prior.get('inherited_round'):
+            report['inherited_round'] = dict(prior['inherited_round'])
+        if full_hif:
+            if resume_main:
+                report['resume_segment'] = 'main'
+            if memory:
+                report['qualifier_memory'] = list(memory)
+        return trace
+    return run_id

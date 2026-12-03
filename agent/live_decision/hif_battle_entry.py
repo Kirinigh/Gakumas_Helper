@@ -121,7 +121,7 @@ class CurrentPageBattleRequest(HifBattleRequest):
 
 
 def run_current_page_battle(context, *, path, runtime, run_id, game_pid, client_size,
-        policy_profile, authorise_task, expected_round=None):
+        policy_profile, authorise_task, expected_round=None, result_reader=None):
     """Use the visible opening or this battle's original reports on recovery."""
     from .hif_entry_round import current_opening_round
     from .hif_capture_adapter import adapt_hif_context
@@ -150,7 +150,7 @@ def run_current_page_battle(context, *, path, runtime, run_id, game_pid, client_
         attempt_id = f'{time.time_ns() // 1_000_000}-{run_id}-current-battle'
         request = HifBattleRequest.from_record(session.record, attempt_id=attempt_id, client_size=client_size)
         return run_hif_battle(context, path=path, request=request, runtime=runtime,
-            authorised_run_id=run_id, current_session=session)
+            authorised_run_id=run_id, current_session=session, result_reader=result_reader)
 
 
 def _battle_context(context, client_size):
@@ -175,6 +175,23 @@ def _parameters(handoff):
         debug_displayed_effective_cost_min_confidence=.85, debug_preview_delta_min_confidence=.85,
         debug_resource_absolute_min_confidence=.85, debug_expected_initial_hand_count=3,
         debug_require_foreground_window=False)
+
+
+def _remaining_round_one_drinks(context, report):
+    """Translate the bound bottles when the settled final move preserves them."""
+    from .high_score.gkms_master_forms import drink_id
+
+    final = next((event for event in reversed(report.get('live_events', ()))
+                  if event.get('accepted') and (event.get('settlement') or {}).get('terminal')), {})
+    bundle = getattr(context, 'gkh_hif_opening_state', None)
+    if (bundle is None or bundle.drink_slots is None
+            or (final.get('action') or {}).get('kind') not in ('PLAY_CARD', 'END_TURN')):
+        return None
+    try:
+        ids = [drink_id(bundle.kernel.drinks.get(local), native=True) for _, local in bundle.drink_slots]
+    except (ImportError, KeyError, OSError, RuntimeError, ValueError):
+        return None
+    return ids if all(ids) else None
 
 
 def _boundary(report):
@@ -326,7 +343,7 @@ def _verify_return(request, before, after, report):
 
 
 def run_hif_battle(context, *, request, path, runtime, authorised_run_id, observer_module=None, legacy_resume_source=None,
-        parent_deadline=None, identity_readback=None, current_session=None):
+        parent_deadline=None, identity_readback=None, current_session=None, result_reader=None):
     """Return a structured STOP or verified handback; never relay/retry a STOP.
 
     ``request`` is a snapshot, not permission. ``authorised_run_id`` comes from
@@ -372,6 +389,7 @@ def run_hif_battle(context, *, request, path, runtime, authorised_run_id, observ
             request.verify_record(before)
             stage = 'binding'
             battle = _battle_context(context, request.client_size)
+            battle.gkh_hif_result_reader = result_reader
             if observer_module is None:
                 from custom.action import live_decision as observer_module
             catalog = observer_module.SkillCardFeatureCatalog.load(observer_module.CATALOG_PATH)
@@ -410,6 +428,8 @@ def run_hif_battle(context, *, request, path, runtime, authorised_run_id, observ
                         raise ValueError('current battle result differs from its observed terminal receipt')
                     result.update(status='TERMINAL_VERIFIED', current_battle_finished=True,
                         terminal_settlement=deepcopy(terminal), terminal_report=deepcopy(report))
+                    if result_reader is not None and request.round_number == 1:
+                        result['interval_drinks'] = _remaining_round_one_drinks(host.context, report)
                 elif report.get('returned_to_nonbattle') is True:
                     stage = 'terminal_return'
                     _verify_return(request, before, session.record, report)

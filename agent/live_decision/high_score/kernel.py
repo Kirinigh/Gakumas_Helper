@@ -119,6 +119,7 @@ class CardCostKind(str, Enum):
     FULL_POWER = "FULL_POWER"
     CONCENTRATION = "CONCENTRATION"
     GOOD_CONDITION = "GOOD_CONDITION"
+    EXCELLENT_CONDITION = "EXCELLENT_CONDITION"
     GOOD_IMPRESSION = "GOOD_IMPRESSION"
     MOTIVATION = "MOTIVATION"
 
@@ -1441,6 +1442,7 @@ class PythonNiaProKernel:
         resource = {
             CardCostKind.CONCENTRATION: state.concentration,
             CardCostKind.GOOD_CONDITION: state.good_condition_turns,
+            CardCostKind.EXCELLENT_CONDITION: state.excellent_condition_turns,
             CardCostKind.GOOD_IMPRESSION: state.good_impression_turns,
             CardCostKind.MOTIVATION: state.motivation,
         }[kind]
@@ -1469,6 +1471,7 @@ class PythonNiaProKernel:
                 "good_condition_turns",
                 "COST_GOOD_CONDITION",
             ),
+            CardCostKind.EXCELLENT_CONDITION: ("excellent_condition_turns", "COST_EXCELLENT_CONDITION"),
             CardCostKind.GOOD_IMPRESSION: (
                 "good_impression_turns",
                 "COST_GOOD_IMPRESSION",
@@ -1479,6 +1482,8 @@ class PythonNiaProKernel:
         changes = {field_name: remaining}
         if kind is CardCostKind.GOOD_CONDITION and not remaining:
             changes['good_condition_fresh'] = False
+        if kind is CardCostKind.EXCELLENT_CONDITION and not remaining:
+            changes['excellent_condition_fresh'] = False
         return (
             replace(state, **changes),
             (RuleEvent(event_type, card.instance_id, cost),),
