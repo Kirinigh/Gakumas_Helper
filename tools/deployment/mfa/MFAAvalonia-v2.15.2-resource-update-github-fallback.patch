@@ -82,7 +82,15 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaInterface.cs b/MFAAvalonia/Extensio
 diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
 --- a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
 +++ b/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
-@@ -1693,9 +1693,7 @@
+@@ -23,6 +23,7 @@
+ using System.Diagnostics;
+ using System.IO;
+ using System.Linq;
++using System.Runtime.CompilerServices;
+ using System.Runtime.Versioning;
+ using System.Threading;
+ using System.Threading.Tasks;
+@@ -1693,9 +1694,7 @@
                  if (Directory.Exists(tempMaaDir))
                      Directory.Delete(tempMaaDir, true);
  
@@ -93,7 +101,7 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
              }
              catch (Exception e)
              {
-@@ -1961,7 +1959,7 @@
+@@ -1961,7 +1960,7 @@
                  {
                      // 先尝试通过 reco_id 获取识别结果图片
                      var recoIdToken = jObject["reco_id"];
@@ -102,7 +110,64 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
                      {
                          var recoId = Convert.ToInt64(recoIdToken.ToString());
                          if (recoId > 0)
-@@ -3806,7 +3804,13 @@
+@@ -3211,8 +3210,12 @@
+ 
+     private bool TryBeginTaskRun()
+     {
+-        if (Interlocked.CompareExchange(ref _isTaskRunActive, 1, 0) != 0)
+-            return false;
++        lock (_stopRunLock)
++        {
++            if (Interlocked.CompareExchange(ref _isTaskRunActive, 1, 0) != 0)
++                return false;
++            Interlocked.Increment(ref _stopRunId);
++        }
+ 
+         DispatcherHelper.PostOnMainThread(() =>
+         {
+@@ -3234,6 +3237,7 @@
+ 
+     private async Task RunTaskChainAsync(List<DragItemViewModel> tasks, bool onlyStart, bool checkUpdate)
+     {
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         try
+         {
+             await StartTask(tasks, onlyStart, checkUpdate);
+@@ -3246,7 +3250,7 @@
+         {
+             Status = MFATask.MFATaskStatus.FAILED;
+             LoggerHelper.Error($"任务链执行异常：reason={ex.Message}", ex);
+-            Stop(Status, true, onlyStart);
++            QueueStop(stopRunId, "MaaProcessor.RunTaskChainAsync", Status, true, onlyStart, null);
+         }
+         finally
+         {
+@@ -3291,6 +3295,7 @@
+     public async Task StartTask(List<DragItemViewModel>? tasks, bool onlyStart = false, bool checkUpdate = false)
+     {
+         using var logScope = BeginInstanceLogScope("ExecuteTaskQueue", "Worker");
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         ResetActionFailedCount();
+         Interlocked.Exchange(ref _stopCompletionMessageHandled, 0);
+         Status = MFATask.MFATaskStatus.NOT_STARTED;
+@@ -3341,7 +3346,7 @@
+             await TaskManager.RunTaskAsync(async () =>
+             {
+                 await ExecuteTasks(token);
+-                Stop(Status, true, onlyStart);
++                QueueStop(stopRunId, "MaaProcessor.ExecuteTaskQueue", Status, true, onlyStart, null);
+             }, token: token, name: "启动任务");
+         }
+         finally
+@@ -3798,6 +3803,7 @@
+ 
+     async private Task HandleDeviceConnectionAsync(CancellationToken token, bool showMessage = true)
+     {
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         await _connectionGate.WaitAsync(token);
+         Interlocked.Exchange(ref _isConnecting, 1);
+ 
+@@ -3806,7 +3812,13 @@
  
          try
          {
@@ -117,7 +182,7 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
              {
                  return;
              }
-@@ -3842,7 +3846,7 @@
+@@ -3842,7 +3854,7 @@
                  await EnsureAdbTargetReadyAsync(token, showMessage, delayFingerprintMatching);
              }
  
@@ -126,7 +191,7 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
                  ViewModel?.TryReadAdbDeviceFromConfig(false, true, true, false, strictRecoveryTarget);
  
              var tuple = await TryConnectAsync(token);
-@@ -3855,7 +3859,7 @@
+@@ -3855,7 +3867,7 @@
              }
              else if (!connected && controllerType == MaaControllerTypes.Win32 && !tuple.Item2 && shouldRetry)
              {
@@ -135,7 +200,33 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
                      InstanceConfiguration.GetValue(ConfigurationKeys.RetryOnDisconnectedWin32, false),
                      () =>
                      {
-@@ -4009,9 +4013,41 @@
+@@ -3868,7 +3880,7 @@
+             {
+                 _suppressConnectionAttemptErrorToast = previousSuppressConnectionAttemptErrorToast;
+                 if (!tuple.Item2 && shouldRetry)
+-                    HandleConnectionFailureAsync(controllerType, token);
++                    HandleConnectionFailureAsync(controllerType, token, stopRunId);
+                 var connectionException = new InvalidOperationException(ConnectionFailedAfterAllRetriesMessage);
+                 connectionException.Data["controller.type"] = controllerType.ToString();
+                 TelemetryService.RecordTaskFailure(InstanceId, "connection_failed", "connection", connectionException);
+@@ -3984,6 +3996,7 @@
+ 
+     async private Task<bool> RetryConnectionAsync(CancellationToken token, bool showMessage, Func<Task> action, string logKey, bool enable = true, Action? other = null)
+     {
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         if (!enable) return false;
+         token.ThrowIfCancellationRequested();
+         if (showMessage)
+@@ -3993,7 +4006,7 @@
+         await action();
+         if (token.IsCancellationRequested)
+         {
+-            Stop(MFATask.MFATaskStatus.STOPPED);
++            QueueStop(stopRunId, "MaaProcessor.RetryConnectionAsync", MFATask.MFATaskStatus.STOPPED, false, false, null);
+             return false;
+         }
+         other?.Invoke();
+@@ -4009,11 +4022,43 @@
      async private Task<(bool, bool, bool)> TryConnectAsync(CancellationToken token)
      {
          token.ThrowIfCancellationRequested();
@@ -153,7 +244,8 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
          var tuple = await GetTaskerAndBoolAsync(token);
          return (tuple.Item1 is { IsInitialized: true }, tuple.Item2, tuple.Item3);
      }
-+
+ 
+-    private void HandleConnectionFailureAsync(MaaControllerTypes controllerType, CancellationToken token)
 +    private static bool CanReadRecognitionResult(string message) => message is
 +        "Node.Recognition.Succeeded" or "Node.Recognition.Failed" or
 +        "Node.Action.Starting" or "Node.Action.Succeeded" or "Node.Action.Failed";
@@ -174,9 +266,275 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
 +    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "IsWindow")]
 +    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
 +    private static extern bool IsWindowForConnection(nint handle);
- 
-     private void HandleConnectionFailureAsync(MaaControllerTypes controllerType, CancellationToken token)
++
++    private void HandleConnectionFailureAsync(MaaControllerTypes controllerType, CancellationToken token, long stopRunId)
      {
+         // 如果 token 已取消，不需要再调用 Stop，因为已经在其他地方处理了
+         if (token.IsCancellationRequested)
+@@ -4031,7 +4076,7 @@
+             _ => LangKeys.Window
+         };
+         ToastHelper.Warn(LangKeys.Warning_CannotConnect.ToLocalizationFormatted(true, targetKey));
+-        Stop(MFATask.MFATaskStatus.STOPPED);
++        QueueStop(stopRunId, "MaaProcessor.HandleConnectionFailureAsync", MFATask.MFATaskStatus.STOPPED, false, false, null);
+     }
+ 
+ 
+@@ -4144,29 +4189,50 @@
+     #region 停止任务
+ 
+     private readonly Lock _stopLock = new();
+-
+-    public void Stop(MFATask.MFATaskStatus status, bool finished = false, bool onlyStart = false, Action? action = null)
+-    {
+-        EnqueueCommand(() => StopInternal(status, finished, onlyStart, action));
+-    }
+-
+-    private Task StopInternal(MFATask.MFATaskStatus status, bool finished, bool onlyStart, Action? action)
++    private readonly Lock _stopRunLock = new();
++    private long _stopRunId;
++    private long _stopRequestId;
++
++    public void Stop(MFATask.MFATaskStatus status, bool finished = false, bool onlyStart = false, Action? action = null,
++        [CallerMemberName] string caller = "", [CallerFilePath] string callerFile = "")
++    {
++        QueueStop(Volatile.Read(ref _stopRunId), $"{Path.GetFileNameWithoutExtension(callerFile)}.{caller}",
++            status, finished, onlyStart, action);
++    }
++
++    private void QueueStop(long runId, string source, MFATask.MFATaskStatus status, bool finished, bool onlyStart, Action? action)
++    {
++        var requestId = Interlocked.Increment(ref _stopRequestId);
++        using var logScope = BeginInstanceLogScope("QueueStop", "Runtime");
++        LoggerHelper.Info($"停止入队：request={requestId}, run={runId}, source={source}, requested={status}, "
++            + $"finished={finished}, task={ViewModel?.CurrentTaskName}");
++        EnqueueCommand(() => StopInternal(runId, requestId, status, finished, onlyStart, action));
++    }
++
++    private bool IsCurrentStopRun(long runId) => runId == Volatile.Read(ref _stopRunId);
++
++    private Task StopInternal(long runId, long requestId, MFATask.MFATaskStatus status, bool finished, bool onlyStart, Action? action)
+     {
+         using var logScope = BeginInstanceLogScope("StopTask", "Worker");
+-        ResetActionFailedCount();
+-        ClearTaskbarProgress();
+-        _taskQueueTotal = 0;
+-
+         lock (_stopLock)
+         {
+-            LoggerHelper.Info("停止前状态：" + Status);
++            if (!IsCurrentStopRun(runId))
++            {
++                LoggerHelper.Info($"已忽略上一轮的停止：request={requestId}, run={runId}, active_run={_stopRunId}");
++                return Task.CompletedTask;
++            }
++
++            ResetActionFailedCount();
++            ClearTaskbarProgress();
++            _taskQueueTotal = 0;
++            LoggerHelper.Info($"停止前状态：{Status}, request={requestId}, run={runId}");
+             if (Status == MFATask.MFATaskStatus.STOPPING)
+                 return Task.CompletedTask;
+             Status = MFATask.MFATaskStatus.STOPPING;
+             ViewModel?.SetAdbRecoverySelectionLock(false);
+             DispatcherHelper.PostOnMainThread(() =>
+             {
+-                if (ViewModel != null) ViewModel.ToggleEnable = false;
++                if (IsCurrentStopRun(runId) && ViewModel != null) ViewModel.ToggleEnable = false;
+             });
+             try
+             {
+@@ -4184,11 +4250,11 @@
+ 
+                 TaskQueue.Clear();
+ 
+-                ExecuteStopCore(finished, async () =>
++                ExecuteStopCore(runId, finished, async () =>
+                 {
+                     var stopResult = MaaJobStatus.Succeeded;
+ 
+-                    if (MaaTasker is { IsRunning: true, IsStopping: false } && status != MFATask.MFATaskStatus.FAILED && status != MFATask.MFATaskStatus.SUCCEEDED)
++                    if (status != MFATask.MFATaskStatus.FAILED && status != MFATask.MFATaskStatus.SUCCEEDED)
+                     {
+ 
+                         // 持续尝试停止直到返回 Succeeded
+@@ -4197,9 +4263,12 @@
+ 
+                         for (int i = 0; i < maxRetries; i++)
+                         {
+-                            LoggerHelper.Info($"正在尝试停止任务执行器，第 {i + 1} 次。");
+-                            stopResult = AbortCurrentTasker();
+-                            LoggerHelper.Info($"第 {i + 1} 次停止任务执行器返回：{stopResult}，准备重试。");
++                            var waitForStop = PostStopForRun(runId, initialAttempt: i == 0);
++                            if (waitForStop == null)
++                                break;
++                            LoggerHelper.Info($"正在尝试停止任务执行器，第 {i + 1} 次，request={requestId}。");
++                            stopResult = waitForStop();
++                            LoggerHelper.Info($"第 {i + 1} 次停止任务执行器返回：{stopResult}，request={requestId}。");
+ 
+                             if (stopResult == MaaJobStatus.Succeeded)
+                                 break;
+@@ -4208,10 +4277,12 @@
+                         }
+ 
+                     }
+-                    HandleStopResult(status, stopResult, onlyStart, action, isUpdateRelated);
++                    if (!IsCurrentStopRun(runId))
++                        return;
++                    HandleStopResult(runId, status, stopResult, onlyStart, action, isUpdateRelated);
+                     DispatcherHelper.PostOnMainThread(() =>
+                     {
+-                        if (ViewModel != null) ViewModel.ToggleEnable = true;
++                        if (IsCurrentStopRun(runId) && ViewModel != null) ViewModel.ToggleEnable = true;
+                     });
+                 });
+             }
+@@ -4219,7 +4290,7 @@
+             {
+                 DispatcherHelper.PostOnMainThread(() =>
+                 {
+-                    if (ViewModel != null) ViewModel.ToggleEnable = true;
++                    if (IsCurrentStopRun(runId) && ViewModel != null) ViewModel.ToggleEnable = true;
+                 });
+                 HandleStopException(ex);
+             }
+@@ -4247,32 +4318,45 @@
+             || finished;
+     }
+ 
+-    private void ExecuteStopCore(bool finished, Action stopAction)
++    private void ExecuteStopCore(long runId, bool finished, Action stopAction)
+     {
+         TaskManager.RunTaskAsync(() =>
+         {
+-            if (!finished) DispatcherHelper.PostOnMainThread(() => AddLogByKey(LangKeys.Stopping, (IBrush?)null));
++            if (!IsCurrentStopRun(runId))
++                return;
++            if (!finished) DispatcherHelper.PostOnMainThread(() =>
++            {
++                if (IsCurrentStopRun(runId)) AddLogByKey(LangKeys.Stopping, (IBrush?)null);
++            });
+ 
+             stopAction.Invoke();
+ 
+-            DispatcherHelper.PostOnMainThread(() => Instances.RootViewModel.Idle = true);
++            DispatcherHelper.PostOnMainThread(() =>
++            {
++                if (IsCurrentStopRun(runId)) Instances.RootViewModel.Idle = true;
++            });
+         }, null, "停止maafw任务");
+     }
+ 
+-    private MaaJobStatus AbortCurrentTasker()
+-    {
+-        if (MaaTasker == null)
+-            return MaaJobStatus.Succeeded;
+-        var status = MaaTasker.Stop().Wait();
+-
+-        return status;
+-    }
+-
+-    private void HandleStopResult(MFATask.MFATaskStatus status, MaaJobStatus success, bool onlyStart, Action? action = null, bool isUpdateRelated = false)
+-    {
++    private Func<MaaJobStatus>? PostStopForRun(long runId, bool initialAttempt)
++    {
++        // Posting and starting a new run share the short lock. Waiting for Maa does not.
++        lock (_stopRunLock)
++        {
++            if (!IsCurrentStopRun(runId) || MaaTasker is not { IsRunning: true } tasker || (initialAttempt && tasker.IsStopping))
++                return null;
++            var job = tasker.Stop();
++            return () => job.Wait();
++        }
++    }
++
++    private void HandleStopResult(long runId, MFATask.MFATaskStatus status, MaaJobStatus success, bool onlyStart, Action? action = null, bool isUpdateRelated = false)
++    {
++        if (!IsCurrentStopRun(runId))
++            return;
+         if (success == MaaJobStatus.Succeeded)
+         {
+-            DisplayTaskCompletionMessage(status, onlyStart, action);
++            DisplayTaskCompletionMessage(runId, status, onlyStart, action);
+         }
+         else if (success == MaaJobStatus.Invalid)
+         {
+@@ -4286,10 +4370,10 @@
+         {
+             VersionChecker.Check();
+         }
+-        _tempTasks = [];
+-    }
+-
+-    private void DisplayTaskCompletionMessage(MFATask.MFATaskStatus status, bool onlyStart = false, Action? action = null)
++        if (IsCurrentStopRun(runId)) _tempTasks = [];
++    }
++
++    private void DisplayTaskCompletionMessage(long runId, MFATask.MFATaskStatus status, bool onlyStart = false, Action? action = null)
+     {
+         if (Interlocked.Exchange(ref _stopCompletionMessageHandled, 1) == 1)
+         {
+@@ -4312,7 +4396,8 @@
+             {
+                 Task.Delay(400).ContinueWith(_ =>
+                 {
+-
++                    if (!IsCurrentStopRun(runId))
++                        return;
+                     ToastHelper.Info(LangKeys.TaskStopped.ToLocalization());
+                     AddLogByKey(LangKeys.TaskAbandoned, (IBrush?)null);
+                 });
+@@ -4723,6 +4808,42 @@
+ 
+     #region 自定义识别和动作注册
+ 
++    private bool SaveArenaNextSeason(string sourceCase, string targetCase)
++    {
++        return DispatcherHelper.RunOnMainThread(() =>
++        {
++            if (ViewModel == null || CancellationTokenSource?.IsCancellationRequested != false)
++                return false;
++
++            var tasks = ViewModel.TaskItemViewModels.Where(item => !item.IsResourceOptionItem).ToList();
++            var running = tasks.Where(item => item.RunState == TaskRunState.Running
++                && item.InterfaceItem is { Name: "每日挑战", Entry: "Challenge" }).Take(2).ToArray();
++            if (running.Length != 1 || running[0].InterfaceItem.Option is not { } options)
++                return false;
++
++            var change = DynamicOptionCases.FindArenaPreparationSelection(
++                options, Interface?.Option, AppPaths.InterfaceJsonPath, sourceCase, targetCase);
++            if (change is not { } next) return false;
++            var previousIndex = next.Selection.Index;
++            next.Selection.Index = next.Index;
++            try
++            {
++                InstanceConfiguration.SaveArenaTaskItems(tasks.Select(item => item.InterfaceItem).ToList());
++            }
++            catch
++            {
++                next.Selection.Index = previousIndex;
++                throw;
++            }
++            if (running[0].EnableSetting)
++            {
++                running[0].EnableSetting = false;
++                running[0].EnableSetting = true;
++            }
++            return true;
++        });
++    }
++
+     /// <summary>
+     /// 注册自定义识别器和动作
+     /// </summary>
+@@ -4741,6 +4862,7 @@
+             tasker.Resource.Register(new Custom.KillProcessAction());
+             tasker.Resource.Register(new Custom.ComputerOperationAction());
+             tasker.Resource.Register(new Custom.WebhookAction());
++            tasker.Resource.Register(new Custom.ArenaSaveNextSeasonAction(SaveArenaNextSeason));
+             // tasker.Resource.Register(new Custom.HeiLiuAction((content, color) => AddLog(content, color)));
+             LoggerHelper.Info("已注册内置特殊任务动作。");
+ 
 diff --git a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs b/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
 --- a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
 +++ b/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
@@ -1431,7 +1789,15 @@ diff --git a/MFAAvalonia/Helper/VersionChecker.cs b/MFAAvalonia/Helper/VersionCh
 diff --git a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs b/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
 --- a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
 +++ b/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
-@@ -665,6 +665,8 @@
+@@ -22,6 +22,7 @@
+ using Newtonsoft.Json.Linq;
+ using SukiUI.Dialogs;
+ using System;
++using System.Runtime.CompilerServices;
+ using System.Buffers;
+ using System.Collections.Generic;
+ using System.Collections.ObjectModel;
+@@ -665,6 +666,8 @@
              return;
          }
  
@@ -1440,7 +1806,7 @@ diff --git a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs b/MFAAvalonia/Vi
          // 验证所有已勾选任务的 input 选项
          var failedTasks = new List<string>();
          foreach (var task in TaskItemViewModels)
-@@ -693,6 +695,16 @@
+@@ -693,6 +696,16 @@
          }
  
          Processor.Start();
@@ -1457,6 +1823,19 @@ diff --git a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs b/MFAAvalonia/Vi
      }
  
      private bool HasApplicablePreTask()
+@@ -706,9 +719,9 @@
+                 || preTask.Resource.Any(name => string.Equals(name, resourceName, StringComparison.OrdinalIgnoreCase)))) == true;
+     }
+ 
+-    public void StopTask(Action? action = null)
+-    {
+-        Processor.Stop(MFATask.MFATaskStatus.STOPPED, action: action);
++    public void StopTask(Action? action = null, [CallerMemberName] string caller = "", [CallerFilePath] string callerFile = "")
++    {
++        Processor.Stop(MFATask.MFATaskStatus.STOPPED, action: action, caller: caller, callerFile: callerFile);
+     }
+ 
+     private static string? ValidateOptionsRecursive(IEnumerable<MaaInterface.MaaInterfaceSelectOption> options)
 diff --git a/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs b/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs
 --- a/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs
 +++ b/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs
@@ -1473,7 +1852,7 @@ diff --git a/MFAAvalonia/Helper/DynamicOptionCases.cs b/MFAAvalonia/Helper/Dynam
 new file mode 100644
 --- /dev/null
 +++ b/MFAAvalonia/Helper/DynamicOptionCases.cs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,173 @@
 +using MFAAvalonia.Extensions.MaaFW;
 +using Newtonsoft.Json;
 +using Newtonsoft.Json.Linq;
@@ -1585,6 +1964,38 @@ new file mode 100644
 +        if (selection.Index == index) return false;
 +        selection.Index = index;
 +        return true;
++    }
++
++    internal static (MaaInterface.MaaInterfaceSelectOption Selection, int Index)? FindArenaPreparationSelection(
++        IEnumerable<MaaInterface.MaaInterfaceSelectOption> options,
++        Dictionary<string, MaaInterface.MaaInterfaceOption>? definitions,
++        string path, string sourceCase, string targetCase)
++    {
++        const string name = "竞技场期数";
++        if (definitions == null || !definitions.TryGetValue(name, out var definition)
++            || !definition.DynamicCases || !definition.IsSelect)
++            return null;
++
++        static IEnumerable<MaaInterface.MaaInterfaceSelectOption> Find(
++            IEnumerable<MaaInterface.MaaInterfaceSelectOption> options)
++        {
++            foreach (var option in options)
++            {
++                if (option.Name == name) yield return option;
++                if (option.SubOptions != null)
++                    foreach (var nested in Find(option.SubOptions)) yield return nested;
++            }
++        }
++        var selections = Find(options).Take(2).ToArray();
++        if (selections.Length != 1) return null;
++
++        TryRefresh(name, definition, path);
++        if (definition.Cases is not { Count: > 0 } cases) return null;
++        var selection = selections[0];
++        var current = selection.Index ?? cases.FindIndex(c => c.Name == definition.DefaultCase);
++        if (current < 0 || current >= cases.Count || cases[current].Name != sourceCase) return null;
++        var target = cases.FindIndex(c => c.Name == targetCase && c.ReplacementCase == null);
++        return target >= 0 && target != current ? (selection, target) : null;
 +    }
 +
 +    internal static bool RefreshSelections(IEnumerable<MaaInterface.MaaInterfaceSelectOption> selections,
@@ -2579,3 +2990,102 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/AgentHelper.cs b/MFAAvalonia/Extension
      private static void ApplyPiEnvironmentVariables(ProcessStartInfo startInfo, MaaProcessor processor)
      {
          SetEnvironmentVariable(startInfo, "PI_INTERFACE_VERSION", PiInterfaceVersion);
+diff --git a/MFAAvalonia/Configuration/InstanceConfiguration.cs b/MFAAvalonia/Configuration/InstanceConfiguration.cs
+--- a/MFAAvalonia/Configuration/InstanceConfiguration.cs
++++ b/MFAAvalonia/Configuration/InstanceConfiguration.cs
+@@ -97,6 +97,15 @@
+         SaveInstanceConfig();
+     }
+ 
++    internal void SaveArenaTaskItems(object tasks)
++    {
++        if (_isDeleted) throw new InvalidOperationException("The task instance has been deleted.");
++        var updated = new Dictionary<string, object>(_config) { [ConfigurationKeys.TaskItems] = tasks };
++        JsonHelper.SaveJsonAtomically(GetConfigFilePath(), updated,
++            new MaaInterfaceSelectAdvancedConverter(false), new MaaInterfaceSelectOptionConverter(false));
++        _config[ConfigurationKeys.TaskItems] = tasks;
++    }
++
+     public void RemoveValue(string key)
+     {
+         if (_isDeleted) return;
+diff --git a/MFAAvalonia/Extensions/MaaFW/Custom/ArenaSaveNextSeasonAction.cs b/MFAAvalonia/Extensions/MaaFW/Custom/ArenaSaveNextSeasonAction.cs
+new file mode 100644
+--- /dev/null
++++ b/MFAAvalonia/Extensions/MaaFW/Custom/ArenaSaveNextSeasonAction.cs
+@@ -0,0 +1,44 @@
++using MaaFramework.Binding;
++using MaaFramework.Binding.Custom;
++using MFAAvalonia.Helper;
++using Newtonsoft.Json.Linq;
++using System;
++
++namespace MFAAvalonia.Extensions.MaaFW.Custom;
++
++internal sealed class ArenaSaveNextSeasonAction(Func<string, string, bool> save) : IMaaCustomAction
++{
++    public string Name { get; set; } = "ArenaSaveNextSeason";
++
++    public bool Run<T>(T context, in RunArgs args, in RunResults results) where T : IMaaContext
++    {
++        try
++        {
++            ActionParamHelper.ThrowIfStopping(context);
++            var parameters = ActionParamHelper.Parse(args.ActionParam);
++            if (parameters["next_season"] is not { Type: JTokenType.Integer } next)
++                return false;
++            var season = next.Value<int>();
++            if (season <= 0) return false;
++            var targetCase = FormattableString.Invariant($"season-{season}");
++            var source = parameters["from_season"];
++            if (source is { Type: JTokenType.Integer })
++            {
++                var previous = source.Value<int>();
++                return previous > 0 && previous < season
++                    && save(FormattableString.Invariant($"season-{previous}"), targetCase);
++            }
++            return source?.Type == JTokenType.String && source.Value<string>() == "latest"
++                && save("latest", targetCase);
++        }
++        catch (MaaStopException)
++        {
++            return false;
++        }
++        catch (Exception ex)
++        {
++            LoggerHelper.Warning($"每日挑战下一期期数保存失败：{ex.Message}");
++            return false;
++        }
++    }
++}
+diff --git a/MFAAvalonia/Helper/JsonHelper.cs b/MFAAvalonia/Helper/JsonHelper.cs
+--- a/MFAAvalonia/Helper/JsonHelper.cs
++++ b/MFAAvalonia/Helper/JsonHelper.cs
+@@ -56,8 +56,27 @@
+         }
+         catch (Exception ex)
+         {
+             LoggerHelper.Error($"配置保存失败：{Path.GetFileName(filePath)}", ex);
++        }
++    }
++
++    internal static void SaveJsonAtomically<T>(string filePath, T config, params JsonConverter[] converters)
++    {
++        EnsureDirectory(filePath);
++        var temporary = $"{filePath}.{Guid.NewGuid():N}.tmp";
++        try
++        {
++            File.WriteAllText(temporary, TrySerialize(config, converters));
++            File.Move(temporary, filePath, overwrite: true);
++        }
++        finally
++        {
++            try { File.Delete(temporary); }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
++            {
++                LoggerHelper.Warning($"未能清理临时期数配置：{ex.Message}");
++            }
+         }
+     }
+ 
+     // 加载配置（基于LoadJson）

@@ -17,7 +17,7 @@ from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
 from .reader import ArenaPageState, classify_arena_page
-from .recovery import error_retry_box
+from .recovery import ARENA_LOADING_TEXT, error_retry_box
 from .task_log import arena_task_log, diagnostic_logger, report_action_failure
 from .cancellation import cancellation_for
 from .challenge_flow import (
@@ -297,8 +297,6 @@ _DEFAULT_ACTION_NEXT = {
     "ChallengeRetryBeforeResult": ["ChallengeResultRecord", "ChallengeSkip", "ChallengeOutcomeContinue"],
     "ChallengeOutcomeContinue": ["ChallengeResultRecord"],
     "ChallengeRetryBeforeFinish": ["ChallengeFinish"],
-    "ChallengeRetryBeforeReturn": ["ChallengeVerifyRefresh"],
-    "ChallengeRetryBeforeResumeReturn": ["ChallengeResumeVerify"],
 }
 
 
@@ -836,12 +834,15 @@ class ArenaChallengeVerifyRefreshAction(CustomAction):
             return False
         started = time.monotonic()
         deadline = started + return_budget["remaining_seconds"]
+        retry_deadline = started + return_budget.get("retry_remaining_seconds", 0.0)
+        retry_confirmed = "communication_retry_deadline" in return_budget
+        retry_proof_center: tuple[int, int] | None = None
         reward_close_clicks = return_budget["reward_close_clicks"]
         finish_resend_clicks = return_budget["finish_resend_clicks"]
         finish_proof_box: tuple[int, int, int, int] | None = None
         last_return_evidence: dict[str, object] = {}
-        expired_return_probe = return_budget["remaining_seconds"] <= 0
-        while expired_return_probe or time.monotonic() < deadline:
+        expired_return_probe = max(deadline, retry_deadline) <= started
+        while expired_return_probe or time.monotonic() < max(deadline, retry_deadline):
             expired_return_probe = False
             image = _capture(context)
             detail = context.run_recognition("ArenaReaderOpponentCards", image)
@@ -917,6 +918,8 @@ class ArenaChallengeVerifyRefreshAction(CustomAction):
                     context, image,
                     accept=lambda evidence: (
                         _connection_pending(evidence)
+                        or _communication_retry_box(evidence) is not None
+                        or any(re.fullmatch(ARENA_LOADING_TEXT, str(getattr(row, "text", ""))) for row in evidence)
                         or read_page_state(evidence)[0] in {"RETURNED", "CLOSE_REWARD"}
                     ),
                 )
@@ -941,7 +944,33 @@ class ArenaChallengeVerifyRefreshAction(CustomAction):
                 "wall_seconds": round(observed_at - started, 6),
                 "screenshots_persisted": False,
             }
-            if page_state == "RETURNED":
+            retry_box = _communication_retry_box(rows)
+            loading = _connection_pending(rows) or any(
+                re.fullmatch(ARENA_LOADING_TEXT, str(getattr(row, "text", ""))) for row in rows
+            )
+            if retry_box is not None and not retry_confirmed and observed_at < deadline:
+                x, y, width, height = retry_box
+                center = (x + width // 2, y + height // 2)
+                if retry_proof_center is not None and all(
+                    abs(value - previous) <= 8
+                    for value, previous in zip(center, retry_proof_center, strict=True)
+                ):
+                    try:
+                        cancellation_for(context).check()
+                        _retry_communication(context, self._record_store, pending_capture_id, retry_box)
+                        recorded_at = time.monotonic()
+                        retry_budget = self._record_store.note_return_communication_retry(pending_capture_id)
+                        retry_deadline = recorded_at + retry_budget["retry_remaining_seconds"]
+                    except ArenaChallengeFlowError as error:
+                        logger.error(f"竞技场回场通讯重试未完成，已停止: {error}")
+                        return False
+                    retry_confirmed = True
+                retry_proof_center = center
+                finish_proof_box = None
+                time.sleep(0.25)
+                continue
+            retry_proof_center = None
+            if page_state == "RETURNED" and retry_box is None and not loading:
                 try:
                     result_path = self._record_store.complete_return(
                         pending_capture_id,
@@ -966,8 +995,12 @@ class ArenaChallengeVerifyRefreshAction(CustomAction):
                 _show_saved_result(context, pending_capture_id, self._record_store, result_path=result_path)
                 arena_task_log.returned(context, pending_capture_id, exhausted=last_return_evidence["daily_attempts_exhausted"])
                 return True
-            if observed_at >= deadline:
+            if observed_at >= max(deadline, retry_deadline):
                 break
+            if observed_at >= deadline or loading or retry_box is not None:
+                finish_proof_box = None
+                time.sleep(0.25)
+                continue
             if page_state == "RESEND_FINISH":
                 current_finish_box = tuple(int(value) for value in finish_results[0].box)
                 if finish_proof_box is None or any(
@@ -1059,5 +1092,5 @@ class ArenaChallengeVerifyRefreshAction(CustomAction):
             )
         except ArenaChallengeFlowError as error:
             logger.error(f"竞技场回场超时证据未能持久化: {error}")
-        logger.error("竞技场对战结束后未在 20 秒内返回竞技场主界面，已停止下一轮")
+        logger.error("竞技场对战结束后未在回场时限内确认竞技场主界面，已停止下一轮")
         return False

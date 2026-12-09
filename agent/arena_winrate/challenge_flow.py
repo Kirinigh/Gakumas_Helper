@@ -1661,6 +1661,23 @@ class ArenaChallengeRecordStore:
         self._write_atomic(self.pending_path, pending)
         return True
 
+    _RETURN_RETRY_WAIT_SECONDS = 5.0
+
+    def note_return_communication_retry(self, capture_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+        """Allow one bounded observation window after a confirmed return retry."""
+        now = datetime.now(timezone.utc) if now is None else now
+        self.begin_return_recovery(capture_id, now=now)
+        pending = self._pending_for_capture(capture_id)
+        if self._recovery_budget(pending)["communication_retries"] != 1:
+            raise ArenaChallengeFlowError("return communication retry was not reserved")
+        budget = pending["return_recovery"]
+        if "communication_retry_deadline" not in budget:
+            window = timedelta(seconds=self._RETURN_RETRY_WAIT_SECONDS)
+            deadline = min(now, datetime.fromisoformat(budget["deadline"])) + window
+            budget["communication_retry_deadline"] = deadline.isoformat()
+            self._write_atomic(self.pending_path, pending)
+        return self.begin_return_recovery(capture_id, now=now)
+
     def begin_return_recovery(self, capture_id: str, *, now: datetime | None = None) -> dict[str, Any]:
         """Keep the existing 20-second/3-close/1-finish allowance across reentry."""
 
@@ -1687,10 +1704,21 @@ class ArenaChallengeRecordStore:
             self._write_atomic(self.pending_path, pending)
         self._validate_return_budget(budget)
         try:
-            remaining = (datetime.fromisoformat(budget["deadline"]) - now).total_seconds()
+            deadline = datetime.fromisoformat(budget["deadline"])
+            remaining = (deadline - now).total_seconds()
+            retry_remaining = 0.0
+            if "communication_retry_deadline" in budget:
+                retry_deadline = datetime.fromisoformat(budget["communication_retry_deadline"])
+                retry_remaining = (retry_deadline - now).total_seconds()
+                if (retry_deadline - deadline).total_seconds() > self._RETURN_RETRY_WAIT_SECONDS:
+                    raise ValueError("communication retry exceeds the return allowance")
         except (ValueError, TypeError) as error:
             raise ArenaChallengeFlowError("return recovery deadline is invalid") from error
-        return {**budget, "remaining_seconds": max(0.0, min(20.0, remaining))}
+        return {
+            **budget,
+            "remaining_seconds": max(0.0, min(20.0, remaining)),
+            "retry_remaining_seconds": max(0.0, min(self._RETURN_RETRY_WAIT_SECONDS, retry_remaining)),
+        }
 
     @staticmethod
     def _validate_return_budget(budget: Any) -> None:
@@ -1713,6 +1741,7 @@ class ArenaChallengeRecordStore:
             return False
         pending = self._pending_for_capture(capture_id)
         budget.pop("remaining_seconds")
+        budget.pop("retry_remaining_seconds")
         budget[kind] += 1
         pending["return_recovery"] = budget
         self._write_atomic(self.pending_path, pending)

@@ -564,7 +564,7 @@
       "ChallengeSelector"
     ],
     "on_error": [
-      "ChallengeRetryBeforeReturn"
+      "ChallengeWinRateStop"
     ]
   },
   "ArenaChallengeAwaitFormalResult": {
@@ -675,7 +675,7 @@
     },
     "next": [],
     "on_error": [
-      "ChallengeRetryBeforeResumeReturn"
+      "ChallengeWinRateStop"
     ]
   },
   "ChallengeRetryAfterStart": {
@@ -748,42 +748,6 @@
     },
     "next": [
       "ChallengeFinish"
-    ],
-    "on_error": [
-      "ChallengeWinRateStop"
-    ]
-  },
-  "ChallengeRetryBeforeReturn": {
-    "recognition": {
-      "type": "DirectHit",
-      "param": {}
-    },
-    "action": {
-      "type": "Custom",
-      "param": {
-        "custom_action": "ArenaChallengeRetryCurrentBattle"
-      }
-    },
-    "next": [
-      "ChallengeVerifyRefresh"
-    ],
-    "on_error": [
-      "ChallengeWinRateStop"
-    ]
-  },
-  "ChallengeRetryBeforeResumeReturn": {
-    "recognition": {
-      "type": "DirectHit",
-      "param": {}
-    },
-    "action": {
-      "type": "Custom",
-      "param": {
-        "custom_action": "ArenaChallengeRetryCurrentBattle"
-      }
-    },
-    "next": [
-      "ChallengeResumeVerify"
     ],
     "on_error": [
       "ChallengeWinRateStop"
@@ -1047,5 +1011,16 @@
     "action": {
       "type": "DoNothing"
     }
+  },
+  "ChallengeSaveNextSeason": {
+    "recognition": {
+      "type": "DirectHit",
+      "param": {}
+    },
+    "action": {
+      "type": "DoNothing",
+      "param": {}
+    },
+    "next": []
   }
 }

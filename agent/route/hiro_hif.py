@@ -8,7 +8,7 @@ from agent.live_decision.ocr_nodes import read_ocr_node
 from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file, hiro_hif_campaign
 from agent.live_decision.hiro_maa_device import HiroMaaDevice, hiro_maa_route
 
-from .hiro_cultivation import _replace, _hiro_diagnostics, run_hiro_cultivation
+from .hiro_cultivation import _replace, _resume_hiro_hif, _hiro_diagnostics, run_hiro_cultivation
 from .qualifier_result import qualifier_certificate
 
 
@@ -123,7 +123,7 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
                     if not entered_save and _resume_button_visible(finish, frame):
                         # After title or login rewards the resume dialog can
                         # first become visible on the landing screen.
-                        finish.resume_produce(rt)
+                        _resume_hiro_hif(rt)
                         entered_save = True
                         frame = rt.screen.shot()
                         hit = rt.classify(frame.img)
@@ -131,15 +131,16 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
                     if entered_save and scene in ('LOADING', 'TRANSITION', 'unknown'):
                         # The resume button can disappear during loading.
                         # Hiro's second pass recognizes the in-produce page.
-                        finish.resume_produce(rt)
+                        _resume_hiro_hif(rt)
                         frame = rt.screen.shot()
                         scene = rt.classify(frame.img).name
 
                 recovery = SimpleNamespace(recover=lambda kind, detail:
                     log(dict(event='hiro_runtime_diagnostic', level='WARNING', source=kind, message=detail)))
                 try:
+                    resume = _resume_hiro_hif if resume_entry is finish.resume_produce else resume_entry
                     hiro_module('runtime.play').segment_with_date_changes(rt, recovery, new=None,
-                        resume=lambda: resume_entry(rt), play_until=landing)
+                        resume=lambda: resume(rt), play_until=landing)
                 except (loop.ResumeBlocked, device_errors.DeviceError, hiro_module('loop.date_change').DataLinkBlocked) as error:
                     log(dict(event='hiro_hif_segment_stopped', mode='resume', reason=str(error)))
                     return 3

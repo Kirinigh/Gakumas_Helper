@@ -164,3 +164,10 @@ game accuracy and complete produce-flow acceptance remain unverified.
 上游目录在固定生产修订 `93f5d49a8b24667dfc4aacb335b6ea487930f801` 改用 CSV，构建及正常更新均使用同修订的官方转换器派生 JSON，并验证真实源码、转换器及派生结果。此格式兼容不替代卡牌身份和参考继承检查。正式910基底与922目录的兼容只接受完整922条内容、字段类型及数组顺序一致的转换结果。
 
 上述来源、旧数据继承和禁用状态须由本批离线发布检查复核；真实 DMM 独立样本、完整竞技场读取和节拍验收仍待完成，不将来源自查询或保存样本回放称为实机通过。既有来源和权利声明继续适用。
+
+### v1.0.1 新卡与偶像图库
+
+- 技能卡 936–939 和 P 道具 526–529 的身份和强化关系由固定的正式目录与原生主表复核。技能参考使用 PC 清单 `705100:0097` 的两份发行方原画及固定的社区普通／强化界面图，P 道具参考和正文使用 [gakumas-tools 固定部署 b5b62dde](https://github.com/gakumas-tools/gakumas-tools/tree/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84) 中的公开图标和详情。随包提供数值参考、强化标记及结构化数据。目录数据和项目代码各按原许可证发布，游戏图形权利仍归权利人。 [P 道具来源与逐项摘要](tools/p-item-embedding/evidence/p_item_production_source_published_ui_20261208.json)
+- 固定 Hiro 的偶像头像识别图库从 504 张补到 551 张。新增 47 张来自 [KAA 固定数据包](https://github.com/kotonebot/kaa-game-data/releases/tag/data-edc305aac3ac0204806c96164ce36fb795ba81e1)，源档 SHA-256 为 `46d66cbe64198443573c251587221cc35615e54b5c4a724846cfd0c19212bca7`，按运行清单逐张绑定。游戏图像随识别资料提供，其权利仍归原权利人。
+
+配套竞技场模拟组件固定 [gakumas-tools 生产修订 8827b07f](https://github.com/gakumas-tools/gakumas-tools/tree/8827b07f5aefa0b67c873723551ddf0e6b245873)。首次构建固定源树及依赖，技能、P 道具、费用参考与正文按随包清单校验。配套 MFA Core 源自 [MFAAvalonia v2.15.2](https://github.com/MaaXYZ/MFAAvalonia/tree/6065fe33798b72906c5079fa6f210646801d9a5c)，使用 [.NET SDK 10.0.400](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 的确定性构建。对应补丁与原有构建方式见 [MFA Core 补丁](tools/deployment/mfa/MFAAvalonia-v2.15.2-resource-update-github-fallback.patch)。Hiro、Rust 和 SIMD OCR 对应源码与 v1.0.0 的固定运行时相同。

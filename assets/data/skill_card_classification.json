@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "revision": "task095-skill-classification-935-ui-20261130",
+  "revision": "task095-skill-classification-939-ui-20261208",
   "status": "OFFLINE_VALIDATED",
   "classification_rule": "game_facets_v1_all_legend_other",
   "runtime_filtering_enabled": false,
   "sources": {
-    "catalog_revision": "51746f3c0faec290e8f54a2ce199ac0ca882d67c",
-    "catalog_sha256": "D75DB5625637302B9D03371B5ECB8384F6C0B7B9D0C46F5D2F12463BDDF7B3FA",
-    "decoded_master_sha256": "6B52762F23D5C62E5432175160005FAA3DC8182464E00BC3E4CF52DB0F8DD474",
+    "catalog_revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
+    "catalog_sha256": "9C8450839AE5ABB85CE2AB443F5E1A0A8F4B4AF56D6C869B9863BF7A21CC6A39",
+    "decoded_master_sha256": "784ED84BD6F1A38852F2AC469094DC0A2FC8A3E66AA10E698B5D2AEE1BBC72E4",
     "datasets": [
       {
         "dataset_id": "task075-authoritative-705100:0036",
@@ -56,6 +56,10 @@
       {
         "dataset_id": "task095-skill-card-extension-pc-705100-0093-929-935-20261130",
         "manifest_sha256": "FAF06670AE7EE19444B5C0DE9CC9342DF08020B36288F8ACCB3375463B4A0397"
+      },
+      {
+        "dataset_id": "task095-skill-card-extension-pc-705100-0097-936-939-20261208",
+        "manifest_sha256": "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172"
       }
     ]
   },
@@ -21657,6 +21661,98 @@
         "originCharacterId": "",
         "kind_basis": "user_rule_all_legend_other"
       }
+    },
+    {
+      "business_id": 936,
+      "name": "スーパースターの光",
+      "upgraded": false,
+      "internal_id": "p_card-01-ido-3_295",
+      "asset_id": "img_general_skillcard_ido-3_295",
+      "plan": "sense",
+      "kind": "p_idol",
+      "rarity": "SSR",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 169,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-ttmr-3-019",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
+      }
+    },
+    {
+      "business_id": 937,
+      "name": "スーパースターの光+",
+      "upgraded": true,
+      "internal_id": "p_card-01-ido-3_295",
+      "asset_id": "img_general_skillcard_ido-3_295",
+      "plan": "sense",
+      "kind": "p_idol",
+      "rarity": "SSR",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 169,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-ttmr-3-019",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
+      }
+    },
+    {
+      "business_id": 938,
+      "name": "私のなりたい姿",
+      "upgraded": false,
+      "internal_id": "p_card-01-ido-3_296",
+      "asset_id": "img_general_skillcard_ido-3_296",
+      "plan": "sense",
+      "kind": "p_idol",
+      "rarity": "SSR",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 170,
+        "catalog_rarity": "SSR",
+        "card_type": "active",
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hrnm-3-019",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
+      }
+    },
+    {
+      "business_id": 939,
+      "name": "私のなりたい姿+",
+      "upgraded": true,
+      "internal_id": "p_card-01-ido-3_296",
+      "asset_id": "img_general_skillcard_ido-3_296",
+      "plan": "sense",
+      "kind": "p_idol",
+      "rarity": "SSR",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 170,
+        "catalog_rarity": "SSR",
+        "card_type": "active",
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hrnm-3-019",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
+      }
     }
   ],
   "indexes": {
@@ -22029,7 +22125,11 @@
         929,
         930,
         933,
-        934
+        934,
+        936,
+        937,
+        938,
+        939
       ],
       "logic": [
         9,
@@ -22964,7 +23064,11 @@
         929,
         930,
         931,
-        932
+        932,
+        936,
+        937,
+        938,
+        939
       ],
       "support": [
         236,
@@ -24035,7 +24139,11 @@
         931,
         932,
         933,
-        934
+        934,
+        936,
+        937,
+        938,
+        939
       ],
       "SR": [
         70,
@@ -24501,19 +24609,19 @@
   "counts": {
     "plan": {
       "free": 65,
-      "sense": 301,
+      "sense": 305,
       "logic": 315,
       "anomaly": 254
     },
     "kind": {
-      "p_idol": 358,
+      "p_idol": 362,
       "support": 120,
       "basic": 68,
       "other": 389
     },
     "rarity": {
       "L": 28,
-      "SSR": 454,
+      "SSR": 458,
       "SR": 218,
       "R": 154,
       "N": 81
@@ -24522,26 +24630,26 @@
   "gallery_coverage": [
     {
       "component": "skill-base",
-      "manifest_sha256": "FB2BB573B1ACC8E98A48B9FB8B0F76C2EB6892DE347923C0468E00FBF896D8D3",
-      "gallery_sha256": "EEE71969831C23A3D3388E72E126BF03D2F1CF3E105D975D365FE9CE10806FAC",
-      "row_count": 4381,
-      "business_id_count": 935,
+      "manifest_sha256": "F9815CB4763F34F39E2E3601F346CE1A8C9D89918C09F7EA489F72DA680FCCBC",
+      "gallery_sha256": "30276ECB98192D19BB2FC6A45A32E1A22FF6F9C48A5A21D951481CFC4AA753BE",
+      "row_count": 4385,
+      "business_id_count": 939,
       "join_key": "business_id"
     },
     {
       "component": "skill-arena",
-      "manifest_sha256": "31BD9FA3759F55478EFFF5EFA4BA840F1EA65AB5FF0EBB923510E7212B09AB33",
-      "gallery_sha256": "812F74023DF11D1E8577E2486BE92015B6718D6BC9E2276027426C61BFCA2487",
-      "row_count": 8557,
-      "business_id_count": 935,
+      "manifest_sha256": "CD318A49FB583CF33114324781543E7A875258F09446FC68DC4DA619F7630D1A",
+      "gallery_sha256": "8A6357EFB96381C737EFA0072F86AE3DB5B9E9BF5130933311316B6330FC1AF5",
+      "row_count": 8561,
+      "business_id_count": 939,
       "join_key": "business_id"
     },
     {
       "component": "badge-reference",
-      "manifest_sha256": "615B6F6CDF8B59539504BB413B3525541AC0D15F15518D57C5806146A04957A6",
-      "gallery_sha256": "C3FB538B2DB5E267EE99A903328DBBC4CB5502C11BAE4140D77756D618364DBD",
-      "row_count": 3614,
-      "business_id_count": 935,
+      "manifest_sha256": "32FFF3F016745155A16D20990A25F098DD10DF9AAE7F8B0D5430156CF55C07E8",
+      "gallery_sha256": "936659DFCAC0CF37844CB170989F5A0957A0F1FB209DD86EA6019B9714C576DB",
+      "row_count": 3618,
+      "business_id_count": 939,
       "join_key": "business_id"
     }
   ]

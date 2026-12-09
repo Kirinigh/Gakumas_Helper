@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaGakumasu",
-  "version": "v1.0.0",
+  "version": "v1.0.1",
   "contact": "QQ群: 799823681",
   "icon": "./logo.ico",
   "license": "./LICENSE",
@@ -142,7 +142,17 @@
       "default_check": true,
       "doc": "$每日挑战说明",
       "description": ".local/arena-win-rate/own-score-cache-summary.md",
-      "label": "$每日挑战"
+      "label": "$每日挑战",
+      "pipeline_override": {
+        "ChallengeReadyPeriod": {
+          "action": {
+            "type": "Custom",
+            "param": {
+              "custom_action": "ChallengeAdvancePreparationSeason"
+            }
+          }
+        }
+      }
     },
     {
       "name": "arena_win_rate_manual_challenge",

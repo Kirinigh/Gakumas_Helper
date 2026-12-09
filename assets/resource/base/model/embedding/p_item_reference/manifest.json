@@ -5,7 +5,7 @@
   },
   "evaluation": {
     "path": "production_handoff_evaluation.json",
-    "sha256": "5B6329889A30E6E4AF5416616C3265C977ECD4D78B34B66E3DE50ABF8928B525",
+    "sha256": "B2D56650DB9C7C8A963EA5141F67FC7853316501B2B9B82AC32CD2E4CFB53364",
     "status": "PASS",
     "tool_contract": "task095-static-reference-production-promotion-v1"
   },
@@ -15,13 +15,13 @@
   },
   "recognizer": "p_item_rendered_reference_v1",
   "reference_gallery": {
-    "business_id_count": 460,
+    "business_id_count": 464,
     "color_order": "BGR",
     "image_shape": "original_png_dimensions",
     "image_shape_count": 19,
     "path": "p_item_rendered_reference_gallery.npz",
     "provisional_business_ids": [],
-    "sha256": "23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28"
+    "sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF"
   },
   "runtime": {
     "ambiguous_action": "bounded_detail_or_fail_closed",
@@ -54,7 +54,7 @@
   },
   "schema_version": 1,
   "source": {
-    "business_id_count": 460,
+    "business_id_count": 464,
     "business_ids": [
       7,
       8,
@@ -515,22 +515,26 @@
       520,
       521,
       522,
-      523
+      523,
+      526,
+      527,
+      528,
+      529
     ],
-    "evidence_id": "published-ui-20261130",
+    "evidence_id": "published-ui-20261208",
     "extension_provenance": {
       "base_gallery": {
         "added_business_ids": [
-          520,
-          521,
-          522,
-          523
+          526,
+          527,
+          528,
+          529
         ],
-        "base_business_id_count": 456,
-        "inherited_business_id_count": 456,
+        "base_business_id_count": 460,
+        "inherited_business_id_count": 460,
         "replaced_business_ids": [],
-        "sha256": "4C5FD5DF071B965612D69AB3CF07FE70D71CB15CB54F5AE1D984D6C91C17DE6A",
-        "target_business_id_count": 460
+        "sha256": "23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28",
+        "target_business_id_count": 464
       },
       "catalog": {
         "arena_stage_business_ids": [
@@ -916,7 +920,11 @@
           520,
           521,
           522,
-          523
+          523,
+          526,
+          527,
+          528,
+          529
         ],
         "excluded_current_rows": [
           {
@@ -1009,30 +1017,37 @@
             "name": "メダルもじゃ（黄）",
             "reason": "source type is outside the arena-stage contract",
             "source_type": "produce"
+          },
+          {
+            "business_id": 695,
+            "mode": "stage",
+            "name": "羽もじゃ（黄）",
+            "reason": "source type is outside the arena-stage contract",
+            "source_type": "produce"
           }
         ],
         "included_business_ids": [
-          520,
-          521,
-          522,
-          523
+          526,
+          527,
+          528,
+          529
         ],
-        "p_items_git_blob_sha1": "2f046d312bf4987be74394a029354d094939f8d7",
-        "p_items_sha256": "8F91DBCE8D7CEB5BAC48321B923FC6FF43E65E5579D2F1C72450F30D7572716B",
+        "p_items_git_blob_sha1": "52200fc662887edb47ee56d4c7224a11ce07a9ad",
+        "p_items_sha256": "16B2D2A7890B19FE51CA36CD8BAC69A76B964D9CAA4856E61877DB276036943B",
         "path": "packages/gakumas-data/json/p_items.json",
         "repository": "https://github.com/surisuririsu/gakumas-tools",
-        "revision": "51746f3c0faec290e8f54a2ce199ac0ca882d67c",
+        "revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
         "stage_scope_contract": "EntityBank selectable entities use modes=['stage']; coverage/generate-suite filters p.mode === 'stage'"
       },
       "published_ui_crops": {
         "catalog_production_deployment": {
-          "deployment_id": 8156657036,
-          "revision": "51746f3c0faec290e8f54a2ce199ac0ca882d67c",
+          "deployment_id": 8380295381,
+          "revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
           "status": "success"
         },
         "references": {
-          "520": {
-            "business_id": 520,
+          "526": {
+            "business_id": 526,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
@@ -1044,27 +1059,27 @@
               130,
               130
             ],
-            "frozen_at": "2026-11-30",
+            "frozen_at": "2026-12-08",
             "kind": "p_item",
-            "name": "乖離する美学",
+            "name": "飛翔の標",
             "original_dimensions": [
               96,
               96
             ],
-            "original_file": "p-520.png",
-            "original_sha256": "EA1CCCCDCD234B7CB2FC0B2FF1FB452C4AEAA5379278E4F3732363E7BE9269E1",
-            "original_size": 16843,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/520.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/520.png",
-            "png_sha256": "ACC37720F5355E04BD2939129671093BA275D80EDF046BAB160C6DB8BE6EB029",
+            "original_file": "p-526.png",
+            "original_sha256": "56825BA23692F1430407ECD2D7B2954D64A60D09FAC7E9058C264BBD8F2B51DF",
+            "original_size": 18327,
+            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/526.png",
+            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/526.png",
+            "png_sha256": "F3C2E7D1B2ACE6E4B8F521856C790E0C9E61E74F6937DD4FB99605A93550FC22",
             "publisher": "gakumas-tools/gakumas-tools",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "0466CDBDB41C164A27FCFABA8A407EE1225AF2ECD62CA7148D91768D6C3855B2",
-            "size": 21287,
+            "rgb_pixel_sha256": "F4F14573FA64CF2FD2C8D60DEE2CFF3C2894D89E7BC5E28F87BC71EF91C6C534",
+            "size": 25056,
             "upgraded": false
           },
-          "521": {
-            "business_id": 521,
+          "527": {
+            "business_id": 527,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
@@ -1076,27 +1091,27 @@
               130,
               130
             ],
-            "frozen_at": "2026-11-30",
+            "frozen_at": "2026-12-08",
             "kind": "p_item",
-            "name": "乖離する美学",
+            "name": "飛翔の標",
             "original_dimensions": [
               96,
               96
             ],
-            "original_file": "p-521.png",
-            "original_sha256": "347A07D9AE9D1469D10A07D92D89C49B8676EFF30D9FF530FA7AB2CDDB8D414E",
-            "original_size": 17371,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/521.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/521.png",
-            "png_sha256": "FD67FAFB58A8A39B40D39BFC7C8209F25D74AE2668DCA57881F53E220BD49975",
+            "original_file": "p-527.png",
+            "original_sha256": "31D89808B0856794B0A2A83F18A7A200253EAED85FD778415B435E43BDD90D4F",
+            "original_size": 18856,
+            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/527.png",
+            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/527.png",
+            "png_sha256": "8B7C0C5C9A1122F2ED74714B9A3C8D0C992D9821404F0553E1950F5A3DB35F78",
             "publisher": "gakumas-tools/gakumas-tools",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "BA88B44B6B10DE2036F0D8F63FACEB78579A2C98757F8A4E7E32A9BCCFD40037",
-            "size": 22000,
+            "rgb_pixel_sha256": "BDCCA56BBA9ECA90B9ACF9F668F6F6B5F97942EAFBEEE154F59BA0F3F57FC09B",
+            "size": 25787,
             "upgraded": true
           },
-          "522": {
-            "business_id": 522,
+          "528": {
+            "business_id": 528,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
@@ -1108,27 +1123,27 @@
               130,
               130
             ],
-            "frozen_at": "2026-11-30",
+            "frozen_at": "2026-12-08",
             "kind": "p_item",
-            "name": "轟く名前",
+            "name": "幸せの標",
             "original_dimensions": [
               96,
               96
             ],
-            "original_file": "p-522.png",
-            "original_sha256": "50EBDB51FAEB8B7C901F1F0C36BFDD1FBCA666AFFB16570093A58D6997FB49FD",
-            "original_size": 14732,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/522.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/522.png",
-            "png_sha256": "963A18AB511355CDA9FE0E88885F8F40DE61F8D665DBF374AC2E80AF4C5E0C33",
+            "original_file": "p-528.png",
+            "original_sha256": "DAEE6AFC0ED09BD64A3740A8A6685E4C5E6E1F1FBED3C321E16DDAF7A24CF26A",
+            "original_size": 18154,
+            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/528.png",
+            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/528.png",
+            "png_sha256": "29966A652515A3E93074977FA2C378CCBE312FC9B8EEF603954F62E7F7BF8FC1",
             "publisher": "gakumas-tools/gakumas-tools",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "8F0A092A0DC85A7BCBBA4644BDCA12D3C2A6C431EFB9962C63DBDB3ADC101F19",
-            "size": 17065,
+            "rgb_pixel_sha256": "2CF63FBD23BBD74F2BDB54E386BA8D3A2648407D88A1797C0E389726182E31FE",
+            "size": 24534,
             "upgraded": false
           },
-          "523": {
-            "business_id": 523,
+          "529": {
+            "business_id": 529,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
@@ -1140,23 +1155,23 @@
               130,
               130
             ],
-            "frozen_at": "2026-11-30",
+            "frozen_at": "2026-12-08",
             "kind": "p_item",
-            "name": "轟く名前",
+            "name": "幸せの標",
             "original_dimensions": [
               96,
               96
             ],
-            "original_file": "p-523.png",
-            "original_sha256": "F33648983E6D99A083A29FD0CB213327710EA89AAD4F13EF7A206B3DB5706922",
-            "original_size": 15286,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/523.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/51746f3c0faec290e8f54a2ce199ac0ca882d67c/packages/gakumas-images/images/pItems/icons/523.png",
-            "png_sha256": "9E6BD2EF3A9D903DF075A87B1100428DC428486FFFB96CA1251467AE3D030615",
+            "original_file": "p-529.png",
+            "original_sha256": "D294EF095724D1E7CBCB4DD56A74BF526ACB7444378740E4AC0086ED28D566E4",
+            "original_size": 18645,
+            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/529.png",
+            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/529.png",
+            "png_sha256": "B24D1D48EFEBDF5B88CDA9CE363AED9C0C04A9023EB847885A26756EB7AEAC19",
             "publisher": "gakumas-tools/gakumas-tools",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "6886838DF8F11259702CCA38901A791880B145AB02C8F5322FC0D1055D145FA6",
-            "size": 17775,
+            "rgb_pixel_sha256": "7434DDF32C831FC52A9156933E4D57407A3A7C62D8FA399CB711715781A4E403",
+            "size": 25270,
             "upgraded": true
           }
         },
@@ -1165,33 +1180,33 @@
       "schema_version": 4,
       "validation": {
         "full_gallery_64px": {
-          "520": {
-            "margin": 0.02309781312942505,
-            "top1_business_id": 520,
-            "top1_similarity": 0.9999998211860657,
-            "top2_business_id": 521,
-            "top2_similarity": 0.9769020080566406
+          "526": {
+            "margin": 0.014665961265563965,
+            "top1_business_id": 526,
+            "top1_similarity": 1.0,
+            "top2_business_id": 527,
+            "top2_similarity": 0.985334038734436
           },
-          "521": {
-            "margin": 0.023097872734069824,
-            "top1_business_id": 521,
-            "top1_similarity": 0.9999998807907104,
-            "top2_business_id": 520,
-            "top2_similarity": 0.9769020080566406
+          "527": {
+            "margin": 0.014665603637695312,
+            "top1_business_id": 527,
+            "top1_similarity": 0.9999996423721313,
+            "top2_business_id": 526,
+            "top2_similarity": 0.985334038734436
           },
-          "522": {
-            "margin": 0.012534022331237793,
-            "top1_business_id": 522,
-            "top1_similarity": 0.9999999403953552,
-            "top2_business_id": 523,
-            "top2_similarity": 0.9874659180641174
+          "528": {
+            "margin": 0.015237033367156982,
+            "top1_business_id": 528,
+            "top1_similarity": 1.0,
+            "top2_business_id": 529,
+            "top2_similarity": 0.984762966632843
           },
-          "523": {
-            "margin": 0.01253366470336914,
-            "top1_business_id": 523,
-            "top1_similarity": 0.9999995827674866,
-            "top2_business_id": 522,
-            "top2_similarity": 0.9874659180641174
+          "529": {
+            "margin": 0.015237033367156982,
+            "top1_business_id": 529,
+            "top1_similarity": 1.0,
+            "top2_business_id": 528,
+            "top2_similarity": 0.984762966632843
           },
           "coarse_fine_guard": "fails_safe_to_full_gallery"
         },
@@ -1199,12 +1214,12 @@
           "runtime_detail_authority": false,
           "status": "PENDING"
         },
-        "metadata_removed_business_id_count": 460,
+        "metadata_removed_business_id_count": 464,
         "source_added_business_ids": [
-          520,
-          521,
-          522,
-          523
+          526,
+          527,
+          528,
+          529
         ],
         "source_replacement_changed_business_ids": []
       }
@@ -1219,10 +1234,10 @@
       "logic": 407,
       "sense": 406
     },
-    "revision": "base-gallery-sha256@4C5FD5DF071B965612D69AB3CF07FE70D71CB15CB54F5AE1D984D6C91C17DE6A+gakumas-tools@51746f3c0faec290e8f54a2ce199ac0ca882d67c+published-ui-crops-v1",
-    "sanitized_icons_sha256": "DB4017DC6BC5C75AA5F94AB961A82283226EA012A26F5BAE28A4A9787F993615",
-    "scope": "456 inherited reference PNGs and four game P encyclopedia captures",
-    "source_icons_sha256": "07E8A959AA1F5F653F1697A160CF31EA29D7F0A330274D3483462A054BCC8055"
+    "revision": "base-gallery-sha256@23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28+gakumas-tools@b5b62dde3b522d6eb5e4f08f7de2207fb5292f84+published-ui-crops-v1",
+    "sanitized_icons_sha256": "E49DCF252A7C51B24E298BE75F38B5C9EEF9EC189FAB48BBC00184EE46ACD142",
+    "scope": "460 inherited reference PNGs and four game P encyclopedia captures",
+    "source_icons_sha256": "BF7B5BF826EF3E119E6DBA0BE29ACB1BA969192B69F44F0C5A3DAE8D89A0B680"
   },
   "validation": {
     "coarse_fine_720_calibration": "NEW_FULL_GALLERY_RANKINGS_PASS_REAL_JJC_PENDING",

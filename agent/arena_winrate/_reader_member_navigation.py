@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import json
 from typing import Any, NoReturn, Protocol
+from datetime import datetime
 from collections import Counter
 from dataclasses import asdict
 from collections.abc import Callable, Sequence
@@ -15,7 +16,6 @@ from arena_winrate import (
     ArenaReaderError,
     MemberSlotMetrics,
     stage_member_cap,
-    fixed_member_slot_boxes,
     infer_parameter_label_boxes,
 )
 from arena_winrate import grade as grade_rules
@@ -25,6 +25,7 @@ from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
 from arena_winrate._reader_visual import _box, _text
 from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, member_detail_ocr_visible
 from arena_winrate._reader_evidence import _DetailIdentityProof
+from arena_winrate._preparation_page import preparation_start
 from arena_winrate._member_read_session import (
     MemberDetailRecovery,
     record_member_diagnostic,
@@ -39,7 +40,7 @@ class MemberNavigationReaderPort(Protocol):
     """Only the state and callbacks needed by this responsibility."""
 
     def _add_timing(self, name: str, elapsed: float) -> None: ...
-    def _assert_member_detail(self, timeout_seconds: float = ...) -> None: ...
+    def _assert_member_detail(self, timeout_seconds: float = ..., *, stage_number: int | None = ...) -> None: ...
     def _assert_support_bonus_closed(self) -> None: ...
     def _back(self, *, image: Any = ...) -> None: ...
     def _capture(self) -> Any: ...
@@ -102,7 +103,9 @@ class MemberNavigationReaderPort(Protocol):
     _support_bonus_retried_teams: Any
 
     def _team_stage_total_anchors(self, target: TeamTarget, image: Any) -> tuple[tuple[int, int, int, int], ...]: ...
-    def _wait_for_stage_member_list(self, expected_total_counts: tuple[int, ...], timeout_seconds: float = ...) -> None: ...
+    _own_preparation_start: datetime | None
+    def _wait_for_stage_member_list(self, expected_total_counts: tuple[int, ...], timeout_seconds: float = ...,
+                                    *, preparation_start: datetime | None = ...) -> None: ...
     def close_member(
         self, target: TeamTarget, stage_number: int, *, recovery_image: Any = ..., recovery_detail: dict[str, Any] | None = ...
     ) -> None: ...
@@ -130,22 +133,13 @@ class MemberNavigationReader:
             image = self.port._capture()
             totals = self.port._team_stage_total_anchors(target, image)
         anchor = totals[stage_number - 1]
-        height, width = image.shape[:2]
         if self.port._grade is None:
             raise ArenaReaderError("arena_grade_missing", "contest Grade was not read from the arena main screen")
         slot_cap = stage_member_cap(self.port._grade, stage_number)
-        avatar_height = int(height * 0.0906)
-        avatar_top = anchor[1] + 35
         occupied: dict[int, tuple[int, int, int, int]] = {}
         observations: dict[int, tuple[MemberSlotState, MemberSlotMetrics, tuple[int, int, int, int]]] = {}
         for slot, box in enumerate(
-            fixed_member_slot_boxes(
-                width,
-                avatar_top,
-                avatar_height,
-                3,
-                group_center_ratio=(0.6430555556 if target.is_own_team else 0.7361111111),
-            ),
+            grade_rules.stage_member_slot_boxes(image.shape, anchor, own_team=target.is_own_team),
             start=1,
         ):
             x0, y0, avatar_width, slot_height = box
@@ -263,9 +257,10 @@ class MemberNavigationReader:
             dict(self.port._runtime_counts),
             {key: len(values) for key, values in self.port._runtime_duration_samples.items()},
         )
+        detail_options = {"stage_number": stage_number} if getattr(self.port, "_own_preparation_start", None) is not None else {}
         self.port._long_press(box)
         try:
-            self.port._assert_member_detail()
+            self.port._assert_member_detail(**detail_options)
         except ArenaReaderError:
             # A long-press may occasionally be dropped.  Retry it once only
             # while the complete team-preview anchors prove that the first
@@ -277,7 +272,7 @@ class MemberNavigationReader:
                 raise
             self.port._sleep(0.5)
             self.port._long_press(box)
-            self.port._assert_member_detail()
+            self.port._assert_member_detail(**detail_options)
 
     @without_vulkan_cold_wait()
     def read_support_bonus(self, target: TeamTarget) -> float:
@@ -611,11 +606,14 @@ class MemberNavigationReader:
             self.port._back()
         else:
             self.port._back(image=recovery_image)
-        expected_totals = (1, 2, 3) if target.is_own_team else (6,)
+        start = getattr(self.port, "_own_preparation_start", None) if target.is_own_team else None
+        options = {"preparation_start": start} if start is not None else {}
+        expected_totals = (3,) if start is not None else (1, 2, 3) if target.is_own_team else (6,)
         try:
             self.port._wait_for_stage_member_list(
                 expected_totals,
                 timeout_seconds=2.0,
+                **options,
             )
         except ArenaReaderError:
             # A single retry is allowed only when the unchanged 体力/総合力
@@ -637,6 +635,7 @@ class MemberNavigationReader:
             self.port._wait_for_stage_member_list(
                 expected_totals,
                 timeout_seconds=2.0,
+                **options,
             )
         self.port._member_metric_baseline = None
 
@@ -713,13 +712,19 @@ class MemberNavigationReader:
             expected_totals = (1, 2, 3) if target.is_own_team else (6,)
             stages = self.port._matching_ocr_items(items, r"^ステージ\s*[123]$")
             totals = self.port._matching_ocr_items(items, r"^総合力$")
+            start = getattr(self.port, "_own_preparation_start", None) if target.is_own_team else None
+            overview = (
+                len(totals) == 3 and preparation_start(items) == start
+                if start is not None
+                else len(stages) >= 3 and len(totals) in expected_totals
+            )
             detail = consume_member_detail_recovery(self.port)
             detail_matches_member = bool(
                 detail is not None
                 and error_code == "skill_card_close_failed"
                 and (detail["team_id"], detail["stage_number"], detail["member_slot"]) == (target.team_id, stage_number, member_slot)
             )
-            if len(stages) >= 3 and len(totals) in expected_totals:
+            if overview:
                 self.port._reset_member_card_state()
                 self.port._member_metric_baseline = None
             elif (
@@ -766,18 +771,29 @@ class MemberNavigationReader:
             )
 
     @without_vulkan_cold_wait()
-    def _assert_member_detail(self, timeout_seconds: float = 2.0) -> None:
+    def _assert_member_detail(self, timeout_seconds: float = 2.0, *, stage_number: int | None = None) -> None:
+        def stage_matches(rows):
+            if stage_number is None:
+                return True
+            stages = self.port._matching_ocr_items(rows, r"^ステージ\s*[123]$")
+            return len(stages) == 1 and _text(stages[0]).strip().endswith(str(stage_number))
+
         deadline = self.clock.monotonic() + timeout_seconds
         while self.clock.monotonic() < deadline:
             image = self.port._capture()
             items = read_screen_ocr(
                 getattr(self.port, "context", None), self.port._ocr, image,
-                lambda rows: error_retry_box(rows) is not None or member_detail_ocr_visible(rows),
+                lambda rows: error_retry_box(rows) is not None or (member_detail_ocr_visible(rows) and stage_matches(rows)),
             )
             communication_dialog = self.port._retry_transient_communication_items(items)
             # Keep the original two-query member cadence so P-item sampling
             # does not start earlier during the page transition.
-            if not communication_dialog and self.port._matching_ocr_items(items, r"^体力$") and self.port._ocr(image, r"^総合力$"):
+            if (
+                not communication_dialog
+                and stage_matches(items)
+                and self.port._matching_ocr_items(items, r"^体力$")
+                and self.port._ocr(image, r"^総合力$")
+            ):
                 return
             self.port._sleep(0.25)
         raise ArenaReaderError(

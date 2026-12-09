@@ -117,6 +117,7 @@ class ArenaPageState(str, Enum):
 
     READY = "ready"
     TEAM_PREVIEW = "team_preview"
+    PREPARATION = "preparation"
     OPPONENTS_UNAVAILABLE = "opponents_unavailable"
     AMBIGUOUS = "ambiguous"
 
@@ -439,7 +440,7 @@ class ArenaReaderBackend(Protocol):
     @property
     def grade(self) -> int | None: ...
 
-    def ensure_arena_main(self, *, require_opponents: bool = True) -> None: ...
+    def ensure_arena_main(self, *, require_opponents: bool = True) -> ContestSeasonDefinition | None: ...
 
     def enter_team(self, target: TeamTarget) -> None: ...
 
@@ -584,10 +585,12 @@ class ArenaLineupReader:
         season: ContestSeasonDefinition,
         *,
         capture_id_factory: Callable[[], str] = _default_capture_id,
+        report_own_season: Callable[[ContestSeasonDefinition, bool], None] | None = None,
     ) -> None:
         self.backend = backend
         self.season = season
         self.capture_id_factory = capture_id_factory
+        self._report_own_season = report_own_season
         self._last_observations: list[MemberObservation] = []
         self._member_recovery = MemberReadRecoveryState()
 
@@ -990,14 +993,20 @@ class ArenaLineupReader:
         target = TeamTarget("self", None)
         active = False
         try:
-            self.backend.ensure_arena_main(require_opponents=False)
+            preparation_season = self.backend.ensure_arena_main(require_opponents=False)
+            if preparation_season is not None:
+                self.season = preparation_season
             arena_grade = self._require_backend_grade()
+            if self._report_own_season is not None:
+                self._report_own_season(self.season, preparation_season is not None)
             active = True
             own_team = self._read_team(target)
             self.backend.leave_team(target)
             self.backend.ensure_arena_main(require_opponents=False)
             active = False
         except Exception as error:
+            if isinstance(error, ArenaReaderError) and error.code.startswith("arena_own_preparation_") and not active:
+                raise
             try:
                 self.backend.recover_to_arena_main(require_opponents=False)
             except Exception as recovery_error:

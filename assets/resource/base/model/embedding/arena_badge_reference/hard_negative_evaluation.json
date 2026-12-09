@@ -8,14 +8,14 @@
   },
   "components": {
     "base": {
-      "gallery_sha256": "4AFCD2596224C5F8C5925C22307B149E18EF783F0AC7FAFCC0EF2BA606AB9982",
-      "manifest_sha256": "36AF582B34C63D659699953FBF4C8CBEBAF7E19F0D23FFC2C580214F1810CC54",
-      "reference_row_count": 3613
+      "gallery_sha256": "35AD9E742BEB41A10308D1B6B4D444F43E1274B391ECA429E62C9F573AF91382",
+      "manifest_sha256": "405BFD356B0A34FE73448B594CD09D3DC1809766B32108A862CBF7B40693BBA6",
+      "reference_row_count": 3617
     },
     "candidate": {
-      "gallery_sha256": "ABE079995CFA1DFA18A72ED5EDE2C4ED3EEBEF0A925677C820B40A6603C8AA7F",
-      "manifest_sha256": "3129E95B853CE94CBBBE366EEFA0956E7F0A481801FE2631C9829BEC6EFA69F5",
-      "reference_row_count": 3614
+      "gallery_sha256": "F477C6F0037690E084147B8CE3B5CB3D29F1CC7520F79822CA0A21C3536D94EA",
+      "manifest_sha256": "57EB99B4695DB0F2DD7F48745AF0FB7511986629861F73B6329DD5396AAF70EC",
+      "reference_row_count": 3618
     }
   },
   "confusion": {
@@ -57,7 +57,7 @@
   "gates": {
     "append_only_five_array_prefix": {
       "appended_prototype_count": 1,
-      "inherited_row_count": 3613,
+      "inherited_row_count": 3617,
       "status": "PASS"
     },
     "authoritative_hard_negative_blind_test": {
@@ -112,9 +112,9 @@
       "wrong_visual_group_count": 0
     },
     "identity_sets_unchanged": {
-      "business_id_count": 935,
+      "business_id_count": 939,
       "status": "PASS",
-      "visual_group_count": 480
+      "visual_group_count": 482
     },
     "inherited_full_replay": {
       "candidate_changed_baseline_business_id_count": 0,
@@ -124,7 +124,7 @@
         "minimum_top_error": 0.0
       },
       "preexisting_same_group_business_alias_count": 5,
-      "sample_count": 3613,
+      "sample_count": 3617,
       "status": "PASS",
       "wrong_visual_group_count": 0
     },

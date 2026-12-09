@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, Protocol
+from datetime import datetime
 from dataclasses import dataclass
 from collections.abc import Sequence
 
@@ -16,9 +17,10 @@ from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 
 from .grade import team_stage_total_anchors
 from .reader import ArenaPageState, ArenaReaderError, arena_page_allows_team_entry
-from .recovery import error_retry_box
+from .recovery import ARENA_LOADING_TEXT, error_retry_box
 from ._reader_io import read_screen_ocr
 from ._reader_visual import _box, _text, _matching_ocr_items, _support_bonus_dialog_headings, _support_bonus_overlay_visible
+from ._preparation_page import preparation_start
 
 
 @dataclass
@@ -154,7 +156,6 @@ def _has_first_opponent_stage_total(
     return True
 
 
-_LOADING_TEXT = r"(?i)^\s*NOW\s*LOADING[.\s…]*$"
 _DIALOG_HEADING = r"^(?:コンテスト\s*詳細|サポートボーナス)$"
 
 
@@ -164,7 +165,7 @@ def member_detail_ocr_visible(items: Sequence[Any]) -> bool:
 
 def recovery_ocr_visible(items: Sequence[Any]) -> bool:
     return bool(
-        _matching_ocr_items(items, _LOADING_TEXT)
+        _matching_ocr_items(items, ARENA_LOADING_TEXT)
         or error_retry_box(items) is not None
         or (len(_matching_ocr_items(items, _DIALOG_HEADING)) == 1
             and len(_matching_ocr_items(items, r"^閉じる$")) == 1)
@@ -264,13 +265,13 @@ class ArenaPageFlow:
             if arena_page_allows_team_entry(
                 state,
                 require_opponents=require_opponents,
-            ):
+            ) or (state is ArenaPageState.PREPARATION and not require_opponents):
                 return
             if items is None:
                 items = self._read_recovery_screen(image) if observation is None else observation.items
             if toggle is None and self._finish_support_bonus_toggle(image, items, state):
                 continue
-            if self.port.matching_ocr_items(items, _LOADING_TEXT):
+            if self.port.matching_ocr_items(items, ARENA_LOADING_TEXT):
                 loading_reads += 1
                 self.port.increment("arena_recovery_loading_frames")
                 if loading_deadline is None:
@@ -529,13 +530,20 @@ class ArenaPageFlow:
         timeout_seconds: float = 3.0,
         *,
         pre_start: bool = False,
+        expected_preparation_start: datetime | None = None,
     ) -> None:
         deadline = self.clock.monotonic() + timeout_seconds
         last_stage_count = 0
         last_total_count = 0
 
         def is_ready(image, items, stages, totals):
-            return not self.port.matching_ocr_items(items, _LOADING_TEXT) and len(stages) >= 3 and (
+            if expected_preparation_start is not None:
+                return (
+                    not self.port.matching_ocr_items(items, ARENA_LOADING_TEXT)
+                    and len(totals) == 3
+                    and preparation_start(items) == expected_preparation_start
+                )
+            return not self.port.matching_ocr_items(items, ARENA_LOADING_TEXT) and len(stages) >= 3 and (
                 len(totals) in expected_total_counts
                 or (
                     pre_start and expected_total_counts == (6,) and len(stages) == 3 and len(totals) == 5
@@ -550,9 +558,11 @@ class ArenaPageFlow:
             )
 
         def accept_simd(image, rows):
-            if error_retry_box(rows) is not None or self.port.matching_ocr_items(rows, _LOADING_TEXT):
+            if error_retry_box(rows) is not None or self.port.matching_ocr_items(rows, ARENA_LOADING_TEXT):
                 return True
             stages, totals = anchors(rows)
+            if expected_preparation_start is not None:
+                return is_ready(image, rows, stages, totals)
             if len(stages) != 3 or {_text(stage).strip()[-1:] for stage in stages} != {"1", "2", "3"}:
                 return False
             if len(totals) == 6 and expected_total_counts == (6,):

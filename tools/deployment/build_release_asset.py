@@ -154,6 +154,11 @@ MFA_CORE_PATCH_SCOPE = [
     "dynamic_option_cases",
     "startup_template_and_saved_layout",
 ]
+MFA_CORE_PREPARATION_PATCH_SCOPE = [
+    *MFA_CORE_PATCH_SCOPE,
+    "task_stop_run_isolation",
+    "arena_daily_preparation_next_season",
+]
 FORBIDDEN_DERIVED_UPDATE_KEYS = frozenset(
     {"mirrorchyan_rid", "mirrorchyan_multiplatform"}
 )
@@ -455,6 +460,11 @@ def _ris_csv_derived_file_count(manifest: Mapping[str, Any], files: Mapping[str,
         and relative.endswith(".json")
     }
     derived = data["files"]
+    # Upstream ships additions.json directly in its source tree. Its bytes are
+    # checked in the promoted payload, independent of the CSV projections.
+    additions = "node_modules/gakumas-data/json/additions.json"
+    if additions not in derived:
+        json_inventory.discard(additions)
     expected_csv = set()
     for relative, item in derived.items():
         match = re.fullmatch(r"node_modules/gakumas-data/json/([a-z_]+)\.json", relative) if isinstance(relative, str) else None
@@ -2239,7 +2249,7 @@ def _validate_mfa_core_build_binding(
     )
     if (
         patch.get("path") != MFA_CORE_PATCH_PATH
-        or patch.get("scope") != MFA_CORE_PATCH_SCOPE
+        or patch.get("scope") not in (MFA_CORE_PATCH_SCOPE, MFA_CORE_PREPARATION_PATCH_SCOPE)
         or not isinstance(patch.get("sha256"), str)
         or SHA256_PATTERN.fullmatch(patch["sha256"]) is None
     ):

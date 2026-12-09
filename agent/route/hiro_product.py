@@ -78,11 +78,9 @@ def qualifier_formation(rt, settings, context, device, report):
 
 
 @contextmanager
-def product_formation(rt, segment, context, device, settings, report, *, skin=None, formation=None):
-    """Keep Hiro's formation entry; use Maa's existing selector if its art is absent."""
+def product_formation(rt, segment, context, device, settings, report, *, skin, formation=None):
+    """Use Hiro's selector when its gallery contains the requested skin."""
     opening = hiro_module('runtime.opening')
-    assets = hiro_module('vision.assets').source()
-    source = getattr(assets, 'game_data', lambda _: None)
 
     def maa_idol_selection(runtime, _skin):
         blocked = hiro_module('runtime.loop').ResumeBlocked
@@ -96,8 +94,12 @@ def product_formation(rt, segment, context, device, settings, report, *, skin=No
             raise blocked('the Maa idol selection did not reach the support step')
 
     with ExitStack() as scope:
-        if segment != 'main' and source('idol_cards') is None:
-            scope.enter_context(_replace(opening, 'step1', maa_idol_selection))
+        if segment != 'main':
+            card_key = hiro_module('produce.idol_select').card_key
+            image_names, _ = hiro_module('vision.idols')._db()
+            target = card_key(skin)
+            if not any(card_key(name) == target for name in image_names):
+                scope.enter_context(_replace(opening, 'step1', maa_idol_selection))
         plan = None
         if segment != 'main' and auto_formation_selected(context):
             directory = scope.enter_context(formation_assets())

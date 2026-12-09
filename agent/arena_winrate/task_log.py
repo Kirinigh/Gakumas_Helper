@@ -81,7 +81,7 @@ class ArenaTaskLog:
                 state.background_shown = True
                 logger.info(message)
 
-    def season_selected(self, context, season, selection, logger, *, standalone=False):
+    def season_selected(self, context, season, selection, logger, *, standalone=False, preparation=False):
         """Show the resolved RIS season before reading, once in the daily task."""
         with self._lock:
             state = self.current(context)
@@ -93,6 +93,9 @@ class ArenaTaskLog:
             else:
                 state.season_shown = True
             status = "RIS预览" if season.preview else "RIS正式"
+            if preparation:
+                logger.info(f"已确认下一期准备页，本次重算自动使用第{season.season}期（{status}）。")
+                return
             source = "latest" if selection == "latest" else "手动选择"
             message = (
                 f"本次使用第{season.season}期（{status}，{source}）。"

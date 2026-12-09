@@ -1,11 +1,11 @@
 {
   "schema_version": 2,
   "revision": "hif-card-art-exclusions-v1",
-  "source_dataset": "task075-authoritative-705100:0036 + task095-skill-card-extension-pc-705100-0045-d476 + task095-skill-card-extension-pc-705100-0051-6c3d-published-ui + task095-skill-card-extension-pc-705100-0054-2b1621-published-ui + task095-skill-card-extension-pc-705100-0054-0d0a85-published-ui + task095-skill-card-extension-pc-705100-0062-41153f-published-ui-provisional-shared + task095-skill-card-extension-pc-705100-0067-9a3053-joint-ui + task095-sweettrap-public-ui-replacement-20261013 + task095-skill-reference-ui-pc7051000076-primary20261029 + task095-skill-card-extension-pc-705100-0080-released922-ui-20261107 + task095-skill-card-extension-pc-705100-0089-released928-ui-20261117 + task095-skill-card-extension-pc-705100-0093-929-935-20261130",
+  "source_dataset": "task075-authoritative-705100:0036 + task095-skill-card-extension-pc-705100-0045-d476 + task095-skill-card-extension-pc-705100-0051-6c3d-published-ui + task095-skill-card-extension-pc-705100-0054-2b1621-published-ui + task095-skill-card-extension-pc-705100-0054-0d0a85-published-ui + task095-skill-card-extension-pc-705100-0062-41153f-published-ui-provisional-shared + task095-skill-card-extension-pc-705100-0067-9a3053-joint-ui + task095-sweettrap-public-ui-replacement-20261013 + task095-skill-reference-ui-pc7051000076-primary20261029 + task095-skill-card-extension-pc-705100-0080-released922-ui-20261107 + task095-skill-card-extension-pc-705100-0089-released928-ui-20261117 + task095-skill-card-extension-pc-705100-0093-929-935-20261130 + task095-skill-card-extension-pc-705100-0097-936-939-20261208",
   "source_model_sha256": "FE4B2F14978482B58319C2D150391555873A6ACE4D0B9E72B0BB74827BAFD35B",
-  "source_gallery_sha256": "EEE71969831C23A3D3388E72E126BF03D2F1CF3E105D975D365FE9CE10806FAC",
-  "source_classes_sha256": "AA8C7153B9A00A37CF22C83BFED56591DA2FAB8544F1041B26C695E452E5BA50",
-  "gallery_sha256": "7F2A2C3B5CBB11442C414B1FAAFCB20941AAF162CA3F06DCC412F0D3CDA8C2AA",
+  "source_gallery_sha256": "30276ECB98192D19BB2FC6A45A32E1A22FF6F9C48A5A21D951481CFC4AA753BE",
+  "source_classes_sha256": "51F5D1614B857C4677C5C46EA7C1DD2C89A608D7E0A42DC68F12F089DEAFF410",
+  "gallery_sha256": "BBFC9E35EF6472977813DF1A161E7F2B408D228409700484C35C8186A0E53647",
   "mask_keys": [
     [
       0,

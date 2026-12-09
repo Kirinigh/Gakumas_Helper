@@ -20,6 +20,7 @@ from arena_winrate import (
     OwnScoreCacheError,
     OwnScoreCacheStore,
     ArenaComponentError,
+    ContestStageCatalog,
     ArenaOwnScoreService,
     SubprocessArenaAdapter,
     ArenaChallengeFlowError,
@@ -269,21 +270,29 @@ class ArenaOwnScoreRecalculate(CustomAction):
             logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
             component = resolve_arena_component(config.bundle_dir, config.season)
             season = component.season
-            arena_task_log.season_selected(context, season, config.season, user_logger, standalone=True)
             for warning in component.warnings:
                 logger.warning(warning)
             logger.info(
                 "竞技场己方独立重算组件就绪: "
-                f"状态={component.status}, RIS={component.commit[:12]}, 赛季={season.season}"
+                f"状态={component.status}, RIS={component.commit[:12]}, 配置赛季={season.season}"
             )
-            if config.season == "latest":
-                logger.warning(
-                    f"竞技场赛季使用 latest，当前 RIS 组件解析为第 {season.season} 期；"
-                    "若与游戏当期不一致请在 UI 手动选择期数"
-                )
-            if season.preview:
-                logger.warning(
-                    "RIS 目录将所选赛季标为预览；将继续运行并保留警告，用户可在 UI 手动选择其他期数"
+
+            def resolve_preparation_season():
+                # The default resolver reuses this Agent's first check here.
+                latest = resolve_arena_component(config.bundle_dir, "latest")
+                if latest.bundle_dir != component.bundle_dir or latest.commit != component.commit:
+                    raise ArenaComponentError("the RIS component changed during the own-score task")
+                return latest.season
+
+            reported_season = False
+
+            def report_season(effective_season, preparation):
+                nonlocal reported_season
+                if reported_season:
+                    return
+                reported_season = True
+                arena_task_log.season_selected(
+                    context, effective_season, config.season, user_logger, standalone=True, preparation=preparation,
                 )
             adapter = SubprocessArenaAdapter.from_bundle(
                 component.bundle_dir,
@@ -293,8 +302,11 @@ class ArenaOwnScoreRecalculate(CustomAction):
             )
             cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE)
             reset_prepared_own_score_cache(cache_store)
-            backend = MaaArenaReaderBackend(context, season, component.bundle_dir)
-            reader = ArenaLineupReader(backend, season)
+            backend = MaaArenaReaderBackend(
+                context, season, component.bundle_dir, standalone_own_score=True,
+                resolve_own_preparation_season=resolve_preparation_season,
+            )
+            reader = ArenaLineupReader(backend, season, report_own_season=report_season)
             evaluation = ArenaOwnScoreService(
                 adapter,
                 simulations=config.simulations,
@@ -864,6 +876,54 @@ class ArenaChallengeRecoverEntry(CustomAction):
             logger.warning(f"竞技场入口自动返回未完成: {error}")
             arena_task_log.failed(context, "未能从当前页面返回竞技场")
             return False
+
+
+@AgentServer.custom_action("ChallengeAdvancePreparationSeason")
+class ChallengeAdvancePreparationSeason(CustomAction):
+    """Request a saved season change after the daily preparation screen matched."""
+
+    @_report_unexpected_errors
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        del argv
+        try:
+            params = _resolved_challenge_params(context)
+            if params.get("mode", "win_rate") != "win_rate":
+                return True
+            config = ArenaRuntimeConfig.from_mapping(params)
+            cancellation_for(context).check()
+            component = resolve_arena_component(config.bundle_dir, "latest")
+            if component.remote_commit != component.commit:
+                raise ArenaComponentError("本次未确认 RIS 生产版本已启用")
+            upcoming = ContestStageCatalog.from_bundle(component.bundle_dir).resolve_upcoming_preview()
+            if upcoming != component.season:
+                raise ArenaComponentError("当前 RIS 组件的预览期不一致")
+            if isinstance(config.season, int) and config.season >= upcoming.season:
+                return True
+            cancellation_for(context).check()
+            result = context.run_action(
+                "ChallengeSaveNextSeason",
+                pipeline_override={
+                    "ChallengeSaveNextSeason": {
+                        "action": {
+                            "type": "Custom",
+                            "param": {
+                                "custom_action": "ArenaSaveNextSeason",
+                                "custom_action_param": {
+                                    "from_season": config.season,
+                                    "next_season": upcoming.season,
+                                },
+                            },
+                        },
+                    },
+                },
+            )
+            if result is None or not result.success:
+                raise ArenaComponentError("客户端未确认保存期数")
+            user_logger.info(f"竞技场准备期：每日挑战的期数已更新到第 {upcoming.season} 期。")
+        except Exception as error:
+            logger.warning(f"竞技场准备期未更新期数: {error}")
+            user_logger.warning("竞技场准备期：本次未能确认保存下一期期数。")
+        return True
 
 
 @AgentServer.custom_action("ChallengePrepareOwnScore")

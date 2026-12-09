@@ -460,6 +460,32 @@ def _retry_visible_failure(core, label, mode):
     return True
 
 
+def _reject_hif_scenario_selection(frame):
+    """Use Hiro's opening-page template to keep scenario selection out of resume."""
+    opening = hiro_module('runtime.opening')
+    if opening.nav.find(frame, 'Produce.LogoHif') is None:
+        return
+    # A resume dialog can cover the selector. Leave it to Hiro's resume flow.
+    if (opening.nav.find(frame, 'Produce.ButtonResume') is not None
+            or any('プロデュース再開' in row.text.replace(' ', '') for row in frame.texts)):
+        return
+    raise opening.ResumeBlocked('HIF 续跑回到剧本选择页，未显示「プロデュース再開」。')
+
+
+def _resume_hiro_hif(rt):
+    drive = rt.drive
+
+    def drive_resume(step, *args, **kwargs):
+        def check(frame):
+            _reject_hif_scenario_selection(frame)
+            return step(frame)
+
+        return drive(check, *args, **kwargs)
+
+    with _replace(rt, 'drive', drive_resume):
+        return hiro_module('runtime.finish').resume_produce(rt)
+
+
 def _hiro_consult_decision(core):
     """Give the pinned decider the service availability Hiro already observes."""
     decide = core.deciders.decide
@@ -711,6 +737,13 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         core.deciders.select_card = select_card
     rt.handlers = hiro_module('produce.handlers').make_handlers(core)
     rt.advance = play.advance
+    if mode in ('qualify', 'main'):
+        def advance_hif(runtime, frame, hit):
+            if hit.name == 'unknown':
+                _reject_hif_scenario_selection(frame)
+            return play.advance(runtime, frame, hit)
+
+        rt.advance = advance_hif
     rt.idle_stop_s = play.IDLE_STOP_S
     rt.landscape = hiro_module('loop.landscape').LandscapeGuard(active=False)
     if mode in ('hajime', 'nia'):
@@ -892,7 +925,7 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                                   or bool(attempt and position is not None and position.is_file()))
                     resumed_exam = from_saved and _resume_native_exam_page(rt, trace, device)
                     if not resumed_exam and (attempt or not entered_save):
-                        opened = finish.resume_produce(rt)
+                        opened = (_resume_hiro_hif(rt) if mode in ('qualify', 'main') else finish.resume_produce(rt))
                         if from_saved and opened == 'resumed':
                             resumed_exam = _resume_native_exam_page(rt, trace, device)
                     if from_saved and not resumed_exam:

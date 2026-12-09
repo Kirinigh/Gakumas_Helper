@@ -13,6 +13,7 @@ import time
 import unicodedata
 from typing import Any, Protocol, NamedTuple
 from pathlib import Path
+from datetime import datetime
 from threading import Lock
 from collections import defaultdict
 from collections.abc import Mapping, Callable, Sequence
@@ -533,6 +534,8 @@ class MaaArenaReaderBackend:
         p_item_reader: PItemReader | None = None,
         card_swipe_duration_ms: int = 100,
         known_grade: int | None = None,
+        standalone_own_score: bool = False,
+        resolve_own_preparation_season: Callable[[], ContestSeasonDefinition] | None = None,
     ) -> None:
         if card_swipe_duration_ms not in (50, 100, 150, 200):
             raise ValueError("card_swipe_duration_ms must be 50, 100, 150, or 200")
@@ -554,6 +557,10 @@ class MaaArenaReaderBackend:
         self.p_item_reader = p_item_reader
         self._card_swipe_duration_ms = card_swipe_duration_ms
         self._grade = known_grade
+        self._standalone_own_score = standalone_own_score
+        self._resolve_own_preparation_season = resolve_own_preparation_season
+        self._arena_bundle_dir = Path(bundle_dir)
+        self._own_preparation_start: datetime | None = None
         self._member_boxes: dict[tuple[str, int], dict[int, tuple[int, int, int, int]]] = {}
         self._member_slot_observations: dict[
             tuple[str, int],
@@ -1142,7 +1149,7 @@ class MaaArenaReaderBackend:
             stage_number=stage_number, image=image, box=box, slot_index=slot_index
         )
 
-    def ensure_arena_main(self, *, require_opponents: bool = True) -> None:
+    def ensure_arena_main(self, *, require_opponents: bool = True) -> ContestSeasonDefinition | None:
         return self._component_arena_navigation_reader().ensure_arena_main(require_opponents=require_opponents)
 
     def _dismiss_grade_reward_hint(self, image: Any, observations: Sequence[Any]) -> bool:
@@ -2096,11 +2103,13 @@ class MaaArenaReaderBackend:
         timeout_seconds: float = 3.0,
         *,
         pre_start: bool = False,
+        preparation_start: datetime | None = None,
     ) -> None:
         return ArenaPageFlow(_ArenaPageFlowPort(self), time, logger).wait_for_stage_member_list(
             expected_total_counts,
             timeout_seconds=timeout_seconds,
             pre_start=pre_start,
+            expected_preparation_start=preparation_start,
         )
 
     def _stage_total_anchors(self, image: Any, *, own_team: bool | None = None) -> tuple[tuple[int, int, int, int], ...]:
@@ -2118,8 +2127,8 @@ class MaaArenaReaderBackend:
     def _read_grade(self, image: Any, *, observations: Sequence[Any] | None = None) -> int:
         return self._component_arena_navigation_reader()._read_grade(image, observations=observations)
 
-    def _assert_member_detail(self, timeout_seconds: float = 2.0) -> None:
-        return self._component_member_navigation_reader()._assert_member_detail(timeout_seconds)
+    def _assert_member_detail(self, timeout_seconds: float = 2.0, *, stage_number: int | None = None) -> None:
+        return self._component_member_navigation_reader()._assert_member_detail(timeout_seconds, stage_number=stage_number)
 
     def _assert_p_item_source_restored(
         self, source_images: Sequence[Any], boxes: Sequence[tuple[int, int, int, int]], timeout_seconds: float = 8.0

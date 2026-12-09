@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task095-p-item-classification-523-real-ui-20261130",
+  "revision": "task095-p-item-classification-527-real-ui-20261208",
   "status": "OFFLINE_VALIDATED",
   "classification_rule": "p_item_plan_and_four_kinds_v1",
   "runtime_filtering_enabled": false,
@@ -8,22 +8,22 @@
     "catalog": {
       "repository": "https://github.com/gakumas-tools/gakumas-tools",
       "path": "packages/gakumas-data/csv/p_items.csv",
-      "revision": "51746f3c0faec290e8f54a2ce199ac0ca882d67c",
-      "p_items_sha256": "27BE7C034088A4EE75AF61A147F0BF8B9E333385915264073428847958E544CF"
+      "revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
+      "p_items_sha256": "9F18EFE7C1084B2D87455C08D14ADCD86BB8D8915199934E6969430661E18A68"
     },
     "official_master": {
       "file": "ProduceItem.yaml",
-      "revision": "928da0de728506cac1e90deeffd4e0f9aa56fa27",
-      "sha256": "93ECBE9955BC1E7057D9A2B85EA7C357E76A63709C40F3DC171230283063687F",
-      "old_accepted_parsed_sha256": "DD9689EA83C82C21A8B573D9766E9B30C5AF90474464D730C49B188362CD3B55",
+      "revision": "876cb03a5de653c8366655511592bcf2775513c1",
+      "sha256": "0577C8889199C18B764E2E2FA9178F31B0D38EE6BE2995BF9F45C2C1C86D87F5",
+      "old_accepted_parsed_sha256": "93ECBE9955BC1E7057D9A2B85EA7C357E76A63709C40F3DC171230283063687F",
       "added_rows": [
-        520,
-        521,
-        522,
-        523
+        526,
+        527,
+        528,
+        529
       ]
     },
-    "catalog_evidence_sha256": "98CCD2DF6A1A8E56B5EDC0B2AC520FF0C84892C0BFACC00ED28114E271DA4D48",
+    "catalog_evidence_sha256": "1FEB646927EA1EB159094048079D87DC6D39B7845FA3666DEED1A25C87D8EA4B",
     "visual_dataset_manifest_sha256": "EAC98A86F5FF40F122675E374B3B764FFE95CBB44584198F2E7C1EC5F2D7795D",
     "visual_crosswalk_sha256": "487AD54AD0929BEFA59AD09E32CEA30D227EFE9CC6AB7F72107CBF5293A3DB49"
   },
@@ -19248,6 +19248,154 @@
         }
       },
       "paired_business_id": 522
+    },
+    {
+      "business_id": 526,
+      "name": "飛翔の標",
+      "upgraded": false,
+      "plan": "sense",
+      "kind": "p_idol",
+      "reference_available": true,
+      "source": {
+        "catalog_plan": "sense",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 169,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "official_plan",
+        "kind_basis": "catalog_source",
+        "official_mapping": "unique_normalized_name",
+        "official": {
+          "id": "pitem_01-3-396-0",
+          "assetId": "img_general_pitem_3-396",
+          "name": "飛翔の標",
+          "planType": "ProducePlanType_Plan1",
+          "isExamEffect": true,
+          "isUpgraded": false,
+          "rarity": "ProduceItemRarity_Ssr",
+          "originIdolCardId": "i_card-ttmr-3-019",
+          "originSupportCardId": "",
+          "libraryHidden": false,
+          "isChallenge": false,
+          "isHighScoreRush": false,
+          "isResearch": false,
+          "isEasy": false,
+          "isLimited": false
+        }
+      },
+      "paired_business_id": 527
+    },
+    {
+      "business_id": 527,
+      "name": "飛翔の標+",
+      "upgraded": true,
+      "plan": "sense",
+      "kind": "p_idol",
+      "reference_available": true,
+      "source": {
+        "catalog_plan": "sense",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 169,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "official_plan",
+        "kind_basis": "catalog_source",
+        "official_mapping": "unique_normalized_name",
+        "official": {
+          "id": "pitem_01-3-396-1",
+          "assetId": "img_general_pitem_3-396",
+          "name": "飛翔の標+",
+          "planType": "ProducePlanType_Plan1",
+          "isExamEffect": true,
+          "isUpgraded": true,
+          "rarity": "ProduceItemRarity_Ssr",
+          "originIdolCardId": "i_card-ttmr-3-019",
+          "originSupportCardId": "",
+          "libraryHidden": false,
+          "isChallenge": false,
+          "isHighScoreRush": false,
+          "isResearch": false,
+          "isEasy": false,
+          "isLimited": false
+        }
+      },
+      "paired_business_id": 526
+    },
+    {
+      "business_id": 528,
+      "name": "幸せの標",
+      "upgraded": false,
+      "plan": "sense",
+      "kind": "p_idol",
+      "reference_available": true,
+      "source": {
+        "catalog_plan": "sense",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 170,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "official_plan",
+        "kind_basis": "catalog_source",
+        "official_mapping": "unique_normalized_name",
+        "official": {
+          "id": "pitem_01-3-397-0",
+          "assetId": "img_general_pitem_3-397",
+          "name": "幸せの標",
+          "planType": "ProducePlanType_Plan1",
+          "isExamEffect": true,
+          "isUpgraded": false,
+          "rarity": "ProduceItemRarity_Ssr",
+          "originIdolCardId": "i_card-hrnm-3-019",
+          "originSupportCardId": "",
+          "libraryHidden": false,
+          "isChallenge": false,
+          "isHighScoreRush": false,
+          "isResearch": false,
+          "isEasy": false,
+          "isLimited": false
+        }
+      },
+      "paired_business_id": 529
+    },
+    {
+      "business_id": 529,
+      "name": "幸せの標+",
+      "upgraded": true,
+      "plan": "sense",
+      "kind": "p_idol",
+      "reference_available": true,
+      "source": {
+        "catalog_plan": "sense",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 170,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "official_plan",
+        "kind_basis": "catalog_source",
+        "official_mapping": "unique_normalized_name",
+        "official": {
+          "id": "pitem_01-3-397-1",
+          "assetId": "img_general_pitem_3-397",
+          "name": "幸せの標+",
+          "planType": "ProducePlanType_Plan1",
+          "isExamEffect": true,
+          "isUpgraded": true,
+          "rarity": "ProduceItemRarity_Ssr",
+          "originIdolCardId": "i_card-hrnm-3-019",
+          "originSupportCardId": "",
+          "libraryHidden": false,
+          "isChallenge": false,
+          "isHighScoreRush": false,
+          "isResearch": false,
+          "isEasy": false,
+          "isLimited": false
+        }
+      },
+      "paired_business_id": 528
     }
   ],
   "indexes": {
@@ -19476,7 +19624,11 @@
         518,
         519,
         520,
-        521
+        521,
+        526,
+        527,
+        528,
+        529
       ],
       "logic": [
         5,
@@ -20118,7 +20270,11 @@
         520,
         521,
         522,
-        523
+        523,
+        526,
+        527,
+        528,
+        529
       ],
       "support_inheritable": [
         71,
@@ -20321,12 +20477,12 @@
   "counts": {
     "plan": {
       "free": 50,
-      "sense": 172,
+      "sense": 176,
       "logic": 178,
       "anomaly": 123
     },
     "kind": {
-      "p_idol": 333,
+      "p_idol": 337,
       "support_inheritable": 50,
       "support_non_inheritable": 92,
       "other": 48
@@ -20346,9 +20502,9 @@
   "gallery_coverage": {
     "component": "p_item_reference",
     "join_key": "business_id",
-    "business_id_count": 460,
-    "manifest_sha256": "F20696C2D69E5E20E81018B67F12EBFE2C36D0B7738FD310EF0C8D49B1A06AE9",
-    "gallery_sha256": "23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28",
+    "business_id_count": 464,
+    "manifest_sha256": "8D581D24B3B733059D601EF2DF252C7A4C4C368D130542CF408F1A38CBF3AA09",
+    "gallery_sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF",
     "without_reference_business_ids": [
       1,
       2,

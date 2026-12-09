@@ -131,6 +131,15 @@ class ContestStageCatalog:
     def seasons(self) -> tuple[int, ...]:
         return tuple(sorted(self._by_season))
 
+    def resolve_upcoming_preview(self) -> ContestSeasonDefinition:
+        upcoming = self.resolve()
+        if not all(stage.preview for stage in upcoming.stages):
+            raise StageCatalogError("the newest RIS season is not a complete preview")
+        previous = self.resolve(upcoming.season - 1)
+        if previous.preview:
+            raise StageCatalogError("the newest preview does not follow a formal RIS season")
+        return upcoming
+
     def resolve(self, selection: str | int = LATEST_SEASON) -> ContestSeasonDefinition:
         if selection == LATEST_SEASON:
             season_number = max(self._by_season)
