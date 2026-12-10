@@ -43,7 +43,7 @@ def _resume_entry(finish, frame, hit, qualifier_memory):
     # The qualifier has ended. The main save can still appear after leaving
     # the title screen or opening Produce from home.
     if qualifier_memory is not None:
-        return finish._leave_title if at_login else None
+        return finish.leave_title if at_login else None
     if at_login or hit.name == 'home' or finish.nav.at_home(frame):
         return finish.resume_produce
     return None
@@ -167,13 +167,12 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
         # Replace the command-line process boundaries only. All game input is
         # mediated by the same Maa task and the original campaign decides when
         # the second segment may start.
-        scope.enter_context(_replace(campaign, 'subprocess', SimpleNamespace(call=lambda *a, **kw: 0)))
         scope.enter_context(_replace(campaign, 'run', segment))
         scope.enter_context(_replace(campaign, '_probe', probe))
         scope.enter_context(_replace(campaign, 'print',
             lambda message, **_: log(dict(event='hiro_hif_campaign_message', message=message))))
         # The standalone CLI owns game shutdown. Maa owns this window and session.
-        return campaign._main(args)
+        return campaign._run_game(campaign._parse_args(args), [])
 
 
 def finish_hiro_qualifier(ui, frame):

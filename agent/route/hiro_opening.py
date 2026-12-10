@@ -9,6 +9,14 @@ from agent.live_decision.hiro_runtime import hiro_module
 from .hiro_cultivation import _replace
 
 
+def at_produce_scenario(frame):
+    opening = hiro_module('runtime.opening')
+    find = opening.nav.find
+    return (any(find(frame, logo) is not None for logo in opening.LOGOS)
+            and find(frame, 'Produce.BreakProduceDialog.Title') is None
+            and find(frame, 'Produce.ButtonResume') is None)
+
+
 def _ap_prices(rows):
     prices = set()
     for row in rows:
@@ -33,6 +41,17 @@ def start_ap_quote(frame, cost):
     return dict(before=before, after=after, cost=cost)
 
 
+def formation_opening_options(formation, plan):
+    options = dict(formation, plan=plan)
+    if plan is not None:
+        for kind in ('support', 'memory'):
+            if (number := (plan.get(kind) or {}).get('set')) is not None:
+                options[f'{kind}_set'] = number
+        if (attribute := plan.get('main_attr')) is not None:
+            options.update(main_attr=attribute, rental_attr=attribute)
+    return options
+
+
 class HiroOpening:
     """One charged start per segment, with the observed quote and Maa job ID."""
 
@@ -47,7 +66,13 @@ class HiroOpening:
         blocked = hiro_module('runtime.loop').ResumeBlocked
         point = rt.raw_device.tap
         find, finals_button = nav.find, opening._finals_button
+        enter_produce = opening.enter_produce
         charge_target = None
+
+        def enter_from_current(runtime, *, new, **kwargs):
+            if new and at_produce_scenario(runtime.screen.shot()):
+                return 'new'
+            return enter_produce(runtime, new=new, **kwargs)
 
         def find_button(frame, name, **kwargs):
             nonlocal charge_target
@@ -96,6 +121,8 @@ class HiroOpening:
             scope.enter_context(_replace(rt.raw_device, 'tap', tap))
             scope.enter_context(_replace(nav, 'find', find_button))
             scope.enter_context(_replace(opening, '_finals_button', find_finals_button))
+            if mode in ('hajime', 'nia'):
+                scope.enter_context(_replace(opening, 'enter_produce', enter_from_current))
             if mode == 'qualify' and 'main' not in self.costs:
                 choose_mode = opening.choose_mode
 
@@ -108,11 +135,8 @@ class HiroOpening:
             if setup is not None:
                 plan = scope.enter_context(setup(rt))
                 if plan is not None:
-                    prepare['plan'] = plan
-                    if mode != 'main':
-                        for kind in ('support', 'memory'):
-                            if (number := (plan.get(kind) or {}).get('set')) is not None:
-                                prepare[f'{kind}_set'] = number
+                    prepare = (dict(prepare, plan=plan) if mode == 'main'
+                               else formation_opening_options(prepare, plan))
             if mode == 'main':
                 if select_memory is not None:
                     check_main_memory = opening.check_main_memory

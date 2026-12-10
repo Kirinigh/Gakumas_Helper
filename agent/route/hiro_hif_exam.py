@@ -16,6 +16,7 @@ from agent.live_decision.idol_road_maa import read_ranking_digits
 from agent.live_decision.hif_upstream_ui import HIF_SKIP_RECOGNITION
 from agent.live_decision.hiro_maa_device import hiro_maa_ocr
 from agent.live_decision.cultivation_maa_exam import CultivationEntry, CultivationMaaExam, bind_audition
+from agent.live_decision.cultivation_maa_exam import read_opening_schedule as _read_hif_schedule_panel
 
 from .hiro_exam import play_cultivation_exam, recover_exam_interrupt
 
@@ -27,6 +28,7 @@ _HIF_STAGES = {
     'r2': ('produce-008', 'final'),
 }
 _RANKING_TOTAL = re.compile(r'\d{1,3}(?:[,、，.]\d{3})+')
+_RANKING_SCORE_PAIR = re.compile(rf'{_RANKING_TOTAL.pattern}[+＋](?:{_RANKING_TOTAL.pattern}|\d{{1,7}})')
 
 
 def _confirmed_deck(session):
@@ -78,6 +80,30 @@ def _merge_split_result_gains(boxes, split_gain_box):
     return [merged.get(index, row) for index, row in enumerate(boxes) if index not in consumed]
 
 
+def _read_missing_final_row(image, boxes, pages):
+    player_rows = [rank for text, bounds in boxes if text.startswith('ログ') and bounds[0] > 420
+                   if (rank := pages._rank_by_row_y((bounds[1] + bounds[3]) // 2)) is not None]
+    if len(player_rows) != 1:
+        return None
+    y = pages.RESULT_ROW_Y[player_rows[0] - 1]
+    fragments = [row for row in boxes if 200 <= row[1][0] <= 570
+                 and abs((row[1][1] + row[1][3]) // 2 - y) <= 36 and re.match(r'^[+＋]?\d', row[0])]
+    if not fragments:
+        return None
+    left = min(box[0] for _, box in fragments)
+    top = min(box[1] for _, box in fragments)
+    right = max(box[2] for _, box in fragments)
+    bottom = max(box[3] for _, box in fragments)
+    # Keep Hiro's own rank-row and score vote. Only reread the row whose
+    # total and gain were fragmented in the original whole-frame OCR.
+    candidates = {text.replace(' ', '') for text, _ in
+                  hiro_module('vision.ocr').ocr(image[top - 4:bottom + 4, left - 4:right + 4], scale=3)}
+    scores = [text for text in candidates if _RANKING_SCORE_PAIR.fullmatch(text)]
+    if len(scores) != 1:
+        return None
+    return [row for row in boxes if row not in fragments] + [(scores[0], (left, top, right, bottom))]
+
+
 @contextmanager
 def hif_result_anchors():
     """Share the ranking header across Hiro's standings and result handlers."""
@@ -113,7 +139,12 @@ def hif_result_anchors():
     def read_result(image, boxes, title):
         if title is None:
             boxes = _merge_split_result_gains(boxes, pages._split_gain_box)
-        return original_result(image, boxes, title)
+        result = original_result(image, boxes, title)
+        if title is None and result['score'] is None and (reread := _read_missing_final_row(image, boxes, pages)):
+            restored = original_result(image, reread, title)
+            if restored['score'] is not None and restored['round_score'] is not None:
+                return restored
+        return result
 
     # Like hiro_binding, scope module changes to the owner of the running Hiro task.
     with _RUNTIME_OWNER:
@@ -160,32 +191,6 @@ def observed_finals_round_score(page, number):
         if outcome:
             result['outcome'] = outcome
     return result
-
-
-def _read_hif_schedule_panel(image):
-    """Keep Hiro's panel reader and retry only missing multiplier cells."""
-    vision = hiro_module('vision.schedule')
-    ocr = hiro_module('vision.ocr')
-    texts = ocr.screen_texts(image)
-    panel = vision.read_schedule_panel(image, texts)
-    if panel is None:
-        return None
-    known = panel.get('permil') or {}
-    if len(known) == 3:
-        return panel
-    top, bottom = vision.PERMIL_Y
-    for attr, (left, right) in zip(('Vo', 'Da', 'Vi'), vision.PERMIL_X, strict=True):
-        if attr in known:
-            continue
-        rows = ocr.screen_texts(image, (left, top, right - left, bottom - top), scale=3.0)
-        if rows:
-            texts = [row for row in texts if not (left <= row.rect.center.x < right
-                    and top <= row.rect.center.y <= bottom)] + rows
-    reread = vision.read_schedule_panel(image, texts)
-    if reread is not None:
-        added = {attr: value for attr, value in (reread.get('permil') or {}).items() if attr not in known}
-        panel['permil'] = {**known, **added} or None
-    return panel
 
 
 def resume_open_finals_schedule(device, ocr, before):
@@ -344,13 +349,19 @@ class HifMaaExam(CultivationMaaExam):
         bars = vision.read_ranking(image)
         score = bars.get('my_score')
         if score is None and self.label in ('r1', 'r2') and bars.get('my_rank_index') is not None:
-            # The isolated opening zero can miss Hiro's wide multi-reader vote.
-            if (left := vision._finals_me_left(image)) is not None:
+            left = vision._finals_me_left(image)
+            if left is None and (right := vision._finals_me_right(image)) is not None:
+                left = right - vision.FINALS_ME_W
+            if left is not None:
                 top, bottom = vision.FINALS_SCORE_Y
                 # Like Hiro's ranking reader, retain the final digit that can
                 # extend past the player's white border.
-                score = read_ranking_digits(image, (left, top,
-                    vision.FINALS_ME_W + vision.FINALS_SCORE_OVERHANG, bottom - top))
+                width = vision.FINALS_ME_W + vision.FINALS_SCORE_OVERHANG
+                score = read_ranking_digits(image, (left, top, width, bottom - top))
+                if score is None:
+                    # Keep Hiro's left inset from the neighboring NPC and trim
+                    # the top of the strip where bright artwork joins the glyphs.
+                    score = read_ranking_digits(image, (left + 5, top + 3, width - 5, bottom - top - 3))
         if score is None:
             score = self.score_reader(self.context, image)
         return self._audition_attribute(image), score

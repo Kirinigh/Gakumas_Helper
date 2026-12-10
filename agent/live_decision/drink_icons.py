@@ -27,6 +27,10 @@ def _detail_pixels(image):
     return pixels - cv2.GaussianBlur(pixels, (0, 0), 4)
 
 
+def _accepted_icon(score, margin):
+    return (score >= MIN_SCORE and margin >= MIN_MARGIN) or (score >= LOW_SCORE and margin >= LOW_MARGIN)
+
+
 class DrinkIconRecognizer:
     """Compare bottle interiors by masked high-pass correlation, per physical slot."""
 
@@ -92,7 +96,7 @@ class DrinkIconRecognizer:
             return [dict(state='UNKNOWN', drink_id=None, reason='incomplete_icon_catalog') for _ in EXAM_CENTERS]
 
         half = ICON_SIZE // 2
-        left, right = EXAM_CENTERS[0][0] - half, EXAM_CENTERS[-1][0] + half
+        left, right = EXAM_CENTERS[0][0] - half - 1, EXAM_CENTERS[-1][0] + half + 1
         y = EXAM_CENTERS[0][1]
         region = frame[y-half:y+half+max(ROW_OFFSETS), left:right]
         cached = self._last_region
@@ -103,9 +107,23 @@ class DrinkIconRecognizer:
             scores = self._rank_crops(crops)
             row = max(range(len(ROW_OFFSETS)), key=lambda i: sum(pair[0][1] for pair in scores[i*count:(i+1)*count]))
             start = row * count
+            rankings = list(scores[start:start+count])
+            dy = ROW_OFFSETS[row]
+            for slot, ((candidate, score), (_, second)) in enumerate(rankings):
+                if score < EMPTY_MAX or _accepted_icon(score, score - second):
+                    continue
+                # A normalized HUD may round a bottle to the adjoining pixel.
+                # Keep the centered identity and the original acceptance gate.
+                x = EXAM_CENTERS[slot][0] - left
+                shifted = self._rank_crops([
+                    region[dy:dy+ICON_SIZE, x-half+dx:x+half+dx] for dx in (-1, 1)
+                ])
+                accepted = [rank for rank in shifted if _accepted_icon(rank[0][1], rank[0][1] - rank[1][1])]
+                if accepted and all(rank[0][0] == candidate for rank in accepted):
+                    rankings[slot] = max(accepted, key=lambda rank: rank[0][1])
             saturations = [float(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].mean())
                            for crop in crops[start:start+count]]
-            cached = (region.copy(), row, scores[start:start+count], saturations)
+            cached = (region.copy(), row, rankings, saturations)
             self._last_region = cached
 
         _, row, rankings, saturations = cached
@@ -116,7 +134,7 @@ class DrinkIconRecognizer:
             result = dict(state='UNKNOWN', drink_id=None, available=None, center=(x, y + ROW_OFFSETS[row]),
                 confidence=None, min_margin=margin,
                 readings=[dict(candidate=candidate, score=score, runner_up=runner_up, margin=margin)])
-            if (score >= MIN_SCORE and margin >= MIN_MARGIN) or (score >= LOW_SCORE and margin >= LOW_MARGIN):
+            if _accepted_icon(score, margin):
                 result.update(state='OCCUPIED', drink_id=candidate, available=saturation >= GREY_SAT_MAX,
                               confidence=score, saturation=saturation)
             elif score < EMPTY_MAX:

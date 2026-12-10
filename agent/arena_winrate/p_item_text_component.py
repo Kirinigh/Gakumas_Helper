@@ -8,7 +8,7 @@ import json
 import uuid
 from copy import deepcopy
 from pathlib import Path
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Callable, Sequence
 
 from ._p_item_eligibility import ArenaPItemEligibility
 from .p_item_text_reference import (
@@ -157,9 +157,13 @@ def coverage_warnings(bundle: Path, fallback: Path) -> tuple[str, ...]:
 class GitHubPItemTextSource:
     """One latest-path query and a small immutable download, using shared transport."""
 
-    def __init__(self, transport, *, cache_path: Path | None = None, on_cache_error=None) -> None:
+    def __init__(
+        self, transport, *, cache_path: Path | None = None, on_cache_error=None,
+        check_deadline: Callable[[], None] | None = None,
+    ) -> None:
         self.transport = transport
         self.cache_path, self.on_cache_error = cache_path, on_cache_error
+        self.check_deadline = check_deadline
         self._cached_commit: str | None = None
         self._cached_reference: dict | None = None
         if cache_path is not None:
@@ -181,14 +185,16 @@ class GitHubPItemTextSource:
         if self.on_cache_error is not None:
             self.on_cache_error(error)
 
-    def _save_cache(self) -> None:
+    def _save_cache(self, commit: str, reference: dict) -> None:
         if self.cache_path is None:
             return
         temporary = self.cache_path.with_name(f"{self.cache_path.name}.{uuid.uuid4().hex}.tmp")
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(json.dumps({"commit": self._cached_commit, "reference": self._cached_reference},
+            temporary.write_text(json.dumps({"commit": commit, "reference": reference},
                                             ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            if self.check_deadline is not None:
+                self.check_deadline()
             os.replace(temporary, self.cache_path)
         except OSError as error:
             self._cache_error(error)
@@ -210,7 +216,11 @@ class GitHubPItemTextSource:
         if commit != self._cached_commit:
             url = f"https://raw.githubusercontent.com/{REFERENCE_REPOSITORY}/{commit}/{REFERENCE_SOURCE_PATH}"
             raw = self.transport._request_bytes(url, timeout=15.0, maximum=MAX_REFERENCE_BYTES)
-            self._cached_reference = validate_reference(json.loads(raw.decode("utf-8")))
-            self._cached_commit = commit
-            self._save_cache()
+            reference = validate_reference(json.loads(raw.decode("utf-8")))
+            if self.check_deadline is not None:
+                self.check_deadline()
+            self._save_cache(commit, reference)
+            if self.check_deadline is not None:
+                self.check_deadline()
+            self._cached_reference, self._cached_commit = reference, commit
         return deepcopy(self._cached_reference)

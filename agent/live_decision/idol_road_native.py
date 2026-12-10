@@ -3,8 +3,10 @@
 import json
 from pathlib import Path
 from functools import lru_cache
+from itertools import product
 from collections import Counter, defaultdict
 from dataclasses import replace, dataclass
+from collections.abc import Mapping
 
 from agent.utils.runtime_paths import resolve_runtime_path
 
@@ -17,6 +19,20 @@ from .high_score.contracts import CardRef, PlanType, ActionKind, BattleStep, Dec
 from .high_score.tower_gnrpa import _deck_entry, load_native_tower
 from .high_score.gkms_master_forms import PLAN_CODES, drink_id
 from .high_score.gkms_continuous_policy import verify_model_output
+
+
+@dataclass(frozen=True)
+class LessonDrawInventory:
+    copies: Counter
+    families: Counter
+    customizations: Mapping
+    hand: tuple = ()
+    played: tuple | None = None
+    block_restriction: int | None = None
+    zones: Mapping | None = None
+    future_gimmick: tuple[int, Mapping] | None = None
+    verified_offhand_forms: frozenset[tuple[str, str, int]] = frozenset()
+    confirmed_permanent_copies: Counter | None = None
 
 
 @lru_cache(maxsize=3)
@@ -117,17 +133,60 @@ class NativeTowerRules:
                 if len(matches) == 1:
                     self.drink_forms[local] = matches[0]
 
+    def _opening_customization(self, identifier, upgrade, evidence):
+        error = 'idol_road_native_opening_customization_unverified'
+        if not isinstance(evidence, Mapping) or not evidence:
+            raise ValueError(error)
+        card = self.master.get('ProduceCard', identifier, upgrade)
+        if card is None:
+            raise ValueError(error)
+        allowed = card['produceCardCustomizeIds']
+        if any(cid not in allowed or type(count) is not int or count < 1
+               for cid, count in evidence.items()) or sum(evidence.values()) > card['maxCustomizeCount']:
+            raise ValueError(error)
+        # Match the branch order and exact level used by the native card row.
+        customization = {cid: evidence[cid] for cid in allowed if cid in evidence}
+        for cid, count in customization.items():
+            row = self.master.customize(cid, count)
+            if row is None or not row['produceCardGrowEffectIds'] or any(
+                self.master.get('ProduceCardGrowEffect', gid) is None for gid in row['produceCardGrowEffectIds']
+            ):
+                raise ValueError(error)
+        return customization
+
     def open(self, opening, loadout, model, observed_types, *, item_uses, statuses=(), status_slots=()):
         from gakumas_exam.cards import ExamCard
 
         opening.validate()
         initial = opening.state
+        customizations = getattr(loadout, 'opening_customizations', None)
+        if customizations is None:
+            customizations = {}
+        error = 'idol_road_native_opening_customization_unverified'
+        if (not isinstance(customizations, Mapping) or customizations
+                and initial.deck.knowledge not in (DeckKnowledge.KNOWN_COMPOSITION, DeckKnowledge.KNOWN_ORDER)):
+            raise ValueError(error)
+        if any(not isinstance(form, tuple) or len(form) != 2 or not isinstance(form[0], str)
+               or type(form[1]) is not int or form[1] < 0 for form in customizations):
+            raise ValueError(error)
+        bound = set()
         deck = []
         for ref in initial.deck.all_cards:
             identifier, up, custom = self.parse_deck_entry(_deck_entry(ref, self.kernel, native=True))
+            form = identifier, up
+            if form in customizations:
+                if form in bound:
+                    raise ValueError(error)
+                attested = self._opening_customization(*form, customizations[form])
+                if custom and custom != attested:
+                    raise ValueError(error)
+                custom = attested
+                bound.add(form)
             card = ExamCard(self.master, identifier, up, guid=ref.instance_id)
             card.custom_override = [{'id': cid, 'count': count} for cid, count in custom.items()] or None
             deck.append(card)
+        if bound != customizations.keys():
+            raise ValueError(error)
         attributes = [ATTRIBUTES.index(attr) + 1 for attr in initial.turn_attributes]
         exam = self.new_exam(None, self.master, 0, deck=deck, max_stamina=initial.max_stamina,
             stamina=initial.max_stamina, plan_type=PLAN_CODES[opening.plan_type.value],
@@ -190,6 +249,8 @@ _OBSERVED_STATUS = {
 }
 _REVIEW_MULTIPLIER = 'ReviewMultipleStatusEffect'
 _PRIMARY_NATIVE_KINDS = frozenset(('lesson_buff', 'aggressive', 'review', 'parameter_buff', 'full_power_point'))
+_DRAW_ENTHUSIASM = 'ProduceExamEffectType_ExamGimmickEnthusiastic'
+_DRAW_ENTHUSIASM_ADDITIVE = 'ProduceExamEffectType_ExamEnthusiasticAdditive'
 
 
 def _hiro_effect_kinds():
@@ -271,6 +332,11 @@ def _native_observed_statuses(rx, effects):
                 if entry['cls'] == 'FullPowerPointStatusEffect'), 0)}
 
 
+def _native_item_triggers(status):
+    return {row['uid']: trigger for row in status['effects'] if (trigger := row.get('trig'))
+            and trigger.get('source', {}).get('item') and trigger['limit_count'] >= 0}
+
+
 def _visible_status_readouts(slots, kinds):
     rows = [(row, kinds[row.effect_type]) for row in slots if row.effect_type in kinds]
     counts = Counter(kind for _, (kind, _) in rows)
@@ -345,6 +411,7 @@ class NativeTowerSession:
         self.candidate = None
         self.actions = {}
         self.choice_receipts = []
+        self.recovered_item_uses = {}
 
     def committed_position(self, request):
         from .high_score.hif_mcts_cache import public_request
@@ -480,7 +547,12 @@ class NativeTowerSession:
 
         snapshot = json.loads(self.native.export_json())
         if self.observation_version == 1:
+            # Hiro now emits V2. Project its shared fields onto the V1 model schema.
             result = uiobs.from_engine(snapshot, self.exam, legal, customize_ids=customize_ids)
+            result['v'] = 'uiobs.v1'
+            result['exam']['idol'] = self.exam.get('idol')
+            for field in ('timers', 'costs', 'pcount'):
+                result.pop(field, None)
         else:
             result = native_v2(uiobs, snapshot, self.exam, legal, customize_ids=customize_ids)
         if self.exam.get('lesson'):
@@ -624,9 +696,11 @@ class NativeTowerSession:
             # yield the observed forms before the same physical cards are committed.
             rx.set_zone('deck', [bound[slot] for slot in sorted(bound)] + deck)
 
-    def _fork(self, before, action, frame, *, observed_draws=False, extra_action=False, observed_turn_end=False):
-        move = self.move_deck
-        source = move.native if move and (move.snapshot, move.action) == (before.snapshot_id, action) else self.native
+    def _fork(self, before, action, frame, *, observed_draws=False, extra_action=False, observed_turn_end=False,
+              source=None, prepare_turn_draw=None):
+        if source is None:
+            move = self.move_deck
+            source = move.native if move and (move.snapshot, move.action) == (before.snapshot_id, action) else self.native
         rx = source.clone()
         if extra_action:
             rx.remaining_actions += 1
@@ -658,6 +732,10 @@ class NativeTowerSession:
         if frame is not None:
             state = json.loads(rx.export_json())
             if state['pending_start']:
+                if prepare_turn_draw is not None:
+                    rx = prepare_turn_draw(rx, state)
+                    if rx is None:
+                        return None
                 if observed_draws:
                     self._observed_draw_prefix(rx, before, frame)
                 types = rx.turn_types
@@ -674,15 +752,68 @@ class NativeTowerSession:
             raise ValueError('idol_road_native_effect_not_implemented')
         return rx
 
-    def observe_frame(self, before, action, frame, *, confirmed_card=False, previous_frame=None):
+    def observe_frame(self, before, action, frame, *, confirmed_card=False, previous_frame=None,
+                      confirmed_genki=None, confirmed_draw_copies=None, confirmed_support_draw=(),
+                      confirmed_opening_bases=None, confirmed_full_power=None, confirmed_beginning_items=None,
+                      confirmed_draw_cost_growth=None, confirmed_draw_status_slots=()):
         """Prepare a successor on a clone, retaining original until DecisionBox commits."""
-        predicted = self._fork(before, action, frame)
+        if confirmed_draw_status_slots and confirmed_draw_cost_growth is None:
+            return None
+        inventory = confirmed_draw_copies if isinstance(confirmed_draw_copies, LessonDrawInventory) else None
+        source = None
+        if inventory is not None and inventory.played is not None:
+            if not confirmed_card or confirmed_beginning_items:
+                return None
+            source = self._confirmed_lesson_played_source(before, action, frame, previous_frame, inventory.played)
+            if source is None:
+                return None
+        predicted = self._fork(before, action, frame, source=source)
         if isinstance(predicted, NativeChoice):
             return None
+        if confirmed_beginning_items:
+            if (confirmed_draw_cost_growth is not None or not confirmed_card
+                    or not self._hajime_unseen_turn_draw(before, action, frame, predicted)):
+                return None
+            source = self._confirmed_beginning_item_source(before, previous_frame, confirmed_beginning_items)
+            if source is None:
+                return None
+            return self._match_hajime_unseen_turn_draw(
+                before, action, frame, previous_frame, confirmed_genki=None,
+                confirmed_draw_copies=confirmed_draw_copies, source=source,
+                recovered_item_uses={wire: uses[1] for wire, uses in confirmed_beginning_items.items()})
         if (action is not None and action.kind is ActionKind.USE_DRINK
                 and self.rules.drink_forms.get(action.drink_id) == 'pdrink_00-3-005'):
-            return self._observe_created_drink_card(before, action, frame, predicted)
+            if confirmed_draw_cost_growth is None:
+                return self._observe_created_drink_card(before, action, frame, predicted)
+            return None
+        if item_triggers := self._unexplained_hajime_item_draw(before, action, frame, predicted):
+            # Do not replace the hand/resources and commit a state in which the
+            # item has not fired. The following action depends on its effects.
+            if confirmed_card and confirmed_draw_cost_growth is None and source is None:
+                return self._match_hajime_item_play(before, action, frame, predicted, previous_frame, item_triggers)
+            return None
+        ambiguous_draw = bool(confirmed_support_draw) or confirmed_draw_cost_growth is not None or source is not None
+        reshuffle = self._hajime_reshuffle_needed(self.native, inventory)
+        if self._hajime_unseen_turn_draw(before, action, frame, predicted, support_draw=ambiguous_draw,
+                                        reshuffle=reshuffle):
+            # A partial deck can make the ordinary trial reshuffle old cards
+            # into the new hand. Preserve their actual discard on confirmation.
+            if confirmed_card:
+                return self._match_hajime_unseen_turn_draw(before, action, frame, previous_frame,
+                                                           confirmed_genki=confirmed_genki,
+                                                           confirmed_draw_copies=confirmed_draw_copies,
+                                                           confirmed_support_draw=confirmed_support_draw,
+                                                           confirmed_opening_bases=confirmed_opening_bases,
+                                                           confirmed_full_power=confirmed_full_power,
+                                                           source=source,
+                                                           confirmed_draw_cost_growth=confirmed_draw_cost_growth,
+                                                           confirmed_draw_status_slots=confirmed_draw_status_slots)
+            return None
+        if confirmed_draw_cost_growth is not None or source is not None:
+            return None
         step = self._match(before, action, frame, predicted)
+        if confirmed_support_draw:
+            return step
         if (step is None and action is not None and action.kind is ActionKind.USE_DRINK
                 and getattr(self, 'confirmed_drink', None) == (before.snapshot_id, action)
                 and frame.frame_id != before.snapshot_id and frame.turns == before.state.turns_remaining
@@ -739,6 +870,8 @@ class NativeTowerSession:
                     self.observed_delta['observed_turn_end'] = 1
         if step is None and confirmed_card:
             step = self._match_confirmed_same_turn(before, action, frame, predicted, previous_frame)
+            if step is None:
+                step = self._match_played_upgrade(before, action, frame, predicted, previous_frame)
         confirmed_play = (confirmed_card and action.kind is ActionKind.PLAY_CARD
                           and action.card_instance_id not in predicted.zone('hand'))
         # SKIP has no SELECT confirmation. Its dispatched action and a fresh
@@ -766,6 +899,8 @@ class NativeTowerSession:
                     step = self._match_confirmed_same_turn(before, action, frame, held, previous_frame)
                     if step is None:
                         step = self._match_held_draw(before, action, frame, held, previous_frame)
+                    if step is None:
+                        step = self._match_hajime_lesson_item_draw(before, action, frame, held, previous_frame)
                 if step is not None:
                     self.observed_delta['actions_remaining'] = 1
         return step
@@ -850,6 +985,838 @@ class NativeTowerSession:
         learned = self._align_partial_formation(before, frame, held, confirmed_draw=True)
         return self._match(before, action, frame, held, learned=learned) if learned else None
 
+    def _unexplained_hajime_item_draw(self, before, action, frame, predicted):
+        if (self.exam.get('produce') not in ('produce-001', 'produce-002', 'produce-003', 'produce-006')
+                or not self.exam.get('lesson') or action is None or action.kind is not ActionKind.PLAY_CARD
+                or predicted.ended or predicted.current_turn != self.native.current_turn
+                or frame.turns != before.state.turns_remaining or predicted.remain_turn != frame.turns
+                or len(frame.hand) <= len(predicted.zone('hand')) or not self.rules.items):
+            return {}
+
+        from gakumas_exam.cards import ExamCard
+        from gakumas_exam.master import E
+        from gakumas_exam.triggers import target_search_ok
+
+        after_play = E('ProduceExamPhaseType')['ExamCardPlayAfter']
+        focus_up = E('ProduceExamFieldStatusType')['LessonBuffUp']
+        kinds = E('ProduceExamEffectType')
+        required = {kinds['ExamCardDraw'], kinds['ExamPlayableValueAdd']}
+        concentration = _observed_fields(frame).get('concentration')
+        modeled = _native_item_triggers(json.loads(predicted.export_json())['status'])
+        owned = {wire for _, wire in self.rules.items}
+        original = json.loads(self.native.export_json())
+        info = self.native.card_info(action.card_instance_id)
+        if info is None:
+            return {}
+        card = ExamCard(self.rules.master, *info, guid=action.card_instance_id)
+        raw_card = next(row for row in original['cards'] if row['guid'] == action.card_instance_id)
+        card.custom_override = [dict(id=key, count=count) for key, count in raw_card['custom_override'] or ()]
+        available = {}
+        for uid, item in _native_item_triggers(original['status']).items():
+            trigger = item['trigger']
+            values = trigger['fieldStatusValues']
+            if (item['source']['item'] in owned and item['limit_count'] > 0 and uid in modeled
+                    and modeled[uid]['limit_count'] == item['limit_count'] and trigger['phaseTypes'] == [after_play]
+                    and trigger['fieldStatusTypes'] == [focus_up] and len(values) == 1
+                    and predicted.lesson_buff < values[0] and (concentration is None or concentration >= values[0])
+                    and required <= {effect['effectType'] for effect in item['effects']}
+                    and target_search_ok(self.rules, trigger, card)):
+                available[uid] = item
+        return available
+
+    def _match_hajime_item_play(self, before, action, frame, predicted, previous, available):
+        if (len(available) != 1 or previous is None or previous.frame_id != before.snapshot_id
+                or previous.frame_id == frame.frame_id
+                or (previous.turns, previous.attribute) != (frame.turns, frame.attribute)
+                or not frame.end_available or not frame.playable or self.choice_receipts or self.move_deck
+                or 'concentration' in _observed_fields(previous)):
+            return None
+        concentration = _observed_fields(frame).get('concentration')
+        if concentration is None:
+            return None
+        old_hand = before.state.deck.hand
+        survivors = tuple(card for card in old_hand if card.instance_id != action.card_instance_id)
+        retained = tuple(card.instance_id for card in survivors)
+        draws = frame.hand[len(survivors):]
+        if (previous.hand != tuple(card.card_id for card in old_hand)
+                or frame.hand[:len(survivors)] != tuple(card.card_id for card in survivors)
+                or predicted.zone('hand')[:len(survivors)] != list(retained)
+                or action.source_slot in previous.estimated_upgrade_slots
+                or any(slot >= len(survivors) for slot in frame.estimated_upgrade_slots)):
+            return None
+
+        source = self.native.clone()
+        correction = concentration - predicted.lesson_buff
+        source.override_status('LessonBuffStatusEffect', False, source.lesson_buff + correction)
+        observed = self._bind_hajime_draw_prefix(source, draws)
+        if observed is None:
+            return None
+        draw_ids, learned = observed
+        trial = self._fork(before, action, frame, source=source)
+        if (isinstance(trial, NativeChoice) or trial.ended or trial.current_turn != self.native.current_turn
+                or trial.zone('hand') != [*retained, *draw_ids]
+                or action.card_instance_id not in trial.zone('grave') + trial.zone('lost')):
+            return None
+
+        predicted_status = json.loads(predicted.export_json())['status']
+        trial_status = json.loads(trial.export_json())['status']
+        # Rust transfers one queued extra action into the immediate allowance.
+        extra_actions = (trial.remaining_actions + self.rules.uiobs._extra_actions(trial_status)
+                         - predicted.remaining_actions - self.rules.uiobs._extra_actions(predicted_status))
+        modeled = {uid: item['limit_count'] for uid, item in _native_item_triggers(predicted_status).items()}
+        replayed = {uid: item['limit_count'] for uid, item in _native_item_triggers(trial_status).items()}
+        consumed = [uid for uid in modeled if modeled[uid] != replayed.get(uid)]
+        if (extra_actions <= 0 or replayed.keys() != modeled.keys()
+                or len(consumed) != 1 or consumed[0] not in available
+                or replayed[consumed[0]] != modeled[consumed[0]] - 1):
+            return None
+        # The engine produced the item's charge, extra action and any temporary
+        # effects together. Do not create those effects from HUD values alone.
+        step = self._match(before, action, frame, trial, learned=learned, require_observed_agreement=True)
+        if step is not None:
+            self.observed_delta.update(concentration=correction, hajime_lesson_item_consumed=1,
+                                       actions_remaining=extra_actions)
+        return step
+
+    def _confirmed_lesson_played_source(self, before, action, frame, previous, proof):
+        from gakumas_exam.native import master_path
+
+        if (not self.exam.get('lesson') or previous is None or previous.frame_id != before.snapshot_id
+                or frame.turns != previous.turns - 1 or action is None or action.kind is not ActionKind.PLAY_CARD):
+            return None
+        form, destination, variants = proof
+        if destination not in ('grave', 'lost') or action.card_instance_id not in self.native.zone('hand'):
+            return None
+        saved = json.loads(self.native.export_json())
+        copies = [card for card in saved['cards'] if (card['card_id'], card['base_upgrade']) == form]
+        if len(copies) != 1:
+            return None
+        card, = copies
+        if (card['guid'] != action.card_instance_id or card['custom_override'] or card['customize_counts']
+                or card['tmp_upgrade'] or card['support_upgrades'] or card['play_count']):
+            return None
+        try:
+            validated = self.rules._opening_customization(*form, variants)
+        except ValueError:
+            return None
+        card['custom_override'] = [[key, count] for key, count in validated.items()]
+        return type(self.native)(master_path(self.rules.master), json.dumps(saved))
+
+    def _hajime_draw_form(self, cid):
+        definition = self.rules.kernel.cards.get(cid)
+        if definition is None:
+            return None
+        try:
+            form = _wire_card(self.rules.kernel, cid, definition.name.endswith('+'), native=True)
+        except ValueError:
+            return None
+        return form if tuple(self.rules.cards.get(form, ())) == (cid,) else None
+
+    def _bind_hajime_draw_prefix(self, source, draws, *, unseen_turn_draw=False, draw_choices=None):
+        """Constrain only the physical draw prefix proved by the visible hand."""
+        deck = source.zone('deck')
+        if not unseen_turn_draw and len(draws) > len(deck):
+            return None  # Item reconciliation cannot establish a reshuffle.
+        prefix = []
+        learned = 0
+        for slot, cid in enumerate(draws):
+            form = self._hajime_draw_form(cid)
+            if form is None:
+                return None
+            copies = [guid for guid in deck if source.card_info(guid)[:2] == form]
+            choice = (draw_choices or {}).get(slot)
+            if choice is not None and choice not in copies or choice is None and len(copies) > 1:
+                return None
+            if copies:
+                drawn = choice if choice is not None else copies[0]
+                deck.remove(drawn)
+            else:
+                limit = self.unread_formation_cards
+                if limit is not None and learned >= limit:
+                    return None
+                drawn = source.new_card(*form)
+                learned += 1
+            prefix.append(drawn)
+        source.set_zone('deck', [*prefix, *deck])
+        return prefix, learned
+
+    @staticmethod
+    def _hajime_reshuffle_needed(native, inventory):
+        return (inventory is not None and inventory.zones is not None
+                and len(native.zone('deck')) < len(inventory.hand)
+                and len(native.zone('deck')) + len(native.zone('grave')) >= len(inventory.hand))
+
+    def _hajime_unseen_turn_draw(self, before, action, frame, predicted, *, support_draw=False, reshuffle=False):
+        if (self.exam.get('produce') not in ('produce-001', 'produce-002', 'produce-003', 'produce-006')
+                or not self.exam.get('lesson') or action is None or action.kind is not ActionKind.PLAY_CARD
+                or before.state.deck.knowledge is DeckKnowledge.BROKEN
+                or not reshuffle and (before.state.deck.knowledge is not DeckKnowledge.UNKNOWN
+                                      or self.unread_formation_cards == 0)
+                or predicted.ended or not frame.hand
+                or frame.turns != before.state.turns_remaining - 1
+                or predicted.remain_turn != frame.turns or predicted.current_turn != self.native.current_turn + 1):
+            return False
+        if support_draw or reshuffle:
+            return True
+        known = {card.card_id for card in before.state.deck.all_cards}
+        return not self.native.zone('deck') and known.isdisjoint(frame.hand)
+
+    def _confirmed_beginning_item_source(self, before, previous, uses):
+        """Recover finite turn-start items omitted from the saved opening."""
+        from gakumas_exam.setup import item_enchants, permanent_enchants
+        from gakumas_exam.master import E
+        from gakumas_exam.native import master_path
+
+        saved = json.loads(self.native.export_json())
+        if (not isinstance(uses, Mapping) or previous is None or previous.frame_id != before.snapshot_id
+                or (previous.stamina, previous.genki, previous.score, previous.drinks) !=
+                (saved['stamina'], saved['block'], saved['score'], before.drink_slots)
+                or saved['exam_type'] != 0 or saved['current_turn'] != before.state.turn or before.state.turn != 1
+                or saved['exam_card_play_count'] or saved['play_log'] or saved['pending_start']
+                or any(saved['zones'][zone] for zone in ('grave', 'lost', 'hold'))):
+            return None
+        effects = saved['status']['effects']
+        start_turn = E('ProduceExamPhaseType')['ExamStartTurn']
+        # The original order relative to another saved start-turn effect is unknown.
+        if any(start_turn in (entry.get('trig') or {}).get('trigger', {}).get('phaseTypes', ()) for entry in effects):
+            return None
+        existing = {wire for wire, _ in saved['items']} | {wire for _, wire in self.rules.items}
+        recover_types = E('ProduceExamEffectType')
+        instant_recovery = {recover_types['ExamStaminaRecoverFix'], recover_types['ExamStaminaRecoverMultiple']}
+        available = {}
+        for wire, counts in uses.items():
+            if (not isinstance(wire, str) or wire.startswith('pitem_tower_') or wire in existing
+                    or not isinstance(counts, tuple) or len(counts) != 2 or any(type(n) is not int for n in counts)):
+                return None
+            definition = item_enchants(self.rules.master, wire)
+            if definition is None or len(definition[1]) != 1 or permanent_enchants(self.rules.master, wire):
+                return None
+            (_, maximum, enchant), = definition[1]
+            prior, after = counts
+            if not 0 <= after <= prior <= maximum or prior - after > 1 or maximum - prior > 1:
+                return None
+            trigger = self.rules.master.trigger(enchant['produceExamTriggerId'])
+            if trigger['phaseTypes'] != [start_turn]:
+                return None
+            if prior < maximum:
+                # An opening charge can only be absent if its earlier effects
+                # are exhausted in the opening health already on the HUD.
+                payload = tuple(self.rules.master.effect(eid) for eid in enchant['produceExamEffectIds'])
+                if not payload or any(row['effectType'] not in instant_recovery
+                                      or row['chainProduceExamEffectId'] or row['chainProduceExamEffectIds']
+                                      or row['effectTurn'] != 0 for row in payload):
+                    return None
+            available[wire] = maximum
+        if not any(prior > after for prior, after in uses.values()):
+            return None
+
+        opened = self.rules.new_exam(None, self.rules.master, 0, deck=[], items=list(uses),
+            max_stamina=saved['max_stamina'], stamina=saved['max_stamina'], plan_type=saved['plan_type'],
+            turn_types=saved['turn_types'], exam_type=saved['exam_type'])
+        initial = json.loads(self.rules.to_native(opened).export_json())
+        attached = initial['status']['effects']
+        if (initial['items'] != [[wire, 0] for wire in uses] or len(attached) != len(uses)
+                or tuple((row.get('trig') or {}).get('source', {}).get('item') for row in attached) != tuple(uses)):
+            return None
+        for wire, row in zip(uses, attached, strict=True):
+            trigger = row['trig']
+            if trigger['limit_count'] != available[wire]:
+                return None
+            trigger['limit_count'] = uses[wire][0]
+            saved['status']['create_count'] += 1
+            row['uid'] = saved['status']['create_count']
+            effects.append(row)
+        saved['items'].extend(initial['items'])
+        return type(self.native)(master_path(self.rules.master), json.dumps(saved))
+
+    def _confirmed_hajime_opening_source(self, source, forms, evidence, owned_copies):
+        """Correct a proven prior support grade on a single untouched deck card."""
+        from gakumas_exam.native import master_path
+
+        if evidence is None:
+            return source
+        if not isinstance(evidence, Mapping):
+            return None
+        if not evidence:
+            return source
+        deck = source.zone('deck')
+        state = json.loads(source.export_json())
+        cards = {card['guid']: card for card in state['cards']}
+        corrected = set()
+        for guid, form in evidence.items():
+            if (not isinstance(form, tuple) or len(form) != 2 or not isinstance(form[0], str)
+                    or type(form[1]) is not int or form[1] < 0):
+                return None
+            if form not in forms:
+                continue
+            card = cards.get(guid)
+            if card is None or card['card_id'] != form[0]:
+                return None
+            if card['base_upgrade'] == form[1]:
+                continue
+            if (guid not in deck or not guid.startswith('formation:') or form in corrected
+                    or card['base_upgrade'] != form[1] + 1
+                    or any(card[field] for field in ('play_count', 'tmp_upgrade', 'support_upgrades', 'grow_after',
+                                                     'affect_grow', 'customize_counts', 'custom_override',
+                                                     'stamina_specify', 'se'))):
+                return None
+            # A possible alternative already in the pile would leave the
+            # identity of the advertised draw ambiguous.
+            if any(other != guid and cards[other]['card_id'] == form[0] for other in deck):
+                return None
+            card['base_upgrade'] = form[1]
+            corrected.add(form)
+        if not corrected:
+            return source
+        tracked = Counter((card['card_id'], card['base_upgrade']) for card in cards.values())
+        # The opening record proves the corrected GUID itself. Any other
+        # tracked copy of that form still needs independent ownership evidence.
+        if any(type(owned := owned_copies.get(form, 0)) is not int or owned < tracked[form] - 1
+               for form in corrected):
+            return None
+        return type(source)(master_path(self.rules.master), json.dumps(state))
+
+    def _match_hajime_unseen_turn_draw(self, before, action, frame, previous, *, confirmed_genki,
+                                      confirmed_draw_copies, confirmed_support_draw=(), confirmed_opening_bases=None,
+                                      confirmed_full_power=None, source=None, recovered_item_uses=None,
+                                      confirmed_draw_cost_growth=None, confirmed_draw_status_slots=(),
+                                      draw_choices=None):
+        old_hand = before.state.deck.hand
+        if (previous is None or previous.frame_id != before.snapshot_id or previous.frame_id == frame.frame_id
+                or (previous.turns, previous.attribute) != (before.state.turns_remaining, frame.attribute)
+                or previous.hand != tuple(card.card_id for card in old_hand)
+                or action.source_slot in previous.estimated_upgrade_slots or frame.estimated_upgrade_slots
+                or not frame.end_available or self.choice_receipts or self.move_deck):
+            return None
+        draws = list(frame.hand)
+        support_grades = {}
+        support_forms = set()
+        if any(slot not in frame.explicit_upgrade_slots or not 0 <= slot < len(draws)
+               for slot in confirmed_support_draw):
+            return None
+        for slot in confirmed_support_draw:
+            cid = draws[slot]
+            card = self.rules.kernel.cards.get(cid)
+            if card is None:
+                return None
+            try:
+                wire, grade = _wire_card(self.rules.kernel, cid, card.name.endswith('+'), native=True)
+            except ValueError:
+                return None
+            base = self.rules.cards.get((wire, grade - 1), ())
+            if len(base) != 1 or tuple(self.rules.cards.get((wire, grade), ())) != (cid,):
+                return None
+            draws[slot], = base
+            support_grades[slot] = grade
+            support_forms.add((wire, grade - 1))
+        inventory = confirmed_draw_copies if isinstance(confirmed_draw_copies, LessonDrawInventory) else None
+        owned_copies = inventory.copies if inventory is not None else (
+            confirmed_draw_copies if isinstance(confirmed_draw_copies, Counter) else Counter())
+        source = source if source is not None else self.native.clone()
+        if support_grades:
+            source = self._confirmed_hajime_opening_source(source, support_forms, confirmed_opening_bases, owned_copies)
+            if source is None:
+                return None
+        if confirmed_draw_cost_growth is not None and draw_choices is None:
+            return self._match_hajime_draw_cost_growth(
+                before, action, frame, previous, source, draws, confirmed_draw_cost_growth,
+                confirmed_draw_copies=confirmed_draw_copies, confirmed_support_draw=confirmed_support_draw,
+                confirmed_opening_bases=confirmed_opening_bases, confirmed_full_power=confirmed_full_power,
+                confirmed_draw_status_slots=confirmed_draw_status_slots)
+        tracked_ids = {guid: (wire, grade) for guid, wire, grade, _ in source.cards_info()}
+        deck_forms = Counter(tracked_ids[guid] for guid in source.zone('deck'))
+        tracked = Counter(tracked_ids.values())
+        if support_grades:
+            tracked = Counter((card['card_id'], card['base_upgrade'])
+                              for card in json.loads(source.export_json())['cards'])
+        reshuffle = not draw_choices and self._hajime_reshuffle_needed(source, inventory)
+        if reshuffle:
+            expected_zones = {}
+
+            def prepare_turn_draw(native, state):
+                prepared = self._prepare_hajime_reshuffle(native, state, source, action, inventory)
+                if prepared is None:
+                    return None
+                native, zones = prepared
+                expected_zones.update(zones)
+                return native
+
+            try:
+                trial = self._fork(before, action, frame, source=source, prepare_turn_draw=prepare_turn_draw)
+            except ValueError as error:
+                if str(error) != 'idol_road_native_effect_not_implemented':
+                    raise
+                return None
+            if (trial is None or isinstance(trial, NativeChoice) or not expected_zones
+                    or any(trial.zone(zone) != guids for zone, guids in expected_zones.items())
+                    or (trial.score, trial.stamina, trial.block) != (frame.score, frame.stamina, frame.genki)):
+                return None
+            if before.plan_type is PlanType.ANOMALY:
+                full_power = dict(frame.statuses).get('full_power')
+                model = _native_status_readouts(self.rules.uiobs, json.loads(trial.export_json()))
+                if (type(full_power) is not int or confirmed_full_power != (frame.frame_id, full_power)
+                        or model.get(('full_power_point', 'value'), 0) != full_power):
+                    return None
+            observed = expected_zones['hand'], 0
+        else:
+            observed = self._bind_hajime_draw_prefix(source, draws, unseen_turn_draw=True, draw_choices=draw_choices)
+        if observed is None:
+            return None
+        draw_ids, learned = observed
+        forms = tuple(source.card_info(guid)[:2] for guid in draw_ids)
+        if inventory is not None and inventory.hand and forms != inventory.hand:
+            return None
+        checked_hand = inventory is not None and forms == inventory.hand
+        known_wires = {wire for wire, _ in tracked}
+        known_families = {self._base_card_id(card.card_id) for card in before.state.deck.all_cards}
+        same_family = Counter(form for cid, form, guid in zip(draws, forms, draw_ids, strict=True)
+                              if guid not in tracked_ids
+                              and (form[0] in known_wires or self._base_card_id(cid) in known_families))
+        if any(grade > 0 and (grade > 1 or (wire, grade) in same_family)
+               and slot not in frame.explicit_upgrade_slots and not checked_hand
+               for slot, (wire, grade) in enumerate(forms)):
+            return None
+        for form, needed in same_family.items():
+            wire, grade = form
+            owned = owned_copies.get(form, 0)
+            # Another occurrence needs independently known ownership. The
+            # ordinary sparse path additionally needs a distinct grade.
+            if (not support_grades and not any(old_wire == wire and old_grade != grade for old_wire, old_grade in tracked)
+                    or type(owned) is not int or owned < tracked[form] + needed):
+                return None
+            if (form in support_forms and (competing := (wire, grade + 1)) in deck_forms
+                    and (type(owned_copies.get(competing)) is not int or owned_copies[competing] < tracked[competing])):
+                # A competing grade in the tracked pile might be an earlier
+                # unrecorded support upgrade. Do not duplicate that instance.
+                return None
+        if inventory is not None:
+            learned_families = Counter(form[0] for form, guid in zip(forms, draw_ids, strict=True)
+                                       if guid not in tracked_ids)
+            tracked_families = Counter(wire for wire, _ in tracked_ids.values())
+            if any(inventory.families[wire] < tracked_families[wire] + count
+                   for wire, count in learned_families.items()):
+                return None
+            if not reshuffle:
+                source = self._apply_lesson_draw_customizations(source, forms, draw_ids, tracked_ids, inventory)
+                if source is None:
+                    return None
+        if not reshuffle:
+            try:
+                trial = self._fork(before, action, frame, source=source)
+            except ValueError as error:
+                if str(error) != 'idol_road_native_effect_not_implemented':
+                    raise
+                return None
+        played = action.card_instance_id
+        prior_unplayed = {card.instance_id for card in old_hand} - {played}
+        if (isinstance(trial, NativeChoice) or trial.ended or trial.current_turn != self.native.current_turn + 1
+                or trial.zone('hand') != draw_ids or not prior_unplayed.issubset(trial.zone('grave'))
+                or played not in trial.zone('grave') + trial.zone('lost')):
+            return None
+        if inventory is not None and inventory.played is not None and played not in trial.zone(inventory.played[1]):
+            return None
+        for slot, grade in support_grades.items():
+            guid = draw_ids[slot]
+            observed_grade = trial.card_info(guid)[1]
+            if observed_grade == grade - 1:
+                trial.set_card_upgrade(guid, grade)
+            if trial.card_info(guid)[1] != grade:
+                return None
+        snapshot = json.loads(trial.export_json())
+        if draw_choices is not None:
+            cards = {card['guid']: card for card in snapshot['cards']}
+            for slot, guid in draw_choices.items():
+                expected = confirmed_draw_cost_growth[slot]
+                choices = expected if isinstance(expected, tuple) else (expected,)
+                if self._ordinary_draw_cost_growth(trial, cards[guid]) not in choices:
+                    return None
+        if recovered_item_uses:
+            modeled_uses = {trigger['source']['item']: trigger['limit_count']
+                            for trigger in _native_item_triggers(snapshot['status']).values()
+                            if trigger['source']['item'] in recovered_item_uses}
+            if modeled_uses != recovered_item_uses:
+                return None
+        if inventory is not None and inventory.block_restriction is not None:
+            turns = inventory.block_restriction
+            if type(turns) is not int or not 1 <= turns <= 9:
+                return None
+            effects = snapshot['status']['effects']
+            restriction = 'BlockRestrictionStatusEffect'
+            existing = [effect for effect in effects if effect['cls'] == restriction]
+            if existing:
+                if len(existing) != 1 or self.rules.uiobs._turns(existing[0]) != turns:
+                    return None
+            else:
+                from gakumas_exam.native import master_path
+
+                trial.override_status(restriction, True, turns)
+                snapshot = json.loads(trial.export_json())
+                current, = [effect for effect in snapshot['status']['effects'] if effect['cls'] == restriction]
+                current['passing'] = True
+                trial = type(trial)(master_path(self.rules.master), json.dumps(snapshot))
+        kinds = _hiro_effect_kinds()
+        enthusiasm_delta = 0
+        if confirmed_draw_status_slots:
+            if draw_choices is None:
+                return None
+            proof = self._reconcile_confirmed_draw_enthusiasm(before, frame, trial, snapshot, confirmed_draw_status_slots)
+            if proof is None:
+                return None
+            enthusiasm_delta, enthusiasm_turns = proof
+            kinds = kinds | {_DRAW_ENTHUSIASM_ADDITIVE: ('enthusiastic_add', 'value')}
+            snapshot = json.loads(trial.export_json())
+        visible = _visible_status_readouts(frame.status_slots, kinds)
+        model = _native_status_readouts(self.rules.uiobs, snapshot) if visible else {}
+        if confirmed_draw_status_slots:
+            model['enthusiastic', 'turns'] = enthusiasm_turns
+        if any(model.get(key) != value for key, value in visible.items()):
+            return None
+        review_percent = dict(frame.statuses).get('review_score_percent')
+        if review_percent is not None and review_percent * 10 != sum(
+                effect['value'] for effect in snapshot['status']['effects'] if effect['cls'] == _REVIEW_MULTIPLIER):
+            return None
+        # Keep the status effects generated by the replay. The visible fields
+        # corroborate that state without overwriting it from unreliable icons.
+        observed = replace(frame, status_slots=(), statuses=tuple(_observed_fields(frame).items()))
+        genki_delta = 0
+        if type(frame.genki) is int and frame.genki >= 0 and confirmed_genki == (frame.frame_id, frame.genki):
+            genki_delta = frame.genki - trial.block
+            trial.block = frame.genki
+        full_power_delta = 0
+        full_power = dict(observed.statuses).get('full_power')
+        if (before.plan_type is PlanType.ANOMALY and type(full_power) is int and full_power >= 0
+                and confirmed_full_power == (frame.frame_id, full_power)
+                and (trial.score, trial.stamina, trial.block) == (frame.score, frame.stamina, frame.genki)):
+            if full_power > snapshot['counters'].get('fullPowerPointGetSumCount', 0):
+                return None
+            rule, by_turn = _OBSERVED_STATUS['full_power']
+            gauges = [effect for effect in snapshot['status']['effects'] if effect['cls'] == rule]
+            if len(gauges) > 1:
+                return None
+            if gauges and (full_power_delta := full_power - gauges[0]['value']):
+                # Correct the visible gauge. The Rust replay still owns the
+                # cumulative gain counter and every resulting trigger.
+                trial.override_status(rule, by_turn, full_power)
+        if reshuffle and inventory.future_gimmick is not None and not (genki_delta or full_power_delta or enthusiasm_delta):
+            trial = self._attach_lesson_future_gimmick(trial, inventory.future_gimmick)
+            if trial is None:
+                return None
+        step = self._match(before, action, observed, trial, learned=learned, require_observed_agreement=True,
+                           recovered_item_uses=recovered_item_uses)
+        if step is not None and genki_delta:
+            self.observed_delta['genki'] = genki_delta
+        if step is not None and full_power_delta:
+            self.observed_delta['full_power'] = full_power_delta
+        if step is not None and enthusiasm_delta:
+            self.observed_delta['enthusiastic'] = enthusiasm_delta
+        return step
+
+    def _attach_lesson_future_gimmick(self, trial, evidence):
+        from gakumas_exam.master import convert
+        from gakumas_exam.native import master_path
+
+        keys = {'id', 'produceExamEffectId', 'fieldStatusType', 'fieldStatusValue',
+                'fieldStatusCheckType', 'fieldStatusProduceCardSearchId'}
+        if not isinstance(evidence, tuple) or len(evidence) != 2:
+            return None
+        turn, row = evidence
+        if (type(turn) is not int or not trial.current_turn < turn < trial.current_turn + trial.remain_turn
+                or not isinstance(row, Mapping) or row.keys() != keys or not isinstance(row['id'], str)):
+            return None
+        records = self.rules.master.catalog.by_id('ProduceExamGimmickEffectGroup', row['id'])
+        fixed = [convert({key: record[key] for key in keys}) for record in records
+                 if record['startTurn'] == turn and not record['remainingTurn'] and not record['remainingTurnPermil']]
+        if fixed != [row]:
+            return None
+        state = json.loads(trial.export_json())
+        existing = [scheduled for at, scheduled in state['gimmick_schedule'] if at == turn]
+        if existing:
+            return trial if existing == [row] else None
+        state['gimmick_schedule'].append([turn, dict(row)])
+        return type(trial)(master_path(self.rules.master), json.dumps(state))
+
+    def _prepare_hajime_reshuffle(self, trial, state, source, action, inventory):
+        """Use complete zones to bind a draw from the exhausted deck and old discard pile."""
+        zones = inventory.zones
+        required = {'hand', 'deck', 'grave', 'lost'}
+        if (not isinstance(zones, Mapping) or not required <= zones.keys() or zones.keys() - (required | {'hold'})
+                or trial.zone('hand') or trial.zone('deck') != source.zone('deck')):
+            return None
+        if tuple(form[:2] for form in zones['hand']) != inventory.hand:
+            return None
+
+        cards = {card['guid']: card for card in state['cards']}
+
+        def form(guid):
+            card = cards[guid]
+            custom = card['custom_override']
+            if custom is None:
+                ids = self.rules.master.get('ProduceCard', card['card_id'], card['base_upgrade'])
+                ids = ids['produceCardCustomizeIds'] if ids else ()
+                custom = [(wire, count) for wire, count in zip(ids, card['customize_counts']) if count]
+            return card['card_id'], card['base_upgrade'], tuple(sorted(map(tuple, custom)))
+
+        discard = source.zone('grave')
+        pending_grave = set(trial.zone('grave'))
+        grave = [guid for guid in trial.zone('grave') if guid not in discard]
+        previous_hand = source.zone('hand')
+        played = action.card_instance_id
+        lost = trial.zone('lost')
+        if (set(grave) != set(previous_hand) - set(lost)
+                or not set(discard) <= pending_grave
+                or played not in grave + lost
+                or set(lost) != set(source.zone('lost')) | ({played} if played in lost else set())):
+            return None
+        hold = trial.zone('hold')
+        if any(Counter(map(form, guids)) != Counter(zones.get(zone, ()))
+               for zone, guids in (('grave', grave), ('lost', lost), ('hold', hold))):
+            return None
+
+        deck = source.zone('deck') + discard
+        remaining = Counter(zones['deck'])
+        known_remaining = Counter(map(form, deck)) - Counter(zones['hand'])
+        trigger_owners = {(effect.get('trig') or {}).get('source', {}).get('card_guid')
+                          for effect in state['status']['effects']}
+        if missing := known_remaining - remaining:
+            if not self._correct_provisional_reshuffle_grades(
+                    state, cards, deck, missing, zones, trigger_owners, inventory):
+                return None
+            from gakumas_exam.native import master_path
+
+            trial = type(trial)(master_path(self.rules.master), json.dumps(state))
+            known_remaining = Counter(map(form, deck)) - Counter(zones['hand'])
+            if known_remaining - remaining:
+                return None
+        untracked = remaining - known_remaining
+        limit = self.unread_formation_cards
+        if (untracked.keys() & set(zones['hand']) or limit is not None and untracked.total() > limit):
+            return None
+
+        hand = []
+        for needed in zones['hand']:
+            matches = [guid for guid in deck if form(guid) == needed]
+            if not matches:
+                return None
+            if len(matches) > 1:
+                # Equivalent copies keep their model history and existing GUIDs.
+                states = [{key: value for key, value in cards[guid].items() if key != 'guid'} for guid in matches]
+                if trigger_owners.intersection(matches) or any(value != states[0] for value in states[1:]):
+                    return None
+            chosen, *_ = matches
+            hand.append(chosen)
+            deck.remove(chosen)
+
+        trial.set_zone('deck', hand + deck)
+        trial.set_zone('grave', grave)
+        return trial, {'hand': hand, 'deck': deck, 'grave': grave, 'lost': lost, 'hold': hold}
+
+    def _correct_provisional_reshuffle_grades(self, state, cards, deck, missing, zones, trigger_owners, inventory):
+        """Correct a provisional draw's base grade only with independently verified permanent detail."""
+        permanent = inventory.confirmed_permanent_copies
+        if (self.unread_formation_cards == 0 or not inventory.verified_offhand_forms
+                or not isinstance(permanent, Counter)):
+            return False
+        from gakumas_exam.master import E
+
+        growth_types = E('ProduceCardGrowEffectType')
+        independent_growth = {growth_types[kind] for kind in ('LessonAdd', 'LessonReduce', 'CostReduce', 'CostAdd')}
+        remaining = defaultdict(list)
+        for form in zones['deck']:
+            remaining[form[0]].append(form)
+        observed_families = Counter(wire for zone in zones.values() for wire, _, _ in zone)
+        native_families = Counter(card['card_id'] for card in cards.values())
+        spent = {state['cards'][index]['guid'] for index in state['play_log']}
+        for (wire, old_grade, custom), count in missing.items():
+            owned = permanent.get((wire, old_grade), 0)
+            if (count != 1 or custom or observed_families[wire] != 1 or native_families[wire] != 1
+                    or not remaining[wire] or type(owned) is not int or owned != 0):
+                return False
+            (_, grade, observed_custom), = remaining[wire]
+            if (observed_custom or not 0 <= grade < old_grade
+                    or ('deck', wire, grade) not in inventory.verified_offhand_forms
+                    or len(self.rules.cards.get((wire, grade), ())) != 1):
+                return False
+            candidates = [cards[guid] for guid in deck if cards[guid]['card_id'] == wire]
+            if len(candidates) != 1:
+                return False
+            card, = candidates
+            guid = card['guid']
+            if (not guid.startswith('gen-') or guid in trigger_owners or guid in spent
+                    or card['base_upgrade'] != old_grade
+                    or any(card[key] for key in ('play_count', 'custom_override', 'customize_counts', 'tmp_upgrade',
+                                                 'support_upgrades', 'stamina_specify', 'se', 'fixed_order',
+                                                 'move_used_in_turn'))):
+                return False
+            for key in card['affect_grow']:
+                growth = self.rules.master.get('ProduceCardGrowEffect', key)
+                if growth is None or growth['effectType'] not in independent_growth:
+                    return False
+            if any(growth['effectType'] not in independent_growth for growth in card['grow_after']):
+                return False
+            card['base_upgrade'] = grade
+        return True
+
+    def _apply_lesson_draw_customizations(self, source, forms, draw_ids, tracked_ids, inventory):
+        from gakumas_exam.native import master_path
+
+        customs = {guid: (form, inventory.customizations[form])
+                   for form, guid in zip(forms, draw_ids, strict=True)
+                   if guid not in tracked_ids and form in inventory.customizations}
+        if not customs:
+            return source
+        saved = json.loads(source.export_json())
+        for card in saved['cards']:
+            if card['guid'] in customs:
+                form, evidence = customs[card['guid']]
+                try:
+                    verified = self.rules._opening_customization(*form, evidence)
+                except ValueError:
+                    return None
+                card['custom_override'] = [[key, count] for key, count in verified.items()]
+        return type(source)(master_path(self.rules.master), json.dumps(saved))
+
+    def _reconcile_confirmed_draw_enthusiasm(self, before, frame, trial, snapshot, observed):
+        from .idol_road_status import VisibleStatus
+
+        if (before.plan_type is not PlanType.ANOMALY or not isinstance(observed, tuple) or len(observed) != 2
+                or (trial.score, trial.stamina, trial.block) != (frame.score, frame.stamina, frame.genki)
+                or any(not isinstance(row, VisibleStatus) or row.kind != 'status' or row.card_id is not None
+                       or row.debuff or row.faint or row.alternatives or row.unit is not None
+                       or type(row.value) is not int or row.value < 0 or row not in frame.status_slots for row in observed)
+                or len({row.slot for row in observed}) != 2):
+            return None
+        typed = {row.effect_type: row for row in observed}
+        if typed.keys() != {_DRAW_ENTHUSIASM, _DRAW_ENTHUSIASM_ADDITIVE}:
+            return None
+        active, additive = typed[_DRAW_ENTHUSIASM], typed[_DRAW_ENTHUSIASM_ADDITIVE]
+        # A duplicate HUD effect is not an independent reading of the native owner.
+        kinds = _hiro_effect_kinds()
+        if (sum(kinds.get(row.effect_type) == ('enthusiastic', 'value') for row in frame.status_slots) != 1
+                or sum(row.effect_type == _DRAW_ENTHUSIASM_ADDITIVE for row in frame.status_slots) != 1
+                or active.value == 0 or type(active.turns) is not int or active.turns < 1 or additive.turns is not None):
+            return None
+        effects = snapshot['status']['effects']
+        native_active = [row for row in effects if row['cls'] == 'EnthusiasticStatusEffect']
+        native_additive = [row for row in effects if row['cls'] == 'EnthusiasticAdditiveStatusEffect']
+        if len(native_active) != 1 or len(native_additive) != 1:
+            return None
+        native, = native_active
+        modifier, = native_additive
+        turns = self.rules.uiobs._turns(native)
+        if (native.get('trig') or modifier.get('trig') or not native.get('limited')
+                or turns != active.turns or modifier['value'] != additive.value):
+            return None
+        # Preserve the native duration, additive value, cumulative counters and any item effects.
+        _read_status_slots(trial, (active,), effects)
+        return active.value - native['value'], turns
+
+    def _match_hajime_draw_cost_growth(self, before, action, frame, previous, source, draws, costs, **proof):
+        def is_growth_reading(value):
+            return (type(value) is int or (isinstance(value, tuple) and len(value) == 2
+                    and all(type(amount) is int for amount in value) and value[0] == -value[1] < 0))
+
+        if (not isinstance(costs, Mapping) or not costs
+                or any(type(slot) is not int or not 0 <= slot < len(draws) or not is_growth_reading(value)
+                       for slot, value in costs.items())):
+            return None
+        deck = source.zone('deck')
+        possibilities = {}
+        for slot, cid in enumerate(draws):
+            if (form := self._hajime_draw_form(cid)) is None:
+                return None
+            copies = [guid for guid in deck if source.card_info(guid)[:2] == form]
+            if len(copies) > 1:
+                possibilities[slot] = copies
+        if possibilities.keys() != costs.keys():
+            return None
+        accepted = None
+        for guids in product(*possibilities.values()):
+            if len(set(guids)) != len(guids):
+                continue
+            choices = dict(zip(possibilities, guids, strict=True))
+            step = self._match_hajime_unseen_turn_draw(
+                before, action, frame, previous, confirmed_genki=None, confirmed_draw_cost_growth=costs,
+                draw_choices=choices, **proof)
+            if step is not None:
+                candidate, self.candidate = self.candidate, None
+                if accepted is not None:
+                    return None
+                accepted = step, candidate, self.observed_delta
+        if accepted is None:
+            return None
+        step, self.candidate, self.observed_delta = accepted
+        return step
+
+    def _ordinary_draw_cost_growth(self, trial, card):
+        from gakumas_exam.master import E
+
+        wire, grade, _ = trial.card_info(card['guid'])
+        definition = self.rules.master.get('ProduceCard', wire, grade)
+        if definition is None or definition['costType'] or definition['forceStamina']:
+            return None
+        grow = E('ProduceCardGrowEffectType')
+        signs = {grow['CostAdd']: 1, grow['CostReduce']: -1}
+        return sum(signs.get(row['effectType'], 0) * row['value'] for row in card['grow_after'])
+
+    def _match_hajime_lesson_item_draw(self, before, action, frame, held, previous_frame):
+        """Verify a same-form draw from the first mental play after reaching 13 concentration."""
+        if (self.exam.get('produce') != 'produce-003' or not self.exam.get('lesson')
+                or previous_frame is None or previous_frame.frame_id != before.snapshot_id
+                or frame.frame_id == previous_frame.frame_id or frame.turns != previous_frame.turns
+                or frame.attribute != previous_frame.attribute or not frame.end_available
+                or self.choice_receipts or self.move_deck or not frame.playable):
+            return None
+        old = before.state
+        played = next(card for card in old.deck.hand if card.instance_id == action.card_instance_id)
+        survivors = tuple(card for card in old.deck.hand if card.instance_id != played.instance_id)
+        kept = [card.instance_id for card in survivors]
+        visible = tuple(card.card_id for card in survivors) + (played.card_id,)
+        drawn_slot = len(survivors)
+        if (frame.hand != visible or frame.hand == previous_frame.hand or held.zone('hand') != kept
+                or action.source_slot in previous_frame.estimated_upgrade_slots
+                or drawn_slot in frame.estimated_upgrade_slots
+                or frame.stamina != held.stamina or frame.stamina >= old.stamina
+                or frame.score != held.score or frame.genki <= held.block):
+            return None
+
+        concentration = _observed_fields(frame).get('concentration')
+        if concentration is None or concentration <= held.lesson_buff or 'concentration' in _observed_fields(previous_frame):
+            return None
+        item = 'enchant-p_item_effect_01-3-163-0-enc01'
+
+        def remaining(engine):
+            effects = json.loads(engine.export_json())['status']['effects']
+            uses = [trigger['limit_count'] for effect in effects if (trigger := effect.get('trig'))
+                    and trigger['enchant_id'] == item]
+            return uses[0] if len(uses) == 1 else None
+
+        if remaining(self.native) != 1:
+            return None
+        source = self.native.clone()
+        wire, grade = source.card_info(played.instance_id)[:2]
+        if tuple(self.rules.cards.get((wire, grade), ())) != (played.card_id,):
+            return None
+        deck = source.zone('deck')
+        copies = [guid for guid in deck if source.card_info(guid)[:2] == (wire, grade)]
+        if len(copies) > 1 or not deck or not copies and self.unread_formation_cards == 0:
+            return None
+        if copies:
+            drawn, = copies
+            deck.remove(drawn)
+        else:
+            drawn = source.new_card(wire, grade)
+        source.set_zone('deck', [drawn, *deck])
+        correction = concentration - held.lesson_buff
+        source.override_status('LessonBuffStatusEffect', False, source.lesson_buff + correction)
+        trial = self._fork(before, action, frame, source=source)
+        if (isinstance(trial, NativeChoice) or trial.zone('hand') != [*kept, drawn]
+                or trial.current_turn != self.native.current_turn or remaining(trial) != 0):
+            return None
+        step = self._match(before, action, frame, trial, learned=int(not copies), require_observed_agreement=True)
+        if step is not None:
+            self.observed_delta.update(concentration=correction, hajime_lesson_item_consumed=1)
+        return step
+
     def _match_confirmed_same_turn(self, before, action, frame, predicted, previous_frame):
         if action.kind is not ActionKind.PLAY_CARD:
             return None
@@ -861,6 +1828,49 @@ class NativeTowerSession:
                 step = self._match(before, action, frame, predicted)
         if step is not None:
             self.observed_delta['hand_rebound'] = 1
+        return step
+
+    def _match_played_upgrade(self, before, action, frame, predicted, previous_frame):
+        # An overlapping card can conceal its promotion mark. After SELECT has
+        # been confirmed, the known draw and visible effects can distinguish it.
+        if (action.kind is not ActionKind.PLAY_CARD or previous_frame is None
+                or previous_frame.frame_id != before.snapshot_id or frame.frame_id == previous_frame.frame_id
+                or action.source_slot in previous_frame.explicit_upgrade_slots or not frame.end_available
+                or frame.turns != previous_frame.turns or frame.attribute != previous_frame.attribute
+                or predicted.current_turn != self.native.current_turn or self.choice_receipts or self.move_deck):
+            return None
+        played = action.card_instance_id
+        survivors = {card.instance_id for card in before.state.deck.hand} - {played}
+        if set(predicted.zone('hand')) != survivors or len(frame.hand) <= len(survivors):
+            return None
+        status = _observed_fields(frame)
+        modeled = _native_observed_statuses(predicted, json.loads(predicted.export_json())['status']['effects'])
+        if not any(modeled[key] != value for key, value in status.items()):
+            return None
+
+        wire, grade = self.native.card_info(played)[:2]
+        forms = self.rules.cards.get((wire, grade + 1), ())
+        source = self.native.clone()
+        if len(forms) != 1 or not self._upgrade_observed_card(source, played, forms[0]):
+            return None
+        token, = (token for token, bound in self.actions.items() if bound == action)
+        if token not in map(tuple, source.legal_actions()):
+            return None
+        try:
+            trial = self._fork(before, action, frame, observed_draws=True, source=source)
+        except ValueError as error:
+            if str(error) != 'idol_road_native_effect_not_implemented':
+                raise
+            return None
+        eligible = survivors | set(self.native.zone('deck')) | set(self.native.zone('grave'))
+        if isinstance(trial, NativeChoice) or trial.current_turn != self.native.current_turn:
+            return None
+        hand = set(trial.zone('hand'))
+        if not survivors < hand <= eligible:
+            return None
+        step = self._match(before, action, frame, trial, require_observed_agreement=True)
+        if step is not None:
+            self.observed_delta['played_card_grade'] = 1
         return step
 
     def _match_same_turn_upgrades(self, before, action, frame, predicted, previous_frame):
@@ -1110,6 +2120,116 @@ class NativeTowerSession:
         predicted.set_zone('grave', grave)
         return True
 
+    def observe_confirmed_audition_zones(self, before, action, frame, zones):
+        """Bind a confirmed draw to the actual card piles without inventing copies."""
+        if (self.exam.get('lesson') or self.unread_formation_cards != 0
+                or action.kind is not ActionKind.PLAY_CARD or frame.frame_id == before.snapshot_id
+                or frame.turns != before.state.turns_remaining - 1 or not frame.end_available
+                or frame.estimated_upgrade_slots or Counter(zones['hand']) != Counter(frame.hand)):
+            return None
+        trial = self._fork(before, action, frame, observed_draws=True)
+        if (isinstance(trial, NativeChoice) or trial.ended or trial.remain_turn != frame.turns
+                or trial.current_turn != self.native.current_turn + 1 or action.card_instance_id in trial.zone('hand')):
+            return None
+        refs = self._cards(trial, before.state)
+        pools = {zone: trial.zone(zone) for zone in zones}
+        current = {zone: Counter(refs[guid].card_id for guid in pool) for zone, pool in pools.items()}
+        seen = {zone: Counter(cards) for zone, cards in zones.items()}
+        if (sum(current.values(), Counter()) != sum(seen.values(), Counter())
+                or any(current[zone] != seen[zone] for zone in ('lost', 'hold'))):
+            return None
+        if action.card_instance_id in pools['grave']:
+            played = refs[action.card_instance_id].card_id
+            if seen['grave'][played] < current['grave'][played]:
+                return None
+
+        assigned = {}
+        remaining = defaultdict(list)
+        needed = {}
+        for zone in ('hand', 'deck', 'grave'):
+            needed[zone] = seen[zone].copy()
+            assigned[zone] = []
+            for guid in pools[zone]:
+                card_id = refs[guid].card_id
+                if needed[zone][card_id]:
+                    assigned[zone].append(guid)
+                    needed[zone][card_id] -= 1
+                else:
+                    remaining[card_id].append(guid)
+        for card_id, copies in remaining.items():
+            if len({refs[guid].semantic_key for guid in copies}) != 1:
+                return None
+            for zone in assigned:
+                for _ in range(needed[zone][card_id]):
+                    assigned[zone].append(copies.pop(0))
+        for zone, guids in assigned.items():
+            trial.set_zone(zone, guids)
+        return self._match(before, action, frame, trial, require_observed_agreement=True)
+
+    def observe_confirmed_audition_turn_count(self, before, action, frame, *, schedule_turn, schedule_types,
+                                             observed_turn_boundary=False):
+        """Keep the verified action and bind the observed absolute turn and remainder."""
+        from gakumas_exam.native import master_path
+
+        if (self.exam.get('lesson') or action.kind is not ActionKind.PLAY_CARD
+                or schedule_turn not in (before.state.turn, before.state.turn + 1)
+                or schedule_turn == before.state.turn and not observed_turn_boundary
+                or frame.frame_id == before.snapshot_id
+                or frame.turns != before.state.turns_remaining or not frame.end_available
+                or not frame.hand or frame.estimated_upgrade_slots):
+            return None
+        trial = self._fork(before, action, frame, observed_draws=True)
+        if (isinstance(trial, NativeChoice) or trial.ended or trial.current_turn != before.state.turn + 1
+                or trial.remain_turn != frame.turns - 1 or trial.block != frame.genki
+                or action.card_instance_id not in trial.zone('grave') + trial.zone('lost')):
+            return None
+        snapshot = json.loads(trial.export_json())
+        snapshot['extra_turn'] += schedule_turn - before.state.turn
+        snapshot['current_turn'] = schedule_turn
+        snapshot['remain_turn'] = frame.turns
+        attrs = {'Vo': 1, 'Da': 2, 'Vi': 3}
+        if schedule_types and len(schedule_types) == frame.turns and all(attr in attrs for attr in schedule_types):
+            if attrs[schedule_types[0]] != ATTRIBUTES.index(frame.attribute) + 1:
+                return None
+            snapshot['turn_types'][schedule_turn - 1:] = [attrs[attr] for attr in schedule_types]
+        trial = type(trial)(master_path(self.rules.master), json.dumps(snapshot))
+        return self._match(before, action, frame, trial)
+
+    def observed_grades(self, before, frame, grades):
+        """Correct visible grades without replacing the physical card instances."""
+        from gakumas_exam.native import master_path
+
+        rx = self.native.clone()
+        slots = {slot: guid for guid, slot in before.card_slots}
+        corrections = {}
+        for slot, grade in grades.items():
+            guid = slots[slot]
+            wire, old_grade = rx.card_info(guid)[:2]
+            if tuple(self.rules.cards.get((wire, grade), ())) != (frame.hand[slot],):
+                return None
+            if grade == old_grade:
+                continue
+            rx.set_card_upgrade(guid, grade)
+            if (difference := grade - rx.card_info(guid)[1]) != 0:
+                corrections[guid] = difference
+        if corrections:
+            if self.unread_formation_cards == 0:
+                return None
+            # Hiro's mutator never changes base upgrades. A card learned from
+            # the screen can have been registered with the wrong base grade.
+            state = json.loads(rx.export_json())
+            for card in state['cards']:
+                if (difference := corrections.get(card['guid'])) is None:
+                    continue
+                if not card['guid'].startswith('gen-') or card['play_count'] or card['base_upgrade'] + difference < 0:
+                    return None
+                card['base_upgrade'] += difference
+            rx = type(rx)(master_path(self.rules.master), json.dumps(state))
+        if any(rx.card_info(slots[slot])[1] != grade for slot, grade in grades.items()):
+            return None
+        step = self._match(before, None, frame, rx)
+        return step.request if step is not None else None
+
     def observed_position(self, before, frame):
         """Rebuild a visible position reached without committing the pending action."""
         if frame.drinks != before.drink_slots:
@@ -1143,7 +2263,8 @@ class NativeTowerSession:
         self.native = self.candidate[3]
         self.candidate = None
 
-    def _match(self, before, action, frame, predicted, *, learned=0, unseen_created=0):
+    def _match(self, before, action, frame, predicted, *, learned=0, unseen_created=0, require_observed_agreement=False,
+               recovered_item_uses=None):
         if predicted.ended or predicted.remain_turn != frame.turns:
             return None
         refs = self._cards(predicted, before.state, frame.hand)
@@ -1173,9 +2294,12 @@ class NativeTowerSession:
         effects = native_status['effects']
         model_values = {'score': predicted.score, 'stamina': predicted.stamina, 'genki': predicted.block,
                         **_native_observed_statuses(predicted, effects)}
-        self.observed_delta = {key: value - model_values[key] for key, value in (
+        observed_delta = {key: value - model_values[key] for key, value in (
             ('score', frame.score), ('stamina', frame.stamina), ('genki', frame.genki), *statuses.items())
             if value != model_values[key]}
+        if require_observed_agreement and observed_delta:
+            return None
+        self.observed_delta = observed_delta
         _read_resources(predicted, frame.score, frame.stamina, frame.genki, dict(frame.statuses), effects,
                         status_slots=frame.status_slots)
         unread = self.unread_formation_cards
@@ -1200,7 +2324,7 @@ class NativeTowerSession:
         after = replace(before, snapshot_id=frame.frame_id, state=after_state, card_slots=slots, drink_slots=frame.drinks,
                         decision_kind=DecisionKind.LIVE)
         step = BattleStep(after, frame.score - state.score, False, ())
-        self.candidate = (before.state, action, step, predicted, unread)
+        self.candidate = (before.state, action, step, predicted, unread, recovered_item_uses)
         return step
 
     def observe_transition(self, before, action, step):
@@ -1208,6 +2332,8 @@ class NativeTowerSession:
             raise ValueError('idol_road_native_receipt_mismatch')
         self.native = self.candidate[3]
         self.unread_formation_cards = self.candidate[4]
+        self.recovered_item_uses = self.candidate[5] or {}
+        self.rules.items.extend((wire, wire) for wire in self.recovered_item_uses)
         self.candidate = None
         self.choice_receipts.clear()
         self.move_deck = None

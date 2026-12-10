@@ -11,8 +11,8 @@ from importlib.util import module_from_spec, spec_from_file_location
 
 from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
 
-HIRO_REVISION = '6e7bbd59a7ca2a66c1f1615cb9bd8e2e3b3ede93'
-HIRO_MASTER_REVISION = 'edc305aac3ac0204806c96164ce36fb795ba81e1'
+HIRO_REVISION = '204f5d8859d88cd3ad31ed817155c517cf32de16'
+HIRO_MASTER_REVISION = '928da0de728506cac1e90deeffd4e0f9aa56fa27'
 _RUNTIME_OWNER = RLock()
 
 
@@ -29,6 +29,7 @@ def hiro_source():
     if not exam.is_file():
         raise ImportError(f'Hiro {HIRO_REVISION} exam source unavailable: {exam}')
     os.environ['GAKUMAS_PLAYER'] = str(runtime / 'vendor/gakumas-player')
+    os.environ['GAKUMAS_MASTER_DIR'] = str(runtime / 'vendor/gakumas-player/data/master')
     os.environ['GAKUMAS_MASTER_COMMIT'] = HIRO_MASTER_REVISION
     os.environ['HIRO_TOWER_BINDINGS'] = str(runtime / 'tower_bindings.json')
     os.environ['GAKUMAS_EXAM_RS_CACHE'] = str(runtime / 'native-master')

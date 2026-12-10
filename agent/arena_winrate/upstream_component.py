@@ -8,6 +8,7 @@ import re
 import ssl
 import gzip
 import json
+import math
 import time
 import uuid
 import zlib
@@ -23,9 +24,10 @@ import urllib.parse
 import urllib.request
 from typing import Any, Protocol
 from pathlib import Path, PurePosixPath
+from contextvars import ContextVar, copy_context
 from dataclasses import replace, dataclass
 from collections.abc import Mapping, Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
 try:  # Repository/package imports and the installed agent/main.py entrypoint.
     from ..github_credentials import get_launch_token
@@ -68,6 +70,7 @@ from .p_item_text_component import (
     bundle_reference_path,
     packaged_reference_path,
 )
+from .p_item_text_reference import reference_revision_number
 
 REPOSITORY = "surisuririsu/gakumas-tools"
 API_BASE = f"https://api.github.com/repos/{REPOSITORY}"
@@ -98,6 +101,7 @@ MAX_PRODUCTION_DEPLOYMENTS = 100
 PRODUCTION_DEPLOYMENT_PAGE_SIZE = 100
 HTTP_ATTEMPTS = 3
 FAILED_CHECK_RETRIES = 1
+DEFAULT_UPDATE_TIMEOUT_SECONDS = 90.0
 DIRECTORY_MOVE_RETRY_DELAYS = (0.1, 0.3, 0.6)
 SOURCE_PREFIXES = (
     "packages/gakumas-engine/",
@@ -120,6 +124,47 @@ class ArenaRecognitionPairError(ArenaComponentError):
 
 class ArenaPItemCoverageError(ArenaComponentError):
     """Raised when engine P-item reachability and the host gallery disagree."""
+
+
+class _UpdateTimeout(TimeoutError):
+    _arena_component_retry_exhausted = True
+
+
+class _UpdateBudget:
+    def __init__(self, timeout: float):
+        self.timeout = timeout
+        self.deadline = time.monotonic() + timeout
+        self.remote: tuple[str | None, int | None] = (None, None)
+        self.active: _BundleInfo | None = None
+        self.p_item_coverage_update_failed = False
+
+    def remaining(self) -> float:
+        return max(0.0, self.deadline - time.monotonic())
+
+    def check(self) -> float:
+        remaining = self.remaining()
+        if not remaining:
+            raise _UpdateTimeout(f"RIS update exceeded its {self.timeout:g}-second deadline")
+        return remaining
+
+
+class _SourceTreeRequestError(ArenaComponentError):
+    """A failed metadata request before any source file downloads."""
+
+
+_UPDATE_BUDGET: ContextVar[_UpdateBudget | None] = ContextVar("ris_update_budget", default=None)
+_DOWNLOAD_CANCELLED: ContextVar[threading.Event | None] = ContextVar("ris_download_cancelled", default=None)
+
+
+def _check_update_budget() -> None:
+    budget = _UPDATE_BUDGET.get()
+    if budget is not None:
+        budget.check()
+
+
+def _limit_update_timeout(timeout: float) -> float:
+    budget = _UPDATE_BUDGET.get()
+    return min(timeout, budget.check()) if budget is not None else timeout
 
 
 def _log_component_failure(stage: str, error: BaseException, **details: object) -> None:
@@ -251,6 +296,7 @@ def _promote_component_directory(source: Path, destination: Path) -> None:
     for attempt in range(len(DIRECTORY_MOVE_RETRY_DELAYS) + 1):
         if destination.exists():
             raise FileExistsError(f"component destination already exists: {destination}")
+        _check_update_budget()
         try:
             os.replace(source, destination)
             return
@@ -269,7 +315,7 @@ def _promote_component_directory(source: Path, destination: Path) -> None:
                 "promote_retry", error, source=source, destination=destination,
                 failed_attempt=attempt + 1, delay_seconds=delay,
             )
-            time.sleep(delay)
+            time.sleep(_limit_update_timeout(delay))
 
 
 def _resolve_host_p_item_reference_root() -> Path:
@@ -392,13 +438,35 @@ class GitHubProductionSource:
             open_request = urllib.request.build_opener(_GitHubApiRedirectHandler()).open
         last_error: Exception | None = None
         attempts_made = 0
+        budget = _UPDATE_BUDGET.get()
+        cancelled = _DOWNLOAD_CANCELLED.get()
+
+        def check_request() -> None:
+            _check_update_budget()
+            if cancelled is not None and cancelled.is_set():
+                raise ArenaComponentError("RIS source download batch cancelled")
+
         for attempt in range(1, HTTP_ATTEMPTS + 1):
+            check_request()
             if is_api:
                 rate_limit.check()
             attempts_made = attempt
+            attempt_timeout = _limit_update_timeout(timeout)
             try:
-                with open_request(request, timeout=timeout) as response:
-                    data = response.read(maximum + 1)
+                with open_request(request, timeout=attempt_timeout) as response:
+                    if isinstance(response, http.client.HTTPResponse) and (budget is not None or cancelled is not None):
+                        received = bytearray()
+                        while len(received) <= maximum:
+                            check_request()
+                            chunk = response.read1(min(64 * 1024, maximum + 1 - len(received)))
+                            if not chunk:
+                                if response.length:
+                                    raise http.client.IncompleteRead(bytes(received), response.length)
+                                break
+                            received.extend(chunk)
+                        data = bytes(received)
+                    else:
+                        data = response.read(maximum + 1)
                     if len(data) > maximum:
                         raise ArenaComponentError(f"RIS response exceeds the accepted size: {url}")
                     if is_api and response.headers.get("Content-Encoding", "").strip().lower() == "gzip":
@@ -406,6 +474,7 @@ class GitHubProductionSource:
                         # entire untrusted response before enforcing the existing limit.
                         with gzip.GzipFile(fileobj=io.BytesIO(data)) as decoded:
                             data = decoded.read(maximum + 1)
+                check_request()
                 if len(data) > maximum:
                     raise ArenaComponentError(f"RIS response exceeds the accepted size: {url}")
                 return data
@@ -420,6 +489,7 @@ class GitHubProductionSource:
                             body = data.decode("utf-8", errors="replace")
                         except (OSError, EOFError, zlib.error, http.client.HTTPException):
                             body = ""
+                        _check_update_budget()
                         rate_limit.reject(error.code, error.headers, f"{error.reason} {body}")
                     finally:
                         error.close()
@@ -430,14 +500,16 @@ class GitHubProductionSource:
                     break
             except (OSError, EOFError, zlib.error, urllib.error.URLError, http.client.IncompleteRead, http.client.RemoteDisconnected) as error:
                 last_error = error
+            check_request()
             if attempt < HTTP_ATTEMPTS:
-                time.sleep(0.25 * attempt)
+                delay = _limit_update_timeout(0.25 * attempt)
+                if cancelled is None:
+                    time.sleep(delay)
+                else:
+                    cancelled.wait(delay)
         failure = ArenaComponentError(
             f"RIS request failed after {attempts_made} attempt(s): {url}: {last_error}"
         )
-        # A request's attempts do not consume the manager's one update retry.
-        # Directory promotion keeps its separate exhausted marker so a locked
-        # destination cannot trigger another complete build.
         raise failure from last_error
 
     @classmethod
@@ -594,6 +666,8 @@ class GitHubProductionSource:
             if path != "LICENSE" and not path.startswith(SOURCE_PREFIXES):
                 continue
             relative = _safe_source_relative_path(path)
+            if relative.suffix.casefold() in {".md", ".markdown", ".rst"} or relative.name.casefold() == "readme":
+                continue
             if isinstance(size, bool) or not isinstance(size, int) or size < 0:
                 raise ArenaComponentError(f"RIS source file size is invalid: {path}")
             if size > MAX_SOURCE_FILE_BYTES:
@@ -614,18 +688,55 @@ class GitHubProductionSource:
         _validate_commit(commit)
         if destination.exists() and any(destination.iterdir()):
             raise ArenaComponentError(f"RIS source destination must be absent or empty: {destination}")
-        files = self._source_file_sizes(commit)
+        try:
+            files = self._source_file_sizes(commit)
+        except Exception as error:
+            raise _SourceTreeRequestError(f"RIS source tree could not be read: {error}") from error
         destination.mkdir(parents=True, exist_ok=True)
         destination_root = destination.resolve()
+        executor = ThreadPoolExecutor(max_workers=self.download_workers)
+        cancelled = threading.Event()
+        token = _DOWNLOAD_CANCELLED.set(cancelled)
+        budget = _UPDATE_BUDGET.get()
+        pending_paths = iter(files)
+        futures = {}
+        first_failure: Exception | None = None
+        failure_lock = threading.Lock()
+
+        def download(path: str) -> bytes:
+            nonlocal first_failure
+            if cancelled.is_set():
+                raise ArenaComponentError("RIS source download batch cancelled")
+            try:
+                return self._download_source_file(commit, path, files[path])
+            except Exception as error:
+                with failure_lock:
+                    if not cancelled.is_set():
+                        first_failure = error
+                        cancelled.set()
+                raise
+
+        def submit_next(count: int) -> None:
+            for _ in range(count):
+                if cancelled.is_set():
+                    return
+                path = next(pending_paths, None)
+                if path is None:
+                    return
+                _check_update_budget()
+                future = executor.submit(copy_context().run, download, path)
+                futures[future] = path
+
         try:
-            with ThreadPoolExecutor(max_workers=self.download_workers) as executor:
-                futures = {
-                    executor.submit(self._download_source_file, commit, path, files[path]): path
-                    for path in files
-                }
-                for future in as_completed(futures):
-                    path = futures[future]
-                    data = future.result()
+            submit_next(self.download_workers)
+            while futures:
+                finished, _ = wait(futures, timeout=budget.remaining() if budget is not None else None,
+                                   return_when=FIRST_COMPLETED)
+                _check_update_budget()
+                if first_failure is not None:
+                    raise first_failure
+                results = [(futures.pop(future), future.result()) for future in finished]
+                for path, data in results:
                     target = destination.joinpath(*PurePosixPath(path).parts).resolve(strict=False)
                     try:
                         target.relative_to(destination_root)
@@ -635,9 +746,15 @@ class GitHubProductionSource:
                         ) from error
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)
+                submit_next(len(results))
         except Exception:
+            cancelled.set()
             shutil.rmtree(destination, ignore_errors=True)
             raise
+        finally:
+            cancelled.set()
+            executor.shutdown(wait=False, cancel_futures=True)
+            _DOWNLOAD_CANCELLED.reset(token)
 
     def _download_source_file(self, commit: str, path: str, expected_size: int) -> bytes:
         encoded_path = urllib.parse.quote(path, safe="/")
@@ -676,7 +793,11 @@ class ArenaComponentManager:
         validator: Callable[[Path, str], _BundleInfo] | None = None,
         text_source: Any | None = None,
         text_reference_path: Path | None = None,
+        update_timeout_seconds: float = DEFAULT_UPDATE_TIMEOUT_SECONDS,
     ) -> None:
+        if not math.isfinite(update_timeout_seconds) or update_timeout_seconds <= 0:
+            raise ValueError("update timeout must be finite and positive")
+        self.update_timeout_seconds = update_timeout_seconds
         self.cache_root = cache_root.resolve()
         self.source = source or GitHubProductionSource()
         self.host_revision = host_revision or _detect_host_revision()
@@ -687,6 +808,7 @@ class ArenaComponentManager:
         self.text_source = text_source or GitHubPItemTextSource(
             GitHubProductionSource, cache_path=self.cache_root / "p-item-text-source.json",
             on_cache_error=lambda error: _log_component_failure("p_item_text_cache", error),
+            check_deadline=_check_update_budget,
         )
         self.text_reference_path = text_reference_path or packaged_reference_path(PROJECT_ROOT)
         self._text_inputs: tuple[dict | None, dict | None, tuple[str, ...]] | None = None
@@ -738,11 +860,13 @@ class ArenaComponentManager:
                     else:
                         published = self.text_source.fetch_latest_reference()
                 except Exception as error:
+                    _check_update_budget()
                     _log_component_failure(f"p_item_text_{stage}", error)
                     warnings.append(
                         "P道具正文更新检查未完成，保留已有正文；不影响已支持的道具。"
                         if stage == "published" else "本地P道具正文资源无效，将尝试已有配套正文。"
                     )
+            _check_update_budget()
             self._text_inputs = (packaged, published, tuple(warnings))
         return self._text_inputs
 
@@ -763,10 +887,22 @@ class ArenaComponentManager:
                 warnings += ("P道具正文更新的版本标记冲突，保留已验证正文。",)
         return selected, warnings
 
-    def _refresh_text(self, active: _BundleInfo) -> tuple[_BundleInfo, tuple[str, ...], bool]:
+    def _refresh_text(
+        self, active: _BundleInfo, *, packaged_reference: dict | None = None,
+    ) -> tuple[_BundleInfo, tuple[str, ...], bool]:
         if not self._manages_text:
             return active, (), False
-        reference, warnings = self._select_text(read_p_item_rows(active.path), active)
+        rows = read_p_item_rows(active.path)
+        if packaged_reference is None:
+            reference, warnings = self._select_text(rows, active)
+        else:
+            active_path = bundle_reference_path(active.path)
+            reference = choose_reference(
+                rows, active=load_reference(active_path) if active_path is not None else None,
+                packaged=packaged_reference, published=None,
+            )
+            warnings = ()
+        _check_update_budget()
         if reference is None or reference["revision"] == active.text_revision:
             return active, warnings, False
         version_key = _component_version_key(active.commit, self.host_revision, reference["revision"])
@@ -789,6 +925,7 @@ class ArenaComponentManager:
                 shutil.copytree(active.path, output, copy_function=copy_file)
                 bind_reference(output, reference, host_revision=self.host_revision)
                 self._validate_text_pair(output, active.commit)
+                _check_update_budget()
                 try:
                     _promote_component_directory(output, destination)
                 except FileExistsError:
@@ -802,7 +939,6 @@ class ArenaComponentManager:
         installed = replace(installed, reference_warnings=tuple(dict.fromkeys(
             installed.reference_warnings + coverage_warnings(destination, self.text_reference_path)
         )))
-        self._activate(installed)
         return installed, warnings, True
 
     def _validate_text_pair(self, bundle: Path, commit: str) -> _BundleInfo:
@@ -867,9 +1003,14 @@ class ArenaComponentManager:
                 self._validate_shared_card_embeddings()
             else:
                 started = time.monotonic()
+                budget = _UpdateBudget(self.update_timeout_seconds)
                 if announce_check:
                     _log_component_update_notice("正在检查 RIS 竞技场资源；版本未变化时复用本地组件。", recovered=True)
-                outcome = self._check_once(baseline)
+                packaged = self._prepare_packaged_refresh()
+                local_text = None
+                if packaged is not None:
+                    local_text = self._bounded_check(baseline, budget, packaged=packaged)
+                outcome = self._bounded_check(baseline, budget)
                 retried = False
                 for attempt in range(FAILED_CHECK_RETRIES):
                     if outcome.failure is None or not _recoverable_component_failure(outcome.failure):
@@ -879,13 +1020,12 @@ class ArenaComponentManager:
                         f"正在重试（{attempt + 1}/{FAILED_CHECK_RETRIES}）；已用时 {time.monotonic() - started:.1f} 秒。"
                     )
                     retried = True
-                    outcome = self._check_once(baseline, previous=outcome)
-                if outcome.failure is not None and not isinstance(outcome.failure, ArenaRecognitionPairError):
-                    try:
-                        self._validate_shared_card_embeddings()
-                    except ArenaRecognitionPairError as error:
-                        outcome = replace(outcome, status="update_failed_using_active",
-                                          warnings=outcome.warnings + (str(error),), failure=error)
+                    outcome = self._bounded_check(baseline, budget, previous=outcome)
+                if local_text is not None:
+                    outcome = replace(
+                        outcome, update_activated=outcome.update_activated or local_text.update_activated,
+                        warnings=tuple(dict.fromkeys(local_text.warnings + outcome.warnings)),
+                    )
                 self._checks[baseline] = outcome
                 if outcome.failure is not None:
                     limited = outcome.failure
@@ -933,7 +1073,129 @@ class ArenaComponentManager:
                     )
         return _resolve_selection(outcome, selection)
 
-    def _check_once(self, baseline_bundle: Path, *, previous: _CheckOutcome | None = None) -> _CheckOutcome:
+    def _prepare_packaged_refresh(self) -> tuple[_BundleInfo, dict] | None:
+        if not self._manages_text:
+            return None
+        active = self._load_active()
+        if active is None:
+            return None
+        try:
+            packaged = load_reference(self.text_reference_path)
+        except (OSError, ValueError):
+            return None  # The ordinary check already reports invalid bundled text.
+        if active.text_revision is not None and (
+            reference_revision_number(packaged["revision"]) <= reference_revision_number(active.text_revision)
+        ):
+            return None
+        return active, packaged
+
+    def _check_packaged_text(
+        self, active: _BundleInfo, reference: dict, budget: _UpdateBudget,
+    ) -> _CheckOutcome:
+        # Activate the validated local text while the shared deadline still allows it.
+        # A blocked production request cannot strand the previous text revision.
+        self._verify_update_gallery(budget)
+        budget.active = active
+        try:
+            refreshed, warnings, changed = self._refresh_text(active, packaged_reference=reference)
+        except _UpdateTimeout:
+            raise
+        except Exception as error:
+            _log_component_failure("p_item_text_refresh", error)
+            return _CheckOutcome(
+                bundle=active, remote_commit=None, remote_latest_season=None,
+                status="local_unchecked", update_activated=False,
+                warnings=("P道具正文更新未成功，继续使用已有配套正文。",),
+            )
+        return _CheckOutcome(
+            bundle=refreshed, remote_commit=None, remote_latest_season=None,
+            status="text_updated" if changed else "local_unchecked",
+            update_activated=changed, warnings=warnings,
+        )
+
+    def _bounded_check(
+        self, baseline: Path, budget: _UpdateBudget, *, previous: _CheckOutcome | None = None,
+        packaged: tuple[_BundleInfo, dict] | None = None,
+    ) -> _CheckOutcome:
+        prepared: Future[_CheckOutcome] = Future()
+
+        def prepare() -> None:
+            try:
+                budget.check()
+                if packaged is None:
+                    outcome = self._check_once(baseline, budget, previous=previous)
+                else:
+                    outcome = self._check_packaged_text(*packaged, budget)
+                if outcome.update_activated:
+                    self._verify_update_gallery(budget)
+                prepared.set_result(outcome)
+            except BaseException as error:
+                prepared.set_exception(error)
+
+        token = _UPDATE_BUDGET.set(budget)
+        try:
+            if budget.remaining():
+                threading.Thread(target=copy_context().run, args=(prepare,),
+                                 name="RIS component preparation", daemon=True).start()
+                finished, _ = wait((prepared,), timeout=budget.remaining())
+                if not finished:
+                    raise _UpdateTimeout(f"RIS update exceeded its {budget.timeout:g}-second deadline")
+            budget.check()
+            outcome = prepared.result()
+            if outcome.update_activated:
+                # Only the waiting caller may publish a fully validated candidate.
+                try:
+                    self._activate(outcome.bundle, validate_gallery=False)
+                except _UpdateTimeout:
+                    raise
+                except Exception as error:
+                    _log_component_failure("activate", error, commit=outcome.bundle.commit)
+                    error._arena_component_stage = "activate"
+                    active = budget.active
+                    assert active is not None
+                    if outcome.status == "text_updated":
+                        return replace(
+                            outcome, bundle=active, status="current", update_activated=False,
+                            warnings=outcome.warnings + ("P道具正文更新未成功，继续使用已有配套正文。",),
+                        )
+                    return replace(
+                        outcome, bundle=active, status="update_failed_using_active", update_activated=False,
+                        warnings=(f"RIS 竞技场组件启用失败，继续使用 {active.commit[:12]}：{error}",),
+                        failure=error,
+                    )
+                budget.active = outcome.bundle
+            return outcome
+        except _UpdateTimeout as error:
+            active = budget.active
+            remote_commit, remote_latest_season = budget.remote
+            _log_component_failure("update_deadline", error, active_commit=active.commit if active else None,
+                                   remote_commit=remote_commit)
+            if active is None:
+                raise ArenaComponentError("RIS update timed out before a usable local component was verified") from error
+            return _CheckOutcome(
+                bundle=active, remote_commit=remote_commit, remote_latest_season=remote_latest_season,
+                status="update_failed_using_active", update_activated=False,
+                warnings=active.reference_warnings + (
+                    f"RIS 更新超过 {budget.timeout:g} 秒，继续使用本地组件 {active.commit[:12]}。",
+                ),
+                p_item_coverage_update_failed=budget.p_item_coverage_update_failed,
+                failure=error,
+            )
+        finally:
+            _UPDATE_BUDGET.reset(token)
+
+    def _verify_update_gallery(self, budget: _UpdateBudget) -> None:
+        budget.check()
+        try:
+            self._validate_shared_card_embeddings()
+        except ArenaRecognitionPairError:
+            budget.active = None
+            raise
+        budget.check()
+
+    def _check_once(
+        self, baseline_bundle: Path, budget: _UpdateBudget, *, previous: _CheckOutcome | None = None,
+    ) -> _CheckOutcome:
         active = self._load_active()
         try:
             baseline = _inspect_bundle(baseline_bundle)
@@ -941,6 +1203,8 @@ class ArenaComponentManager:
             if active is None:
                 raise
             _log_component_failure("inspect_baseline", error, component=baseline_bundle)
+            self._verify_update_gallery(budget)
+            budget.active = active
             return _CheckOutcome(
                 bundle=active, remote_commit=None, remote_latest_season=None,
                 status="local_check_failed_using_active", update_activated=False,
@@ -956,12 +1220,18 @@ class ArenaComponentManager:
             if self._uses_default_validator
             else active.reference_warnings
         )
+        self._verify_update_gallery(budget)
+        budget.active = replace(active, reference_warnings=active_reference_warnings)
         warnings = list(active_reference_warnings)
         try:
+            budget.check()
             remote_commit = (
                 previous.remote_commit if previous is not None and previous.remote_commit is not None
                 else self.source.discover_production_commit()
             )
+            _check_update_budget()
+            if budget.remote[0] != remote_commit:
+                budget.remote = (remote_commit, active.latest_season if remote_commit == active.commit else None)
         except Exception as error:
             _log_component_failure("discover_production", error, active_commit=active.commit)
             warnings.append(f"RIS 生产版本检查失败，继续使用 {active.commit[:12]}：{error}")
@@ -976,18 +1246,6 @@ class ArenaComponentManager:
             )
 
         if remote_commit == active.commit:
-            try:
-                self._validate_shared_card_embeddings()
-            except ArenaComponentError as error:
-                return _CheckOutcome(
-                    bundle=active,
-                    remote_commit=remote_commit,
-                    remote_latest_season=active.latest_season,
-                    status="update_failed_using_active",
-                    update_activated=False,
-                    warnings=tuple(warnings) + (str(error),),
-                    failure=error,
-                )
             text_updated = False
             if self._manages_text:
                 try:
@@ -1019,6 +1277,8 @@ class ArenaComponentManager:
             else:
                 remote_catalog = ContestStageCatalog.from_rows(self.source.fetch_stage_rows(remote_commit))
                 remote_latest = remote_catalog.resolve("latest").season
+            _check_update_budget()
+            budget.remote = (remote_commit, remote_latest)
         except Exception as error:
             _log_component_failure("fetch_stage_catalog", error, commit=remote_commit)
             warnings.append(
@@ -1039,10 +1299,11 @@ class ArenaComponentManager:
             text_warnings: tuple[str, ...] = ()
             if self._manages_text:
                 rows = self.source.fetch_p_item_rows(remote_commit)
+                budget.check()
                 text_reference, text_warnings = self._select_text(rows, active)
             installed = self._install(
                 remote_commit, baseline_bundle, expected_latest_season=remote_latest,
-                text_reference=text_reference,
+                text_reference=text_reference, activate=False,
             )
             if self._manages_text:
                 text_warnings += tuple(message for message in installed.reference_warnings
@@ -1054,6 +1315,7 @@ class ArenaComponentManager:
                 error,
                 ArenaPItemCoverageError,
             )
+            budget.p_item_coverage_update_failed |= p_item_coverage_update_failed
             warnings.append(
                 f"RIS 竞技场组件更新到 {remote_commit[:12]} 失败，继续使用 {active.commit[:12]}：{error}"
             )
@@ -1113,7 +1375,7 @@ class ArenaComponentManager:
 
     def _install(
         self, commit: str, baseline_bundle: Path, *, expected_latest_season: int | None = None,
-        text_reference: Mapping | None = None,
+        text_reference: Mapping | None = None, activate: bool = True,
     ) -> _BundleInfo:
         versions = self.cache_root / "versions"
         text_revision = text_reference["revision"] if text_reference is not None else None
@@ -1132,6 +1394,7 @@ class ArenaComponentManager:
                 raise ArenaComponentError("component stage catalog differs from the immutable production catalog")
 
         try:
+            _check_update_budget()
             if destination.exists():
                 try:
                     installed = self.validator(destination, commit)
@@ -1153,11 +1416,13 @@ class ArenaComponentManager:
                     output = Path(temporary.name) / "bundle"
                     stage = "materialize_source"
                     self.source.materialize_source(commit, source_root)
+                    _check_update_budget()
                     stage = "build"
                     self.builder(
                         source_root, output, baseline_bundle,
                         upstream_commit=commit, host_revision=self.host_revision,
                     )
+                    _check_update_budget()
                     if text_reference is not None:
                         bind_reference(output, text_reference, host_revision=self.host_revision)
                     stage = "validate_candidate"
@@ -1165,6 +1430,7 @@ class ArenaComponentManager:
                     validate_identity(candidate)
                     if self._manages_text:
                         coverage_warnings(output, self.text_reference_path)
+                    _check_update_budget()
                     stage = "promote"
                     try:
                         _promote_component_directory(output, destination)
@@ -1172,10 +1438,14 @@ class ArenaComponentManager:
                         # A concurrent immutable version is validated below, never overwritten.
                         pass
                     stage = "validate_installed"
+                    _check_update_budget()
                     installed = self.validator(destination, commit)
                     validate_identity(installed)
                 except BaseException as error:
                     primary_error = error
+                    budget = _UPDATE_BUDGET.get()
+                    if budget is not None and isinstance(error, ArenaPItemCoverageError):
+                        budget.p_item_coverage_update_failed = True
                     raise
                 finally:
                     try:
@@ -1189,21 +1459,26 @@ class ArenaComponentManager:
                             "cleanup_secondary", cleanup_error, commit=commit,
                             primary_stage=stage, temporary=temporary.name,
                         )
-            stage = "activate"
             if self._manages_text:
                 installed = replace(installed, reference_warnings=tuple(dict.fromkeys(
                     installed.reference_warnings + coverage_warnings(destination, self.text_reference_path)
                 )))
-            self._activate(installed)
+            _check_update_budget()
+            if activate:
+                stage = "activate"
+                self._activate(installed)
             return installed
         except Exception as error:
+            if stage == "materialize_source" and not isinstance(error, _SourceTreeRequestError):
+                error._arena_component_retry_exhausted = True
             error._arena_component_stage = stage
             error.add_note(f"RIS component install stage={stage} commit={commit}")
             _log_component_failure(stage, error, commit=commit, destination=destination)
             raise
 
-    def _activate(self, bundle: _BundleInfo) -> None:
-        self._validate_shared_card_embeddings()
+    def _activate(self, bundle: _BundleInfo, *, validate_gallery: bool = True) -> None:
+        if validate_gallery:
+            self._validate_shared_card_embeddings()
         self.cache_root.mkdir(parents=True, exist_ok=True)
         state = {
             "schema_version": STATE_SCHEMA_VERSION,
@@ -1220,6 +1495,7 @@ class ArenaComponentManager:
                 json.dumps(state, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+            _check_update_budget()
             os.replace(temporary, self.cache_root / "active.json")
         except BaseException as error:
             primary_error = error
@@ -1363,7 +1639,7 @@ def _validate_component_bundle(
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
-                timeout=30,
+                timeout=_limit_update_timeout(30),
                 check=False,
                 creationflags=creation_flags,
             )
@@ -1566,7 +1842,7 @@ def _validate_runner_protocol(bundle: Path, info: _BundleInfo) -> None:
         },
     }
     try:
-        batch = SubprocessArenaAdapter.from_bundle(bundle, timeout_seconds=30).simulate_own(request)
+        batch = SubprocessArenaAdapter.from_bundle(bundle, timeout_seconds=_limit_update_timeout(30)).simulate_own(request)
     except (AdapterError, OSError, ValueError) as error:
         raise ArenaComponentError(f"arena component runner protocol smoke failed: {error}") from error
     if (

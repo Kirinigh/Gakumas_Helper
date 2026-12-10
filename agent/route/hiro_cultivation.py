@@ -14,6 +14,9 @@ from dataclasses import replace
 from agent.live_decision.hiro_runtime import HIRO_REVISION, hiro_module
 from agent.live_decision.hiro_maa_device import hiro_maa_route
 
+from .hiro_exam import recover_cultivation_title
+from .hiro_exam_deck import grid_upgrade_is_ambiguous
+
 
 def _capture_sink(log):
     import cv2
@@ -91,6 +94,16 @@ def selected_reward_policy(context):
     if policy not in ('hiro', 'recommended'):
         raise ValueError('unknown cultivation reward policy')
     return policy
+
+
+def selected_hajime_final_rank(context, mode):
+    if mode != 'hajime':
+        return None
+    settings = (context.get_node_data('ProduceHajimeFinalRankSettings') or {}).get('attach') or {}
+    rank = settings.get('rank')
+    if rank is not None and (type(rank) is not int or rank != 1):
+        raise ValueError('cultivation_hajime_final_rank_invalid')
+    return rank
 
 
 @contextmanager
@@ -179,6 +192,18 @@ def _mark_deck_pending(state):
     state.field_status['produce.deck'] = 'pending'
 
 
+def _exact_deck_review(event):
+    if event.kind != 'DECK_REVIEW' or event.confirmed is not True or event.args.get('guessed'):
+        return None
+    deck, size = event.args.get('deck'), event.args.get('deck_size')
+    if not isinstance(deck, list) or not deck or type(size) is not int or len(deck) != size:
+        return None
+    if any(not isinstance(card, dict) or not isinstance(card.get('card_id'), str) or not card['card_id']
+           or type(card.get('upgrade')) is not int or card['upgrade'] < 0 for card in deck):
+        return None
+    return json.dumps(deck, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+
+
 def _reward_discard_outline(region):
     """Center of the short white button in the detail sheet's first row."""
     import cv2
@@ -249,6 +274,12 @@ def _hiro_reward_drink_button():
             if what != '捨てる' or button is None:
                 return tap(point, done, timeout, what=what)
             retargeted = False
+            if point != button and point != swap.DISCARD_TAP:
+                # Hiro may have read the final button position while the sheet settled.
+                image = run.shoot()
+                rows = run.ocr(image)
+                if target(image, rows) == point and (bottle is None or name_at(rows, point) == bottle):
+                    return tap(point, done, timeout, what=what)
 
             def confirmed(image):
                 nonlocal retargeted
@@ -447,14 +478,23 @@ def _retry_visible_failure(core, label, mode):
         return False
     button_text = hiro_module('produce.ops').button_text
     button = next((t for t in texts if button_text(t.text, '再挑戦') and t.rect.center.y > 900), None)
-    if button is None or (kind := core._click_retry(label, button, texts)) is None:
+    if button is None or (mode == 'nia' and not core.retry_allowed()):
         return False
-    took_effect = getattr(core, '_retry_took_effect', None)
-    if mode == 'nia' and took_effect is not None and not took_effect(label):
+    kind = (core._click_retry(label, button, texts, require_cost=True) if mode == 'nia'
+            else core._click_retry(label, button, texts))
+    if kind is None:
         return False
-    core.exam_restarted = True
-    core.exam_count -= 1
-    type(core).exams_done = core.exam_count
+    if mode == 'nia':
+        if not core._retry_took_effect(label):
+            if core._retry_interrupted:
+                core._arm_rerun(label)
+            return False
+        core._arm_rerun(label)
+    else:
+        core._retry_used(label)
+        core.exam_restarted = True
+        core.exam_count -= 1
+        type(core).exams_done = core.exam_count
     core.s.note(f'{label} 不合格，使用再挑戦（{kind}）')
     core.rec.log('exam_retry', exam=label, retry_kind=kind)
     return True
@@ -478,12 +518,22 @@ def _resume_hiro_hif(rt):
     def drive_resume(step, *args, **kwargs):
         def check(frame):
             _reject_hif_scenario_selection(frame)
+            if _hif_defeat_exit_button(frame) is not None:
+                return 'already'
             return step(frame)
 
         return drive(check, *args, **kwargs)
 
     with _replace(rt, 'drive', drive_resume):
         return hiro_module('runtime.finish').resume_produce(rt)
+
+
+def _hif_defeat_exit_button(frame):
+    if (getattr(frame, 'dialog', None) or {}).get('kind') != 'retry_confirm':
+        return None
+    # Hiro uses this same button after the result page has advanced to
+    # "end cultivation or replay". It is distinct from a retry purchase.
+    return hiro_module('runtime.nav').find(frame, 'InProduce.TextRechallengeEndProduce')
 
 
 def _hiro_consult_decision(core):
@@ -506,7 +556,105 @@ def _hiro_consult_decision(core):
     return with_services
 
 
-def _hiro_interval_loop(core, loop):
+def _hiro_interval_execution(rt, execute):
+    """Recover an interrupted interval step with Hiro's normal dispatcher."""
+    interval = hiro_module('produce.interval')
+    shop = hiro_module('produce.shop')
+    pages = hiro_module('vision.pages')
+    confirm_exit = hiro_module('runtime.interrupts').interval_end_confirm
+    kinds = hiro_module('contracts').ActionKind
+    blocked = hiro_module('runtime.loop').ResumeBlocked
+    logger = logging.getLogger(__name__)
+
+    def wait(predicate, timeout):
+        def ready(frame):
+            hit = rt.classify(frame.img)
+            done = predicate(frame, hit)
+            if hit.name == 'ACQUIRE':
+                rt.advance(rt, frame, hit)
+            return done
+
+        return rt.wait_until(ready, timeout)
+
+    def settle_purchase(result, item):
+        acquired = False
+
+        def purchased(frame, hit):
+            nonlocal acquired
+            if hit.name == 'ACQUIRE':
+                fields = hit.fields or pages.acquire_over(frame.img) or {}
+                acquired = acquired or any(item.get(key) and item[key] == fields.get(key)
+                                           for key in ('card_id', 'drink_id'))
+                return False
+            return hit.name == interval.PAGE and shop.consult_idle(frame.img) and (
+                acquired or shop.ocr_purchased(frame.img, item['center']))
+
+        started = rt.clock()
+        # The entry timeout only covers the shop opening. A committed purchase
+        # can still be settling through Hiro's full communication recovery.
+        ok, _ = wait(purchased, rt.idle_stop_s or interval.ENTER_TIMEOUT)
+        if not ok:
+            raise blocked(f'轮间第 {item["index"]} 格已提交交换确认，尚未核实到账')
+        elapsed = rt.clock() - started
+        logger.info('轮间：原交换确认由后续画面核实，第 %s 格（%s）', item['index'], result.error)
+        return replace(result, ok=True, error=None, page_after=interval.PAGE,
+                       waited_s=result.waited_s + elapsed, seconds=(result.seconds or 0) + elapsed)
+
+    def finish(action, fields, result, *, retry=True):
+        end_point = list(shop.END_TAP)
+        # In Hiro's tap_end, clicks after 「終了」 are its 「本戦へ」 confirmation.
+        submitted = end_point in result.taps[:-1]
+        successor = {'commu', 'HIF_EXAM_BRIEFING', 'HIF_EXAM', 'HIF_FINALS_RANKING', 'HIF_EXAM_RESULT'}
+        next_page = None
+
+        def confirm(frame, runtime):
+            nonlocal submitted
+            previous = getattr(runtime, '_interrupt_tap', None)
+            handled = confirm_exit(frame, runtime)
+            submitted = submitted or getattr(runtime, '_interrupt_tap', None) != previous
+            return handled
+
+        def after_exit(frame, hit):
+            nonlocal next_page
+            if hit.name in successor:
+                next_page = hit.name
+                return True
+            return not submitted and hit.name == interval.PAGE and shop.consult_idle(frame.img)
+
+        started = rt.clock()
+        with _replace(rt, 'interrupts', tuple(confirm if fn is confirm_exit else fn for fn in rt.interrupts)):
+            ok, _ = wait(after_exit, interval.LEAVE_TIMEOUT)
+        elapsed = rt.clock() - started
+        result = replace(result, waited_s=result.waited_s + elapsed, seconds=result.seconds + elapsed)
+        if next_page:
+            return replace(result, ok=True, error=None, page_after=next_page)
+        if not ok or not retry:
+            if submitted:
+                raise blocked('已派发轮间「本戦へ」，尚未核实转场')
+            return replace(result, ok=False, error=result.error or '尚未核实离开轮间')
+        # Hiro has confirmed a clean shop and no previous 「本戦へ」 submission.
+        resumed = execute(action, fields)
+        if not resumed.ok or end_point not in resumed.taps:
+            resumed = finish(action, fields, resumed, retry=False)
+        return replace(resumed, taps=[*result.taps, *resumed.taps], waited_s=result.waited_s + resumed.waited_s,
+                       seconds=result.seconds + resumed.seconds)
+
+    def execute_current(action, fields):
+        result = execute(action, fields)
+        if action.kind is kinds.INTERVAL_END and (not result.ok or list(shop.END_TAP) not in result.taps):
+            return finish(action, fields, result)
+        if result.ok:
+            return result
+        if action.kind is kinds.INTERVAL_BUY and list(shop.CONFIRM_TAP) in result.taps:
+            index = action.args.get('index')
+            if index is not None and (item := interval.find_item(fields, int(index))) is not None:
+                return settle_purchase(result, item)
+        return result
+
+    return execute_current
+
+
+def _hiro_interval_loop(core, loop, *, rt=None):
     def with_decision_target(*args, hp_target, **kwargs):
         def target(max_hp):
             if (getattr(core.deciders, 'interval_target_hp', None) is not None
@@ -517,14 +665,30 @@ def _hiro_interval_loop(core, loop):
             # The ordinary decider takes its budget and recovery target from the character rule.
             return hiro_module('state.knowledge').interval_hp_target(getattr(core.profile, 'idol_id', None), max_hp)
 
+        if rt is not None:
+            kwargs['execute'] = _hiro_interval_execution(rt, kwargs['execute'])
         return loop(*args, hp_target=target, **kwargs)
 
     return with_decision_target
 
 
+def _is_next_goal_talk(frame):
+    """Recognize the in-produce NEXT dialogue without tapping during resume."""
+    scenes = hiro_module('runtime.scenes')
+    texts = [row.text.replace(' ', '') for row in frame.texts]
+    return ('NEXT' in texts and any(scenes.NEXT_GOAL.search(row) for row in texts)
+            and not any(word in row for row in texts for word in scenes.NEXT_GOAL_BLOCK)
+            and not any(row in scenes.NEXT_GOAL_BUTTONS for row in texts))
+
+
 def _advance_cultivation(advance, rt, frame, hit):
     if hit.name == 'DIALOG':
         dialog = frame.dialog or {}
+        finish = hiro_module('runtime.finish')
+        if finish.photo_pick.is_photo_confirm([row.text.replace(' ', '') for row in frame.texts]):
+            finish.finish_produce_end(rt)
+            rt.finished = True
+            return True
         if not dialog.get('danger') and 'サポートイベント効果' in dialog.get('title', '').replace(' ', ''):
             guidance = hiro_module('produce.special_guidance')
             if guidance.dismiss_info_popup(SimpleNamespace(tap=lambda point: rt.device.tap(*point)), frame.boxes):
@@ -533,14 +697,23 @@ def _advance_cultivation(advance, rt, frame, hit):
 
 
 def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fallback, log, retry, reward_policy,
-                 resume_exam_label=None, opening_submitted=None):
+                 resume_exam_label=None, opening_submitted=None, review_hajime_deck=False, final_rank=None):
     play = hiro_module('runtime.play')
     nia = hiro_module('runtime.nia_sample')
     hif = hiro_module('produce.hif')
     session = hiro_module('loop.session').Session(trace, clock=rt.clock, sleep=rt.sleep)
     rt.session = session
 
-    failed_exam = None
+    failed_exam = qualifier_result = qualifier_next = recorded_trial_result = None
+
+    def remember_qualifier_next(wait, before, **options):
+        nonlocal qualifier_next
+        # Hiro's qualifier finisher calls this wait only after the guarded
+        # button input returned. Keep that boundary across a return to title.
+        if (qualifier_result is not None and options.get('timeout') == hif.EXAM_END_SETTLE
+                and options.get('use_signature') is False and options.get('roi') is not None):
+            qualifier_next = (before, options['roi'])
+        return wait(before, **options)
 
     def finish_nia_attempt():
         try:
@@ -548,19 +721,38 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         except OSError as error:
             logging.getLogger(__name__).warning('NIA 选档记录清理失败：%s', error)
 
-    def battle(_brain, label, _recorder, ended, *, session, advisor):
-        nonlocal failed_exam
+    def battle(_brain, label, _recorder, ended, *, session, advisor, wrap=None):
+        # Hiro passes its optional memory-farming advisor wrapper to lesson calls.
+        # Maa cultivation continues to choose its advisor in play_exam.
+        nonlocal failed_exam, qualifier_result, qualifier_next, recorded_trial_result
         failed_exam = None
+        qualifier_result = None
+        qualifier_next = None
+        recorded_trial_result = None
         position = getattr(trace, 'native_position', None)
         if (getattr(rt, 'gkh_resume_exam', False) and label.startswith('hajime-lesson')
                 and position is not None and position.is_file()):
             # The lesson HUD shows its attribute; SP / hard was selected on
             # the preceding screen. Keep the original kind for that lesson.
             saved = json.loads(position.read_bytes())['label']
-            if saved.startswith('hajime-lesson-') and (getattr(rt, 'gkh_resume_panel_label', None) == saved
-                    or hajime.lesson_kind(saved)[0] == hajime.lesson_kind(label)[0]):
-                label = session.state.exam_session.label = saved
+            if saved.startswith('hajime-lesson-'):
+                saved_attr, saved_kind = hajime.lesson_kind(saved)
+                if (getattr(rt, 'gkh_resume_panel_label', None) == saved or saved_attr == hajime.lesson_kind(label)[0]
+                        or (saved_kind == 'hard'
+                            and hiro_module('vision.hajime').lesson_goal(rt.screen.frame.img) == 'perfect')):
+                    # After CLEAR the rainbow bonus panel replaces the attribute icon.
+                    # The native restore still reconciles the saved action on the fresh HUD.
+                    label = session.state.exam_session.label = saved
+        if mode == 'hajime' and (opening := getattr(rt, 'gkh_resume_lesson_opening', None)):
+            rt.gkh_resume_lesson_opening = None
+            if label.startswith('hajime-lesson') and hajime.lesson_kind(opening)[0] == hajime.lesson_kind(label)[0]:
+                label = session.state.exam_session.label = opening
         result = play_exam(rt, label, session, ended)
+        if mode == 'qualify' and result is not None:
+            actual = session.state.exam_session.label or label
+            qualifier_result = (actual, result.score, getattr(result, 'failed', False))
+        if result is not None and (mode == 'nia' or mode == 'hajime' and not label.startswith('hajime-lesson')):
+            recorded_trial_result = (label, result.rank, result.score)
         if getattr(result, 'failed', False):
             if mode == 'qualify':
                 failed_exam = session.state.exam_session.label or label
@@ -583,9 +775,83 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         parent = hif.HifCore
 
     class Core(parent):
+        _hajime_review_generation = None
+
+        def on_exam_entered(self, ctx=None):
+            if mode != 'qualify':
+                return super().on_exam_entered(ctx)
+            wait = hif.ops.wait_change
+
+            def wait_after_next(before, **options):
+                return remember_qualifier_next(wait, before, **options)
+
+            with _replace(hif.ops, 'wait_change', wait_after_next):
+                return super().on_exam_entered(ctx)
+
+        def on_action_select(self, ctx=None):
+            observe = self.s.observe_complete
+
+            def observe_current(scene, required, **kwargs):
+                observation = observe(scene, required, **kwargs)
+                if scene == 'ACTION_SELECT' and (current := self.s.left_page(scene, observation, ('options',))):
+                    raise hif.PageLeft(current)
+                return observation
+
+            # Reuse Hiro's existing hand-back when a page changed during
+            # observation, before the old handler opens the deck or chooses.
+            with _replace(self.s, 'observe_complete', observe_current):
+                try:
+                    return super().on_action_select(ctx)
+                except hif.PageLeft:
+                    return hiro_module('runtime.loop').STAY
+
+        def _maybe_review_deck(self):
+            if mode != 'hajime' or not review_hajime_deck:
+                return super()._maybe_review_deck()
+
+            state = self.s.state
+            page = state.page if state.page.name == 'ACTION_SELECT' else state.pending_page
+            if page is None or page.name != 'ACTION_SELECT' or page.since_seq == self._hajime_review_generation:
+                return
+            if (state.produce or {}).get('step') is None and 'produce.deck' in state.pending_review:
+                # Hajime may leave produce.step empty throughout the weeks
+                # before an audition. The accepted action page has a new epoch.
+                self._pending_reviewed_at = None
+
+            review = hiro_module('produce.deck_review')
+            read, emit = review.review_deck, self.s.emit
+            certificate = None
+            read_complete = False
+
+            def read_exact(*args, **kwargs):
+                nonlocal read_complete
+                self._hajime_review_generation = page.since_seq
+                self.s.gkh_verified_hajime_deck = None
+                result = read(*args, **kwargs)
+                grid = (result.get('page') or {}).get('cards') or ()
+                # Keep Hiro's route bookkeeping, but the audition must verify
+                # any multigrade card that the list identified only by its badge.
+                read_complete = (result['opened'] and result['closed']
+                                 and not any(grid_upgrade_is_ambiguous(card) for card in grid))
+                return result
+
+            def emit_exact(event):
+                nonlocal certificate
+                emit(event)
+                if read_complete and event.kind == 'DECK_REVIEW':
+                    certificate = _exact_deck_review(event)
+
+            with (_replace(review, 'review_deck', read_exact), _replace(review, 'SAVE_DIR', None),
+                  _replace(hif.ops, 'CALIB_DIR', None),
+                  _replace(hiro_module('vision.deck'), 'fill_vague_upgrades', lambda *_: None),
+                  _replace(self.s.trace, 'save_frame', lambda *_: None), _replace(self.s, 'emit', emit_exact)):
+                super()._maybe_review_deck()
+            if certificate is not None:
+                self.s.gkh_verified_hajime_deck = certificate
+
         def on_hif_round_interval(self, ctx=None):
             interval = hiro_module('produce.interval')
-            with _replace(interval, 'interval_loop', _hiro_interval_loop(self, interval.interval_loop)):
+            with _replace(interval, 'interval_loop', _hiro_interval_loop(self, interval.interval_loop, rt=rt)):
                 return super().on_hif_round_interval(ctx)
 
         def _battle_label(self, context):
@@ -659,6 +925,9 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         def _r1_done_in_trace(self):
             return trace.r1_recorded or super()._r1_done_in_trace()
 
+        def retry_allowed(self):
+            return retry and super().retry_allowed()
+
         def _finals_retry(self, image, label):
             return retry and super()._finals_retry(image, label)
 
@@ -673,9 +942,11 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             nonlocal failed_exam
             if mode == 'nia' and label == failed_exam:
                 failed_exam = None
+                self._retry_interrupted = self._retry_comm_error = False
                 if retry and _retry_visible_failure(self, label, mode):
                     return True
-                finish_nia_attempt()
+                if not (self._retry_interrupted or self._retry_comm_error):
+                    finish_nia_attempt()
                 return False
             if retry and label == failed_exam:
                 failed_exam = None
@@ -697,13 +968,28 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
                         return super()._retry_if_failed(label, **kwargs)
             return retry and super()._retry_if_failed(label, **kwargs)
 
+        def _click_retry(self, label, button, texts, **kwargs):
+            if mode == 'hajime' and self.final_rank is not None and label == hajime.FINAL_LABEL:
+                # Retrying a passing result may use a ticket. Verify the cost in the live confirmation.
+                kwargs['require_cost'] = True
+                with _replace(self, 'RETRY_JEWEL', (*self.RETRY_JEWEL, 'マニー')):
+                    return super()._click_retry(label, button, texts, **kwargs)
+            return super()._click_retry(label, button, texts, **kwargs)
+
+    ranking_events = set()
+
     class Recorder:
         dir = trace.dir
 
         @staticmethod
         def log(event, *, image=None, **data):
-            if event == 'finals_round_result' and data.get('exam') == 'r1' and data.get('page_kind') == 'round_result':
-                trace.r1_recorded = True
+            if event == 'finals_round_result':
+                key = tuple(data.get(name) for name in ('exam', 'page_kind', 'rank', 'score', 'round_score'))
+                if key in ranking_events:
+                    return
+                ranking_events.add(key)
+                if data.get('exam') == 'r1' and data.get('page_kind') == 'round_result':
+                    trace.r1_recorded = True
             if event == 'exam_retry':
                 label = data['exam']
                 trace.exam_retries[label] = trace.exam_retries.get(label, 0) + 1
@@ -720,6 +1006,8 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     Core.lessons_done = 0
     Core.main_attr = main_attr
     core = Core(scenario='main' if mode == 'main' else 'qualify', idol=skin)
+    if mode == 'hajime':
+        core.final_rank = final_rank if retry else None
     if mode in ('qualify', 'main'):
         core.deciders.decide = _hiro_consult_decision(core)
     if reward_policy == 'recommended':
@@ -736,11 +1024,121 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
 
         core.deciders.select_card = select_card
     rt.handlers = hiro_module('produce.handlers').make_handlers(core)
+    if mode == 'qualify':
+        from .hiro_hif_exam import read_qualifier_result
+
+        loop = hiro_module('runtime.loop')
+        nav = hiro_module('runtime.nav')
+
+        def wait_after_qualifier_next():
+            nonlocal qualifier_next
+            before, roi = qualifier_next
+            hif.ops.wait_change(before, roi=roi, timeout=hif.EXAM_END_SETTLE, use_signature=False)
+            hif.ops.wait_stable(timeout=hif.EXAM_END_SETTLE)
+            qualifier_next = None
+
+        def on_qualifier_result(runtime, frame, _hit):
+            nonlocal qualifier_result, qualifier_next
+            if qualifier_result is None:
+                return loop.STAY
+            # A known native checkpoint belongs to the existing exam recovery.
+            position = getattr(trace, 'native_position', None)
+            if position is not None and position.is_file():
+                return loop.STAY
+            if qualifier_next is not None:
+                # Observe a previously dispatched button before deciding again.
+                # The runtime classifies a new frame after these upstream waits.
+                wait_after_qualifier_next()
+                return loop.STAY
+            label, _, failed = qualifier_result
+
+            def matches(image):
+                result = read_qualifier_result(image)
+                return result is not None and (
+                    f"qualify-{result['exam']}", result['score'], not result['passed']
+                ) == qualifier_result
+
+            if not matches(frame.img):
+                return loop.STAY
+            if failed:
+                core._retry_interrupted = core._retry_comm_error = False
+                if core._retry_if_failed(label):
+                    qualifier_result = None
+                    return loop.DONE
+                if core._retry_interrupted or core._retry_comm_error:
+                    return loop.STAY
+                frame = runtime.screen.shot()
+                if not matches(frame.img):
+                    return loop.STAY
+            button = nav.find(frame, 'Common.ButtonNext')
+            if button is None and failed:
+                button = nav.find(frame, 'InProduce.TextRechallengeEndProduce')
+                if button is not None and (why := core._end_produce_blocked(label, frame.img)):
+                    core._stop('HIF_EXAM_RESULT', why)
+            if button is None:
+                return loop.STAY
+            nav.tap_match(runtime, button)
+            qualifier_next = (frame.img, button.rect.xywh)
+            wait_after_qualifier_next()
+            return loop.DONE
+
+        rt.handlers['HIF_EXAM_RESULT'] = on_qualifier_result
+    if mode == 'main':
+        pages = hiro_module('vision.pages')
+        record_ranking = rt.handlers.get('HIF_FINALS_RANKING')
+        seen = set()
+
+        def record_final(runtime, frame, hit):
+            fields = hit.fields or {}
+            number = fields.get('finals_round')
+            if fields.get('kind') in ('round_result', 'final') and number in (1, 2):
+                core._record_round_result(frame.img, f'r{number}', seen)
+            return record_ranking(runtime, frame, hit)
+
+        if record_ranking is not None:
+            rt.handlers['HIF_FINALS_RANKING'] = record_final
     rt.advance = play.advance
-    if mode in ('qualify', 'main'):
+    if mode == 'hajime' and difficulty == 'legend':
+        blank_advance = hiro_module('loop.advance')
+
+        def advance_legend(runtime, frame, hit):
+            if hit.name != 'unknown':
+                return play.advance(runtime, frame, hit)
+            # Keep Hiro's positive scene recognizers. The final blank-tap
+            # fallback must leave an unrecognized Legend page to the watchdog.
+            with _replace(blank_advance, 'burst', lambda *args, **kwargs: 0):
+                return play.advance(runtime, frame, hit)
+
+        rt.advance = advance_legend
+    elif mode in ('qualify', 'main'):
+        defeat_exit_submitted = False
+
         def advance_hif(runtime, frame, hit):
+            nonlocal defeat_exit_submitted
             if hit.name == 'unknown':
                 _reject_hif_scenario_selection(frame)
+            if mode == 'main' and hit.name == 'DIALOG' and (button := _hif_defeat_exit_button(frame)) is not None:
+                if defeat_exit_submitted:
+                    return False
+                result = pages.read_finals_ranking_page(frame.img, pages._texts(frame.img))
+                label = session.state.exam_session.label
+                label = label if label in ('r1', 'r2') else None
+                if result.get('kind') == 'round_result' and result.get('round_result') in (1, 2):
+                    label = f"r{result['round_result']}"
+                elif result.get('kind') == 'final' and (result.get('outcome') or result.get('round_score') is not None):
+                    label = 'r2'
+                if label == 'r2' and result.get('kind') == 'final' and result.get('score') is not None:
+                    # The dialog covers only the footer of the already displayed ranking.
+                    with _replace(pages, 'classify_page', lambda _: ('HIF_FINALS_RANKING', result)):
+                        core._record_round_result(frame.img, label, seen)
+                if why := core._end_produce_blocked(label or 'H.I.F 本戦', frame.img):
+                    if core._declined_why(label):
+                        core._stop('HIF_EXAM_RESULT', why, tail=hif.STOP_TAIL_WAIT)
+                    core._stop('HIF_EXAM_RESULT', why)
+                hiro_module('runtime.nav').tap_match(runtime, button)
+                defeat_exit_submitted = True
+                core.rec.log('exam_failed', exam=label)
+                return True
             return play.advance(runtime, frame, hit)
 
         rt.advance = advance_hif
@@ -769,11 +1167,114 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
                 trace.save_frame(trace.next_seq(), img)
                 self.last_thumb, self.last_page = thumb, hit.name
 
-        rt.classify = classifier = Classifier(rt.classify)
+        classify = rt.classify
+        if mode == 'hajime':
+            loop = hiro_module('runtime.loop')
+            hv = hiro_module('vision.hajime')
+            nia_vision = hiro_module('vision.nia')
+            screen_texts = hiro_module('vision.ocr').screen_texts
+            page_hit = hiro_module('vision.classify').PageHit
+            produce_id = hajime.MODES[difficulty]
+            idol_id = skin.replace('i_card-skin-', 'i_card-', 1)
+            exam_labels = ('hajime-mid1', hajime.FINAL_LABEL)
+
+            def last_trial_label():
+                label = session.state.exam_session.label
+                if label is not None:
+                    return label if label in exam_labels else None
+                for directory in reversed(core._prior_trace_dirs()):
+                    try:
+                        with (directory / 'steps.jsonl').open(encoding='utf-8') as steps:
+                            last = None
+                            for line in steps:
+                                if line.strip():
+                                    last = line
+                        step = json.loads(last) if last is not None else None
+                    except (OSError, ValueError):
+                        return None
+                    if step is not None:
+                        page = (step.get('observation') or {}).get('page') or {}
+                        state = step.get('state_after') or step.get('state') or {}
+                        label = (state.get('exam_session') or {}).get('label')
+                        if page.get('name') in ('EXAM', 'HIF_EXAM', 'HIF_EXAM_RESULT', 'HAJIME_EXAM_RESULT'):
+                            return label if label in exam_labels else None
+                        return None
+                return None
+
+            def classify_hajime(image):
+                hit = classify(image)
+                if hit.name not in ('TOWER_RANKING', 'HIF_EXAM_RESULT'):
+                    return hit
+                checkpoint = getattr(trace, 'native_position', None)
+                if checkpoint is not None and checkpoint.is_file():
+                    return hit  # Existing exam recovery owns the checkpoint and its result.
+                label = last_trial_label()
+                if label is not None and (result := nia_vision.read_exam_result(screen_texts(image), image)) is not None:
+                    return page_hit('HAJIME_EXAM_RESULT', 'hajime_ocr', fields={**result, 'exam_label': label})
+                return hit
+
+            def on_hajime_result(runtime, frame, hit):
+                nonlocal recorded_trial_result
+                result = hit.fields
+                label = result['exam_label']
+                pass_rank = hiro_module('state.modes').mode(produce_id).pass_rank
+                need = hajime.need_rank(label, pass_rank, getattr(core, 'final_rank', None))
+                rank, score = result.get('rank'), result.get('score')
+                key = (label, rank, score)
+                if key != recorded_trial_result and (type(score) is int and score >= 0 or result.get('failed')):
+                    log(dict(event='cultivation_exam_result', produce=produce_id, idol=idol_id, label=label,
+                             rank=rank, score=score, failed=not hv.result_passed(result, pass_rank),
+                             algorithm=None, result_source='hiro-result-page'))
+                    recorded_trial_result = key
+                if not hv.result_passed(result, need):
+                    core._retry_interrupted = core._retry_comm_error = False
+                    core.exam_count = type(core).exams_done = exam_labels.index(label) + 1
+                    if core._retry_if_failed(label):
+                        core.last_exam_next = label.removeprefix('hajime-')
+                        return loop.DONE
+                    if core._retry_interrupted or core._retry_comm_error:
+                        return loop.STAY
+                    if why := core._end_produce_blocked(label, frame.img):
+                        core._stop('HAJIME_EXAM_RESULT', why)
+                runtime.device.tap(*result['next'])
+                return loop.DONE
+
+            result_pages = hiro_module('produce.nia').NiaPages(core)
+            core.on_exam_result_page = on_hajime_result
+            rt.handlers['HAJIME_EXAM_RESULT'] = result_pages.on_exam_result
+            rt.classify = Classifier(classify_hajime)
+        else:
+            rt.classify = classifier = Classifier(classify)
         if mode == 'nia':
             core.next_exam_file = trace.dir / 'next-exam.json'
             nia_pages = hiro_module('produce.nia').NiaPages(core, persist=core.next_exam_file)
             rt.handlers.update(nia_pages.handlers())
+            nia_result_handler = rt.handlers['NIA_EXAM_RESULT']
+            resolve_label = core._result_label
+            idol = skin.replace('i_card-skin-', 'i_card-', 1)
+
+            def on_nia_result(runtime, frame, hit):
+                def record_visible_result():
+                    nonlocal recorded_trial_result
+                    label, basis = resolve_label()
+                    fields = hit.fields or {}
+                    rank, score = fields.get('rank'), fields.get('score')
+                    failed = bool(fields.get('failed')) or rank != 1
+                    key = (label, rank, score)
+                    # Hiro's final label fallback is a guess from its exam count.
+                    # Keep unbound results in its diagnostics while it advances normally.
+                    if (type(score) is int and score >= 0 and key != recorded_trial_result
+                            and not basis.startswith('画面读不到场次')):
+                        log(dict(event='cultivation_exam_result', produce=nia.MODES[difficulty], idol=idol,
+                                 label=label, rank=rank, score=score, failed=failed, algorithm=None,
+                                 result_source='hiro-result-page', label_basis=basis))
+                        recorded_trial_result = key
+                    return label, basis
+
+                with _replace(core, '_result_label', record_visible_result):
+                    return nia_result_handler(runtime, frame, hit)
+
+            rt.handlers['NIA_EXAM_RESULT'] = on_nia_result
             original = nia.make_advance(classifier)
 
             def advance(runtime, frame, hit):
@@ -784,7 +1285,7 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
 
             rt.advance = advance
     rt.advance = partial(_advance_cultivation, rt.advance)
-    return battle
+    return battle, core
 
 
 def _resume_native_exam_page(rt, trace, device):
@@ -812,8 +1313,9 @@ def _resume_native_exam_page(rt, trace, device):
         result = finals_round_score(device.context, frame.img, int(label[1])) is not None
     if not result and saved.get('pending'):
         result = pending_exam_panel(device.context, frame.img, saved)
+    nia_results = ('NIA_AUDITION_RESULT', 'NIA_EXAM_RESULT')
     if (not result and label.startswith(('nia-', 'hajime-'))
-            and hit.name in ('NIA_AUDITION_RESULT', 'unknown', 'commu', 'DIALOG')):
+            and hit.name in (*nia_results, 'unknown', 'commu', 'DIALOG')):
         from agent.live_decision.exam_hud import read_exam_ranking, exam_failed_header
         from agent.live_decision.inventory import _inventory_ocr
         from agent.live_decision.cultivation_maa_exam import read_lesson_result
@@ -826,7 +1328,7 @@ def _resume_native_exam_page(rt, trace, device):
             attribute = {'Vo': 'vocal', 'Da': 'dance', 'Vi': 'visual'}.get(attr)
             result = attribute and read_lesson_result(ocr(frame.img), attribute)
         else:
-            stage = (hit.fields or {}).get('stage') if hit.name == 'NIA_AUDITION_RESULT' else None
+            stage = (hit.fields or {}).get('stage') if hit.name in nia_results else None
             if not stage or label.partition('#')[0] == f'nia-{stage}':
                 result = read_exam_ranking(frame.img, ocr) or exam_failed_header(frame.img, ocr)
     if not result:
@@ -840,10 +1342,43 @@ def _resume_native_exam_page(rt, trace, device):
     return True
 
 
+def _resume_hajime_lesson_opening(trace, session, image, difficulty):
+    """Reuse the committed course selection when resuming before the first play."""
+    path = getattr(trace, 'native_position', None)
+    if path is None or path.is_file() or not (trace.dir / 'steps.jsonl').is_file():
+        return None
+    last = None
+    try:
+        for step in hiro_module('contracts.trace').read_steps(trace.dir):
+            last = step
+    except (OSError, ValueError):
+        return None
+    if last is None or last.observation.page.name != 'ACTION_SELECT' or last.execution is None:
+        return None
+    execution = last.execution
+    args = execution.action.args
+    if not (execution.ok and execution.taps and execution.action.kind.value == 'ProduceNext'
+            and args.get('option') == 'training' and args.get('attr') in ('Vo', 'Da', 'Vi')):
+        return None
+    vision, hajime = hiro_module('vision.hajime'), hiro_module('runtime.hajime')
+    attribute = vision.lesson_attr(image)
+    produce = (last.state_after or last.state).produce or {}
+    if attribute != args['attr'] or produce.get('mode') != hajime.MODES[difficulty]:
+        return None
+    # The confirmed action belongs to this save. Keep its opening inputs,
+    # with the actual HUD still responsible for identifying the live lesson.
+    observed = {key: produce[key] for key in ('mode', 'max_stamina', 'params') if key in produce}
+    current = {key: value for key, value in (session.state.produce or {}).items() if value is not None}
+    session.state.produce = {**observed, **current}
+    options = (last.observation.fields or {}).get('options') or []
+    return hajime.lesson_label(attribute, SimpleNamespace(sp=args.get('sp')), options)
+
+
 def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_attr=None, enter=None,
                          play_exam, log, fallback=None, save_frame=None, retry=True,
                          opening_submitted=None, reward_policy='hiro', resume_saved=False, entered_save=False,
-                         resume_exam_label=None, settled_finals_round=None, trace_root=None, clock=time.monotonic, sleep=time.sleep):
+                         resume_exam_label=None, settled_finals_round=None, trace_root=None, review_hajime_deck=False,
+                         final_rank=None, retry_hajime_lesson_opening=False, clock=time.monotonic, sleep=time.sleep):
     """Enter a mode and use its original handlers through settlement.
 
     The caller owns the confirmed opening and its AP receipt. An opening
@@ -854,7 +1389,6 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
         raise ValueError('unknown Hiro cultivation mode')
     if reward_policy not in ('hiro', 'recommended'):
         raise ValueError('unknown cultivation reward policy')
-    play = hiro_module('runtime.play')
     finish = hiro_module('runtime.finish')
     date = hiro_module('loop.date_change')
     nia = hiro_module('runtime.nia_sample')
@@ -904,41 +1438,63 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
         scope.enter_context(_replace(hiro_module('runtime.retry_handoff'), 'enabled', lambda: False))
         scope.enter_context(_replace(nia, '_save_stop_frame', lambda rt, sampler, frame, hit:
             trace.save('failure_scene', trace.next_seq(), frame.img) if trace.save else None))
-        battle = _new_runtime(rt, trace, mode=mode, difficulty=difficulty, skin=skin, main_attr=main_attr,
+        resolve_main_attr = main_attr if callable(main_attr) else None
+        starting_attr = resolve_main_attr() if resolve_main_attr else main_attr
+        battle, core = _new_runtime(rt, trace, mode=mode, difficulty=difficulty, skin=skin, main_attr=starting_attr,
                               play_exam=play_exam, fallback=fallback, log=log, retry=retry, reward_policy=reward_policy,
-                              resume_exam_label=resume_exam_label, opening_submitted=opening_submitted)
+                              resume_exam_label=resume_exam_label, opening_submitted=opening_submitted,
+                              review_hajime_deck=review_hajime_deck, final_rank=final_rank)
         scope.enter_context(_replace(hiro_module('produce.hif'), 'run_exam', battle))
         started = enter is None
-        for attempt in range(play.MAX_DATE_CHANGES + 1):
+        resuming_after_title = False
+        while True:
             try:
-                if attempt:
-                    play.recover_date_change(rt, rt.session)
+                if resuming_after_title:
+                    recover_cultivation_title(rt)
                 should_resume = started
                 if not started:
                     should_resume = enter(rt) == 'resume'
+                    # Hiro copies main_attr into its decider before opening builds the formation.
+                    if resolve_main_attr and (attribute := resolve_main_attr()) is not None:
+                        core.main_attr = core.deciders.main_attr = attribute
+                        state = core.s.state
+                        core.s.state = replace(state, produce=dict(state.produce or {}, main_attr=attribute))
                     if should_resume:
                         resume_saved = True
                     started = True
                 if should_resume:
                     position = getattr(trace, 'native_position', None)
-                    from_saved = (resume_saved and not attempt
-                                  or bool(attempt and position is not None and position.is_file()))
+                    from_saved = (resume_saved and not resuming_after_title
+                                  or bool(resuming_after_title and position is not None and position.is_file()))
                     resumed_exam = from_saved and _resume_native_exam_page(rt, trace, device)
-                    if not resumed_exam and (attempt or not entered_save):
-                        opened = (_resume_hiro_hif(rt) if mode in ('qualify', 'main') else finish.resume_produce(rt))
+                    if not resumed_exam and (resuming_after_title or not entered_save):
+                        if mode == 'hajime' and _is_next_goal_talk(rt.screen.shot()):
+                            # The current in-produce dialogue belongs to the original live loop.
+                            opened = 'already'
+                        else:
+                            opened = (_resume_hiro_hif(rt) if mode in ('qualify', 'main') else finish.resume_produce(rt))
                         if from_saved and opened == 'resumed':
                             resumed_exam = _resume_native_exam_page(rt, trace, device)
                     if from_saved and not resumed_exam:
-                        scene = rt.classify(rt.screen.shot().img)
-                        rt.gkh_resume_exam = (scene.name in ('EXAM', 'HIF_EXAM', 'TOWER_EXAM', 'unknown')
-                                              or scene.name == 'PRACTICE' and position is not None and position.is_file())
+                        frame = rt.screen.shot()
+                        scene = rt.classify(frame.img)
+                        opening_lesson = None
+                        if mode == 'hajime' and scene.name == 'PRACTICE':
+                            opening_lesson = _resume_hajime_lesson_opening(trace, rt.session, frame.img, difficulty)
+                            rt.gkh_resume_lesson_opening = opening_lesson
+                        if retry_hajime_lesson_opening and opening_lesson is None:
+                            raise hiro_module('runtime.loop').ResumeBlocked('cultivation_hajime_resume_lesson_opening_unverified')
+                        goal_dialogue = mode == 'hajime' and _is_next_goal_talk(frame)
+                        rt.gkh_resume_exam = not goal_dialogue and (
+                            scene.name in ('EXAM', 'HIF_EXAM', 'TOWER_EXAM', 'unknown')
+                            or scene.name == 'PRACTICE' and position is not None and position.is_file())
                 rt.run(until=lambda: getattr(rt, 'finished', False))
                 return rt.screen.frame
             except date.DateChanged:
                 # An interruption before the AP click may re-enter opening.
                 # After a charged click, follow the same save.
+                resuming_after_title = True
                 if opening_submitted is not None:
                     started = started or opening_submitted()
             except date.DataLinkBlocked as error:
                 raise hiro_module('runtime.loop').ResumeBlocked(str(error)) from error
-        raise hiro_module('runtime.loop').ResumeBlocked('Hiro cultivation date recovery exhausted')

@@ -501,6 +501,11 @@ def resolve_formation_idol(overview, *, characters, idol_cards, initial_decks):
     """Join displayed name and title to the master, including off-page basic cards."""
     card = find_idol_card(overview.idol_name, overview.card_title, characters=characters, idol_cards=idol_cards,
                           allow_truncated_title=True)
+    return formation_idol_from_card(card, initial_decks)
+
+
+def formation_idol_from_card(card, initial_decks):
+    """Build the formation identity once its official card is known."""
     if card is None:
         return None
     plan = _PLANS.get(card['planType'])

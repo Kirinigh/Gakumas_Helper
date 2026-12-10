@@ -298,6 +298,48 @@ def inventory_detail_text_rows(rows):
     return tuple(selected)
 
 
+def read_inventory_customization_count(context, frame):
+    """Read the green count on the selected deck detail's enlarged card."""
+    from .inventory import _inventory_ocr
+
+    if getattr(frame, 'shape', ()) != (1280, 720, 3):
+        return None
+    left, top = 96, 200
+    badge = frame[top:top + 64, left:left + 39]
+    hsv = cv2.cvtColor(badge, cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (38, 60, 90), (85, 255, 255))
+    contours, _ = cv2.findContours(green, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    centers = []
+    for contour in contours:
+        x, y, width, height = cv2.boundingRect(contour)
+        perimeter = cv2.arcLength(contour, True)
+        if not perimeter or not (20 <= width <= 29 and 20 <= height <= 29 and abs(width - height) <= 3):
+            continue
+        circularity = 4 * math.pi * cv2.contourArea(contour) / perimeter ** 2
+        center = left + x + width // 2, top + y + height // 2
+        if circularity >= .70 and abs(center[0] - 115) <= 7 and 213 <= center[1] <= 246:
+            centers.append(center)
+    if len(centers) != 1:
+        return None
+    (x, y), = centers
+    number = frame[y - 8:y + 10, x - 7:x + 9]
+    _, green_channel, red = cv2.split(number)
+    saturation = cv2.cvtColor(number, cv2.COLOR_BGR2HSV)[:, :, 1]
+    values = []
+    for gray in (saturation, cv2.subtract(green_channel, red)):
+        if int(gray.max()) - int(gray.min()) < 25:
+            return None
+        glyph = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
+        glyph = cv2.resize(glyph, None, fx=5, fy=5, interpolation=cv2.INTER_CUBIC)
+        glyph = cv2.copyMakeBorder(glyph, 9, 9, 9, 9, cv2.BORDER_CONSTANT, value=255)
+        glyph = cv2.cvtColor(glyph, cv2.COLOR_GRAY2BGR)
+        rows = _inventory_ocr(context, glyph, 'LiveInventoryCustomizationDetail', only_rec=True)
+        if len(rows) != 1 or not re.fullmatch('[1-9]', rows[0].text) or not .95 <= rows[0].score <= 1:
+            return None
+        values.append(int(rows[0].text))
+    return values[0] if values[0] == values[1] else None
+
+
 def read_inventory_detail_text_rows(context, frame):
     """Reread text merged with the fixed left decoration column.
 

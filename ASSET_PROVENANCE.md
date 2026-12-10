@@ -171,3 +171,11 @@ game accuracy and complete produce-flow acceptance remain unverified.
 - 固定 Hiro 的偶像头像识别图库从 504 张补到 551 张。新增 47 张来自 [KAA 固定数据包](https://github.com/kotonebot/kaa-game-data/releases/tag/data-edc305aac3ac0204806c96164ce36fb795ba81e1)，源档 SHA-256 为 `46d66cbe64198443573c251587221cc35615e54b5c4a724846cfd0c19212bca7`，按运行清单逐张绑定。游戏图像随识别资料提供，其权利仍归原权利人。
 
 配套竞技场模拟组件固定 [gakumas-tools 生产修订 8827b07f](https://github.com/gakumas-tools/gakumas-tools/tree/8827b07f5aefa0b67c873723551ddf0e6b245873)。首次构建固定源树及依赖，技能、P 道具、费用参考与正文按随包清单校验。配套 MFA Core 源自 [MFAAvalonia v2.15.2](https://github.com/MaaXYZ/MFAAvalonia/tree/6065fe33798b72906c5079fa6f210646801d9a5c)，使用 [.NET SDK 10.0.400](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 的确定性构建。对应补丁与原有构建方式见 [MFA Core 补丁](tools/deployment/mfa/MFAAvalonia-v2.15.2-resource-update-github-fallback.patch)。Hiro、Rust 和 SIMD OCR 对应源码与 v1.0.0 的固定运行时相同。
+
+### Hiro runtime in v1.0.2
+
+The bundled Hiro runtime is fixed to [matto49/hiro-gakumas-hero](https://github.com/matto49/hiro-gakumas-hero/tree/204f5d8859d88cd3ad31ed817155c517cf32de16) and the [master-data snapshot](https://github.com/vertesan/gakumasu-diff/tree/928da0de728506cac1e90deeffd4e0f9aa56fa27) at `928da0de728506cac1e90deeffd4e0f9aa56fa27`. The pinned input manifest SHA-256 is `9fddd3f900f22f8f3a5846b417f214889f0bd0bb2f0597b5d308cdf7b539aa4e`. The bundled manifest SHA-256 is `efb8aa2f7108da7d9b9c0ca28e0fccfd448a85dde5408a92e41111fe3dda0266`. The paired SQLite catalog SHA-256 is `25166a6955374377475e89d8be3689e98867a4735c432fc9465c68fda782cc9a`.
+
+The runtime uses both the pinned recognition pack and the KAA game-image references loaded by Hiro. Its 551-image idol gallery already includes the 47 references shipped in the preceding release. The fixture and font notices retain the provenance and rights of the game assets. Hiro's source licenses apply to its software, and the GakumasHelper license applies to its adapter. Additional source and license details are in `THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md`.
+
+The build recompresses the PNG pixel streams in the two pinned skill-card directories (4,163 files). File names and non-pixel PNG chunks are retained, and Pillow and OpenCV both decode each transformed image to identical pixels. An additional 21 UI templates retain the same decoded pixels after removal of EXIF metadata.

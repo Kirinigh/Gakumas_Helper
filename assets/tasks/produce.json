@@ -139,6 +139,9 @@
         {
           "name": "HIF 非战斗推进",
           "label": "$HIF 非战斗推进",
+          "option": [
+            "Hiro 培育演出"
+          ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
               "next": [
@@ -170,6 +173,7 @@
           "option": [
             "Hiro 开局方式",
             "Hiro 培育选卡",
+            "Hiro 培育演出",
             "使用体力药",
             "使用道具"
           ],
@@ -199,6 +203,7 @@
           "option": [
             "Hiro 开局方式",
             "Hiro 培育选卡",
+            "Hiro 培育演出",
             "使用体力药",
             "使用道具"
           ],
@@ -228,6 +233,7 @@
           "option": [
             "Hiro 开局方式",
             "Hiro 培育选卡",
+            "Hiro 培育演出",
             "使用体力药",
             "使用道具"
           ],
@@ -572,6 +578,7 @@
           "option": [
             "「初」难度",
             "初／NIA 出牌策略",
+            "初最终试镜目标",
             "培育次数",
             "使用体力药",
             "使用道具",
@@ -625,8 +632,7 @@
           "name": "HIF 選抜試験",
           "label": "$HIF 编成准备入口",
           "option": [
-            "HIF 编成方式",
-            "HIF 選抜試験编成"
+            "HIF 编成方式"
           ],
           "pipeline_override": {
             "Produce": {
@@ -642,8 +648,8 @@
           "option": [
             "Hiro 开局方式",
             "HIF 编成方式",
-            "HIF 選抜試験编成",
             "Hiro 培育选卡",
+            "Hiro 培育演出",
             "HIF 选拔出牌策略",
             "使用体力药",
             "使用道具",
@@ -669,8 +675,8 @@
           "option": [
             "Hiro 开局方式",
             "HIF 编成方式",
-            "HIF 選抜試験编成",
             "Hiro 培育选卡",
+            "Hiro 培育演出",
             "HIF 选拔出牌策略",
             "HIF Hiro 本战策略",
             "使用体力药",
@@ -687,6 +693,39 @@
               "custom_action_param": {
                 "hif": true
               }
+            }
+          }
+        },
+        {
+          "name": "初 LEGEND",
+          "label": "$初 LEGEND",
+          "description": "$初 LEGEND 支持范围",
+          "option": [
+            "HIF 编成方式",
+            "初 LEGEND 出牌策略",
+            "初最终试镜目标",
+            "Hiro 培育选卡",
+            "Hiro 培育演出",
+            "使用体力药",
+            "使用道具",
+            "启用培育失败重试",
+            "本地画面采集"
+          ],
+          "pipeline_override": {
+            "ProduceCultivationScenarioSettings": {
+              "attach": {
+                "produce": "produce-006"
+              }
+            },
+            "ProduceHiroStartSettings": {
+              "attach": {
+                "mode": "new"
+              }
+            },
+            "LocalDataConfigureProduce": {
+              "next": [
+                "ProduceHiroCampaignEntry"
+              ]
             }
           }
         }
@@ -5864,6 +5903,36 @@
         }
       ]
     },
+    "初最终试镜目标": {
+      "type": "select",
+      "label": "$初最终试镜目标",
+      "description": "$初最终试镜目标说明",
+      "default_case": "pass",
+      "cases": [
+        {
+          "name": "pass",
+          "label": "$初最终试镜按游戏过线",
+          "pipeline_override": {
+            "ProduceHajimeFinalRankSettings": {
+              "attach": {
+                "rank": null
+              }
+            }
+          }
+        },
+        {
+          "name": "first",
+          "label": "$初最终试镜第1名",
+          "pipeline_override": {
+            "ProduceHajimeFinalRankSettings": {
+              "attach": {
+                "rank": 1
+              }
+            }
+          }
+        }
+      ]
+    },
     "Hiro 从主页开始": {
       "type": "select",
       "label": "Hiro 从主页开始",
@@ -5880,9 +5949,9 @@
           "name": "Hiro 全流程",
           "option": [
             "Hiro 开局方式",
-            "Hiro 培育编成",
             "HIF 编成方式",
-            "Hiro 培育选卡"
+            "Hiro 培育选卡",
+            "Hiro 培育演出"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -5893,78 +5962,6 @@
           }
         }
       ]
-    },
-    "Hiro 培育编成": {
-      "type": "input",
-      "inputs": [
-        {
-          "name": "hiro_support_set",
-          "label": "支援编成号",
-          "default": "1",
-          "pipeline_type": "string",
-          "verify": "^(?:[1-9]|1[0-9]|20)$"
-        },
-        {
-          "name": "hiro_memory_set",
-          "label": "回忆编成号",
-          "default": "1",
-          "pipeline_type": "string",
-          "verify": "^(?:[1-9]|1[0-9]|20)$"
-        },
-        {
-          "name": "hiro_main_attr",
-          "label": "主属性（Vo／Da／Vi）",
-          "default": "Da",
-          "pipeline_type": "string",
-          "verify": "^(?:Vo|Da|Vi)$"
-        }
-      ],
-      "pipeline_override": {
-        "ProduceHiroFormationSettings": {
-          "attach": {
-            "support_set": "{hiro_support_set}",
-            "memory_set": "{hiro_memory_set}",
-            "attribute": "{hiro_main_attr}"
-          }
-        }
-      }
-    },
-    "HIF 選抜試験编成": {
-      "type": "input",
-      "label": "$HIF 选拔编成设置",
-      "description": "$HIF 选拔编成设置说明",
-      "inputs": [
-        {
-          "name": "qualifier_support_set",
-          "label": "$HIF 支援编成号",
-          "default": "1",
-          "pipeline_type": "string",
-          "verify": "^(?:[1-9]|1[0-9]|20)$"
-        },
-        {
-          "name": "qualifier_memory_set",
-          "label": "$HIF 回忆编成号",
-          "default": "1",
-          "pipeline_type": "string",
-          "verify": "^(?:[1-9]|1[0-9]|20)$"
-        },
-        {
-          "name": "qualifier_rental_attr",
-          "label": "$HIF 编成属性",
-          "default": "Da",
-          "pipeline_type": "string",
-          "verify": "^(?:Vo|Da|Vi)$"
-        }
-      ],
-      "pipeline_override": {
-        "ProduceHifQualifierPreparationSettings": {
-          "attach": {
-            "support_set": "{qualifier_support_set}",
-            "memory_set": "{qualifier_memory_set}",
-            "attribute": "{qualifier_rental_attr}"
-          }
-        }
-      }
     },
     "Hiro 培育选卡": {
       "type": "select",
@@ -6049,6 +6046,11 @@
         {
           "name": "游戏套组",
           "label": "$HIF 游戏套组",
+          "option": [
+            "Hiro 编成主属性",
+            "Hiro 支援编成号",
+            "Hiro 回忆编成号"
+          ],
           "pipeline_override": {
             "ProduceHifAutoFormationSettings": {
               "attach": {
@@ -6062,7 +6064,9 @@
           "label": "$HIF 自动编成",
           "description": "$HIF 自动编成说明",
           "option": [
-            "HIF 自动编成覆盖授权",
+            "Hiro 自动选择主属性",
+            "Hiro 自动选择支援卡",
+            "Hiro 自动选择回忆",
             "Hiro 复用助手编成"
           ],
           "pipeline_override": {
@@ -6074,35 +6078,6 @@
           }
         }
       ]
-    },
-    "HIF 自动编成覆盖授权": {
-      "type": "input",
-      "label": "$HIF 自动编成覆盖授权",
-      "inputs": [
-        {
-          "name": "hiro_overwrite_support",
-          "label": "$HIF 允许覆盖的支援编成号",
-          "default": "0",
-          "pipeline_type": "string",
-          "verify": "^(?:[0-9]|1[0-9]|20)$"
-        },
-        {
-          "name": "hiro_overwrite_memory",
-          "label": "$HIF 允许覆盖的回忆编成号",
-          "default": "0",
-          "pipeline_type": "string",
-          "verify": "^(?:[0-9]|1[0-9]|20)$"
-        }
-      ],
-      "pipeline_override": {
-        "ProduceHifAutoFormationSettings": {
-          "attach": {
-            "auto": true,
-            "overwrite_support": "{hiro_overwrite_support}",
-            "overwrite_memory": "{hiro_overwrite_memory}"
-          }
-        }
-      }
     },
     "Hiro 复用助手编成": {
       "type": "switch",
@@ -6142,6 +6117,396 @@
             "ProduceHiroStartSettings": {
               "attach": {
                 "mode": "resume"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 自动选择主属性": {
+      "type": "switch",
+      "label": "$Hiro 自动选择主属性",
+      "description": "$Hiro 自动选择主属性说明",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "auto_main_attr": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "option": [
+            "Hiro 编成主属性"
+          ],
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "auto_main_attr": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 编成主属性": {
+      "type": "select",
+      "label": "$Hiro 编成主属性",
+      "description": "$Hiro 编成主属性说明",
+      "default_case": "Da",
+      "cases": [
+        {
+          "name": "Vo",
+          "pipeline_override": {
+            "ProduceHiroFormationSettings": {
+              "attach": {
+                "attribute": "Vo"
+              }
+            },
+            "ProduceHifQualifierPreparationSettings": {
+              "attach": {
+                "attribute": "Vo"
+              }
+            }
+          }
+        },
+        {
+          "name": "Da",
+          "pipeline_override": {
+            "ProduceHiroFormationSettings": {
+              "attach": {
+                "attribute": "Da"
+              }
+            },
+            "ProduceHifQualifierPreparationSettings": {
+              "attach": {
+                "attribute": "Da"
+              }
+            }
+          }
+        },
+        {
+          "name": "Vi",
+          "pipeline_override": {
+            "ProduceHiroFormationSettings": {
+              "attach": {
+                "attribute": "Vi"
+              }
+            },
+            "ProduceHifQualifierPreparationSettings": {
+              "attach": {
+                "attribute": "Vi"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 自动选择支援卡": {
+      "type": "switch",
+      "label": "$Hiro 自动选择支援卡",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "option": [
+            "Hiro 支援库存读取",
+            "Hiro 支援编成覆盖授权"
+          ],
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "auto_support": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "option": [
+            "Hiro 支援编成号"
+          ],
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "auto_support": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 自动选择回忆": {
+      "type": "switch",
+      "label": "$Hiro 自动选择回忆",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "option": [
+            "Hiro 回忆库存读取",
+            "Hiro 开局前补扫回忆",
+            "Hiro 回忆编成覆盖授权"
+          ],
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "auto_memory": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "option": [
+            "Hiro 回忆编成号"
+          ],
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "auto_memory": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 支援编成号": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "hiro_support_set",
+          "label": "$HIF 支援编成号",
+          "default": "1",
+          "pipeline_type": "string",
+          "verify": "^(?:[1-9]|1[0-9]|20)$"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHiroFormationSettings": {
+          "attach": {
+            "support_set": "{hiro_support_set}"
+          }
+        },
+        "ProduceHifQualifierPreparationSettings": {
+          "attach": {
+            "support_set": "{hiro_support_set}"
+          }
+        }
+      }
+    },
+    "Hiro 回忆编成号": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "hiro_memory_set",
+          "label": "$HIF 回忆编成号",
+          "default": "1",
+          "pipeline_type": "string",
+          "verify": "^(?:[1-9]|1[0-9]|20)$"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHiroFormationSettings": {
+          "attach": {
+            "memory_set": "{hiro_memory_set}"
+          }
+        },
+        "ProduceHifQualifierPreparationSettings": {
+          "attach": {
+            "memory_set": "{hiro_memory_set}"
+          }
+        }
+      }
+    },
+    "Hiro 支援编成覆盖授权": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "hiro_overwrite_support",
+          "label": "$HIF 允许覆盖的支援编成号",
+          "default": "0",
+          "pipeline_type": "string",
+          "verify": "^(?:[0-9]|1[0-9]|20)$"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifAutoFormationSettings": {
+          "attach": {
+            "overwrite_support": "{hiro_overwrite_support}"
+          }
+        }
+      }
+    },
+    "Hiro 回忆编成覆盖授权": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "hiro_overwrite_memory",
+          "label": "$HIF 允许覆盖的回忆编成号",
+          "default": "0",
+          "pipeline_type": "string",
+          "verify": "^(?:[0-9]|1[0-9]|20)$"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifAutoFormationSettings": {
+          "attach": {
+            "overwrite_memory": "{hiro_overwrite_memory}"
+          }
+        }
+      }
+    },
+    "Hiro 支援库存读取": {
+      "type": "select",
+      "label": "$Hiro 支援库存读取",
+      "description": "$Hiro 支援库存读取说明",
+      "default_case": "cache",
+      "cases": [
+        {
+          "name": "cache",
+          "label": "$Hiro 使用库存缓存",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "refresh_support": false
+              }
+            }
+          }
+        },
+        {
+          "name": "full",
+          "label": "$Hiro 全量刷新支援库存",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "refresh_support": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 回忆库存读取": {
+      "type": "select",
+      "label": "$Hiro 回忆库存读取",
+      "description": "$Hiro 回忆库存读取说明",
+      "default_case": "cache",
+      "cases": [
+        {
+          "name": "cache",
+          "label": "$Hiro 使用库存缓存",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "refresh_memory": "cache"
+              }
+            }
+          }
+        },
+        {
+          "name": "incremental",
+          "label": "$Hiro 增量补扫回忆库存",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "refresh_memory": "incremental"
+              }
+            }
+          }
+        },
+        {
+          "name": "full",
+          "label": "$Hiro 全量重扫回忆库存",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "refresh_memory": "full"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 开局前补扫回忆": {
+      "type": "switch",
+      "label": "$Hiro 开局前补扫回忆",
+      "description": "$Hiro 开局前补扫回忆说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "scan_before_start": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "scan_before_start": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "初 LEGEND 出牌策略": {
+      "type": "select",
+      "label": "$初 LEGEND 出牌策略",
+      "default_case": "游戏推荐",
+      "cases": [
+        {
+          "name": "游戏推荐",
+          "label": "$培育游戏推荐出牌",
+          "pipeline_override": {
+            "ProduceCultivationBattleSettings": {
+              "attach": {
+                "algorithm": "recommended"
+              }
+            }
+          }
+        },
+        {
+          "name": "UINet 2.1",
+          "pipeline_override": {
+            "ProduceCultivationBattleSettings": {
+              "attach": {
+                "algorithm": "uinet-2.1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 培育演出": {
+      "type": "select",
+      "label": "$Hiro 培育演出",
+      "description": "$Hiro 培育演出说明",
+      "default_case": "default",
+      "cases": [
+        {
+          "name": "default",
+          "label": "$Hiro 保持现有设置",
+          "pipeline_override": {}
+        },
+        {
+          "name": "skip",
+          "label": "$Hiro 跳过演出",
+          "pipeline_override": {
+            "ProduceHiroLiveSettings": {
+              "attach": {
+                "mode": "auto"
               }
             }
           }

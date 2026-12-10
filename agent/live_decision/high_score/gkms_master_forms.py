@@ -1,7 +1,7 @@
-"""Resolve ordinary compiled card and drink forms against the pinned model master."""
+"""Resolve card and drink forms against the pinned model master."""
 
 from functools import lru_cache
-from collections import defaultdict
+from collections import Counter, defaultdict
 from unicodedata import normalize
 
 from .kernel import CardCostKind, CardDefinition
@@ -33,7 +33,7 @@ def _plan(definition):
 
 def _card_title(name):
     title = normalize('NFKC', name)
-    base = title.removesuffix('+')
+    base = title.rstrip('+')
     return _CARD_TITLE_ALIASES.get(base, base) + title[len(base):]
 
 
@@ -68,8 +68,10 @@ def card_form(definition, upgraded, *, native=False):
     direct = native and definition.card_id.startswith('p_card-')
     if not direct and not definition.card_id.isdecimal():
         return None
-    grade = int(upgraded)
-    if definition.name.endswith('+') != upgraded:
+    wire_id = definition.card_id.rstrip('+')
+    grade = len(definition.card_id) - len(wire_id) if direct else int(upgraded)
+    title = _card_title(definition.name)
+    if bool(grade) != upgraded or len(title) - len(title.rstrip('+')) != grade:
         return None
     kind = definition.cost_kind.value
     stamina = definition.stamina_cost
@@ -81,10 +83,10 @@ def card_form(definition, upgraded, *, native=False):
         amount = definition.full_power_cost if kind == 'FULL_POWER' else stamina
         expected_cost = (0, 0, _TYPED_COSTS[kind], amount)
     cards, _ = _by_name(native)
-    candidates = [row['id'] for row in cards.get((_card_title(definition.name), _plan(definition), grade), ())
+    candidates = [row['id'] for row in cards.get((title, _plan(definition), grade), ())
                   if row['category'] == 'ProduceCardCategory_' + _MASTER_CATEGORIES[definition.card_type]
                   and _same_rarity(row, definition.rarity)
-                  and (not direct or row['id'] == definition.card_id.removesuffix('+'))
+                  and (not direct or row['id'] == wire_id)
                   and (row['stamina'], row['forceStamina'], row['costType'].removeprefix('ExamCostType_'),
                        row['costValue']) == expected_cost]
     if len(candidates) == 1:
@@ -110,6 +112,7 @@ def native_card_metadata(rows, plan, *, include_master_only=False):
     master, _ = _by_name(True)
     variants = defaultdict(dict)
     matched = {}
+    fixed_base = {}
     for row in rows:
         if row['plan'] not in ('free', plan.value.lower()) or row['type'] not in _MASTER_CATEGORIES:
             continue
@@ -128,16 +131,21 @@ def native_card_metadata(rows, plan, *, include_master_only=False):
         variants[entry['id']].setdefault(grade, []).append(row['id'])
         matched[row['id']] = row, entry, card_plan, *cost
     if include_master_only:
+        from ..idol_road_card_rules import _WIRE_FORMS
+
+        fixed_base = {wire: local for local, (wire, grade) in _WIRE_FORMS.items() if grade == 0}
         plans = {'ProducePlanType_Common': None, 'ProducePlanType_' + _MASTER_PLANS[plan.value]: plan}
         categories = {'ProduceCardCategory_' + value: key for key, value in _MASTER_CATEGORIES.items()}
+        counts = Counter((entry['id'], grade) for (_, _, grade), entries in master.items() for entry in entries)
         for (_, plan_key, grade), entries in master.items():
-            if plan_key not in plans or grade > 1:
+            if plan_key not in plans or grade not in (0, 1, 2, 3):
                 continue
             for entry in entries:
                 wire = entry['id']
                 card_type = categories.get(entry['category'])
                 cost = _native_cost(entry)
-                if not card_type or cost is None or grade in variants[wire]:
+                if (not card_type or cost is None or grade in variants[wire] or counts[wire, grade] != 1
+                        or len(entry['name']) - len(entry['name'].rstrip('+')) != grade):
                     continue
                 card_id = wire + '+' * grade
                 variants[wire][grade] = [card_id]
@@ -150,13 +158,16 @@ def native_card_metadata(rows, plan, *, include_master_only=False):
         if len(forms[grade]) != 1:
             continue
         base, upper = forms.get(0, ()), forms.get(1, ())
+        base_id = base[0] if len(base) == 1 else card_id
+        if grade > 1:
+            base_id = fixed_base.get(entry['id'], base_id)
         definitions[card_id] = CardDefinition(
             card_id, entry['name'], card_plan,
             stamina_cost=0 if kind is CardCostKind.FULL_POWER else amount,
             full_power_cost=amount if kind is CardCostKind.FULL_POWER else 0, cost_kind=kind,
             limited=entry['playMovePositionType'] == 'ProduceCardMovePositionType_Lost',
             card_type=row['type'], rarity=row['rarity'], source_type=row['sourceType'],
-            base_card_id=base[0] if len(base) == 1 else card_id,
+            base_card_id=base_id,
             upgrade_card_id=upper[0] if not grade and len(upper) == 1 else None,
         )
     return definitions

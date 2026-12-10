@@ -4,13 +4,17 @@ import time
 import sqlite3
 from types import SimpleNamespace
 from pathlib import Path
+from zipfile import is_zipfile
 from tempfile import TemporaryDirectory
 from functools import lru_cache
 from contextlib import contextmanager
 from importlib.util import find_spec
 
+import numpy as np
+from utils.maa_input import MaaInputGeometryUnavailable
+
 from .simd_ocr import read_optional_simd_ocr
-from .hiro_runtime import _RUNTIME_OWNER, hiro_module, hiro_binding, hiro_route_file
+from .hiro_runtime import HIRO_REVISION, _RUNTIME_OWNER, hiro_module, hiro_binding, hiro_route_file
 from .hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX
 
 
@@ -94,19 +98,34 @@ def maa_guard_screen(screen, context):
     return _MaaTapScreen(screen, adapter)
 
 
+@contextmanager
+def _stop_on_geometry_error():
+    try:
+        yield
+    except MaaInputGeometryUnavailable as error:
+        # Hiro retries ordinary runtime errors. A rejected input must stop here.
+        unavailable = hiro_module('devices.base').DeviceUnavailable
+        raise unavailable(f'{MAA_CAPTURE_ERROR_PREFIX}{error}') from error
+
+
 class HiroMaaDevice:
     name = 'maa'
 
-    def __init__(self, context, authorise, *, log):
+    def __init__(self, context, authorise, *, log, read_window_size=None, recover_window_swipes=False):
         self.context = context
         self.authorise = authorise
         self.log = log
         self.screen = hiro_module('devices.base').LogicalScreen()
         self.sequence = 0
         self._uncertain_input = False
+        self._read_window_size = read_window_size
+        self._frame_window_size = None
+        self._recover_window_swipes = recover_window_swipes and read_window_size is not None
+        self._last_frame = None
 
     def connect(self):
-        self._guard()
+        with _stop_on_geometry_error():
+            self._guard()
 
     def close(self):
         # The Maa task owns the controller across both HIF segments.
@@ -132,22 +151,83 @@ class HiroMaaDevice:
         self._guard()
         job = self.context.tasker.controller.post_screencap().wait()
         if job.succeeded is not True:
+            if self._recover_window_swipes and min(self._read_window_size()) <= 0:
+                raise MaaInputGeometryUnavailable('Maa input target size unavailable')
             raise hiro_module('devices.base').DeviceUnavailable('控制器未成功截图')
         return job.get()
 
+    def _capture_stable_window(self, deadline=None):
+        geometry = hiro_module('devices.base')
+        if deadline is None:
+            deadline = time.monotonic() + geometry.RESIZE_SETTLE_S
+        while True:
+            try:
+                before = self._read_window_size()
+                if min(before) > 0 or not self._recover_window_swipes:
+                    image = self._capture()
+                    if min(before) > 0 and self._read_window_size() == before:
+                        self._frame_window_size = before
+                        return image
+            except MaaInputGeometryUnavailable:
+                if not self._recover_window_swipes:
+                    raise
+            if time.monotonic() >= deadline:
+                raise geometry.DeviceUnavailable('窗口尺寸尚未稳定')
+            time.sleep(geometry.RESIZE_RETRY_S)
+
     def screenshot(self):
         geometry = hiro_module('devices.base')
+        self._frame_window_size = None
+        self._last_frame = None
+        grab = self._capture_stable_window if self._read_window_size else self._capture
+        if self._recover_window_swipes:
+            deadline = time.monotonic() + geometry.RESIZE_SETTLE_S
+
+            def grab():
+                return self._capture_stable_window(deadline)
+
         try:
-            image = geometry.settled_frame(self._capture, self.screen)
-        except geometry.DeviceUnavailable as error:
+            image = geometry.settled_frame(grab, self.screen)
+        except (geometry.DeviceUnavailable, MaaInputGeometryUnavailable) as error:
+            self._frame_window_size = None
             raise geometry.DeviceUnavailable(f'{MAA_CAPTURE_ERROR_PREFIX}{error}') from error
         self.sequence += 1
+        if self._recover_window_swipes:
+            self._last_frame = image.copy()
         return image
 
+    def _require_window(self, expected):
+        if not self._read_window_size:
+            return
+        current = self._read_window_size()
+        if current == expected:
+            return
+        if self._recover_window_swipes and expected is not None and min(current) <= 0:
+            raise MaaInputGeometryUnavailable('Maa input target size unavailable')
+        self._frame_window_size = None
+        raise hiro_module('devices.base').DeviceUnavailable(f'{MAA_CAPTURE_ERROR_PREFIX}窗口尺寸已变化，请重新读取画面')
+
+    def refresh_for_tap(self, take_shot):
+        # Hiro's guard can refresh an old frame while holding a point from it.
+        original = self._frame_window_size
+        frame = take_shot()
+        if original is not None:
+            with _stop_on_geometry_error():
+                self._require_window(original)
+        return frame
+
     def _dispatch(self, name, point, *args, end_hold=0):
-        self._guard()
         if self._uncertain_input:
             raise hiro_module('devices.base').DeviceError('Maa input outcome is unknown')
+        # Only this pending, undispatched swipe can consume a geometry failure.
+        with _stop_on_geometry_error():
+            try:
+                self._guard()
+                self._require_window(self._frame_window_size)
+            except MaaInputGeometryUnavailable:
+                if name != 'post_swipe' or self._frame_window_size is None or self._last_frame is None:
+                    raise
+                args = self._recover_swipe(point, args[-1])
         field = 'action_id' if end_hold else 'job_id'
         receipt, success = None, False
         try:
@@ -173,6 +253,18 @@ class HiroMaaDevice:
             # runtime rather than let its recognition loop submit it again.
             raise hiro_module('devices.base').DeviceError('Maa input outcome is unknown')
         return receipt
+
+    def _recover_swipe(self, point, duration):
+        # This gesture has not reached the SDK. Keep the current Hiro iteration
+        # only when a fresh capture proves the view and geometry are identical.
+        original_size, original_frame = self._frame_window_size, self._last_frame
+        fresh = self.screenshot()
+        if self._frame_window_size != original_size or not np.array_equal(original_frame, fresh):
+            self._frame_window_size = None
+            raise hiro_module('devices.base').DeviceUnavailable('窗口恢复后画面已变化，请重新读取画面')
+        self._guard()
+        self._require_window(original_size)
+        return (*self.screen.to_native(*point[:2]), *self.screen.to_native(*point[2:]), duration)
 
     def _native(self, x, y):
         # Like Hiro's device, establish geometry if its first operation is an input.
@@ -225,10 +317,99 @@ def hiro_maa_ocr(read_ocr):
 
 
 @contextmanager
+def _hiro_card_caches():
+    """Keep Hiro's generated indexes beside Maa's versioned formation cache."""
+    from agent.utils.local_data import DEFAULT_RUNTIME_ROOT
+
+    folder = DEFAULT_RUNTIME_ROOT / 'hiro-formation' / HIRO_REVISION
+    paths = (
+        (hiro_module('vision.card_db'), 'CACHE', folder / 'card_sift.npz'),
+        (hiro_module('vision.deck'), 'GRID_ART_CACHE', str(folder / 'grid_art_index.npz')),
+        (hiro_module('vision.card_art'), 'CACHE', str(folder / 'card_art_index.npz')),
+    )
+    before = [(module, name, getattr(module, name)) for module, name, _ in paths]
+    try:
+        for module, name, path in paths:
+            _discard_truncated_card_cache(Path(path))
+            setattr(module, name, path)
+        yield
+    finally:
+        for module, name, path in before:
+            setattr(module, name, path)
+
+
+@lru_cache(maxsize=8)
+def _discard_truncated_card_cache(path):
+    """Let Hiro regenerate an interrupted cache rather than retrying the same broken archive."""
+    if path.is_file() and not is_zipfile(path):
+        path.unlink(missing_ok=True)
+
+
+@contextmanager
 def hiro_maa_vision(read_ocr):
     """Bind the same card catalog and OCR in a route, an exam, or a standalone slot read."""
-    with _RUNTIME_OWNER, _master_source(), hiro_maa_ocr(read_ocr):
+    with _RUNTIME_OWNER, _master_source(), _hiro_card_caches(), hiro_maa_ocr(read_ocr):
         yield
+
+
+def _bind_download_progress(rt, loop):
+    watch = rt._watch_progress
+
+    def watch_progress(hit, frame):
+        if hit.name == 'LOADING':
+            retry = getattr(rt, '_comm_retry', None)
+            checked = rt._loading_dl_checked
+            # The observed E209 dialogs returned about every 11 seconds. Check
+            # between them without polling ordinary loading pages any faster.
+            if (retry is not None and 0 <= frame.t - retry[1] <= loop.LOADING_DL_RECHECK_S
+                    and (checked is None or checked < retry[1] or frame.t - checked >= 5.0)):
+                rt._loading_dl_checked = None
+                if rt._loading_download_moved(frame):
+                    rt._base = None
+        elif hit.name == 'unknown':
+            previous = rt._download_pct
+            percent = loop.download_percent(frame)
+            if percent is not None and (previous is None or percent > previous):
+                rt._base = None
+                retry = getattr(rt, '_comm_retry', None)
+                watch(hit, frame)
+                if previous is None:
+                    # A first reading establishes a baseline, even after E209.
+                    rt._comm_retry = retry
+                return
+            # Hiro's unknown-page path accepts decreasing OCR reads. Keep the
+            # normal watchdog on this frame without treating that as progress.
+            frame = SimpleNamespace(img=frame.img, t=frame.t, texts=())
+        elif hit.name not in ('DIALOG', 'TRANSITION', 'IDLE'):
+            # A known page ends this download. A short intervening popup or
+            # loading transition can belong to the same attempt.
+            rt._download_pct = None
+            rt._loading_dl_checked = None
+        watch(hit, frame)
+
+    rt._watch_progress = watch_progress
+
+
+def _bind_download_wait(rt, loop):
+    step = rt._step
+
+    def step_with_download_wait():
+        advance = rt.advance
+
+        def advance_unless_downloading(runtime, frame, hit):
+            # Known downloads still run through Hiro's watchdog and interrupts.
+            # Only skip the fallback that can tap a loading or unknown screen.
+            if hit.name in ('LOADING', 'unknown') and loop.download_percent(frame) is not None:
+                return False
+            return advance(runtime, frame, hit)
+
+        rt.advance = advance_unless_downloading
+        try:
+            return step()
+        finally:
+            rt.advance = advance
+
+    rt._step = step_with_download_wait
 
 
 @contextmanager
@@ -238,11 +419,15 @@ def hiro_maa_route(device, read_ocr, *, session=None, clock=time.monotonic, slee
     ui = hiro_module('vision.ui_templates')
     pages = hiro_module('vision.classify')
     rescue = hiro_module('loop.rescue')
-    rt = hiro_module('runtime.loop').Runtime(raw_device=device, classify=pages.classify,
-                                            session=session, clock=clock, sleep=sleep, rescue=False,
-                                            dialog_words=dialog_words)
+    loop = hiro_module('runtime.loop')
+    rt = loop.Runtime(raw_device=device, classify=pages.classify, session=session, clock=clock,
+                      sleep=sleep, rescue=False, dialog_words=dialog_words)
+    _bind_download_progress(rt, loop)
+    _bind_download_wait(rt, loop)
     # Ordinary observations keep rt.screen and can accept a resized window.
     rt.device._screen = maa_guard_screen(rt.screen, getattr(device, 'context', None))
+    if isinstance(device, HiroMaaDevice) and device._read_window_size is not None:
+        rt.device._screen = _MaaTapScreen(rt.device._screen, device)
 
     with hiro_binding(rt), hiro_maa_vision(read_ocr):
         old = ui.PACK, pages.PACK, rescue.LLM_UNKNOWN

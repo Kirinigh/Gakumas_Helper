@@ -263,6 +263,70 @@ class TowerLoadoutCache:
             return self.load()[0]
         return None
 
+    def _edit_screen_challenge(self, update):
+        from route.ownership import write_hif_record, locked_hif_record
+
+        with locked_hif_record(self.path):
+            raw = json.loads(self.path.read_bytes()) if self.path.is_file() else {}
+            stored = raw.get('screen_challenge')
+            day = tower_game_day()
+            current = stored if stored is not None and stored['day'] == day else None
+            progress = update(current)
+            if progress is not None:
+                progress = {**progress, 'day': day}
+            if progress != stored:
+                if progress is None:
+                    raw.pop('screen_challenge', None)
+                else:
+                    raw['screen_challenge'] = progress
+                write_hif_record(self.path, raw)
+        return progress
+
+    def start_screen_challenge(self, layer, idol=None):
+        self._edit_screen_challenge(lambda _: dict(layer=layer, idol=idol, count=0, best=0, result=None))
+
+    def screen_challenge(self, *, retry=False):
+        # A legitimate same-formation dialog implies one previous result,
+        # even when the current game was started outside this task.
+        def current(prior):
+            progress = prior or dict(layer=None, count=0, best=0, result=None)
+            return {**progress, 'count': max(progress['count'], int(retry))}
+
+        return self._edit_screen_challenge(current)
+
+    def screen_exam_opened(self):
+        self._edit_screen_challenge(lambda prior: {**prior, 'result': None} if prior is not None else None)
+
+    def finish_screen_challenge(self):
+        self._edit_screen_challenge(lambda _: None)
+
+    def screen_result(self, attempts, run, layer, result, *, cleared, stars):
+        frame = [result.rank, result.score, stars]
+        verdict = None
+
+        def settle(prior):
+            nonlocal verdict
+            if prior is not None and layer is not None and prior['layer'] not in (None, layer):
+                prior = None
+            previous = prior['result'] if prior is not None else None
+            # A restart may return to the same result, or one step later to
+            # its star page (which has no ranking numbers).
+            same = previous is not None and previous[2] == stars and all(
+                before is None or after is None or before == after for before, after in zip(previous[:2], frame[:2]))
+            count, best = (prior['count'], prior['best']) if prior is not None else (0, 0)
+            stage = layer if layer is not None or prior is None else prior['layer']
+            run.tries[stage] = count - int(same)
+            run.best[stage] = best
+            if best:
+                run.cleared.add(stage)
+            verdict = attempts.verdict(run, stage, cleared, stars)
+            observed = [after if after is not None else before for before, after in zip(previous, frame)] if same else frame
+            return dict(layer=stage, idol=prior.get('idol') if prior is not None else None,
+                        count=run.tries[stage], best=run.best[stage], result=observed)
+
+        self._edit_screen_challenge(settle)
+        return verdict
+
     def update_opening(self, frame):
         from route.ownership import write_hif_record, locked_hif_record
 
@@ -300,7 +364,7 @@ class TowerLoadoutCache:
         if not self.path.is_file():
             raise ValueError('idol_road_retry_saved_formation_missing')
         raw = json.loads(self.path.read_bytes())
-        if raw['version'] not in (1, 2) or (require_verified and raw['version'] != 2):
+        if raw.get('version') not in (1, 2) or (require_verified and raw['version'] != 2):
             raise ValueError('idol_road_retry_saved_formation_version')
         loadout = raw['loadout']
         overview = loadout['overview']

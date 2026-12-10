@@ -42,7 +42,7 @@ from .high_score.contracts import (
 )
 from .high_score.state_copy import register_copy_record
 
-_MASTER_SHA256 = 'df07a2299138735d4847430bbb4db2f158408221da4fed0d24fbb1e4fb613395'
+_MASTER_SHA256 = '356d02de14a485b35c64c77d28610a018926f052b272e62f46ed6cf0e697a412'
 _FAMILIES = {
     172: ('p_card-02-men-3_004', 'produce'),
     516: ('p_card-02-act-1_037', 'produce'),
