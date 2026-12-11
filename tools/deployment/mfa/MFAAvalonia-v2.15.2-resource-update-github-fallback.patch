@@ -1338,7 +1338,7 @@ diff --git a/MFAAvalonia/Helper/VersionChecker.cs b/MFAAvalonia/Helper/VersionCh
 +        {
 +            var work = Path.Combine(AppPaths.InstallRoot, ".local", "updates", Guid.NewGuid().ToString("N"));
 +            Directory.CreateDirectory(work);
-+            using var client = CreateHttpClientWithProxy();
++            using var client = CreateHttpClientWithProxy(out var updateProxy);
 +            client.DefaultRequestHeaders.UserAgent.ParseAdd("GakumasHelperUpdater/1");
 +            var token = Instances.VersionUpdateSettingsUserControlModel.GitHubToken;
 +            if (!string.IsNullOrWhiteSpace(token)) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -1362,7 +1362,7 @@ diff --git a/MFAAvalonia/Helper/VersionChecker.cs b/MFAAvalonia/Helper/VersionCh
 +            LoggerHelper.Info($"更新方案：{plan.Reason}；包数={plan.Steps.Count}");
 +            if (dryRun) { Instances.RootViewModel.SetUpdating(false); return; }
 +            await StopTaskersAndAgentsForUpdateAsync();
-+            await DerivedFileUpdate.LaunchWorker(plan, token, Instances.VersionUpdateSettingsUserControlModel.ProxyAddress);
++            await DerivedFileUpdate.LaunchWorker(plan, token, DerivedFileUpdate.ProxyForWorker(updateProxy));
 +            SetStatusText(textBlock, downloadSpeedTextBlock, "更新包已全部校验，正在退出并应用更新。");
 +            Interlocked.Exchange(ref _restartPending, 1);
 +            DispatcherHelper.PostOnMainThread(() => { Instances.RootView.BeforeClosed(true, true); Instances.RootView.SaveWindowSizeAndPositionImmediately(); Environment.Exit(0); });
@@ -1786,6 +1786,60 @@ diff --git a/MFAAvalonia/Helper/VersionChecker.cs b/MFAAvalonia/Helper/VersionCh
          }
      }
  
+@@ -3957,8 +4099,11 @@
+     }
+ 
+ 
+-    public static HttpClient CreateHttpClientWithProxy()
+-    {
++    public static HttpClient CreateHttpClientWithProxy() => CreateHttpClientWithProxy(out _);
++
++    private static HttpClient CreateHttpClientWithProxy(out WebProxy? configuredProxy)
++    {
++        configuredProxy = null;
+         bool disableSSL = File.Exists(Path.Combine(AppContext.BaseDirectory, "NO_SSL"));
+ 
+         var _proxyAddress = Instances.VersionUpdateSettingsUserControlModel.ProxyAddress;
+@@ -4043,28 +4188,20 @@
+             if (hostParts.Length != 2)
+                 throw new FormatException("主机部分格式错误，应为 '<host>:<port>'");
+ 
+-            switch (Instances.VersionUpdateSettingsUserControlModel.ProxyType)
+-            {
+-                case VersionUpdateSettingsUserControlModel.UpdateProxyType.Socks5:
+-                    handler.Proxy = new WebProxy($"socks5://{_proxyAddress}", false, null, credentials);
+-                    handler.UseProxy = true;
+-                    return new HttpClient(handler)
+-                    {
+-                        Timeout = TimeSpan.FromSeconds(60),
+-                        DefaultRequestVersion = HttpVersion.Version11
+-                    };
+-                default:
+-                    handler.Proxy = new WebProxy($"http://{_proxyAddress}", false, null, credentials);
+-                    handler.UseProxy = true;
+-                    return new HttpClient(handler)
+-                    {
+-                        Timeout = TimeSpan.FromSeconds(60),
+-                        DefaultRequestVersion = HttpVersion.Version11
+-                    };
+-            }
++            var scheme = Instances.VersionUpdateSettingsUserControlModel.ProxyType
++                == VersionUpdateSettingsUserControlModel.UpdateProxyType.Socks5 ? "socks5" : "http";
++            configuredProxy = new WebProxy($"{scheme}://{_proxyAddress}", false, null, credentials);
++            handler.Proxy = configuredProxy;
++            handler.UseProxy = true;
++            return new HttpClient(handler)
++            {
++                Timeout = TimeSpan.FromSeconds(60),
++                DefaultRequestVersion = HttpVersion.Version11
++            };
+         }
+         catch (Exception ex)
+         {
++            configuredProxy = null;
+             LoggerHelper.Error($"初始化网络代理失败：原因={ex.Message}", ex);
+             return new HttpClient(handler)
+             {
 diff --git a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs b/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
 --- a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
 +++ b/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
@@ -2452,7 +2506,7 @@ diff --git a/MFAAvalonia/Helper/DerivedFileUpdate.cs b/MFAAvalonia/Helper/Derive
 new file mode 100644
 --- /dev/null
 +++ b/MFAAvalonia/Helper/DerivedFileUpdate.cs
-@@ -0,0 +1,510 @@
+@@ -0,0 +1,542 @@
 +using System;
 +using System.IO;
 +using System.IO.Compression;
@@ -2757,11 +2811,15 @@ new file mode 100644
 +        progress?.Invoke("更新包已校验，准备应用更新", 0, 0);
 +        return plan;
 +    }
-+    internal static async Task PrepareFull(Plan plan, HttpClient client, Action<string, long, long>? progress = null)
++    internal static Task PrepareFull(Plan plan, HttpClient client, Action<string, long, long>? progress = null)
++        => PrepareFullWithDownload(plan, archive => Download(client, plan.Full, archive, plan.Budget, progress), progress);
++
++    private static async Task PrepareFullWithDownload(Plan plan, Func<string, Task> download,
++        Action<string, long, long>? progress = null)
 +    {
 +        if (plan.Budget.Remaining < 0) throw new IOException("更新恢复预算已用完。");
 +        var archive = Path.Combine(plan.Work, "full.zip");
-+        if (!File.Exists(archive)) await Download(client, plan.Full, archive, plan.Budget, progress);
++        if (!File.Exists(archive)) await download(archive);
 +        var step = new Step { Metadata = plan.Target, Asset = plan.Full, Directory = Path.Combine(plan.Work, "full") };
 +        progress?.Invoke("正在解压并校验完整更新", 0, 0);
 +        Extract(step, archive, true);
@@ -2856,16 +2914,32 @@ new file mode 100644
 +        }
 +    }
 +    internal sealed class RollbackIncompleteException(string message) : IOException(message);
-+    internal static async Task Execute(Plan plan, HttpClient client, Action<string>? beforeMutation = null)
++    internal static Task Execute(Plan plan, HttpClient client, Action<string>? beforeMutation = null)
++        => ExecuteWithFallback(plan, () => PrepareFull(plan, client), beforeMutation);
++
++    private static async Task ExecuteWithFallback(Plan plan, Func<Task> prepareFull, Action<string>? beforeMutation = null)
 +    {
 +        try { Apply(plan, beforeMutation); }
 +        catch (RollbackIncompleteException) { throw; }
 +        catch (Exception error) when (plan.IsDelta && error is IOException or InvalidDataException)
 +        {
 +            if (plan.Budget.Remaining-- <= 0) throw;
-+            await PrepareFull(plan, client);
++            await prepareFull();
 +            Apply(plan);
 +        }
++    }
++
++    internal static string ProxyForWorker(WebProxy? proxy)
++    {
++        if (proxy?.Address is not Uri address) return "";
++        // Carry the effective URI and exact credentials over the same-user pipe.
++        var builder = new UriBuilder(address) { UserName = "", Password = "" };
++        if (proxy.Credentials is NetworkCredential credentials)
++        {
++            builder.UserName = Uri.EscapeDataString(credentials.UserName);
++            builder.Password = Uri.EscapeDataString(credentials.Password);
++        }
++        return builder.Uri.AbsoluteUri;
 +    }
 +
 +    internal static async Task LaunchWorker(Plan plan, string token, string proxy)
@@ -2916,23 +2990,6 @@ new file mode 100644
 +            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.In, PipeOptions.CurrentUserOnly);
 +            pipe.Connect(30000);
 +            var secrets = JsonSerializer.Deserialize<Secrets>(pipe) ?? new Secrets();
-+            using var handler = new HttpClientHandler();
-+            if (!string.IsNullOrWhiteSpace(secrets.Proxy))
-+            {
-+                var proxy = new Uri(secrets.Proxy);
-+                var address = new UriBuilder(proxy) { UserName = "", Password = "" };
-+                var configuredProxy = new WebProxy(address.Uri);
-+                if (!string.IsNullOrEmpty(proxy.UserInfo))
-+                {
-+                    var credentials = proxy.UserInfo.Split(':', 2);
-+                    configuredProxy.Credentials = new NetworkCredential(Uri.UnescapeDataString(credentials[0]),
-+                        credentials.Length > 1 ? Uri.UnescapeDataString(credentials[1]) : "");
-+                }
-+                handler.Proxy = configuredProxy;
-+            }
-+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
-+            client.DefaultRequestHeaders.UserAgent.ParseAdd("GakumasHelperUpdater/1");
-+            if (!string.IsNullOrWhiteSpace(secrets.Token)) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secrets.Token);
 +            GitHubApiRequests.SharedRoot = plan.Root;
 +            try
 +            {
@@ -2941,7 +2998,9 @@ new file mode 100644
 +                    throw new IOException("程序尚未退出，已取消更新。");
 +            }
 +            catch (ArgumentException) { /* Parent already exited. */ }
-+            Execute(plan, client).GetAwaiter().GetResult();
++            // The downloaded package can be applied with an older launcher's
++            // scheme-less pipe input. Only a network fallback needs the proxy.
++            ExecuteWithFallback(plan, () => PrepareWorkerFull(plan, secrets)).GetAwaiter().GetResult();
 +            WriteResult(plan, "success", "更新完成，已核对全部目标文件。");
 +            Process.Start(new ProcessStartInfo(PathIn(plan.Root, plan.Executable)) { UseShellExecute = true, WorkingDirectory = plan.Root });
 +            return 0;
@@ -2954,6 +3013,33 @@ new file mode 100644
 +            return 1; // Do not launch a client from a potentially incomplete rollback.
 +        }
 +    }
++    private static Task PrepareWorkerFull(Plan plan, Secrets secrets)
++        => PrepareFullWithDownload(plan, async archive =>
++        {
++            using var handler = new HttpClientHandler();
++            if (!string.IsNullOrWhiteSpace(secrets.Proxy))
++            {
++                if (!Uri.TryCreate(secrets.Proxy, UriKind.Absolute, out var proxy)
++                    || proxy.Scheme is not ("http" or "https" or "socks5")
++                    || string.IsNullOrEmpty(proxy.Host))
++                    throw new InvalidDataException("旧更新进程未提供可用的代理协议，请使用完整安装包更新。");
++                var address = new UriBuilder(proxy) { UserName = "", Password = "" };
++                var configuredProxy = new WebProxy(address.Uri);
++                if (!string.IsNullOrEmpty(proxy.UserInfo))
++                {
++                    var credentials = proxy.UserInfo.Split(':', 2);
++                    configuredProxy.Credentials = new NetworkCredential(Uri.UnescapeDataString(credentials[0]),
++                        credentials.Length > 1 ? Uri.UnescapeDataString(credentials[1]) : "");
++                }
++                handler.Proxy = configuredProxy;
++            }
++            using var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(10) };
++            client.DefaultRequestHeaders.UserAgent.ParseAdd("GakumasHelperUpdater/1");
++            if (!string.IsNullOrWhiteSpace(secrets.Token))
++                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secrets.Token);
++            await Download(client, plan.Full, archive, plan.Budget, null);
++        });
++
 +    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
 +    private static extern int ShowFailure(IntPtr window, string text, string caption, uint type);
 +    private static void WriteResult(Plan plan, string status, string message)

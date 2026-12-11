@@ -117,7 +117,8 @@ $worker = [Diagnostics.Process]::Start($start)
 try {
     $connection = $pipe.WaitForConnectionAsync()
     if (!$connection.Wait(30000)) { throw 'Worker did not connect' }
-    $bytes = [Text.Encoding]::UTF8.GetBytes('{"Token":"","Proxy":""}')
+    # The previous launcher sent host:port without transport type over the pipe.
+    $bytes = [Text.Encoding]::UTF8.GetBytes('{"Token":"","Proxy":"127.0.0.1:7899"}')
     $pipe.Write($bytes,0,$bytes.Length)
     $pipe.Dispose()
     Start-Sleep -Milliseconds 500
@@ -166,6 +167,7 @@ def main(args):
     evidence = {"status": "PASS", "worker": "actual MFA host and rebuilt Core", "parent_exit_gate": True,
                 "target_restarts": 1, "all_target_files_match": True, "no_game_or_GUI": True,
                 "network": "none", "fixed_installation_changed": False,
+                "legacy_scheme_less_proxy_applied_offline": True,
                 "full_repair_uses_verified_worker_and_actual_launcher": bool(args.launcher_harness)}
     (work / "result.json").write_text(json.dumps(evidence, indent=2))
     print(json.dumps(evidence))

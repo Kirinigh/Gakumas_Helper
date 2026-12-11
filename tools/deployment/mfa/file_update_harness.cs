@@ -87,6 +87,24 @@ static class Program
     }
     static async Task Run(string[] args)
     {
+        if (args[0] == "--worker-proxy")
+        {
+            if (DerivedFileUpdate.ProxyForWorker(null) != "")
+                throw new Exception("No explicit proxy must remain empty");
+            foreach (var scheme in new[] { "http", "socks5" })
+            {
+                var credentials = new NetworkCredential("proxy-test", "fixture%40+");
+                var configured = new WebProxy($"{scheme}://127.0.0.1:7899", false, null, credentials);
+                var normalized = new Uri(DerivedFileUpdate.ProxyForWorker(configured));
+                var userInfo = normalized.UserInfo.Split(':', 2);
+                if (normalized.Scheme != scheme || normalized.Host != "127.0.0.1" || normalized.Port != 7899
+                    || userInfo.Length != 2 || Uri.UnescapeDataString(userInfo[0]) != credentials.UserName
+                    || Uri.UnescapeDataString(userInfo[1]) != credentials.Password)
+                    throw new Exception("Worker proxy lost its scheme, endpoint or credentials");
+            }
+            Console.WriteLine("worker HTTP and SOCKS5 proxy handoff PASS");
+            return;
+        }
         if (args[0] == "--directory-safety")
         {
             var fixtureRoot = args[1];
@@ -136,7 +154,8 @@ static class Program
         if (args.Length == 2 && args[0] == "--launch-plan")
         {
             var prepared = JsonSerializer.Deserialize<DerivedFileUpdate.Plan>(File.ReadAllText(args[1]))!;
-            await DerivedFileUpdate.LaunchWorker(prepared, "", "");
+            // Simulate the value an old launcher sends to the full package's worker.
+            await DerivedFileUpdate.LaunchWorker(prepared, "", "127.0.0.1:7899");
             return;
         }
         var input = JsonNode.Parse(File.ReadAllText(args[0]))!;
