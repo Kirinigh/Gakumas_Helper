@@ -529,7 +529,7 @@ class DetailEffectOcr:
         return self._skill_card_title_anchored_effect_roi_text(image, self.port._card_detail_open_ids[keys[0]])
 
     def _domain_for_frame(self, image: Any, *, key: tuple[int, int] | None = None, card_id: int | None = None):
-        """Legacy pixel-attribution diagnostic; never a production text gate."""
+        """Attribute the cached OCR atoms against this transaction's pre-click frames."""
         evidence = self.port._cached_full_frame_ocr_evidence(image)
         if not isinstance(evidence, _FullFrameOcrEvidence) or evidence.image is not image or not evidence.hit:
             return SkillDetailDomain(None, None, reason="frame_evidence_unavailable")
@@ -756,14 +756,9 @@ class DetailEffectOcr:
                 "skill_card_detail_title_anchor_ambiguous",
                 f"card {card_id} has {len(matches)} title anchors on the retry frame",
             )
-        height, width = image.shape[:2]
         title_box = _box(matches[0])
-        left, top, roi_width, roi_height = self.port._title_anchored_effect_roi_without_background_parameters(
-            width,
-            height,
-            title_box,
-            native_items,
-        )
+        left, top, roi_width, roi_height = self._title_bound_effect_retry_roi(image, card_id, title_box, native_items)
+        height, width = image.shape[:2]
         roi = (left, top, roi_width, roi_height)
         evidence = self.port._cached_full_frame_ocr_evidence(image)
         native_conflicts = self._native_view_numeric_fragment_conflicts(native_items, image, title_box, roi, evidence)
@@ -819,6 +814,26 @@ class DetailEffectOcr:
                 "skill_card_detail_effect_roi_ocr",
                 self.clock.perf_counter() - started,
             )
+
+    def _title_bound_effect_retry_roi(
+        self, image: Any, card_id: int, title_box: tuple[int, int, int, int], items: Sequence[Any],
+    ) -> tuple[int, int, int, int]:
+        height, width = image.shape[:2]
+        base = self.port._title_anchored_effect_roi_without_background_parameters(width, height, title_box, items)
+        if base != self.port._title_anchored_effect_roi(width, height, title_box):
+            return base
+
+        # A wide retry crop can interleave background stats with a wrapped
+        # effect. Use the new panel as the reading region only when the frozen
+        # pre-click frames and title account for every native OCR atom. The
+        # merge still checks the full text, with outer atoms ordered separately.
+        domain = self._domain_for_frame(image, card_id=card_id)
+        panel = domain.panel
+        if (domain.complete and domain.title == title_box and panel is not None and _inside_roi(panel, base)
+                and any(_inside_roi(_box(item), base) for item in domain.background)):
+            self.port._increment("skill_card_detail_attributed_effect_roi_crops")
+            return panel
+        return base
 
     def _read_derived_effect_roi(self, image, roi, title_pattern, native_title_box, build):
         """Use the shared ROI order and keep rejected backend observations separate."""
@@ -1011,13 +1026,8 @@ class DetailEffectOcr:
                     "skill_card_detail_title_anchor_ambiguous",
                     f"card {card_id} has {len(matches)} title anchors on the enhanced frame",
                 )
+            left, top, roi_width, roi_height = self._title_bound_effect_retry_roi(image, card_id, _box(matches[0]), native_items)
             height, width = image.shape[:2]
-            left, top, roi_width, roi_height = self.port._title_anchored_effect_roi_without_background_parameters(
-                width,
-                height,
-                _box(matches[0]),
-                native_items,
-            )
             crop = image[top : top + roi_height, left : left + roi_width]
             if crop.size == 0:
                 raise ArenaReaderError(
