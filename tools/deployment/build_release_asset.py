@@ -159,6 +159,10 @@ MFA_CORE_PREPARATION_PATCH_SCOPE = [
     "task_stop_run_isolation",
     "arena_daily_preparation_next_season",
 ]
+MFA_CORE_WORKER_PROXY_PATCH_SCOPE = [
+    *MFA_CORE_PREPARATION_PATCH_SCOPE,
+    "file_update_worker_proxy_compatibility",
+]
 FORBIDDEN_DERIVED_UPDATE_KEYS = frozenset(
     {"mirrorchyan_rid", "mirrorchyan_multiplatform"}
 )
@@ -2249,7 +2253,11 @@ def _validate_mfa_core_build_binding(
     )
     if (
         patch.get("path") != MFA_CORE_PATCH_PATH
-        or patch.get("scope") not in (MFA_CORE_PATCH_SCOPE, MFA_CORE_PREPARATION_PATCH_SCOPE)
+        or patch.get("scope") not in (
+            MFA_CORE_PATCH_SCOPE,
+            MFA_CORE_PREPARATION_PATCH_SCOPE,
+            MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+        )
         or not isinstance(patch.get("sha256"), str)
         or SHA256_PATTERN.fullmatch(patch["sha256"]) is None
     ):

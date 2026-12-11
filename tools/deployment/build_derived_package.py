@@ -146,6 +146,10 @@ MFA_CORE_PREPARATION_PATCH_SCOPE = [
     "task_stop_run_isolation",
     "arena_daily_preparation_next_season",
 ]
+MFA_CORE_WORKER_PROXY_PATCH_SCOPE = [
+    *MFA_CORE_PREPARATION_PATCH_SCOPE,
+    "file_update_worker_proxy_compatibility",
+]
 FORBIDDEN_DERIVED_UPDATE_KEYS = frozenset(
     {"mirrorchyan_rid", "mirrorchyan_multiplatform"}
 )
@@ -626,7 +630,11 @@ def _validate_mfa_core_bundle(bundle: Path) -> dict[str, Any]:
     patch_sha256 = patch.get("sha256")
     if (
         patch.get("path") != MFA_CORE_PATCH_PATH
-        or patch.get("scope") not in (MFA_CORE_PATCH_SCOPE, MFA_CORE_PREPARATION_PATCH_SCOPE)
+        or patch.get("scope") not in (
+            MFA_CORE_PATCH_SCOPE,
+            MFA_CORE_PREPARATION_PATCH_SCOPE,
+            MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+        )
         or not isinstance(patch_sha256, str)
         or re.fullmatch(r"[0-9A-Fa-f]{64}", patch_sha256) is None
     ):
