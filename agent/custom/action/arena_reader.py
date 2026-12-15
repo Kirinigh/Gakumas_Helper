@@ -1942,6 +1942,7 @@ class MaaArenaReaderBackend:
         self._card_candidate_groups.clear()
         self._card_images.clear()
         self._card_count_frames.clear()
+        getattr(self, "_frozen_card_detections", {}).clear()
         self._card_page_source_frames.clear()
         self._card_identity_frames.clear()
         self._card_source_ocr_counts.clear()

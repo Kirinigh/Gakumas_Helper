@@ -36,6 +36,16 @@ _DUPLICATE_BATCH_OCR_DEFAULTS = {
 }
 
 
+def frozen_card_candidate_boxes(port: Any, image: Any) -> tuple[tuple[int, int, int, int], ...] | None:
+    """Reuse only a successful detection from the current accepted triplet."""
+    entry = getattr(port, "_frozen_card_detections", {}).get(id(image))
+    if entry is None or entry[0] is not image:
+        return None
+    if not any(image is frame for frames in port._card_count_frames.values() for frame in frames):
+        return None
+    return entry[1]
+
+
 class CardLayoutReaderPort(Protocol):
     """Only the state and callbacks needed by this responsibility."""
 
@@ -65,6 +75,7 @@ class CardLayoutReaderPort(Protocol):
 
     _card_count_frames: Any
     _card_detection_observation: Any
+    _frozen_card_detections: dict[int, tuple[Any, tuple[tuple[int, int, int, int], ...]]]
     _card_duplicate_marker_diagnostics: Any
     _card_empty_diagnostics: Any
     _card_empty_flags: Any
@@ -294,7 +305,10 @@ class CardLayoutReader:
             raise ValueError("maximum_timeout_seconds must be at least the positive base timeout")
         if confirmation_grace_seconds < 0:
             raise ValueError("confirmation_grace_seconds cannot be negative")
-        frames: list[Any] = []
+        detections: list[tuple[Any, tuple[tuple[int, int, int, int], ...] | None]] = []
+        # Never carry the previous generation's detections through a recapture,
+        # including when the new capture times out or is cancelled.
+        self.port._frozen_card_detections = {}
         rows_by_group: dict[int, list[tuple[tuple[int, int, int, int], ...]]] = {index: [] for index in groups}
         content_by_group: dict[int, list[tuple[tuple[str, Any], ...]]] = {index: [] for index in groups}
         identity_by_group: dict[int, list[tuple[dict[str, Any], ...]]] = {index: [] for index in groups}
@@ -337,17 +351,19 @@ class CardLayoutReader:
             capture_started = self.clock.monotonic()
             next_capture_not_before = capture_started + interval_seconds
             image = self.port._capture()
+            observation = [image, None]
             try:
                 observed = self.port._validated_card_group_rows(
                     image,
                     groups,
                     allow_fixed_secondary=allow_fixed_secondary,
+                    detection_observation=observation,
                 )
             except ArenaReaderError as error:
                 last_error = str(error)
                 last_failure_code = "skill_card_layout_incomplete"
                 identity_caches.clear()
-                frames.clear()
+                detections.clear()
                 capture_times.clear()
                 for values in rows_by_group.values():
                     values.clear()
@@ -366,7 +382,7 @@ class CardLayoutReader:
                     "card_content_stability_check",
                     self.clock.perf_counter() - content_started,
                 )
-                geometry_shifted = bool(frames) and any(
+                geometry_shifted = bool(detections) and any(
                     self.port._card_rows_shifted(observed[index], previous_row) for index in groups for previous_row in rows_by_group[index]
                 )
                 content_deltas = (
@@ -377,7 +393,7 @@ class CardLayoutReader:
                         )
                         for index in groups
                     }
-                    if frames
+                    if detections
                     else {}
                 )
                 content_shifted = any(bool(delta["shifted"]) for deltas in content_deltas.values() for delta in deltas)
@@ -385,7 +401,7 @@ class CardLayoutReader:
                     if geometry_shifted:
                         self.port._increment("skill_card_layout_geometry_drift_resets")
                     identity_caches.clear()
-                    frames.clear()
+                    detections.clear()
                     capture_times.clear()
                     for values in rows_by_group.values():
                         values.clear()
@@ -463,7 +479,7 @@ class CardLayoutReader:
                     if extension_deadline > deadline:
                         deadline = extension_deadline
                         self.port._increment("card_stability_deadline_extensions")
-                frames.append(image)
+                detections.append((image, observation[1]))
                 capture_times.append(capture_started)
                 for index in groups:
                     rows_by_group[index].append(observed[index])
@@ -471,8 +487,8 @@ class CardLayoutReader:
                     identity_by_group[index].append(identities[index])
                 required_span = interval_seconds * 2
                 stable_span = capture_times[-1] - capture_times[0]
-                if len(frames) == 3 and stable_span + 1e-6 >= required_span:
-                    stable_frames = tuple(frames)
+                if len(detections) == 3 and stable_span + 1e-6 >= required_span:
+                    stable_frames = tuple(frame for frame, _ in detections)
                     self.port._card_content_generation_diagnostics = instability_summary()
                     self.port._badge_local_results.clear()
                     for index in groups:
@@ -513,6 +529,12 @@ class CardLayoutReader:
                         # three accepted signatures remain valid baselines so
                         # harmless render jitter does not create a false stop.
                         self.port._card_restoration_signatures[index] = tuple(content_by_group[index])
+                    # Empty detector results and aliased frame objects are
+                    # ineligible for reuse outside the original observation.
+                    if len({id(frame) for frame in stable_frames}) == 3:
+                        self.port._frozen_card_detections = {
+                            id(frame): (frame, boxes) for frame, boxes in detections if boxes
+                        }
                     self.port._add_timing(
                         "card_layout_stable_wait",
                         self.clock.perf_counter() - started,
@@ -522,8 +544,8 @@ class CardLayoutReader:
                         stable_span,
                     )
                     return
-                if len(frames) == 3:
-                    frames.pop(0)
+                if len(detections) == 3:
+                    detections.pop(0)
                     capture_times.pop(0)
                     for values in rows_by_group.values():
                         values.pop(0)
@@ -871,10 +893,10 @@ class CardLayoutReader:
     def _detect_card_rows(self, image: Any) -> tuple[tuple[tuple[int, int, int, int], ...], ...]:
         return canonical_skill_card_rows(image.shape, self.port._raw_card_candidate_boxes(image), image=image)
 
-    def _validated_card_group_rows(self, image: Any, groups: Sequence[int], **kwargs):
+    def _validated_card_group_rows(self, image: Any, groups: Sequence[int], *, detection_observation=None, **kwargs):
         """Share detector output only during this synchronous frame observation."""
         previous = getattr(self.port, "_card_detection_observation", None)
-        self.port._card_detection_observation = [image, None]
+        self.port._card_detection_observation = [image, None] if detection_observation is None else detection_observation
         try:
             return {index: self.port._validated_card_group_row(image, index, **kwargs) for index in groups}
         finally:
@@ -1055,14 +1077,23 @@ class CardLayoutReader:
     ) -> tuple[tuple[int, int, int, int], ...]:
         self.port._check_cancelled()
         observation = getattr(self.port, "_card_detection_observation", None)
-        if observation is not None and observation[0] is image and observation[1] is not None:
+        in_observation = observation is not None and observation[0] is image
+        if in_observation:
+            reused = observation[1]
+            if reused is None:
+                # A newly sampled observation of even the same object must
+                # re-run the model and retire any older result for that object.
+                getattr(self.port, "_frozen_card_detections", {}).pop(id(image), None)
+        else:
+            reused = frozen_card_candidate_boxes(self.port, image)
+        if reused is not None:
             self.port._increment("card_detection_reuse_hits")
-            return observation[1]
+            return reused
         boxes = self.port._reader_compute(
             "card_detection",
             lambda: self.port._detect_raw_card_candidate_boxes(image),
         )
-        if observation is not None and observation[0] is image:
+        if in_observation:
             observation[1] = boxes
         return boxes
 

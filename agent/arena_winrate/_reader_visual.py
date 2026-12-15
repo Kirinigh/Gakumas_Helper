@@ -969,6 +969,7 @@ def _spatial_ocr_rows(
         return (ordered[middle - 1] + ordered[middle]) / 2.0
 
     rows: list[list[tuple[int, int, int, int, str]]] = []
+    row_geometry: list[tuple[float, float]] = []
     for entry in sorted(
         entries,
         key=lambda value: (value[1] + value[3] / 2.0, value[0]),
@@ -976,11 +977,7 @@ def _spatial_ocr_rows(
         _, y, _, height, _ = entry
         centre = y + height / 2.0
         candidates: list[tuple[float, int]] = []
-        for row_index, row in enumerate(rows):
-            row_centres = [item[1] + item[3] / 2.0 for item in row]
-            row_heights = [float(item[3]) for item in row]
-            row_centre = median(row_centres)
-            row_height = median(row_heights)
+        for row_index, (row_centre, row_height) in enumerate(row_geometry):
             height_ratio = max(height, row_height) / min(height, row_height)
             overlap = min(
                 y + height,
@@ -999,9 +996,16 @@ def _spatial_ocr_rows(
                 candidates.append((centre_gap, row_index))
         if candidates:
             _, row_index = min(candidates)
-            rows[row_index].append(entry)
+            row = rows[row_index]
+            row.append(entry)
+            # Other rows did not change; their medians are still valid.
+            row_geometry[row_index] = (
+                median([item[1] + item[3] / 2.0 for item in row]),
+                median([float(item[3]) for item in row]),
+            )
         else:
             rows.append([entry])
+            row_geometry.append((centre, float(height)))
 
     rows.sort(
         key=lambda row: (

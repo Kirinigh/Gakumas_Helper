@@ -21,6 +21,7 @@ from arena_winrate import (
     stable_customization_badge_presence,
 )
 from arena_winrate.badge_glyph_pool import BadgeGlyphDomain
+from arena_winrate._reader_card_layout import frozen_card_candidate_boxes
 
 
 class BadgeShortlist(Protocol):
@@ -547,7 +548,10 @@ class BadgeCapture:
             for group_index in visible_groups:
                 rows = []
                 for image in self.port._card_count_frames[group_index]:
-                    observation = observations.setdefault(id(image), [image, None])
+                    observation = observations.get(id(image))
+                    if observation is None:
+                        observation = [image, frozen_card_candidate_boxes(self.port, image)]
+                        observations[id(image)] = observation
                     self.port._card_detection_observation = observation
                     rows.append(self.port._validated_card_group_row(image, group_index))
                 frame_rows[group_index] = tuple(rows)
