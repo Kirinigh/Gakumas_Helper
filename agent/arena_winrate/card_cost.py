@@ -479,7 +479,7 @@ class GenericCostReferenceGallery:
         return best
 
     @classmethod
-    def _digit_descriptor(cls, symbol: Any) -> Any | None:
+    def _digit_descriptor(cls, symbol: Any, *, center_aligned: bool = False) -> Any | None:
         """Remove the minus sign and normalize only the rendered numeral."""
 
         import cv2
@@ -544,7 +544,7 @@ class GenericCostReferenceGallery:
         return cv2.resize(
             crop,
             (cls.GLYPH_SIZE, cls.GLYPH_SIZE),
-            interpolation=cv2.INTER_NEAREST,
+            interpolation=cv2.INTER_NEAREST_EXACT if center_aligned else cv2.INTER_NEAREST,
         )
 
     @classmethod
@@ -1004,6 +1004,13 @@ class GenericCostReferenceGallery:
         digit = self._digit_descriptor(symbol)
         if digit is None:
             return GenericCostPrediction("DIGIT_EVIDENCE_MISSING")
+        return self._classify_symbol_digit(symbol, digit, card_index, allowed)
+
+    def _classify_symbol_digit(
+        self, symbol: Any, digit: Any, card_index: int, allowed: Sequence[int],
+    ) -> GenericCostPrediction:
+        import numpy as np
+
         zero_hole = (
             self._explicit_zero_hole(digit)
             if set(allowed) == {0, 2}
@@ -1227,10 +1234,30 @@ class GenericCostReferenceGallery:
             fixed_symbol = self._symbol_descriptor(normalized, full_mask, self.ROI)
             if fixed_symbol is not None:
                 fixed = self.classify_symbol_descriptor(fixed_symbol, card_id=card_id, allowed_values=allowed_values)
+                mode = "agreeing_cost_digit_crops"
+                if (
+                    carrier_box != self.ROI
+                    and fixed.status == "DIGIT_EVIDENCE_NOT_CERTIFIED"
+                    and fixed.digit_candidate_value == prediction.digit_candidate_value
+                    and fixed.digit_candidate_value is not None
+                    and fixed.digit_candidate_value >= 10
+                    and fixed.digit_best_error is not None
+                    and fixed.digit_best_error > self.maximum_digit_error
+                    and fixed.digit_class_margin is not None
+                    and fixed.digit_class_margin >= self.minimum_digit_margin
+                ):
+                    # The fixed window shrinks the ink before normalization.
+                    # Center the same pixels once to remove a nearest-neighbor
+                    # rounding bias. Never use it to infer a missing digit,
+                    # decide a close race, or cast a second frame vote.
+                    digit = self._digit_descriptor(fixed_symbol, center_aligned=True)
+                    if digit is not None:
+                        fixed = self._classify_symbol_digit(fixed_symbol, digit, card_index, allowed_values)
+                        mode = "agreeing_cost_digit_crops_centered"
                 if fixed.status == "MEASURED" and fixed.value == prediction.digit_candidate_value:
                     prediction = replace(
                         prediction, status="MEASURED", value=fixed.value,
-                        evidence_mode="agreeing_cost_digit_crops",
+                        evidence_mode=mode,
                     )
         return replace(prediction, component_boxes=component_boxes)
 

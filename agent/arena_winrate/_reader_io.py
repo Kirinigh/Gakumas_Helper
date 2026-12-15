@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
+from ._screencap import ArenaCaptureError, checked_screencap
 from .cancellation import ArenaTaskCancelled, ArenaReadSuperseded, cancellation_for
 from ._reader_errors import ArenaReaderError
 from ._reader_visual import _text, _value
@@ -135,7 +136,11 @@ class IoReader:
         self.port._check_cancelled()
         started = self.clock.perf_counter()
         try:
-            image = self.port.context.tasker.controller.post_screencap().wait().get()
+            try:
+                image = checked_screencap(self.port.context.tasker.controller)
+            except ArenaCaptureError as error:
+                self.port._check_cancelled()
+                raise ArenaReaderError("maa_screencap_failed", str(error)) from error
             self.port._check_cancelled()
             for name in ("_detail_failure_frames", "_member_failure_frames"):
                 diagnostic = getattr(self.port, name, None)

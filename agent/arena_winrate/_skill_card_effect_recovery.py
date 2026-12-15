@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass
 from collections.abc import Sequence
 
-from .catalog import _TARGET_GROWTH_FIELD, _TARGET_GROWTH_SCOPE_ATOM, _normalise_text, _normalise_effect_text
+from .catalog import _TARGET_GROWTH_FIELD, _TARGET_GROWTH_SCOPE_ATOM, ArenaEntityCatalog, _normalise_text, _normalise_effect_text
 from ._detail_text_layout import (
     NUMERIC_TOKEN_BOUNDARY,
     Box,
@@ -17,6 +17,7 @@ from ._detail_text_layout import (
     _inside_roi,
     _text_connected,
 )
+from ._effect_tier_evidence import cleared_tier
 from ._skill_card_title_recovery import _one_edit
 
 # These are shared game terms, independent of the current card's allowed effects.
@@ -46,6 +47,18 @@ class EffectBodyRecovery:
     @property
     def changed(self) -> bool:
         return bool(self.reordered_indices or self.replacements or self.excluded_indices or self.deferred_indices)
+
+
+def superseded_effect_anchors(
+    native: Sequence[Atom], derived: Sequence[Atom], title: Box, roi: Box, catalog: ArenaEntityCatalog, card_id: int,
+) -> tuple[Atom, ...] | None:
+    """A missing operand was supplied or one isolated competing field vanished."""
+    incomplete = incomplete_timed_percent_anchor(native, derived, title, roi)
+    if incomplete is not None:
+        return (incomplete,)
+    if not hasattr(catalog, "competing_effect_atoms"):
+        return None
+    return cleared_tier(native, derived, title, roi, catalog, card_id)
 
 
 def incomplete_timed_percent_anchor(

@@ -20,6 +20,7 @@ from arena_winrate import (
 )
 
 from .reader import _NATIVE_GENERIC_COST_CANDIDATE
+from .catalog import _OCR_EFFECT_VIEW_BOUNDARY, ConflictingEffectTiers
 from ._detail_effect_ocr import _SkillDetailTextWithNumericFragments
 
 
@@ -46,6 +47,11 @@ class CardCustomizationsReaderPort(Protocol):
 
     _card_count_frames: Any
     _card_detail_images: Any
+    _card_detail_texts: Any
+
+    def _native_skill_card_omission_text(
+        self, image: Any, card_id: int, *, preserve_body_boundaries: bool = False,
+    ) -> str: ...
     _card_empty_flags: Any
     _card_excluded_duplicate_flags: Any
     _card_face_cost_diagnostics: Any
@@ -514,7 +520,6 @@ class CardCustomizationsReader:
         generic_cost_coverage_context: tuple[str, str, int] | None = None,
         key: tuple[int, int] | None = None,
     ) -> ClickedSkillCard:
-        conservative_cost_assumption: dict[str, Any] | None = None
         try:
             card_id = self.port._confirm_clicked_skill_card_id(
                 text,
@@ -527,207 +532,253 @@ class CardCustomizationsReader:
             )
             if isinstance(text, _SkillDetailTextWithNumericFragments):
                 text.validate(card_id, key)
-            generic_cost_frame_values = self.port._measure_optional_card_face_generic_cost(key, card_id) if key is not None else None
-            cost_error = getattr(self.port, "_card_face_cost_optional_errors", {}).get(key) if key is not None else None
-            if expected_customization_count == 0:
-                customizations = self.port.catalog.resolve_effective_customizations(
-                    card_id,
-                    text,
-                    expected_count=0,
-                )
-                if customizations:
-                    raise ArenaCatalogError("a known-zero card resolved a positive customization state")
-                resolution_source = "detail_known_zero"
-                detail_evidence_mode = "known_zero"
-            elif generic_cost_fallback_policy is not None and cost_error is not None:
-                if generic_cost_fallback_policy not in {
-                    "assume_unenhanced",
-                    "assume_enhanced",
-                }:
-                    raise ArenaReaderError(
-                        "skill_card_cost_fallback_policy_invalid",
-                        f"unsupported generic-cost fallback policy {generic_cost_fallback_policy!r}",
-                    )
-                at_cap = self._resolve_generic_cost_at_customization_cap(
-                    card_id,
-                    text,
+            generic_cost_frame_values = (
+                self.port._measure_optional_card_face_generic_cost(key, card_id) if key is not None else None
+            )
+
+            def resolve(body: str) -> ClickedSkillCard:
+                return self._resolve_card_effects(
+                    card_id, body, key=key,
                     expected_customization_count=expected_customization_count,
+                    allow_zero_without_badge_count=allow_zero_without_badge_count,
+                    allow_auxiliary_badge_glyph=allow_auxiliary_badge_glyph,
+                    generic_cost_frame_values=generic_cost_frame_values,
+                    generic_cost_fallback_policy=generic_cost_fallback_policy,
+                    allow_generic_cost_fallback=allow_generic_cost_fallback,
+                    generic_cost_coverage_context=generic_cost_coverage_context,
                 )
-                if at_cap is not None:
-                    return at_cap
-                if not allow_generic_cost_fallback:
-                    self.port._increment("skill_card_cost_fallback_settle_waits")
-                    raise ArenaReaderError(
-                        "skill_card_cost_fallback_before_settle",
-                        "generic-cost fallback is deferred until settled detail evidence",
-                    )
-                coverage_kwargs: dict[str, Any] = {}
-                if generic_cost_coverage_context is not None:
-                    full_detail_text, effect_roi_text, observation_count = generic_cost_coverage_context
-                    coverage_kwargs = {
-                        "full_detail_text": full_detail_text,
-                        "effect_roi_text": effect_roi_text,
-                        "effect_roi_title_bound": True,
-                        "effect_roi_observation_count": observation_count,
-                    }
-                pair = self.port.catalog.resolve_generic_cost_ambiguity(
-                    card_id,
-                    text,
-                    observed_badge_count=expected_customization_count,
-                    **coverage_kwargs,
+
+            try:
+                return resolve(text)
+            except ConflictingEffectTiers:
+                if (key is None or getattr(self.port, "_card_detail_texts", {}).get(key) is not text
+                        or _OCR_EFFECT_VIEW_BOUNDARY in text):
+                    raise
+                # The full screen can also contain an effect outside the open
+                # tooltip. Rescope only the current native observation, once.
+                scoped = self.port._native_skill_card_omission_text(
+                    self.port._card_detail_images[key], card_id, preserve_body_boundaries=True,
                 )
-                unenhanced = dict(pair.unenhanced_customizations)
-                enhanced = dict(pair.enhanced_customizations)
-                customizations = enhanced if generic_cost_fallback_policy == "assume_enhanced" else unenhanced
-                hypotheses = self.port.catalog.generic_cost_hypotheses(card_id)
-                if hypotheses is None:
-                    raise ArenaCatalogError(f"card {card_id} lost its generic-cost hypotheses")
-                conservative_cost_assumption = {
-                    "reason_code": "skill_card_cost_evidence_inconclusive",
-                    "policy": generic_cost_fallback_policy,
-                    "card_id": card_id,
-                    "generic_customization_id": pair.generic_customization_id,
-                    "observed_badge_count": expected_customization_count,
-                    "cost_hypotheses": list(hypotheses),
-                    "non_cost_customizations": {key: value for key, value in unenhanced.items() if key != str(pair.generic_customization_id)},
-                    "candidate_customizations": {
-                        "unenhanced": unenhanced,
-                        "enhanced": enhanced,
-                    },
-                    "applied_customizations": dict(customizations),
+                if scoped == text:
+                    raise
+                return resolve(scoped)
+        except ArenaCatalogError as error:
+            raise ArenaReaderError("skill_card_detail_ambiguous", str(error)) from error
+
+    def _resolve_card_effects(
+        self, card_id: int, text: str, *,
+        key: tuple[int, int] | None,
+        expected_customization_count: int | None,
+        allow_zero_without_badge_count: bool,
+        allow_auxiliary_badge_glyph: bool,
+        generic_cost_frame_values: tuple[int | None, ...] | None,
+        generic_cost_fallback_policy: str | None,
+        allow_generic_cost_fallback: bool,
+        generic_cost_coverage_context: tuple[str, str, int] | None,
+    ) -> ClickedSkillCard:
+        conservative_cost_assumption: dict[str, Any] | None = None
+        cost_error = getattr(self.port, "_card_face_cost_optional_errors", {}).get(key) if key is not None else None
+        if expected_customization_count == 0:
+            customizations = self.port.catalog.resolve_effective_customizations(
+                card_id,
+                text,
+                expected_count=0,
+            )
+            if customizations:
+                raise ArenaCatalogError("a known-zero card resolved a positive customization state")
+            resolution_source = "detail_known_zero"
+            detail_evidence_mode = "known_zero"
+        elif generic_cost_fallback_policy is not None and cost_error is not None:
+            if generic_cost_fallback_policy not in {
+                "assume_unenhanced",
+                "assume_enhanced",
+            }:
+                raise ArenaReaderError(
+                    "skill_card_cost_fallback_policy_invalid",
+                    f"unsupported generic-cost fallback policy {generic_cost_fallback_policy!r}",
+                )
+            at_cap = self._resolve_generic_cost_at_customization_cap(
+                card_id,
+                text,
+                expected_customization_count=expected_customization_count,
+            )
+            if at_cap is not None:
+                return at_cap
+            if not allow_generic_cost_fallback:
+                self.port._increment("skill_card_cost_fallback_settle_waits")
+                raise ArenaReaderError(
+                    "skill_card_cost_fallback_before_settle",
+                    "generic-cost fallback is deferred until settled detail evidence",
+                )
+            coverage_kwargs: dict[str, Any] = {}
+            if generic_cost_coverage_context is not None:
+                full_detail_text, effect_roi_text, observation_count = generic_cost_coverage_context
+                coverage_kwargs = {
+                    "full_detail_text": full_detail_text,
+                    "effect_roi_text": effect_roi_text,
+                    "effect_roi_title_bound": True,
+                    "effect_roi_observation_count": observation_count,
                 }
-                resolution_source = "generic_cost_conservative_fallback"
-                detail_evidence_mode = (
-                    _NATIVE_GENERIC_COST_CANDIDATE
-                    if pair.uses_independent_optional_absence and generic_cost_coverage_context is None
-                    else "conservative_generic_cost_bound"
+            pair = self.port.catalog.resolve_generic_cost_ambiguity(
+                card_id,
+                text,
+                observed_badge_count=expected_customization_count,
+                **coverage_kwargs,
+            )
+            unenhanced = dict(pair.unenhanced_customizations)
+            enhanced = dict(pair.enhanced_customizations)
+            customizations = enhanced if generic_cost_fallback_policy == "assume_enhanced" else unenhanced
+            hypotheses = self.port.catalog.generic_cost_hypotheses(card_id)
+            if hypotheses is None:
+                raise ArenaCatalogError(f"card {card_id} lost its generic-cost hypotheses")
+            conservative_cost_assumption = {
+                "reason_code": "skill_card_cost_evidence_inconclusive",
+                "policy": generic_cost_fallback_policy,
+                "card_id": card_id,
+                "generic_customization_id": pair.generic_customization_id,
+                "observed_badge_count": expected_customization_count,
+                "cost_hypotheses": list(hypotheses),
+                "non_cost_customizations": {key: value for key, value in unenhanced.items() if key != str(pair.generic_customization_id)},
+                "candidate_customizations": {
+                    "unenhanced": unenhanced,
+                    "enhanced": enhanced,
+                },
+                "applied_customizations": dict(customizations),
+            }
+            resolution_source = "generic_cost_conservative_fallback"
+            detail_evidence_mode = (
+                _NATIVE_GENERIC_COST_CANDIDATE
+                if pair.uses_independent_optional_absence and generic_cost_coverage_context is None
+                else "conservative_generic_cost_bound"
+            )
+        elif expected_customization_count is None:
+            detail_evidence_mode = "unconstrained"
+            customizations = None
+            if generic_cost_frame_values is not None:
+                try:
+                    customizations = self.port.catalog.resolve_effective_customizations_with_generic_cost_evidence(
+                        card_id,
+                        text,
+                        generic_cost_frame_values=generic_cost_frame_values,
+                    )
+                except ConflictingEffectTiers:
+                    raise
+                except ArenaCatalogError:
+                    # A presence shortlist may still be an uncustomized
+                    # card whose green art overlaps the semantic locus.
+                    # Positive-only detail+cost evidence therefore gets
+                    # first refusal, not authority to reject the later
+                    # zero-inclusive catalog path.
+                    customizations = None
+                else:
+                    resolution_source = "detail_card_face_unique"
+                    detail_evidence_mode = self.port.catalog.effective_customization_evidence_mode(
+                        card_id,
+                        text,
+                        expected_count=sum(int(value) for value in customizations.values()),
+                        resolved=customizations,
+                    )
+            if customizations is None:
+                resolver = (
+                    self.port.catalog.resolve_effective_customizations_unconstrained
+                    if allow_zero_without_badge_count
+                    else self.port.catalog.resolve_effective_customizations_without_badge_count
                 )
-            elif expected_customization_count is None:
-                detail_evidence_mode = "unconstrained"
-                customizations = None
-                if generic_cost_frame_values is not None:
+                try:
+                    customizations = resolver(card_id, text)
+                except ConflictingEffectTiers:
+                    raise
+                except ArenaCatalogError:
+                    if not allow_zero_without_badge_count or key is None:
+                        raise
+                    if not allow_auxiliary_badge_glyph:
+                        self.port._increment("skill_card_detail_auxiliary_glyph_deferred")
+                        raise
                     try:
-                        customizations = self.port.catalog.resolve_effective_customizations_with_generic_cost_evidence(
+                        admissible_counts = self.port.catalog.admissible_clicked_customization_counts(
                             card_id,
                             text,
-                            generic_cost_frame_values=generic_cost_frame_values,
+                            generic_cost_frame_values=(generic_cost_frame_values),
                         )
-                    except ArenaCatalogError:
-                        # A presence shortlist may still be an uncustomized
-                        # card whose green art overlaps the semantic locus.
-                        # Positive-only detail+cost evidence therefore gets
-                        # first refusal, not authority to reject the later
-                        # zero-inclusive catalog path.
-                        customizations = None
+                        if not admissible_counts:
+                            # A glyph can choose between legal states. An
+                            # empty domain has to stay a body-read failure.
+                            raise
+                        auxiliary_count = self.port._auxiliary_badge_glyph_count(
+                            key,
+                            maximum_count=(self.port.catalog.maximum_customization_count(card_id)),
+                            admissible_counts=admissible_counts,
+                        )
+                    except ArenaReaderError as error:
+                        cost_error = getattr(
+                            self.port,
+                            "_card_face_cost_optional_errors",
+                            {},
+                        ).get(key)
+                        if cost_error is None:
+                            raise
+                        raise ArenaReaderError(
+                            error.code,
+                            f"{error.detail}; card_face_cost={cost_error}",
+                        ) from error
+                    if auxiliary_count == 0:
+                        customizations = self.port.catalog.resolve_effective_customizations(
+                            card_id,
+                            text,
+                            expected_count=0,
+                        )
+                        if customizations:
+                            raise ArenaCatalogError("stable non-badge card art did not resolve a zero state")
+                        resolution_source = "detail_zero_auxiliary_same_plate_non_badge_art"
+                        detail_evidence_mode = "stable_same_plate_non_badge_art_zero"
+                        resolution = None
                     else:
-                        resolution_source = "detail_card_face_unique"
+                        resolution_kwargs = {
+                            "observed_badge_count": auxiliary_count,
+                        }
+                        if generic_cost_frame_values is not None:
+                            resolution_kwargs["generic_cost_frame_values"] = generic_cost_frame_values
+                        resolution = self.port.catalog.resolve_clicked_customizations(
+                            card_id,
+                            text,
+                            **resolution_kwargs,
+                        )
+                    if resolution is not None:
+                        customizations = resolution.customizations
+                        resolution_source = f"{resolution.source}_auxiliary_badge_glyph"
+                        detail_evidence_mode = getattr(
+                            resolution,
+                            "evidence_mode",
+                            "negative_dependent",
+                        )
+                else:
+                    resolution_source = "detail_unconstrained"
+                    resolved_count = sum(int(value) for value in customizations.values())
+                    if resolved_count:
                         detail_evidence_mode = self.port.catalog.effective_customization_evidence_mode(
                             card_id,
                             text,
-                            expected_count=sum(int(value) for value in customizations.values()),
+                            expected_count=resolved_count,
                             resolved=customizations,
                         )
-                if customizations is None:
-                    resolver = (
-                        self.port.catalog.resolve_effective_customizations_unconstrained
-                        if allow_zero_without_badge_count
-                        else self.port.catalog.resolve_effective_customizations_without_badge_count
-                    )
-                    try:
-                        customizations = resolver(card_id, text)
-                    except ArenaCatalogError:
-                        if not allow_zero_without_badge_count or key is None:
-                            raise
-                        if not allow_auxiliary_badge_glyph:
-                            self.port._increment("skill_card_detail_auxiliary_glyph_deferred")
-                            raise
-                        try:
-                            admissible_counts = self.port.catalog.admissible_clicked_customization_counts(
-                                card_id,
-                                text,
-                                generic_cost_frame_values=(generic_cost_frame_values),
-                            )
-                            if not admissible_counts:
-                                # A glyph can choose between legal states. An
-                                # empty domain has to stay a body-read failure.
-                                raise
-                            auxiliary_count = self.port._auxiliary_badge_glyph_count(
-                                key,
-                                maximum_count=(self.port.catalog.maximum_customization_count(card_id)),
-                                admissible_counts=admissible_counts,
-                            )
-                        except ArenaReaderError as error:
-                            cost_error = getattr(
-                                self.port,
-                                "_card_face_cost_optional_errors",
-                                {},
-                            ).get(key)
-                            if cost_error is None:
-                                raise
-                            raise ArenaReaderError(
-                                error.code,
-                                f"{error.detail}; card_face_cost={cost_error}",
-                            ) from error
-                        if auxiliary_count == 0:
-                            customizations = self.port.catalog.resolve_effective_customizations(
-                                card_id,
-                                text,
-                                expected_count=0,
-                            )
-                            if customizations:
-                                raise ArenaCatalogError("stable non-badge card art did not resolve a zero state")
-                            resolution_source = "detail_zero_auxiliary_same_plate_non_badge_art"
-                            detail_evidence_mode = "stable_same_plate_non_badge_art_zero"
-                            resolution = None
-                        else:
-                            resolution_kwargs = {
-                                "observed_badge_count": auxiliary_count,
-                            }
-                            if generic_cost_frame_values is not None:
-                                resolution_kwargs["generic_cost_frame_values"] = generic_cost_frame_values
-                            resolution = self.port.catalog.resolve_clicked_customizations(
-                                card_id,
-                                text,
-                                **resolution_kwargs,
-                            )
-                        if resolution is not None:
-                            customizations = resolution.customizations
-                            resolution_source = f"{resolution.source}_auxiliary_badge_glyph"
-                            detail_evidence_mode = getattr(
-                                resolution,
-                                "evidence_mode",
-                                "negative_dependent",
-                            )
-                    else:
-                        resolution_source = "detail_unconstrained"
-                        resolved_count = sum(int(value) for value in customizations.values())
-                        if resolved_count:
-                            detail_evidence_mode = self.port.catalog.effective_customization_evidence_mode(
-                                card_id,
-                                text,
-                                expected_count=resolved_count,
-                                resolved=customizations,
-                            )
-            else:
-                resolution_kwargs: dict[str, Any] = {
-                    "observed_badge_count": expected_customization_count,
-                }
-                if generic_cost_frame_values is not None:
-                    resolution_kwargs["generic_cost_frame_values"] = generic_cost_frame_values
-                resolution = self.port.catalog.resolve_clicked_customizations(
-                    card_id,
-                    text,
-                    **resolution_kwargs,
-                )
-                customizations = resolution.customizations
-                resolution_source = resolution.source
-                detail_evidence_mode = getattr(
-                    resolution,
-                    "evidence_mode",
-                    "negative_dependent",
-                )
-        except ArenaCatalogError as error:
-            raise ArenaReaderError("skill_card_detail_ambiguous", str(error)) from error
+        else:
+            resolution_kwargs: dict[str, Any] = {
+                "observed_badge_count": expected_customization_count,
+            }
+            if generic_cost_frame_values is not None:
+                resolution_kwargs["generic_cost_frame_values"] = generic_cost_frame_values
+            resolution = self.port.catalog.resolve_clicked_customizations(
+                card_id,
+                text,
+                **resolution_kwargs,
+            )
+            customizations = resolution.customizations
+            resolution_source = resolution.source
+            detail_evidence_mode = getattr(
+                resolution,
+                "evidence_mode",
+                "negative_dependent",
+            )
         return ClickedSkillCard(
             card_id,
             customizations,
@@ -749,6 +800,8 @@ class CardCustomizationsReader:
             customizations = catalog._resolve_failed_detail_unique_customizations(
                 card_id, detail_text,
             )
+        except ConflictingEffectTiers:
+            raise
         except ArenaCatalogError:
             return None
         count = sum(customizations.values())

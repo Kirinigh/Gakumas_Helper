@@ -19,7 +19,7 @@ from arena_winrate import (
     infer_parameter_label_boxes,
 )
 from arena_winrate import grade as grade_rules
-from arena_winrate.recovery import error_retry_box
+from arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box
 from arena_winrate._reader_io import read_screen_ocr
 from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
 from arena_winrate._reader_visual import _box, _text
@@ -261,16 +261,22 @@ class MemberNavigationReader:
         self.port._long_press(box)
         try:
             self.port._assert_member_detail(**detail_options)
-        except ArenaReaderError:
+        except ArenaReaderError as error:
+            if error.code != "member_detail_anchor_missing":
+                raise
             # A long-press may occasionally be dropped.  Retry it once only
             # while the complete team-preview anchors prove that the first
             # action did not navigate anywhere; never repeat on an ambiguous
             # or partially transitioned screen.
-            image = self.port._capture()
-            self.port._team_stage_total_anchors(target, image)
-            if len(self.port._ocr(image, r"^ステージ\s*[123]$")) < 3:
-                raise
             self.port._sleep(0.5)
+            image, items = self.port._read_member_recovery_page()
+            if self._same_member_page(items, stage_number, require_stage=True):
+                if len(self.port._ocr(image, r"^総合力$")) == 1:
+                    return
+                raise
+            if not self._is_preview(items, target):
+                raise
+            self.port._team_stage_total_anchors(target, image)
             self.port._long_press(box)
             self.port._assert_member_detail(**detail_options)
 
@@ -593,6 +599,22 @@ class MemberNavigationReader:
             return ranked[0][0], tuple(observed)
         return None, tuple(observed)
 
+    def _same_member_page(self, items, stage_number, *, require_stage=False):
+        stages = self.port._matching_ocr_items(items, r"^ステージ\s*[123]$")
+        if stages or require_stage:
+            if len(stages) != 1 or not _text(stages[0]).strip().endswith(str(stage_number)):
+                return False
+        return member_detail_ocr_visible(items)
+
+    def _is_preview(self, items, target):
+        totals = self.port._matching_ocr_items(items, r"^総合力$")
+        start = getattr(self.port, "_own_preparation_start", None) if target.is_own_team else None
+        if start is not None:
+            return len(totals) == 3 and preparation_start(items) == start
+        stages = self.port._matching_ocr_items(items, r"^ステージ\s*[123]$")
+        return (len(totals) in ((1, 2, 3) if target.is_own_team else (6,))
+                and {_text(item).strip()[-1:] for item in stages} == {"1", "2", "3"})
+
     def close_member(
         self,
         target: TeamTarget,
@@ -615,23 +637,23 @@ class MemberNavigationReader:
                 timeout_seconds=2.0,
                 **options,
             )
-        except ArenaReaderError:
-            # A single retry is allowed only when the unchanged 体力/総合力
-            # anchors prove that the first back action was dropped. Any other
-            # page remains fail-closed rather than issuing another blind back.
-            image = self.port._capture()
-            if recovery_detail is None:
-                if not self.port._ocr(image, r"^体力$") or not self.port._ocr(image, r"^総合力$"):
-                    raise
-            else:
-                image, items = self.port._read_member_recovery_page(image)
-                if not self.port._member_recovery_page_matches(items, stage_number, recovery_detail):
-                    raise
+        except ArenaReaderError as error:
+            if error.code != "stage_member_list_timeout":
+                raise
+            # A late return may have arrived between the last poll and now.
+            # Check the whole frame once and bind the retry to that very frame.
+            image, items = self.port._read_member_recovery_page()
+            if self._is_preview(items, target):
+                self.port._member_metric_baseline = None
+                return
+            if not (
+                self._same_member_page(items, stage_number)
+                if recovery_detail is None
+                else self.port._member_recovery_page_matches(items, stage_number, recovery_detail)
+            ):
+                raise
             self.port._increment("close_member_retries")
-            if recovery_detail is None:
-                self.port._back()
-            else:
-                self.port._back(image=image)
+            self.port._back(image=image)
             self.port._wait_for_stage_member_list(
                 expected_totals,
                 timeout_seconds=2.0,
@@ -709,30 +731,17 @@ class MemberNavigationReader:
             # A close may already have returned to the preview. Check before
             # Back so that recovery cannot leave the current opponent.
             image, items = self.port._read_member_recovery_page()
-            expected_totals = (1, 2, 3) if target.is_own_team else (6,)
-            stages = self.port._matching_ocr_items(items, r"^ステージ\s*[123]$")
-            totals = self.port._matching_ocr_items(items, r"^総合力$")
-            start = getattr(self.port, "_own_preparation_start", None) if target.is_own_team else None
-            overview = (
-                len(totals) == 3 and preparation_start(items) == start
-                if start is not None
-                else len(stages) >= 3 and len(totals) in expected_totals
-            )
             detail = consume_member_detail_recovery(self.port)
             detail_matches_member = bool(
                 detail is not None
                 and error_code == "skill_card_close_failed"
                 and (detail["team_id"], detail["stage_number"], detail["member_slot"]) == (target.team_id, stage_number, member_slot)
             )
-            if overview:
+            if self._is_preview(items, target):
                 self.port._reset_member_card_state()
                 self.port._member_metric_baseline = None
-            elif (
-                (not stages or (len(stages) == 1 and self.port._matching_ocr_items(stages, rf"^ステージ\s*{stage_number}$")))
-                and len(self.port._matching_ocr_items(items, r"^体力$")) == 1
-                and len(totals) == 1
-            ):
-                self.port.close_member(target, stage_number)
+            elif self._same_member_page(items, stage_number):
+                self.port.close_member(target, stage_number, recovery_image=image)
             elif detail_matches_member and self.port._member_recovery_page_matches(items, stage_number, detail):
                 self.port._increment("member_preview_open_detail_recoveries")
                 self.port.close_member(
@@ -783,13 +792,15 @@ class MemberNavigationReader:
             image = self.port._capture()
             items = read_screen_ocr(
                 getattr(self.port, "context", None), self.port._ocr, image,
-                lambda rows: error_retry_box(rows) is not None or (member_detail_ocr_visible(rows) and stage_matches(rows)),
+                lambda rows: error_retry_box(rows) is not None or bool(self.port._matching_ocr_items(rows, ARENA_LOADING_TEXT))
+                or (member_detail_ocr_visible(rows) and stage_matches(rows)),
             )
             communication_dialog = self.port._retry_transient_communication_items(items)
             # Keep the original two-query member cadence so P-item sampling
             # does not start earlier during the page transition.
             if (
                 not communication_dialog
+                and not self.port._matching_ocr_items(items, ARENA_LOADING_TEXT)
                 and stage_matches(items)
                 and self.port._matching_ocr_items(items, r"^体力$")
                 and self.port._ocr(image, r"^総合力$")

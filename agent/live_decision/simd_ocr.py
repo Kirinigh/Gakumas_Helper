@@ -126,6 +126,11 @@ class OcrWorker:
     def _check_transport_live(self):
         if not self.available:
             raise RuntimeError('OCR worker is unavailable')
+        # The caller can already have timed out and killed the pipe while
+        # the exchange thread still sees time left on its own clock.
+        pending = self._cpu_pending
+        if pending is not None and pending.done():
+            raise _CpuTransportError('CPU OCR exchange timed out')
         if self._exchange_deadline is not None and monotonic() >= self._exchange_deadline:
             raise RuntimeError('OCR exchange timed out')
 
@@ -176,9 +181,11 @@ class OcrWorker:
                        pixels=base64.b64encode(np.ascontiguousarray(pixels)).decode('ascii'))
         try:
             if self.process is None:
+                self._check_transport_live()
                 self._start()
+            payload = json.dumps(request) + '\n'
             self._check_transport_live()
-            self.process.stdin.write(json.dumps(request) + '\n')
+            self.process.stdin.write(payload)
             self.process.stdin.flush()
             reply = self._read(self._reply_timeout)
             self._check_transport_live()

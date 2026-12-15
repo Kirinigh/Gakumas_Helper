@@ -191,15 +191,30 @@ class ArenaPageFlow:
     @without_vulkan_cold_wait()
     def read_member_recovery_page(self, image: Any = None) -> tuple[Any, Sequence[Any]]:
         deadline = self.clock.monotonic() + 2.0
-        for observation in range(3):
+        dialog_reads = loading_reads = 0
+        while True:
             if image is None:
                 image = self.port.capture()
             items = self._read_recovery_screen(image)
             communication = self.port.retry_transient_communication_items(items)
+            # The full old member and Back button can remain visible behind
+            # NOW LOADING. Never use them or a stale Close as a recovery cue.
+            if not communication and self.port.matching_ocr_items(items, ARENA_LOADING_TEXT):
+                loading_reads += 1
+                self.port.increment("arena_recovery_loading_frames")
+                if loading_reads >= 8 or self.clock.monotonic() + 0.25 >= deadline:
+                    raise ArenaReaderError(
+                        "arena_recovery_loading_timeout",
+                        "member return still loading within the existing recovery window; no back sent",
+                    )
+                self._wait_while_loading()
+                image = None
+                continue
             contest_details = not communication and self.port.dismiss_contest_details_items(image, items)
             if not communication and not contest_details:
                 return image, items
-            if observation == 2 or self.clock.monotonic() >= deadline:
+            dialog_reads += 1
+            if dialog_reads == 3 or self.clock.monotonic() + 0.1 >= deadline:
                 break
             self.port.sleep(0.1)
             image = None
@@ -281,11 +296,7 @@ class ArenaPageFlow:
                         "arena_recovery_loading_timeout",
                         "arena recovery stayed in NOW LOADING within its 12-frame/5-second budget; no back sent",
                     )
-                started = self.clock.perf_counter()
-                try:
-                    self.port.sleep(0.25)
-                finally:
-                    self.port.add_timing("arena_recovery_loading_wait", self.clock.perf_counter() - started)
+                self._wait_while_loading()
                 continue
             steps += 1
             if state is ArenaPageState.OPPONENTS_UNAVAILABLE:
@@ -322,6 +333,13 @@ class ArenaPageFlow:
             error_code,
             f"back navigation did not reach an arena main page {required_state}",
         )
+
+    def _wait_while_loading(self) -> None:
+        started = self.clock.perf_counter()
+        try:
+            self.port.sleep(0.25)
+        finally:
+            self.port.add_timing("arena_recovery_loading_wait", self.clock.perf_counter() - started)
 
     def _finish_support_bonus_toggle(self, image: Any, items: Sequence[Any], state: ArenaPageState) -> bool:
         """Use the existing three-frame/eight-second support confirmation limit.

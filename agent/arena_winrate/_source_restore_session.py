@@ -215,6 +215,7 @@ class SourceRestoreSession:
 
         self.source_guard_consecutive = 0
         self.non_target_guard_cache = None
+        self.raster_return_frame = None
 
         while self.clock.monotonic() < deadline:
             if self._observe_frame():
@@ -271,6 +272,14 @@ class SourceRestoreSession:
             if not self._confirm_page_guard():
                 return False
             if not self._confirm_slot_identity():
+                return False
+            # A two-frame refresh normally retains a third frame from the
+            # preceding page. A changed height needs three fresh frames; do
+            # not leave _card_images pointing outside the next contact's seed.
+            if (self.page_refresh_enabled and self.image.shape != self.page_source_seed[0].shape
+                    and (len(self.page_source_candidates) < 3 or self.page_source_candidates[-1] is not self.image)):
+                self.last_error = "waiting for three independent frames at the new height"
+                self.guard_confirmation_wait_from_capture = True
                 return False
             self.backend._card_rows[self.group_index] = self.row
             self.backend._card_images[self.group_index] = self.image
@@ -338,6 +347,7 @@ class SourceRestoreSession:
         self.semantic_identity_frames.clear()
         self.aligned_content_frames.clear()
         self.source_guard_consecutive = 0
+        self.raster_return_frame = None
         self.page_source_candidates.clear()
 
     @staticmethod
@@ -368,8 +378,13 @@ class SourceRestoreSession:
             self.card_slot is not None and len(self.accepted_row) == 6
             and self.source_guard_frames is self.page_guard_seed
             and self._valid_page_frames(self.page_source_seed)
-            and self._valid_page_frames(self.page_guard_seed, self.page_source_seed[0].shape)
+            and self._valid_page_frames(self.page_guard_seed)
+            and self._compatible_page_dimensions(self.page_guard_seed[0], self.page_source_seed[0])
         )
+
+    @staticmethod
+    def _compatible_page_dimensions(first, second) -> bool:
+        return first.shape[1:] == second.shape[1:] and abs(len(first) - len(second)) <= 1
 
     def _page_refresh_context_matches(self) -> bool:
         if not self.page_refresh_enabled:
@@ -391,10 +406,12 @@ class SourceRestoreSession:
             return
         frame = self.image
         if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
-                or frame.shape != self.page_source_seed[0].shape
+                or not self._compatible_page_dimensions(self.page_guard_seed[0], frame)
                 or any(np.shares_memory(frame, source) for source in self.page_source_seed)):
             self.page_source_candidates.clear()
             return
+        if self.page_source_candidates and self.page_source_candidates[-1].shape != frame.shape:
+            self.page_source_candidates.clear()
         if any(np.shares_memory(frame, source) for source in self.page_source_candidates):
             return
         self.page_source_candidates.append(frame)
@@ -410,7 +427,7 @@ class SourceRestoreSession:
             seed = next((source for source in reversed(self.page_source_seed)
                          if all(source is not fresh for fresh in frames)), None)
             frames = (seed, *frames)
-        if self._valid_page_frames(frames, self.page_source_seed[0].shape):
+        if self._valid_page_frames(frames, self.image.shape):
             self.page_source_store[self.group_index] = frames
             self.backend._increment("skill_card_page_source_refreshes")
 
@@ -458,6 +475,16 @@ class SourceRestoreSession:
                 guard_matches_source = any(errors and max(errors) <= CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR for errors in guard_error_sets)
                 if not guard_matches_source:
                     guard_matches_source = self._confirm_guard_outside_other_slots(guard_boxes)
+                if not guard_matches_source and self._confirm_raster_return(
+                    guard_boxes, source_guard_signatures, current_guard_signatures,
+                ):
+                    if self.raster_return_frame is None:
+                        self.reset_consecutive_evidence()
+                    self.raster_return_frame = self.image
+                    self.backend._increment("skill_card_source_restore_raster_matches")
+                    guard_matches_source = True
+                elif self.raster_return_frame is not None:
+                    self.reset_consecutive_evidence()
             except (PItemReferenceError, ArenaReaderError) as error:
                 raise ArenaReaderError(
                     "skill_card_source_guard_invalid",
@@ -481,6 +508,57 @@ class SourceRestoreSession:
             self._record_page_source_frame()
             if self.source_guard_consecutive < 2:
                 self.guard_confirmation_wait_from_capture = True
+                return False
+        return True
+
+    def _confirm_raster_return(self, boxes, sources, current) -> bool:
+        """Check the same six bands after a one-row change in capture height.
+
+        A different raster can perturb edges and the pale animated background.
+        It must still preserve page colour, local contrast, and a clear
+        separation from this transaction's actual open panel. The normal
+        clicked-slot check still runs, and mixed sizes cannot refresh sources.
+        """
+        first = self.source_guard_frames[0]
+        if (not isinstance(first, np.ndarray) or not isinstance(self.image, np.ndarray)
+                or self.image.dtype != np.uint8 or self.image.shape[1:] != first.shape[1:]
+                or abs(len(self.image) - len(first)) != 1 or len(boxes) != 6
+                or not self._page_refresh_context_matches()
+                or self.backend._skill_card_detail_overlay_guard_boxes(first) != boxes
+                or self.card_slot is None or len(self.accepted_row) != 6):
+            return False
+        previous = self.raster_return_frame
+        if previous is not None and (previous.shape != self.image.shape or np.shares_memory(previous, self.image)):
+            return False
+        key = (self.group_index, self.card_slot)
+        if (tuple(self.backend._card_rows.get(self.group_index, ())) != self.accepted_row
+                or not self.backend._detail_identity_proof_matches(
+                    key, self.expected_card_id, self.accepted_row[self.card_slot - 1],
+                )):
+            return False
+        opened = self.backend._detail_identity_proofs[key].detail_images
+        if not opened or any(not isinstance(frame, np.ndarray) or frame.shape not in (first.shape, self.image.shape)
+                             for frame in opened):
+            return False
+        # Only the raster fallback has a small local allowance. Bound both
+        # regional RMS (large patches) and signed colour shift (uniform veil).
+        target = np.asarray(current, dtype=np.float32)
+        if target.shape != (6, 24, 24, 3):
+            return False
+        tolerance = CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR
+        matched = 0
+        for source in sources:
+            delta = target - np.asarray(source, dtype=np.float32)
+            if (np.max(np.abs(delta.mean(axis=(0, 1, 2)))) <= tolerance
+                    and np.max(np.abs(delta.mean(axis=(1, 2)))) <= 2
+                    and np.max(np.mean(delta * delta, axis=(1, 2, 3))) <= 6 ** 2
+                    and np.max(np.maximum(np.abs(delta) - 8, 0).mean(axis=(1, 2, 3))) <= tolerance):
+                matched += 1
+        if matched < 2:
+            return False
+        for image in opened:
+            detail = self.signatures(image, boxes)
+            if any(max(self.signature_errors(source, detail), default=0) <= 8 for source in sources):
                 return False
         return True
 

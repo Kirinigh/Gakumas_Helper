@@ -166,7 +166,10 @@ class CardLayoutReader:
                 self.port._secondary_fixed_slot_fallback_enabled = True
             return
         except ArenaReaderError as error:
-            if group_index != 1:
+            if group_index != 1 or error.code not in {
+                "skill_card_layout_incomplete", "skill_card_layout_unstable",
+                "skill_card_content_generation_unstable", "skill_card_geometry_unstable",
+            }:
                 raise
             first_error = error
 
@@ -182,7 +185,11 @@ class CardLayoutReader:
             image=image,
         )
         assert first_error is not None
-        if rows and rows[0][0][1] <= int(image.shape[0] * 0.205):
+        if not rows:
+            # No measured displacement. Let the existing member recovery
+            # identify the page and any overlay before another gesture.
+            raise first_error
+        if rows[0][0][1] <= int(image.shape[0] * 0.205):
             if first_error.code == "skill_card_layout_incomplete":
                 raise ArenaReaderError(
                     "skill_card_secondary_row_missing",
@@ -321,6 +328,7 @@ class CardLayoutReader:
         started = self.clock.perf_counter()
         last_error = "no complete card frame"
         last_failure_code = "skill_card_layout_unstable"
+        replaced_capture = False
         instability: dict[tuple[int, int], dict[str, Any]] = {}
 
         def instability_summary() -> tuple[dict[str, Any], ...]:
@@ -350,9 +358,10 @@ class CardLayoutReader:
                 break
             capture_started = self.clock.monotonic()
             next_capture_not_before = capture_started + interval_seconds
-            image = self.port._capture()
-            observation = [image, None]
+            image = None
             try:
+                image = self.port._capture()
+                observation = [image, None]
                 observed = self.port._validated_card_group_rows(
                     image,
                     groups,
@@ -360,8 +369,16 @@ class CardLayoutReader:
                     detection_observation=observation,
                 )
             except ArenaReaderError as error:
+                if image is None:
+                    # Allow one failed job to interrupt sampling, never to
+                    # supply a vote, renew a deadline or authorize a swipe.
+                    if (error.code != "maa_screencap_failed" or replaced_capture
+                            or max(next_capture_not_before, self.clock.monotonic()) + 2 * interval_seconds >= deadline):
+                        raise
+                    replaced_capture = True
+                    self.port._increment("card_layout_capture_replacements")
                 last_error = str(error)
-                last_failure_code = "skill_card_layout_incomplete"
+                last_failure_code = error.code if image is None else "skill_card_layout_incomplete"
                 identity_caches.clear()
                 detections.clear()
                 capture_times.clear()

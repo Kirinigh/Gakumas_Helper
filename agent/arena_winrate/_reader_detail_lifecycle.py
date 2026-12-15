@@ -159,6 +159,7 @@ class DetailLifecycleReaderPort(Protocol):
     def _skill_card_retry_interaction_box(self, box: CardBox) -> CardBox: ...
 
     def _skill_card_source_box(self, key: tuple[int, int] | None) -> tuple[int, int, int, int] | None: ...
+    def _skill_card_scope_kwargs(self, slot_index: int) -> dict[str, Any]: ...
     def _skill_detail_other_source_slots(self, key: tuple[int, int], card_id: int) -> list[tuple[int, int]]: ...
     def _skill_detail_visual_ids(self, key: tuple[int, int]) -> tuple[int, ...]: ...
     def _stable_skill_card_source_ocr_counts(self, group_index: int) -> dict[str, int]: ...
@@ -252,6 +253,42 @@ class DetailLifecycleReader:
                     matches.add(other_key)
         return sorted(matches)
 
+    def _corroborate_open_title(
+        self, key: CardKey, card_id: int, candidate_ids: Sequence[int], image: Any, box: CardBox,
+    ) -> bool:
+        """Use only the current title observation and the frozen physical slot."""
+        group, slot = key
+        title_key = (id(image), tuple(sorted(set(candidate_ids))), tuple(box))
+        title = getattr(self.port, "_trusted_skill_card_title_rows_cache", {}).get(title_key)
+        source_counts = getattr(self.port, "_card_source_ocr_counts", {}).get(group)
+        if (title is None or title.image is not image or len(title.rows) != 1 or source_counts is None
+                or source_counts.get(title.rows[0]) or self.port._skill_card_source_box(key) != tuple(box)):
+            return False
+        gallery = getattr(self.port, "_card_reference_gallery", None)
+        frozen = getattr(self.port, "_card_source_guard_frames", {}).get(group, ())
+        frames = getattr(self.port, "_card_restoration_signatures", {}).get(group, ())
+        if (not callable(getattr(gallery, "corroborates_detail_family", None))
+                or not isinstance(frozen, tuple) or len(frozen) != 3 or not 1 <= slot <= 6
+                or not isinstance(frames, tuple) or len(frames) != 3
+                or any(len(row) != 6 or not isinstance(row[slot - 1], tuple)
+                       or len(row[slot - 1]) != 2 for row in frames)
+                or any(not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame is image
+                       or frame.shape != frozen[0].shape for frame in frozen)
+                or any(np.shares_memory(frozen[i], frozen[j]) for i in range(3) for j in range(i))):
+            return False
+        try:
+            catalog = self.port.catalog
+            canonical = catalog.normalize_skill_card_title_text(catalog.skill_card_title(card_id))
+            if (not canonical.endswith("+") or canonical != title.rows[0]
+                    or catalog.confirm_clicked_skill_card_by_exact_title(canonical) != card_id):
+                return False
+            eligible = self.port._skill_card_scope_kwargs(slot - 1).get("eligible_card_ids")
+            return bool(eligible and gallery.corroborates_detail_family(
+                tuple(row[slot - 1][1] for row in frames), card_id, candidate_ids, eligible,
+            ))
+        except (ArenaCatalogError, BadgeReferenceError):
+            return False
+
     def _accept_skill_detail_open_id(self, key: tuple[int, int], card_id: int, attempt: int) -> bool:
         visual_ids = self.port._skill_detail_visual_ids(key)
         if visual_ids and card_id not in visual_ids:
@@ -299,11 +336,14 @@ class DetailLifecycleReader:
             self.port._increment("skill_card_detail_reopened_title_rebinds")
         if attempt == 1 and key in self.state.rebind_ids:
             self.port._increment("skill_card_detail_id_reopen_successes")
+        self._remember_open_id(key, card_id)
+        return True
+
+    def _remember_open_id(self, key: CardKey, card_id: int) -> None:
         opened = self.state.open_ids
         if opened is None:
             opened = self.state.open_ids = {}
         opened[key] = card_id
-        return True
 
     def _assert_skill_detail_open_id(self, key: tuple[int, int] | None, card_id: int) -> None:
         expected = self.state.open_ids.get(key)
@@ -496,9 +536,11 @@ class DetailLifecycleReader:
                 except ArenaCatalogError as error:
                     source_error = error
                     self.port._increment("skill_card_source_title_ocr_unavailable")
+                # Only OCR failure can fall back to other evidence on this
+                # frame. A failed capture must not reuse a prior poll/contact.
+                detail_capture_started_at = self.clock.monotonic()
+                detail_image = self.io._capture()
                 try:
-                    detail_capture_started_at = self.clock.monotonic()
-                    detail_image = self.io._capture()
                     with limit_ocr_deadline(deadline, clock=self.clock.monotonic):
                         last_text = self.port._skill_card_detail_ocr_text(
                             detail_image,
@@ -523,7 +565,14 @@ class DetailLifecycleReader:
                         source_card_box=card_box,
                         source_card_slot=card_slot,
                     )
-                    accepted_open = self.port._accept_skill_detail_open_id(key, confirmed_card_id, attempt)
+                    if (attempt == 0 and expected_customization_count is not None and expected_customization_count > 0
+                            and candidate_ids and confirmed_card_id not in candidate_ids
+                            and self._corroborate_open_title(key, confirmed_card_id, candidate_ids, detail_image, card_box)):
+                        self._remember_open_id(key, confirmed_card_id)
+                        self.port._increment("skill_card_detail_source_art_confirmations")
+                        accepted_open = True
+                    else:
+                        accepted_open = self.port._accept_skill_detail_open_id(key, confirmed_card_id, attempt)
                     RecognitionProbe.observe_identity_check(
                         getattr(self.port, "_detail_failure_frames", None),
                         detail_image,
@@ -1101,25 +1150,40 @@ class DetailLifecycleReader:
             self.port._inferred_clicked_cards.pop(key, None)
             self.port._increment("skill_card_inferred_detail_reuses")
             return
+        expected_card_id = self.port._card_predictions.get(key)
         self.port._dismiss_skill_card_detail()
         try:
             self.port._assert_card_group_visible(
                 group_index,
                 card_slot=card_slot,
-                expected_card_id=self.port._card_predictions.get(key),
+                expected_card_id=expected_card_id,
             )
-        except ArenaReaderError:
+        except ArenaReaderError as error:
+            if error.code != "skill_card_close_failed":
+                raise
             image = self.io._capture()
             if len(self.port._ocr(image, r"^ステージ\s*[123]$")) >= 3:
                 raise ArenaReaderError(
                     "skill_card_close_left_member",
                     "closing a skill card unexpectedly left the member detail",
                 )
+            # Missing stage labels cannot prove that the detail is still open.
+            # Reuse this post-timeout capture as the first of the two title votes.
+            source_box = self.port._skill_card_source_box(key)
+            if (
+                not isinstance(expected_card_id, int) or isinstance(expected_card_id, bool)
+                or expected_card_id < 1 or source_box is None
+                or not self._skill_card_detail_close_retry_proven(
+                    group_index, expected_card_id, source_box, first_frame=image,
+                )
+            ):
+                raise
+            self.port._increment("skill_card_detail_close_retries")
             self.port._dismiss_skill_card_detail()
             self.port._assert_card_group_visible(
                 group_index,
                 card_slot=card_slot,
-                expected_card_id=self.port._card_predictions.get(key),
+                expected_card_id=expected_card_id,
             )
         self.port._finish_card_transaction(key)
 
@@ -1171,6 +1235,8 @@ class DetailLifecycleReader:
         group_index: int,
         expected_card_id: int,
         source_card_box: tuple[int, int, int, int] | None = None,
+        *,
+        first_frame: Any = None,
     ) -> bool:
         """Prove on two fresh frames that the same detail overlay stayed open."""
 
@@ -1182,7 +1248,7 @@ class DetailLifecycleReader:
         if exact_resolver is None:
             return False
         for frame_index in range(2):
-            image = self.io._capture()
+            image = first_frame if frame_index == 0 and first_frame is not None else self.io._capture()
             title_text = self.port._authoritative_skill_card_title_text(
                 group_index,
                 image,

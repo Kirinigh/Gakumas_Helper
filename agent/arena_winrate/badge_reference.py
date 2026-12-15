@@ -420,6 +420,62 @@ class BadgeReferenceGallery:
         np.abs(differences, out=differences)
         return np.mean(differences, axis=(1, 2, 3))
 
+    def corroborates_detail_family(
+        self, queries: Sequence[Any], card_id: int, visual_ids: Sequence[int], eligible_card_ids: frozenset[int],
+    ) -> bool:
+        """Corroborate a known title only. Never infer an ID, upgrade or badge.
+
+        The top half of each frozen 16x16 content signature has the same
+        sampling grid as the gallery. Keep the centre clear of left icons,
+        the border and right-hand numbers. Compare all legal families, not
+        just the one suggested by the title.
+        """
+        import numpy as np
+
+        if (len(queries) != 3 or card_id not in eligible_card_ids
+                or any(not isinstance(q, np.ndarray) or q.dtype != np.uint8 or q.shape != (16, 16, 3)
+                       for q in queries)):
+            return False
+        indices, references, groups = self._eligible_scope(eligible_card_ids)
+        # A missing legal reference could otherwise hide the true rival.
+        available = self.business_ids[indices]
+        if not eligible_card_ids.issubset(map(int, available)):
+            return False
+        families = {self.visual_group_ids[i] for i in indices[available == card_id]}
+        if len(families) != 1:
+            return False
+        family = families.pop()
+        if (not family or family in self._provisional_candidates or len(groups) < 2
+                or any(int(self.business_ids[i]) in visual_ids for i in indices[groups[family]])):
+            return False
+
+        def normalized(images):
+            art = images[:, 1:8, 5:12].astype(np.float32)
+            art -= art.mean(axis=(1, 2), keepdims=True)
+            matrix = art.reshape(len(art), -1)
+            norm = np.linalg.norm(matrix, axis=1, keepdims=True)
+            # A flat centre cannot corroborate a title, even after scaling.
+            return np.divide(matrix, norm, out=np.zeros_like(matrix), where=norm >= 8 * np.sqrt(matrix.shape[1]))
+
+        vectors = normalized(np.stack(queries))
+        templates = normalized(references)
+        scores = np.einsum("ij,kj->ik", templates, vectors)
+        ranking = self._eligible_rankings[frozenset(eligible_card_ids)]
+        best = np.maximum.reduceat(scores[ranking.row_order], ranking.starts, axis=0)
+        position = ranking.names.index(family)
+        own = best[position].copy()
+        best[position] = -np.inf
+        # Close scores stay on the existing second-opening path. Every
+        # independent source frame must pass, including the weakest one.
+        if not (np.all(own >= .65) and np.all(own - best.max(axis=0) >= .12)):
+            return False
+        # A competitor can share this texture even when obscured in the
+        # current frame. Beat every cross-family clean match for the title.
+        members = groups[family]
+        overlap = np.einsum("ij,kj->ik", templates[members], templates)
+        overlap[:, members] = -np.inf
+        return bool(np.all(own > overlap.max() + 1e-5))
+
     def measure_identity(
         self,
         image: Any,

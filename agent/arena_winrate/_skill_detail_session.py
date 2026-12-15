@@ -26,6 +26,7 @@ from ._reader_evidence import (
     _SourceBackgroundOcrBudget,
     _effect_roi_observation_count,
 )
+from ._detail_effect_layout import TierConflict, SplitTierConflict
 
 _POSITIVE_CROP_OCR_SECONDS = 0.20
 _POSITIVE_CROP_MINIMUM_REMAINING_SECONDS = 0.60
@@ -224,6 +225,7 @@ class SkillDetailSession:
         self.cost_fallback_confirmation_extension_applied = False
 
         self.terminal_error: ArenaReaderError | None = None
+        self.tier_conflict: TierConflict | None = None
 
         self.pending_title_error: ArenaReaderError | None = None
 
@@ -271,8 +273,18 @@ class SkillDetailSession:
                     return step
             if self.terminal_error is not None:
                 break
+            conflict = self.tier_conflict
+            previous = self.frame_capture_started_at
             with limit_ocr_deadline(self.deadline, clock=self.clock.monotonic):
                 read_next_frame = self._read_next_frame()
+            if conflict is not None and not (
+                read_next_frame and self.text and self.clock.monotonic() < self.deadline
+                and self.frame_capture_started_at > previous
+                and conflict.same_opening(self.backend, self.key, self.detail_image, self.transaction_token, self.last_contact_released_at)
+                and conflict.clears(self.backend, self.detail_image)
+            ):
+                self.terminal_error = conflict
+                break
             if not read_next_frame:
                 break
         return self._raise_failure()
@@ -510,6 +522,20 @@ class SkillDetailSession:
                 self.zero_candidate = self.positive_candidate = self.cost_fallback_candidate = None
                 self.positive_confirmation_wait_from_capture = False
                 return _FrameStep.REPEAT
+            if (isinstance(error, TierConflict) and self.tier_conflict is None and self.frame_is_settled
+                    and error.dispute.card_id in self.candidate_ids and self.clock.monotonic() + 0.08 < self.deadline
+                    and error.same_opening(self.backend, self.key, error.images[0], self.transaction_token, self.last_contact_released_at)):
+                # Two views of this image cannot settle a disagreement. Discard
+                # the whole observation and every vote before it. Use only the
+                # existing capture path, deadline and confirmation requirements.
+                self.tier_conflict = error
+                self.text = ""
+                self.zero_candidate = self.positive_candidate = self.cost_fallback_candidate = None
+                self.positive_crop_confirmation = None
+                self.positive_confirmation_wait_from_capture = False
+                self.detail_identity_observations.clear()
+                self.backend._increment("skill_card_detail_tier_refreshes")
+                return _FrameStep.NEXT
             if error.code in {
                 "skill_card_detail_id_changed",
                 "skill_card_cost_fallback_changed",
@@ -614,6 +640,9 @@ class SkillDetailSession:
         return True
 
     def _try_positive_confirmation_crop(self, capture_started_at):
+        if self.tier_conflict is not None:
+            # A limited crop cannot establish that a disputed location cleared.
+            return None
         expected = self.positive_candidate
         read_crop = getattr(self.backend, "_read_positive_confirmation_crop", None)
         previous = self.backend._card_detail_images.get(self.key)
@@ -657,6 +686,8 @@ class SkillDetailSession:
             # through both direct and badge paths without renewing the budget.
             self.terminal_error.retry_whole_read = False
             raise self.terminal_error
+        if self.tier_conflict is not None:
+            raise self.tier_conflict
         if self.pending_title_error is not None:
             self.pending_title_error.retry_whole_read = False
             raise self.pending_title_error
@@ -762,6 +793,11 @@ class SkillDetailSession:
             return text, True
         return text, False
 
+    def _same_tier_opening(self, error):
+        return error.same_opening(
+            self.backend, self.key, self.detail_image, self.transaction_token, self.last_contact_released_at,
+        )
+
     def _resolve_current_text(self):
         try:
             self.resolved = self.backend._resolve_clicked_card_text(
@@ -813,9 +849,18 @@ class SkillDetailSession:
                     card_id, allow_enhanced_when_empty=initial_error.code == "skill_card_detail_ambiguous",
                 )
             except ArenaReaderError as roi_error:
-                if initial_error.code != "skill_card_detail_ambiguous" and self._empty_effect_roi(roi_error):
+                if initial_error.code == "skill_card_detail_ambiguous" or not self._empty_effect_roi(roi_error):
+                    raise
+                if not isinstance(initial_error, SplitTierConflict) or not self._same_tier_opening(initial_error):
                     raise initial_error from roi_error
-                raise
+                # Only the complete, positioned pair can use enhancement here.
+                # A plain crop, even a readable one, cannot replace raw digits.
+                self.roi_text = self._read_enhanced_effect_roi(card_id)
+                if not getattr(self.roi_text, "recovered_full_text", None):
+                    raise initial_error from roi_error
+                enhanced_without_ordinary = True
+            if isinstance(initial_error, SplitTierConflict) and not self._same_tier_opening(initial_error):
+                raise initial_error
             self._consume_effect_roi_full_text()
             self.same_frame_effect_roi_context = (
                 self.text,
