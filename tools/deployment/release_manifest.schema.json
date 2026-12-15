@@ -197,6 +197,7 @@
           "type": "object",
           "required": ["numpy", "onnxruntime", "opencv-python-headless", "pillow", "pyyaml"],
           "properties": {
+            "faiss-cpu": { "type": "string", "minLength": 1 },
             "numpy": { "type": "string", "minLength": 1 },
             "onnxruntime": { "type": "string", "minLength": 1 },
             "opencv-python-headless": { "type": "string", "minLength": 1 },
@@ -305,6 +306,7 @@
             "ASSET_PROVENANCE.md": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/gakumas-tools-LICENSE": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/GAME-CONTENT-NOTICE.md": { "$ref": "#/$defs/sha256" },
+            "THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/MFAAvalonia-LICENSE": { "$ref": "#/$defs/sha256" },
             "assets/arena-winrate/THIRD_PARTY_NOTICES/gakumas-tools-LICENSE": { "$ref": "#/$defs/sha256" },
             "assets/arena-winrate/THIRD_PARTY_NOTICES/Node.js-LICENSE": { "$ref": "#/$defs/sha256" }
