@@ -45,7 +45,8 @@ def formation_assets(*, what=FORMATION_KINDS):
             support = hiro_module('vision.support')
             index = _formation_file(Path('assets/pack/support/index.json'))
             pack = index.parents[1]
-            if not index.is_file() or not any((pack / 'support').glob('*.png')):
+            prepared = pack / 'support/support_features.npz'
+            if not index.is_file() or not (prepared.is_file() or any((pack / 'support').glob('*.png'))):
                 raise ValueError('自动编成缺少 Hiro 支援卡图，可改用游戏内保存的套组。')
             scope.enter_context(_replace(assets, 'support_dir', lambda: pack / 'support'))
             support._library.cache_clear()

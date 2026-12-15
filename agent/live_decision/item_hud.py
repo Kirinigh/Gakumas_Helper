@@ -5,6 +5,7 @@ import json
 import math
 import time
 import logging
+import zipfile
 from functools import lru_cache
 from dataclasses import dataclass
 
@@ -173,6 +174,26 @@ def load_hud_references(directory, required_ids, sizes=(REGULAR.icon_size, COMPA
             mask = cv2.erode((resized[:, :, 3] > 180).astype(np.uint8), np.ones((3, 3), np.uint8))
             if mask.sum() >= 20:
                 templates.append((path.stem, highpass(resized[:, :, :3]), mask))
+    bank = directory / "hud.library"
+    if bank.is_file():
+        with zipfile.ZipFile(bank) as archive:
+            order = json.loads(archive.read("order.json"))
+            if not order or len(set(order)) != len(order):
+                raise ValueError("Invalid item template index")
+            for size, templates in references.items():
+                raw = {row[0] for row in templates}
+                for key in order:
+                    if key in raw:
+                        continue
+                    encoded = archive.read(f"{size}/{key}")
+                    image = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_UNCHANGED)
+                    if image is None or image.shape != (size, size, 4):
+                        raise ValueError("Invalid item template")
+                    # These masks already include the HUD erosion.
+                    mask = image[:, :, 3] // 255
+                    if mask.sum() >= 20:
+                        templates.append((key, highpass(image[:, :, :3]), mask))
+                templates.sort(key=lambda row: (row[0] + ".webp").casefold())
     if any(len(templates) < 2 or not crosswalk.keys() <= {row[0] for row in templates}
            for templates in references.values()):
         raise ValueError("Live item icon source is incomplete")

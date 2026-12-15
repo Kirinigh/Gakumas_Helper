@@ -45,6 +45,12 @@ def _manifest(runtime: Path, expected_sha256: str) -> tuple[str, dict[str, str],
     if not isinstance(files, dict) or RUNTIME_MANIFEST in files:
         raise BuildError("Hiro runtime manifest has an invalid file inventory")
     selected = master_paths(revision)
+    packed = (MASTER_ROOT / revision / "catalog.tables").as_posix()
+    database = (MASTER_ROOT / revision / "catalog.sqlite").as_posix()
+    if packed in files:
+        if database in files:
+            raise BuildError("Hiro master includes both packed and full catalogs")
+        selected = (selected - {database}) | {packed}
     build_report = (MASTER_ROOT / revision / "build.json").as_posix()
     if build_report not in files:
         selected -= {build_report}
@@ -96,15 +102,36 @@ def _check_master_pair(root: Path, revision: str, hashes: dict[str, str]) -> Non
         raise BuildError("Hiro master files disagree on the snapshot revision")
     if pointer.get("database") != f"{revision}/catalog.sqlite":
         raise BuildError("Hiro master pointer selects a different database")
+    if not isinstance(native.get("tables"), dict) or not native["tables"] or not isinstance(native.get("rules"), dict):
+        raise BuildError("Hiro native master does not contain its tables and rules")
+    if db_path.as_posix() not in hashes:
+        # Verify the actual reconstructed pages with the same Python runtime as the release.
+        from importlib.util import module_from_spec, spec_from_file_location
+
+        reader = Path(__file__).resolve().parents[2] / "agent/live_decision/packed_master.py"
+        spec = spec_from_file_location("packed_master", reader)
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory(prefix=".master-", dir=root.parent) as temp:
+            database = Path(temp) / db_path.name
+            module._restore(root / snapshot / "catalog.tables", database, pointer)
+            verified = {**hashes, db_path.as_posix(): sha256_file(database)}
+            _check_database(database, pointer, bindings, verified, revision)
+    else:
+        _check_database(root / db_path, pointer, bindings, hashes, revision)
+
+
+def _check_database(path, pointer, bindings, hashes, revision):
+    snapshot = MASTER_ROOT / revision
+    db_path = snapshot / "catalog.sqlite"
+    source_manifest = snapshot / "manifest.json"
     expected = {"database_sha256": hashes[db_path.as_posix()].casefold(),
                 "manifest_sha256": hashes[source_manifest.as_posix()].casefold()}
     for document in bindings:
         if any(str(document.get(field, "")).casefold() != digest for field, digest in expected.items()):
             raise BuildError("Hiro master pointer or build report disagrees with the pinned database or source")
-    if not isinstance(native.get("tables"), dict) or not native["tables"] or not isinstance(native.get("rules"), dict):
-        raise BuildError("Hiro native master does not contain its tables and rules")
     try:
-        with closing(sqlite3.connect((root / db_path).as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             row = db.execute("SELECT value FROM metadata WHERE key = ?", ("snapshot",)).fetchone()
         identity = json.loads(row[0]) if row else None
     except (sqlite3.Error, ValueError, TypeError) as error:

@@ -191,6 +191,18 @@ def load_default_drink_icons(directory, catalog_ids):
                 and (item.isascii() and item.isdecimal() or item == EVENT_GREEN_JUICE_ID) for item in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError('default drink icon manifest contains duplicate or unknown IDs')
-    references = {item: cv2.imdecode(np.frombuffer((directory / f'{item}.png').read_bytes(), dtype=np.uint8),
+    def icon_file(item):
+        raw = directory / f'{item}.png'
+        if raw.is_file():
+            return raw
+        from .hiro_runtime import hiro_runtime_root
+        runtime = hiro_runtime_root()
+        name = manifest.get('source_files', {}).get(item)
+        if (directory.resolve() != (runtime.parents[2] / 'hif_drink_icons').resolve()
+                or not isinstance(name, str) or not name.endswith('.png') or any(c in name for c in '/\\:')):
+            raise ValueError('default drink icon source is not available')
+        return runtime / 'assets/pack/icons/drink' / name
+
+    references = {item: cv2.imdecode(np.frombuffer(icon_file(item).read_bytes(), dtype=np.uint8),
                                    cv2.IMREAD_UNCHANGED) for item in ids}
     return DrinkIconRecognizer(references, catalog_ids=catalog_ids) if len(references) >= 2 else None

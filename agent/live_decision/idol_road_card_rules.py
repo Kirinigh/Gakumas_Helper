@@ -86,7 +86,8 @@ def _tower_catalog_rows(table, pattern):
     shared = shared_master_rows('tower-runtime', (table,), revision=_MASTER, pattern=pattern)
     if shared is not None:
         return tuple(shared[table])
-    path = hiro_runtime_root() / 'vendor/gakumas-player/data/master' / _MASTER / 'catalog.sqlite'
+    from .packed_master import master_directory
+    path = master_directory(hiro_runtime_root(), _MASTER) / _MASTER / 'catalog.sqlite'
     if not path.is_file():
         return ()
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:

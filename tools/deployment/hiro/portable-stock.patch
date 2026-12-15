@@ -1,0 +1,207 @@
+diff --git a/src/hiro/vision/idols.py b/src/hiro/vision/idols.py
+--- a/src/hiro/vision/idols.py
++++ b/src/hiro/vision/idols.py
+@@ -39,14 +39,30 @@
+ @cache
+ def _db() -> tuple[tuple[str, ...], np.ndarray]:
+     d = _idol_dir()
+-    files = sorted(d.glob("*.png")) if d is not None and d.is_dir() else []
+-    keys, vecs = [], []
+-    for f in files:
+-        img = cv2.imread(str(f))
+-        if img is not None:
+-            keys.append(f.name)
+-            vecs.append(descriptor(img))
+-    return tuple(keys), (np.stack(vecs) if vecs else np.zeros((0, BINS**3 * 9), np.float32))
++    rows = {}
++    folders = [d] if d is not None and d.is_dir() else []
++    if folders and (d / "idol_hist.npz").is_file():
++        from hiro import plugins
++
++        with np.load(d / "idol_hist.npz", allow_pickle=False) as data:
++            keys, counts = data["keys"].tolist(), data["counts"]
++            if (str(data["opencv"]) != cv2.__version__ or counts.dtype != np.uint16
++                    or counts.shape != (len(keys), 9, BINS, BINS, BINS) or len(set(keys)) != len(keys)):
++                raise ValueError("Invalid idol feature bank")
++            for key, group in zip(keys, counts, strict=True):
++                rows[key] = np.concatenate([cv2.normalize(x, x).ravel() for x in group.astype(np.float32)])
++        extra = getattr(plugins.get("asset_source"), "game_data_extra", None)
++        if extra and (more := extra("idol_cards")) is not None:
++            folders.append(more)
++    for folder in folders:
++        for path in sorted(folder.glob("*.png")):
++            if folder != d and path.name in rows:
++                continue
++            img = cv2.imread(str(path))
++            if img is not None:
++                rows[path.name] = descriptor(img)
++    keys = tuple(sorted(rows, key=Path))
++    return keys, (np.stack([rows[k] for k in keys]) if keys else np.zeros((0, BINS**3 * 9), np.float32))
+
+
+ def query(img: np.ndarray, threshold: float | None = None) -> tuple[str, float] | None:
+diff --git a/src/hiro/vision/support.py b/src/hiro/vision/support.py
+--- a/src/hiro/vision/support.py
++++ b/src/hiro/vision/support.py
+@@ -40,6 +40,11 @@
+
+ def _vec(bgr: MatLike) -> np.ndarray:
+     g = cv2.cvtColor(cv2.resize(bgr, VEC, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32).ravel()
++    return _normalize(g)
++
++
++def _normalize(g: np.ndarray) -> np.ndarray:
++    g = g.astype(np.float32).ravel()
+     g -= g.mean()
+     return g / (np.linalg.norm(g) + 1e-6)
+
+@@ -50,14 +55,22 @@
+     if folder is None:
+         return [], np.zeros((0, 1), np.float32), {}  # 没有支援卡图：support_card_id 给 None
+     index = json.loads((folder / "index.json").read_text(encoding="utf-8")) if (folder / "index.json").exists() else {}
+-    keys, rows = [], []
++    vectors = {}
++    bank = folder / "support_features.npz"
++    if bank.is_file():
++        with np.load(bank, allow_pickle=False) as data:
++            ids, rows = data["keys"].tolist(), data["hiro"]
++            if (str(data["opencv"]) != cv2.__version__ or rows.dtype != np.uint8
++                    or rows.shape != (len(ids), VEC[1], VEC[0]) or len(ids) != len(set(ids))):
++                raise ValueError("Invalid support feature bank")
++            vectors = {key: _normalize(row) for key, row in zip(ids, rows, strict=True)}
+     for png in sorted(folder.glob("*.png")):
+         im = cv2.imread(str(png), cv2.IMREAD_UNCHANGED)
+         if im is None:
+             continue
+-        keys.append(png.stem)
+-        rows.append(_vec(im[: int(im.shape[0] * ART_TOP), :, :3]))
+-    return keys, np.stack(rows), index
++        vectors[png.stem] = _vec(im[: int(im.shape[0] * ART_TOP), :, :3])
++    keys = sorted(vectors, key=lambda key: folder / (key + ".png"))
++    return keys, np.stack([vectors[k] for k in keys]), index
+
+
+ def _match_cell(img: MatLike, x: int, y: int) -> tuple[float, float, str, tuple[int, int]]:
+diff --git a/src/hiro/vision/items.py b/src/hiro/vision/items.py
+--- a/src/hiro/vision/items.py
++++ b/src/hiro/vision/items.py
+@@ -8,6 +8,7 @@
+ """
+
+ import json
++import zipfile
+ from dataclasses import dataclass
+ from functools import cache
+ from pathlib import Path
+@@ -47,17 +48,11 @@
+     @classmethod
+     def load(cls, folder: Path, size: int) -> "IconLibrary":
+         keys, rows, masks = [], [], []
+-        for png in sorted(folder.glob("*.png")):
+-            im = cv2.imread(str(png), cv2.IMREAD_UNCHANGED)
+-            if im is None or im.ndim != 3 or im.shape[2] not in (3, 4):
+-                continue
+-            if im.shape[2] == 3:
+-                im = _white_bg_to_alpha(im)  # KAA 公开数据的饮料图：白底 RGB
+-            im = cv2.resize(im, (size, size), interpolation=cv2.INTER_AREA)
++        for key, im in _icon_images(folder, size):
+             m = np.repeat((im[:, :, 3] > 128)[:, :, None], 3, axis=2).ravel().astype(np.float32)
+             t = _highpass(im[:, :, :3]).ravel()
+             t = (t - (t * m).sum() / m.sum()) * m
+-            keys.append(png.stem)
++            keys.append(key)
+             rows.append(t / (np.linalg.norm(t) + 1e-6))
+             masks.append(m)
+         if not keys:
+@@ -89,6 +84,32 @@
+             top = np.argsort(-col)[:2]  # 自建图库可能只有一两个图标（argpartition(kth=2) 要求至少 3 个）
+             out.append([(float(col[i]), self.keys[i]) for i in top] + [(0.0, "")] * (2 - len(top)))
+         return out
++
++
++def _icon_images(folder: Path, size: int):
++    from contextlib import ExitStack
++
++    bank = folder / "pitem.library"
++    raw = {path.stem: path for path in folder.glob("*.png")}
++    with ExitStack() as scope:
++        archive = scope.enter_context(zipfile.ZipFile(bank)) if bank.is_file() else None
++        order = json.loads(archive.read("order.json")) if archive else []
++        if len(order) != len(set(order)):
++            raise ValueError("Invalid item order")
++        for key in sorted(raw.keys() | set(order), key=lambda k: folder / (k + ".png")):
++            if key in raw:
++                im = cv2.imread(str(raw[key]), cv2.IMREAD_UNCHANGED)
++                if im is None or im.ndim != 3 or im.shape[2] not in (3, 4):
++                    continue
++                if im.shape[2] == 3:
++                    im = _white_bg_to_alpha(im)
++                yield key, cv2.resize(im, (size, size), interpolation=cv2.INTER_AREA)
++            else:
++                encoded = archive.read(f"{size}/{key}")
++                im = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
++                if im is None or im.shape != (size, size, 4):
++                    raise ValueError("Invalid item template")
++                yield key, im
+
+
+ def _white_bg_to_alpha(bgr: np.ndarray, tol: int = 12) -> np.ndarray:
+diff --git a/src/hiro/defaults/assets.py b/src/hiro/defaults/assets.py
+--- a/src/hiro/defaults/assets.py
++++ b/src/hiro/defaults/assets.py
+@@ -142,6 +142,14 @@
+         best, best_n = None, 0
+         for p in paths:
+             n = sum(1 for _ in p.iterdir()) if p.is_dir() else 0
++            if (p / "support_features.npz").is_file():
++                import numpy as np
++                with np.load(p / "support_features.npz", allow_pickle=False) as data:
++                    n += len(data["keys"]) - 1
++            if (p / "pitem.library").is_file():
++                import zipfile
++                with zipfile.ZipFile(p / "pitem.library") as archive:
++                    n += len(json.loads(archive.read("order.json"))) - 1
+             if n > best_n:
+                 best, best_n = p, n
+         return best
+@@ -157,6 +165,9 @@
+         """公开游戏图的原图目录：idol_cards（选偶像，hiro.vision.idols）/ skill_cards（卡面图库 hiro.vision.card_db、卡格缩略图）
+         / drinks（饮料图标）。随仓库素材包里同类的图合成过底色，特征和原图不同，这几处要原图。
+         补过新卡（game_data_extra）时给的是合并目录（_overlay）：原图在前、只多出原图没有的新卡。"""
++        if category == "idol_cards" and (self.kaa / category / "idol_hist.npz").is_file():
++            # The reader merges additional PNGs without materializing a stock overlay.
++            return self.kaa / category
+         return _overlay(
+             self._first_dir(self.kaa / category), self.game_data_extra(category), self._overlay_root() / category
+         )
+diff --git a/src/hiro/game_images_update.py b/src/hiro/game_images_update.py
+--- a/src/hiro/game_images_update.py
++++ b/src/hiro/game_images_update.py
+@@ -139,6 +139,10 @@
+         for cat in CATEGORIES:
+             base = base_dir() / cat
+             indexed = set()
++            if cat == "idol_cards" and (base / "idol_hist.npz").is_file():
++                import numpy as np
++                with np.load(base / "idol_hist.npz", allow_pickle=False) as hist:
++                    indexed.update(hist["keys"].tolist())
+             if cat == "skill_cards" and not (base.is_dir() and any(base.iterdir())):
+                 from hiro.vision.prebuilt_raw_cards import stock_skill_names
+
+diff --git a/src/hiro/cli/cmd_doctor.py b/src/hiro/cli/cmd_doctor.py
+--- a/src/hiro/cli/cmd_doctor.py
++++ b/src/hiro/cli/cmd_doctor.py
+@@ -375,7 +375,12 @@
+     counts = {}
+     for cat in GAME_IMAGE_MIN:
+         d = root / cat
+-        counts[cat] = sum(1 for p in d.iterdir() if p.suffix.lower() in IMAGE_EXT) if d.is_dir() else 0
++        names = {p.name for p in d.iterdir() if p.suffix.lower() in IMAGE_EXT} if d.is_dir() else set()
++        if cat == "idol_cards" and (d / "idol_hist.npz").is_file():
++            import numpy as np
++            with np.load(d / "idol_hist.npz", allow_pickle=False) as hist:
++                names.update(hist["keys"].tolist())
++        counts[cat] = len(names)
+     short = [GAME_IMAGE_NAMES[c] for c, n in counts.items() if n < GAME_IMAGE_MIN[c]]
+     summary = "、".join(f"{GAME_IMAGE_NAMES[c]} {n} 张" for c, n in counts.items())
+     if short:

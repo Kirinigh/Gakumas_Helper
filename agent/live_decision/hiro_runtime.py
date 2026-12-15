@@ -29,7 +29,8 @@ def hiro_source():
     if not exam.is_file():
         raise ImportError(f'Hiro {HIRO_REVISION} exam source unavailable: {exam}')
     os.environ['GAKUMAS_PLAYER'] = str(runtime / 'vendor/gakumas-player')
-    os.environ['GAKUMAS_MASTER_DIR'] = str(runtime / 'vendor/gakumas-player/data/master')
+    from .packed_master import master_directory
+    os.environ['GAKUMAS_MASTER_DIR'] = str(master_directory(runtime, HIRO_MASTER_REVISION))
     os.environ['GAKUMAS_MASTER_COMMIT'] = HIRO_MASTER_REVISION
     os.environ['HIRO_TOWER_BINDINGS'] = str(runtime / 'tower_bindings.json')
     os.environ['GAKUMAS_EXAM_RS_CACHE'] = str(runtime / 'native-master')
