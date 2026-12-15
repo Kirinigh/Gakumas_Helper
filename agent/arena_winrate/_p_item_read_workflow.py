@@ -65,6 +65,8 @@ def _primary_image_risk(
     if (scale and scale.get("outcome") == "accepted"
             and competing_titles(scale["original_id"], scale["expanded_id"])):
         return "scale_winner_changed"
+    if scale and scale.get("accepted_review") and decision.p_item_id != scale["original_id"]:
+        return "scale_review_winner_changed"
     if runtime is None or len(decision.top_k) < 2 or decision.margin is None:
         return None
     first, second = decision.top_k[:2]
@@ -298,6 +300,13 @@ class PItemReadWorkflow:
         generation_attempt = 0
         matching_seconds = 0.0
         runtime = getattr(getattr(self.port.p_item_reader, "gallery", None), "runtime", None)
+        if slot_domains is not None and runtime is not None:
+            def review_primary_scale(decision: PItemReferenceDecision) -> bool:
+                return _primary_image_risk(
+                    decision, catalog, slot_domains[0], runtime,
+                ) == "close_distinct_title_families"
+
+            read_scope["review_primary_scale"] = review_primary_scale
         content_generation_errors: tuple[float, ...] = ()
         content_generation_rejected_windows = 0
         while generation_attempt < 2:

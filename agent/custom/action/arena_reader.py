@@ -240,6 +240,7 @@ class PItemReader(Protocol):
         eligible_p_item_ids_by_slot: Sequence[frozenset[int]] | None = None,
         scale_fallback_allowed_by_slot: Sequence[bool] | None = None,
         identity_thresholds_by_slot: Sequence[tuple[float, float] | None] | None = None,
+        review_primary_scale: Callable[[PItemReferenceDecision], bool] | None = None,
     ) -> Sequence[PItemReferenceDecision]: ...
 
 
@@ -289,6 +290,7 @@ class Task085PItemReader:
         eligible_p_item_ids_by_slot: Sequence[frozenset[int]] | None = None,
         scale_fallback_allowed_by_slot: Sequence[bool] | None = None,
         identity_thresholds_by_slot: Sequence[tuple[float, float] | None] | None = None,
+        review_primary_scale: Callable[[PItemReferenceDecision], bool] | None = None,
     ) -> Sequence[PItemReferenceDecision]:
         if eligible_p_item_ids_by_slot is not None and len(eligible_p_item_ids_by_slot) != len(boxes):
             raise PItemReferenceError("P-item candidate domains must match the screen slots")
@@ -308,6 +310,8 @@ class Task085PItemReader:
                 eligible_p_item_ids=(eligible_p_item_ids if eligible_p_item_ids_by_slot is None else eligible_p_item_ids_by_slot[slot_index]),
                 **({} if identity_thresholds_by_slot is None or identity_thresholds_by_slot[slot_index] is None
                    else {"identity_thresholds": identity_thresholds_by_slot[slot_index]}),
+                **({} if slot_index != 0 or review_primary_scale is None
+                   else {"review_accepted_scale": review_primary_scale}),
             )
 
         with ThreadPoolExecutor(max_workers=min(2, len(boxes))) as executor:
