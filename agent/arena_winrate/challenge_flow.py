@@ -1724,6 +1724,32 @@ class ArenaChallengeRecordStore:
         self._write_atomic(self.pending_path, pending)
         return pending
 
+    @staticmethod
+    def can_probe_battle_retry(pending: Mapping[str, Any]) -> bool:
+        """The skip loop may offer a retry before the TAP or result wait starts."""
+        started = pending.get("battle_started")
+        if (pending.get("lifecycle_state") != CHALLENGE_LIFECYCLE_INTENT
+                or not isinstance(started, Mapping) or started.get("ticket_consumption_verified") is not True):
+            return False
+        budget = ArenaChallengeRecordStore._recovery_budget(pending)
+        return not (
+            budget["communication_retries"] or budget["outcome_taps"] or budget["capture_attempts"]
+            or "page_wait" in budget or budget.get("battle_retry_deferred")
+        )
+
+    def defer_battle_retry(self, capture_id: str) -> None:
+        """Don't repeatedly restart the native wait on a flickering dialog.
+
+        The original timeout recovery keeps its single input allowance.
+        """
+        pending = self._pending_for_capture(capture_id)
+        if not self.can_probe_battle_retry(pending):
+            raise ArenaChallengeFlowError("battle retry observation is no longer current")
+        budget = self._recovery_budget(pending)
+        budget["battle_retry_deferred"] = True
+        pending["result_recovery"] = budget
+        self._write_atomic(self.pending_path, pending)
+
     def reserve_communication_retry(self, capture_id: str) -> bool:
         pending = self._pending_for_capture(capture_id)
         if not pending.get("battle_started"):

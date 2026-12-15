@@ -42,6 +42,7 @@ from arena_winrate.decision import HIGHEST_WIN_RATE_FALLBACK_RULE
 from arena_winrate.task_log import arena_task_log, diagnostic_logger, opponent_rates_message
 from maa.agent.agent_server import AgentServer
 from arena_winrate._reader_io import read_screen_ocr
+from arena_winrate._screencap import ArenaCaptureError, capture_challenge_frame
 from arena_winrate.progressive import ProgressiveArenaService
 from arena_winrate.action_probe import ActionProbe
 from arena_winrate.cancellation import (
@@ -1129,9 +1130,10 @@ class ChallengeAuto(CustomAction):
             )
 
         if mode in {"auto", "max", "min"}:
-            cancellation_for(context).check()
-            image = context.tasker.controller.post_screencap().wait().get()
-            cancellation_for(context).check()
+            try:
+                image = capture_challenge_frame(context)
+            except ArenaCaptureError as error:
+                return _stop_with_error(context, "竞技场对手页截图失败，未选择对手", error)
             detail = _challenge_rating_rows(context, image, [54, 634, 233, 447], expected_count=3)
             cancellation_for(context).check()
             if not detail.rows:
@@ -1637,11 +1639,31 @@ class ArenaChallengeStartOnce(CustomAction):
             return False
         store = ArenaChallengeRecordStore()
         pending = store.load_pending()
-        if pending is not None:
+        cancellation_for(context).check()
+        if pending is None:
+            # Only the original direct selectors run without a stored decision.
+            # A lost win-rate record must not turn Start into an untracked click.
+            mode = _resolved_challenge_params(context).get("mode", "win_rate")
+            if mode not in {"fixed", "random", "auto", "max", "min"}:
+                return _stop_with_error(context, "竞技场未找到本轮选敌记录，未发送开始")
+        else:
+            if pending.get("start_reservation_required") is not True:
+                return _stop_with_error(context, "竞技场选敌记录不属于当前开战流程，未发送开始")
+            owner = pending.get("origin_run_id")
+            if owner is not None:
+                current = arena_task_log.current(context)
+                if current is None or current.run_id != owner:
+                    return _stop_with_error(context, "竞技场选敌记录与当前任务不符，未发送开始")
+            if pending.get("contest_day") != contest_day_key():
+                return _stop_with_error(context, "竞技场选敌后游戏日已变化或无法核对，未发送开始")
             try:
                 # Persist before sending: a lost response cannot rearm Start.
                 cancellation_for(context).check()
                 store.mark_battle_started(str(pending.get("capture_id", "")))
+                if pending["contest_day"] != contest_day_key():
+                    # Do not rearm a persisted reservation at the day boundary.
+                    return _stop_with_error(context, "竞技场登记开战时游戏日已变化，未发送开始")
+                arena_task_log.start_reserved(pending)
             except (ArenaChallengeFlowError, OSError) as error:
                 return _stop_with_error(context, "当前对局已发送开始或无法登记，未重复挑战", error)
         return _challenge_recognized_click(context, argv)

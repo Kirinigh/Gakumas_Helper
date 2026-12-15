@@ -52,9 +52,10 @@ class ArenaChallengeOutcomePage(CustomRecognition):
             return None
         if evidence is None:
             return None
-        return CustomRecognition.AnalyzeResult(
-            box=evidence["box"], detail={"capture_id": evidence["capture_id"]},
-        )
+        detail = {"capture_id": evidence["capture_id"]}
+        if "retry_box" in evidence:
+            detail["retry_box"] = list(evidence["retry_box"])
+        return CustomRecognition.AnalyzeResult(box=evidence["box"], detail=detail)
 
 
 @AgentServer.custom_recognition("ArenaPipelineText")

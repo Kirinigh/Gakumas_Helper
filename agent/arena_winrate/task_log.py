@@ -35,6 +35,7 @@ class RunDisplay:
     season_shown: bool = False
     daily_formal_component: ArenaComponentResolution | None = None
     gallery_fallback_kinds: set[str] = field(default_factory=set)
+    reserved_starts: set[str] = field(default_factory=set)
     starts: set[str] = field(default_factory=set)
     battle_numbers: dict[str, int] = field(default_factory=dict)
     results: dict[str, str] = field(default_factory=dict)
@@ -132,6 +133,14 @@ class ArenaTaskLog:
                 "本次读取可能较慢，图库补齐后自动恢复原节拍。"
             )
 
+    def start_reserved(self, pending):
+        """Expose an unverified Start separately without counting a consumed attempt."""
+        with self._lock:
+            state = self._runs.get(pending.get("origin_task_id"))
+            if state is not None and state.run_id == pending.get("origin_run_id"):
+                state.enabled = True
+                state.reserved_starts.add(pending["capture_id"])
+
     def battle_started(self, context, capture_id):
         with self._lock:
             state = self.current(context)
@@ -197,13 +206,17 @@ class ArenaTaskLog:
             unknown = outcomes.count("UNKNOWN") + missing
             unreturned = len((state.starts | state.results.keys()) - state.returned)
             recovered = len(state.results.keys() - state.starts)
-            completed = succeeded and not state.failure and not missing and not unreturned and bool(state.terminal)
+            unverified = len(state.reserved_starts - state.starts)
+            completed = (succeeded and not state.failure and not missing and not unreturned
+                         and not unverified and bool(state.terminal))
             ending = "完成" if completed else "中断"
             elapsed = max(0, int(time.monotonic() - state.started_at))
             message = f"竞技场任务{ending}：本轮挑战 {len(state.starts)} 场，{wins} 胜 {losses} 负"
             if ties:
                 message += f" {ties} 平"
             message += f"，{unknown} 场结果不确定"
+            if unverified:
+                message += f"；另有 {unverified} 次开战请求未确认是否消耗次数"
             if recovered:
                 message += f"；另恢复此前对局 {recovered} 场"
             if unreturned:
