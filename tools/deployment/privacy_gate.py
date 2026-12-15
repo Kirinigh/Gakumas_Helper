@@ -19,6 +19,7 @@ TEXT_SUFFIXES = {
     ".ini",
     ".js",
     ".json",
+    ".jsonl",
     ".md",
     ".mjs",
     ".ps1",
@@ -33,6 +34,7 @@ TEXT_SUFFIXES = {
 }
 IMAGE_SUFFIXES = {".bmp", ".gif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 ARCHIVE_SUFFIXES = {".jar", ".npz", ".whl", ".zip"}
+COMPACT_ARCHIVES = {"catalog.tables", "hud.library", "pitem.library"}
 FORBIDDEN_PRIVATE_NAMES = {
     ".env",
     ".env.local",
@@ -277,7 +279,7 @@ def _scan_archive(
     allowed_emails: Collection[str],
     allow_embedded_container: bool,
 ) -> None:
-    recognized_suffix = path.suffix.casefold() in ARCHIVE_SUFFIXES
+    recognized_suffix = path.suffix.casefold() in ARCHIVE_SUFFIXES or path.name.casefold() in COMPACT_ARCHIVES
     is_archive = zipfile.is_zipfile(path)
     if is_archive and not recognized_suffix and not allow_embedded_container:
         raise PrivacyGateError(

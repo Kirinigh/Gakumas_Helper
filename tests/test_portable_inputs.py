@@ -2,12 +2,14 @@
 
 import json
 import shutil
+import zipfile
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
+from tools.deployment import privacy_gate
 from agent.live_decision import item_hud, drink_icons, hiro_runtime, packed_master
 from agent.route.qualifier_support import SupportGallery
 from tools.deployment.compact_runtime import icons, support_features
@@ -91,3 +93,28 @@ def test_failed_materialization_preserves_existing_bytes(tmp_path):
     assert packed_master.master_directory(tmp_path, "a" * 40) == Path(tmp_path, "vendor/gakumas-player/data/master")
     with pytest.raises(ValueError):
         packed_master.master_directory(tmp_path, "../other")
+
+
+@pytest.mark.parametrize("name", ("catalog.tables", "hud.library", "pitem.library"))
+def test_compact_archive_privacy(tmp_path, name):
+    def scan(path):
+        privacy_gate._scan_archive(
+            path, Path(path.name), (b"private-marker",),
+            scan_personal_text=True, allowed_emails=(), allow_embedded_container=False,
+        )
+
+    archive = tmp_path / name
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as data:
+        data.writestr("tables/index.jsonl", '{"id":1}')
+    scan(archive)
+    unknown = tmp_path / "other.library"
+    shutil.copyfile(archive, unknown)
+    with pytest.raises(privacy_gate.PrivacyGateError, match="unsupported suffix"):
+        scan(unknown)
+    with zipfile.ZipFile(archive, "a", compression=zipfile.ZIP_DEFLATED) as data:
+        data.writestr("nested/body.jsonl", '{"label":"private-marker"}')
+    with pytest.raises(privacy_gate.PrivacyGateError, match="private|machine"):
+        scan(archive)
+    archive.write_bytes(b"invalid")
+    with pytest.raises(privacy_gate.PrivacyGateError, match="invalid nested archive"):
+        scan(archive)
