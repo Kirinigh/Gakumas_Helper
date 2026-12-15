@@ -11,9 +11,11 @@ from typing import Any, Protocol, NamedTuple
 from collections import Counter
 from collections.abc import Callable, Sequence
 
+from agent.live_decision.simd_ocr import ocr_deadline_expired
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
 from .catalog import ArenaCatalogError
+from ._reader_errors import ArenaReaderError
 from ._reader_visual import _text
 
 
@@ -109,7 +111,12 @@ def frame_evidence_field(name: str) -> property:
 def read_skill_detail_capture_text(port, image, phase, key, validate):
     """Route a card capture only when its transaction supplies candidate IDs."""
     options = {}
-    if callable(getattr(getattr(port, "context", None), "get_node_data", None)):
+    expired = ocr_deadline_expired()
+    if phase == "reread" and expired:
+        raise ArenaReaderError("ocr_empty", "skill-card detail OCR deadline expired")
+    # An opening iteration admitted before source preparation retains its
+    # first native observation even when preparation used the SIMD budget.
+    if not expired and callable(getattr(getattr(port, "context", None), "get_node_data", None)):
         confirmed = port._card_detail_open_ids.get(key) if phase == "reread" else None
         ids = (confirmed,) if confirmed is not None else port._skill_detail_visual_ids(key)
         if ids:
@@ -120,6 +127,8 @@ def read_skill_detail_capture_text(port, image, phase, key, validate):
                 return validate(image, rows, ids)
 
             options["accept"] = accept
+            if phase == "open":
+                options["finish_native_on_deadline"] = True
     text = port._with_full_frame_ocr_kind("detail_capture", port._full_ocr_text, image, **options)
     if options:
         port._check_cancelled()
@@ -261,6 +270,7 @@ class DetailCaptureEvidence:
 
     def _full_frame_ocr_evidence_for(
         self, image: Any, *, accept: Callable[[Sequence[Any]], bool] | None = None,
+        finish_native_on_deadline: bool = False,
     ) -> _FullFrameOcrEvidence:
         """Recognize a frozen frame once while keeping fresh frames isolated."""
 
@@ -296,12 +306,15 @@ class DetailCaptureEvidence:
             rows = read_ocr_node(
                 getattr(self.port, "context", None), image, "ArenaReaderOCR", override=override,
                 accept=accept, all_results=True, prefer_gpu=True, native_read=native_read,
+                finish_native_on_deadline=finish_native_on_deadline,
             ).rows
             self.port._check_cancelled()
-            if evidence is None:
+            if evidence is None and rows:
                 filtered = tuple(row for row in rows if row.score >= 0.3)
                 evidence = _FullFrameOcrEvidence(image, kind, True, filtered or rows, rows)
                 self.port._increment(f"{kind}_simd_ocr_acceptances")
+            if evidence is None:
+                evidence = _FullFrameOcrEvidence(image, kind, False, (), ())
         cache[id(image)] = evidence
         self.port._observe_recognition_probe(image, evidence.all_items, reco_id=evidence.reco_id)
         # Retain enough member-local entries for both accepted source groups,

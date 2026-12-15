@@ -18,11 +18,22 @@ from arena_winrate import (
 )
 from card_selection.model import isolate_card_candidates
 from arena_winrate._reader_io import read_screen_ocr
-from arena_winrate._reader_visual import _text
+from arena_winrate._reader_visual import _box, _text, _value
 from arena_winrate.badge_reference import CardIdentityCache
 from arena_winrate._card_detector_input import prepare_card_detector_input
 
-from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.live_decision.simd_ocr import warm_vulkan_ocr, without_vulkan_cold_wait
+
+
+def _has_duplicate_marker(text: str) -> bool:
+    return "重複" in text or "制限" in text
+
+
+# Maa expands these defaults when the installed OCR node is queried at runtime.
+_DUPLICATE_BATCH_OCR_DEFAULTS = {
+    "color_filter": "", "index": 0, "model": "", "only_rec": False,
+    "replace": [], "roi": [0, 0, 0, 0], "roi_offset": [0, 0, 0, 0], "threshold": 0.3,
+}
 
 
 class CardLayoutReaderPort(Protocol):
@@ -559,12 +570,15 @@ class CardLayoutReader:
 
         observations = []
         diagnostics = []
-        targets = set(int(index) for index in target_slots)
+        targets = sorted({int(index) for index in target_slots})
+        allow_batch = True
         for frame_index, image in enumerate(frames):
             height, width = image.shape[:2]
             flags = [False] * len(row)
             frame_diagnostics = []
-            for index in sorted(targets):
+            crops = {}
+            features = {}
+            for index in targets:
                 card_x, card_y, card_width, card_height = row[index]
                 left = max(0, int(round(card_x - card_width * 0.10)))
                 top = max(0, int(round(card_y - card_height * 0.10)))
@@ -575,33 +589,43 @@ class CardLayoutReader:
                 # lower margin so that marker text cannot escape the OCR crop.
                 bottom = min(height, int(round(card_y + card_height * 1.10)))
                 crop = image[top:bottom, left:right]
-                card_crop = image[
-                    card_y : card_y + card_height,
-                    card_x : card_x + card_width,
-                    :3,
-                ]
-                visual_features = (
+                enlarged = cv2.resize(crop, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC) if crop.size else None
+                crops[index] = ((left, top, right - left, bottom - top), enlarged)
+                if enlarged is not None and hasattr(self.port, "_runtime_counts"):
+                    self.port._increment("skill_card_duplicate_marker_ocr_requests")
+                features[index] = (
                     visual_features_by_slot[index][frame_index]
                     if visual_features_by_slot is not None
-                    else self.duplicate_marker_visual_features(card_crop)
-                )
-                texts_by_variant: dict[str, list[str]] = {}
-                if crop.size:
-                    enlarged = cv2.resize(
-                        crop,
-                        None,
-                        fx=3.0,
-                        fy=3.0,
-                        interpolation=cv2.INTER_CUBIC,
+                    else self.duplicate_marker_visual_features(
+                        image[card_y : card_y + card_height, card_x : card_x + card_width, :3],
                     )
+                )
+            batch = None
+            if allow_batch:
+                batch = self._read_duplicate_marker_batch(
+                    {index: value for index, value in crops.items()
+                     if value[1] is not None and features[index].get("neutral_label_score", 0) >= 1.0}, row,
+                )
+                # A batch must replace at least two calls to save work. Keep
+                # the remaining independent frames on the original route if it did not.
+                if batch is not None and len(batch) < 2:
+                    allow_batch = False
+            batched = batch or {}
+            for index in targets:
+                crop_box, enlarged = crops[index]
+                texts_by_variant: dict[str, list[str]] = {}
+                if index in batched:
+                    texts_by_variant["3x"] = batched[index]
+                    flags[index] = True
+                    self.port._increment("skill_card_duplicate_marker_batch_slot_acceptances")
+                elif enlarged is not None:
                     if hasattr(self.port, "_runtime_counts"):
-                        self.port._increment("skill_card_duplicate_marker_ocr_requests")
                         self.port._increment("skill_card_duplicate_marker_ocr_backend_calls")
                     started = self.clock.perf_counter()
                     try:
                         items = read_screen_ocr(
                             getattr(self.port, "context", None), self.port._ocr, enlarged,
-                            lambda rows: any(marker in _text(row) for row in rows for marker in ("重複", "制限")),
+                            lambda rows: any(_has_duplicate_marker(_text(row)) for row in rows),
                         )
                         texts = [_text(item) for item in items]
                     finally:
@@ -611,14 +635,13 @@ class CardLayoutReader:
                                 self.clock.perf_counter() - started,
                             )
                     texts_by_variant["3x"] = texts
-                    if any(marker in text for text in texts for marker in ("重複", "制限")):
-                        flags[index] = True
+                    flags[index] = any(_has_duplicate_marker(text) for text in texts)
                 frame_diagnostic = {
                     "slot": index + 1,
-                    "crop_box": [left, top, right - left, bottom - top],
+                    "crop_box": list(crop_box),
                     "texts": texts_by_variant,
                     "flag": flags[index],
-                    "visual_features": visual_features,
+                    "visual_features": features[index],
                 }
                 frame_diagnostics.append(frame_diagnostic)
             observations.append(tuple(flags))
@@ -630,6 +653,101 @@ class CardLayoutReader:
                 }
             )
         return tuple(observations), diagnostics
+
+    def _read_duplicate_marker_batch(self, crops, row) -> dict[int, list[str]] | None:
+        # The live two-slot case still needed a per-slot fallback. Batch only
+        # three likely labels on an already warm GPU.
+        if len(crops) != 3 or (worker := warm_vulkan_ocr()) is None:
+            return None
+        get_node_data = getattr(getattr(self.port, "context", None), "get_node_data", None)
+        if not callable(get_node_data):
+            return None
+        recognition = (get_node_data("ArenaReaderOCR") or {}).get("recognition", {})
+        if not isinstance(recognition, dict) or recognition.get("type") != "OCR":
+            return None
+        params = recognition.get("param", {})
+        if not isinstance(params, dict) or any(
+            key not in {"expected", "order_by"}
+            and (key not in _DUPLICATE_BATCH_OCR_DEFAULTS or value != _DUPLICATE_BATCH_OCR_DEFAULTS[key])
+            for key, value in params.items()
+        ):
+            return None
+
+        import numpy as np
+
+        self.port._check_cancelled()
+        self.port._increment("skill_card_duplicate_marker_ocr_batches")
+        self.port._increment("skill_card_duplicate_marker_ocr_backend_calls")
+        started = self.clock.perf_counter()
+        try:
+            # Keep each slot's original 3× pixels in a strip from this frame.
+            margin = 24
+            widths = [image.shape[1] for _, image in crops.values()]
+            heights = [image.shape[0] for _, image in crops.values()]
+            width = max(widths) + 2 * margin
+            height = sum(heights) + (len(crops) + 1) * margin
+            batch = np.full((height, width, 3), 255, dtype=np.uint8)
+            cells = {}
+            left = top = margin
+            for index, (_, image) in crops.items():
+                bottom, right = top + image.shape[0], left + image.shape[1]
+                batch[top:bottom, left:right] = image
+                cells[index] = (left, top, right, bottom)
+                top = bottom + margin
+
+            # A blank batch cell provides no evidence. Let the original
+            # per-slot route, including Maa, handle every unresolved crop.
+            try:
+                items = worker.read(batch, expected=(), threshold=0, order_by="Vertical") or ()
+            except (OSError, RuntimeError, KeyError, TypeError, ValueError):
+                items = ()
+            self.port._check_cancelled()
+            return self._match_duplicate_marker_batch(items, cells, crops, row)
+        finally:
+            elapsed = self.clock.perf_counter() - started
+            self.port._add_timing("skill_card_duplicate_marker_batch_ocr", elapsed)
+            self.port._add_timing("skill_card_duplicate_marker_ocr", elapsed)
+
+    @staticmethod
+    def _match_duplicate_marker_batch(items, cells, crops, row) -> dict[int, list[str]]:
+        matches = {}
+        ambiguous = set()
+        for item in items:
+            text = _text(item)
+            score = _value(item, "score", 0)
+            if not _has_duplicate_marker(text) or not isinstance(score, (int, float)) or not 0.3 <= score <= 1.0:
+                continue
+            try:
+                x, y, width, height = _box(item)
+            except (ArenaReaderError, TypeError, ValueError, OverflowError):
+                return {}
+            if width <= 0 or height <= 0:
+                return {}
+            touched = [index for index, (left, top, right, bottom) in cells.items()
+                       if max(x, left) < min(x + width, right) and max(y, top) < min(y + height, bottom)]
+            if len(touched) != 1:
+                ambiguous.update(touched)
+                continue
+            index = touched[0]
+            left, top, right, bottom = cells[index]
+            if not (left < x and top < y and x + width < right and y + height < bottom):
+                ambiguous.add(index)
+                continue
+            # The old 10% crop apron can include a neighbor's pixels. Confirm
+            # that the detected marker still belongs to the accepted source card.
+            crop_x, crop_y, _, _ = crops[index][0]
+            source_left = crop_x * 3 + x - left
+            source_right = source_left + width
+            source_center_y = crop_y * 3 + y - top + height / 2
+            owners = [slot for slot, (card_x, _, card_width, _) in enumerate(row)
+                      if max(source_left, 3 * card_x) < min(source_right, 3 * (card_x + card_width))]
+            card_x, card_y, card_width, card_height = row[index]
+            if (owners != [index] or not 3 * card_x <= source_left < source_right <= 3 * (card_x + card_width)
+                    or not 3 * card_y <= source_center_y < 3 * (card_y + card_height)):
+                ambiguous.add(index)
+                continue
+            matches.setdefault(index, []).append(text)
+        return {index: texts for index, texts in matches.items() if index not in ambiguous}
 
     @without_vulkan_cold_wait()
     def read_skill_card_excluded_duplicate_flags(
@@ -986,6 +1104,7 @@ def _card_content_generation_shifted(
             actual,
             expected,
             maximum_mean_absolute_error=maximum_mean_absolute_error,
+            include_diagnostics=False,
         )
     )
 

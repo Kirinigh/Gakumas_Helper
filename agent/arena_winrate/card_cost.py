@@ -1208,15 +1208,31 @@ class GenericCostReferenceGallery:
                 "COST_SYMBOL_MISSING",
                 component_boxes=component_boxes,
             )
-        return replace(
-            self.classify_mask(
-                carrier,
-                card_id=card_id,
-                allowed_values=allowed_values,
-                symbol_descriptor=symbol_descriptor,
-            ),
-            component_boxes=component_boxes,
+        prediction = self.classify_mask(
+            carrier,
+            card_id=card_id,
+            allowed_values=allowed_values,
+            symbol_descriptor=symbol_descriptor,
         )
+        if (prediction.status == "MASK_ERROR_TOO_HIGH"
+                and self.cost_kinds[card_index] == "cost"
+                and all(type(value) is int and value > 0 for value in allowed_values)
+                and {len(str(value)) for value in allowed_values} == {1, 2}
+                and prediction.digit_best_error is not None
+                and prediction.digit_best_error <= self.maximum_digit_error
+                and prediction.digit_class_margin is not None
+                and prediction.digit_class_margin >= self.minimum_digit_margin):
+            # A noisy colored carrier can conceal the extra digit. Confirm
+            # it with the fixed cost crop as well as the carrier-local glyph.
+            fixed_symbol = self._symbol_descriptor(normalized, full_mask, self.ROI)
+            if fixed_symbol is not None:
+                fixed = self.classify_symbol_descriptor(fixed_symbol, card_id=card_id, allowed_values=allowed_values)
+                if fixed.status == "MEASURED" and fixed.value == prediction.digit_candidate_value:
+                    prediction = replace(
+                        prediction, status="MEASURED", value=fixed.value,
+                        evidence_mode="agreeing_cost_digit_crops",
+                    )
+        return replace(prediction, component_boxes=component_boxes)
 
 
 def stable_generic_cost_value(

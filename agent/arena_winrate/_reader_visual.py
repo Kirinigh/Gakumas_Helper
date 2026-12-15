@@ -141,6 +141,7 @@ def _card_content_generation_deltas(
     maximum_mean_absolute_error: float = (
         CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR
     ),
+    include_diagnostics: bool = True,
 ) -> tuple[dict[str, Any], ...]:
     """Measure why a rendered-card generation differs after geometry settles."""
 
@@ -177,6 +178,7 @@ def _card_content_generation_deltas(
             motion = float(
                 np.mean(np.abs(difference))
             )
+        if not shape_changed and include_diagnostics:
             channel_shift = np.mean(difference, axis=(0, 1), keepdims=True)
             mean_color_shift = float(np.mean(np.abs(channel_shift)))
             zero_mean_motion = float(

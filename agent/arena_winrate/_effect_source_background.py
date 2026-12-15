@@ -12,9 +12,10 @@ from numbers import Real
 from collections import Counter
 from collections.abc import Mapping, Sequence
 
-from ._p_item_detail_text import PItemSourceTextFrames, normalize
+from ._p_item_detail_text import PItemSourceTextFrames, normalize, same_source_position
 
 _OPERATORS = frozenset("+-*/=^%٪‰‱×÷−·➕➖➗✕✖")
+_PARAMETER_LABELS = frozenset({"ボーカル", "ダンス", "ビジュアル", "体力"})
 
 
 def _validated_box(value):
@@ -53,6 +54,80 @@ def _protected_text(text):
         char.isnumeric() or char in _OPERATORS
         or unicodedata.category(char) in {"Sm", "Pd"}
         for char in text + unicodedata.normalize("NFKC", text)
+    )
+
+
+def _near_parameter_label(label, other):
+    x, y, width, height = label["box"]
+    ox, oy, ow, oh = other["box"]
+    horizontal_gap = max(ox - x - width, x - ox - ow)
+    vertical_gap = max(oy - y - height, y - oy - oh)
+    if horizontal_gap < 0 and vertical_gap < 0:
+        return True
+    scale = min(height, oh)
+    if vertical_gap <= -.5 * scale and horizontal_gap <= .75 * scale:
+        return True
+    # A word next to its detached signed value can still be body text.
+    return (
+        horizontal_gap < 0 and 0 <= oy - y - height <= .75 * scale
+        and normalize(other["text"]).startswith(("+", "-", "−"))
+    )
+
+
+def isolated_wide_crop_parameter_atoms(items, *, title_box, effect_roi, frame_width):
+    """Identify independent right-hand stat label boxes, without classifying them."""
+    atoms = _validated_atoms(items)
+    if atoms is None:
+        return ()
+    left, top, width, height = effect_roi
+    title_x, title_y, title_width, title_height = title_box
+    names = [normalize(atom["text"]) for atom in atoms]
+    counts = Counter(names)
+    return tuple(
+        atom for atom, name in zip(atoms, names, strict=True)
+        if name in _PARAMETER_LABELS and counts[name] == 1
+        and len(atom["text"].splitlines()) == 1
+        and max(left, title_x + title_width, round(frame_width * .55)) <= atom["box"][0] <= round(frame_width * .72)
+        and atom["box"][0] + atom["box"][2] <= left + width
+        and max(top, title_y + title_height) <= atom["box"][1]
+        and atom["box"][1] + atom["box"][3] <= top + height
+        and not any(other is not atom and _near_parameter_label(atom, other) for other in atoms)
+    )
+
+
+def certify_parameter_background(candidates, source_frames):
+    """Require two independent, unambiguous old observations of each label."""
+    if len(source_frames) < 2:
+        return ()
+    sources = []
+    for items in source_frames:
+        atoms = _validated_atoms(items)
+        if atoms is None:
+            continue
+        counts = Counter(normalize(atom["text"]) for atom in atoms)
+        sources.append([
+            atom for atom in atoms if counts[normalize(atom["text"])] == 1
+            and len(atom["text"].splitlines()) == 1
+        ])
+    indexed = PItemSourceTextFrames(sources)
+    return tuple(
+        atom for atom in candidates
+        if len(indexed.matching_frames(atom, atom["box"][3])) >= 2
+    )
+
+
+def matched_parameter_background(items, background, **geometry):
+    """Only a unique re-observation of an already proved native box can leave."""
+    if not background:
+        return frozenset()
+    return frozenset(
+        (atom["text"], atom["box"])
+        for atom in isolated_wide_crop_parameter_atoms(items, **geometry)
+        if any(
+            normalize(atom["text"]) == normalize(old["text"])
+            and same_source_position(atom, old, min(atom["box"][3], old["box"][3]))
+            for old in background
+        )
     )
 
 

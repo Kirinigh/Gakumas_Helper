@@ -13,6 +13,7 @@ from typing import Any, Protocol
 from collections import Counter
 from collections.abc import Mapping, Callable, Sequence
 
+from agent.live_decision.simd_ocr import ocr_deadline_expired
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
 from .reader import ClickedSkillCard
@@ -31,13 +32,21 @@ from ._reader_errors import ArenaReaderError
 from ._reader_visual import _box, _text
 from ._reader_evidence import _EffectRoiSourceBinding, _TitleBoundEffectRoiText, _SourceBackgroundOcrBudget
 from .recognition_probe import RecognitionProbe
-from ._detail_text_layout import NUMERIC_TOKEN_BOUNDARY, ErrorNumericLayoutRecovery, ErrorWrappedSignedRecovery, _inside_roi, _text_connected
+from ._detail_text_layout import NUMERIC_TOKEN_BOUNDARY, ErrorNumericLayoutRecovery, ErrorWrappedSignedRecovery, _inside_roi
 from ._skill_detail_domain import SkillDetailDomain, project_domain_items, attribute_skill_detail
 from ._detail_capture_evidence import _EvidenceClock, _FullFrameOcrEvidence, read_skill_detail_capture_text
+from ._effect_source_background import (
+    certify_parameter_background,
+    matched_parameter_background,
+    isolated_wide_crop_parameter_atoms,
+)
 from ._skill_card_effect_recovery import (
     _VALUE_LABELS,
     EffectBodyRecovery,
+    assemble_wrapped_target_growth,
+    incomplete_timed_percent_anchor,
     recover_wrapped_effect_decoration,
+    separate_cross_column_target_growth,
     recover_overlapping_enthusiasm_operand,
 )
 
@@ -287,6 +296,8 @@ class DetailEffectOcr:
                             continue
                         if candidate.badge_count_match and candidate.resolved_count == observed_count:
                             by_count[observed_count] = candidate
+                    if not by_count:
+                        return None
                     count = self.port._auxiliary_badge_glyph_count(
                         key,
                         maximum_count=maximum,
@@ -413,7 +424,7 @@ class DetailEffectOcr:
         if preserve_body_boundaries:
             body_items = tuple({"text": text, "box": box} for text, box in repaired_atoms)
             return "\n".join((_text(titles[0]), self._scoped_omission_body_text(body_items, title, roi)))
-        return repair.text if repair.changed else self._ordered_effect_atom_text(local)
+        return repair.text if repair.changed else self._ordered_effect_atom_text(local, title, roi)
 
     def _coalesce_omission_field_atoms(self, items, local_items, card_id):
         """Preserve a split cost or footer as one observed field on its own row."""
@@ -618,8 +629,7 @@ class DetailEffectOcr:
             evidence = lookup(image) if lookup is not None else None
             if evidence is not None and evidence.image is image and evidence.hit:
                 card_id = self.port._card_detail_open_ids.get(key)
-                if card_id is not None:
-                    text = self._separate_wrapped_growth_atoms(text, image, card_id, evidence.all_items)
+                text = self._separate_wrapped_growth_atoms(text, image, card_id, evidence.all_items, key=key)
                 pairs = self._numeric_fragment_pairs(evidence.all_items)
                 if pairs:
                     return _SkillDetailTextWithNumericFragments(
@@ -632,47 +642,118 @@ class DetailEffectOcr:
             self.port._increment(f"skill_card_detail_{phase}_ocr_reads")
             self.port._add_timing(f"skill_card_detail_{phase}_ocr", self.clock.perf_counter() - started)
 
-    def _separate_wrapped_growth_atoms(self, text, image, card_id, items):
-        """Retain disjoint atoms beside a wrapped growth scope in visual order."""
-        values = [_text(item) for item in items]
-        scopes = [
-            index for index, value in enumerate(values[:-2])
-            if _TARGET_GROWTH_SCOPE_ATOM.fullmatch(value.strip())
-        ]
-        if not scopes:
+    def _read_positive_confirmation_crop(self, previous, image, expected: ClickedSkillCard):
+        """Try one unscaled recognition of a fresh, pixel-identical detail view."""
+        import numpy as np
+
+        # A crop cannot observe newly rendered effects or competitors outside it.
+        # Keep the wide read unless the first full observation still describes
+        # all exterior pixels and every previously visible field in this frame.
+        if (image is previous or not isinstance(image, np.ndarray) or not isinstance(previous, np.ndarray)
+                or image.dtype != previous.dtype or np.shares_memory(image, previous)
+                or not np.array_equal(image, previous)):
+            return None
+        evidence = self.port._cached_full_frame_ocr_evidence(previous)
+        if (evidence is None or evidence.image is not previous
+                or evidence.kind != "detail_capture" or not evidence.hit):
+            return None
+        card_id = expected.card_id
+        catalog = self.port.catalog
+        context = getattr(self.port, "context", None)
+        if (catalog.generic_cost_hypotheses(card_id) is not None
+                or not callable(getattr(context, "get_node_data", None))
+                or self._numeric_fragment_pairs(evidence.all_items)
+                or not self._simd_detail_view_complete(previous, evidence.all_items, (card_id,))):
+            return None
+        pattern = catalog.skill_card_title_anchor_pattern(card_id)
+        first_titles = tuple(item for item in evidence.all_items if re.fullmatch(pattern, _text(item).strip()))
+        if len(first_titles) != 1:
+            return None
+        first_title = first_titles[0]
+        try:
+            if catalog.confirm_clicked_skill_card_by_exact_title(_text(first_title).strip()) != card_id:
+                return None
+        except ArenaCatalogError:
+            return None
+        first_box = _box(first_title)
+        height, width = image.shape[:2]
+        crop_box = self.port._title_anchored_effect_roi(width, height, first_box)
+        left, top, crop_width, crop_height = crop_box
+        crop = image[top:top + crop_height, left:left + crop_width]
+        if crop.size == 0 or crop.shape[:2] == image.shape[:2]:
+            return None
+        selected = None
+
+        def accept(rows):
+            nonlocal selected
+            self.port._check_cancelled()
+            projected = project_domain_items(rows, crop_box, scale=1)
+            if not projected or self._numeric_fragment_pairs(projected):
+                return False
+            titles = tuple(item for item in projected if re.fullmatch(pattern, _text(item).strip()))
+            if len(titles) != 1 or not self._overlaps_operand(_box(titles[0]), first_box):
+                return False
+            title = _text(titles[0]).strip()
+            title_box = _box(titles[0])
+            if catalog.confirm_clicked_skill_card_by_exact_title(title) != card_id:
+                return False
+            roi = self.port._title_anchored_effect_roi_without_background_parameters(width, height, title_box, projected)
+            body_items = tuple(item for item in projected if self._inside_detail_body(_box(item), title_box, roi))
+            if self._native_omission_operand_conflicts(tuple((_text(item), _box(item)) for item in body_items)):
+                return False
+            body = self._scoped_omission_body_text(body_items, title_box, roi)
+            if not catalog.has_complete_skill_card_effect_view(card_id, body):
+                return False
+            text = "\n".join((title, body))
+            customizations = catalog.resolve_effective_customizations_unconstrained(card_id, text)
+            if customizations != expected.customizations:
+                return False
+            mode = catalog.effective_customization_evidence_mode(
+                card_id, text, expected_count=sum(customizations.values()), resolved=customizations,
+            )
+            if mode != "positive_unique":
+                return False
+            selected = (text, title, ClickedSkillCard(
+                card_id, customizations, resolution_source="detail_unconstrained", detail_evidence_mode=mode,
+            ))
+            return True
+
+        started = self.clock.perf_counter()
+        self.port._increment("skill_card_detail_positive_confirmation_crop_attempts")
+        try:
+            result = read_ocr_node(
+                context, crop, "ArenaReaderOCR",
+                override={"recognition": "OCR", "expected": r".+", "order_by": "Vertical"},
+                all_results=True, accept=accept, prefer_gpu=True, native_read=lambda: OcrRows(()),
+            )
+        except (ArenaCatalogError, ArenaReaderError):
+            return None
+        finally:
+            self.port._add_timing("skill_card_detail_positive_confirmation_crop_ocr", self.clock.perf_counter() - started)
+        return selected if result.rows else None
+
+    def _separate_wrapped_growth_atoms(self, text, image, card_id, items, *, key=None):
+        """Assemble a wrapped field only with a unique candidate title anchor."""
+        if not any(_TARGET_GROWTH_SCOPE_ATOM.fullmatch(_text(item).strip()) for item in items):
             return text
         try:
-            atoms = list(zip(values, map(_box, items), strict=True))
-            pattern = self.port.catalog.skill_card_title_anchor_pattern(card_id)
+            ids = (card_id,) if card_id is not None else self.port._skill_detail_visual_ids(key)
+            patterns = tuple(re.compile(self.port.catalog.skill_card_title_anchor_pattern(candidate)) for candidate in ids)
+            atoms = tuple((_text(item), _box(item)) for item in items)
         except (ArenaCatalogError, ArenaReaderError):
             return text
-        titles = [box for value, box in atoms if re.fullmatch(pattern, value.strip())]
+        titles = [box for value, box in atoms for pattern in patterns if pattern.fullmatch(value.strip())]
         if len(titles) != 1:
             return text
         title = titles[0]
         height, width = image.shape[:2]
         roi = self.port._title_anchored_effect_roi_without_background_parameters(width, height, title, items)
-        moved = False
-        for index in scopes:
-            _, scope = atoms[index]
-            if not self._inside_detail_body(scope, title, roi):
-                continue
-            x, y, width, height = scope
-            for end in range(index + 1, len(atoms)):
-                value, box = atoms[end]
-                match = _TARGET_GROWTH_FIELD.fullmatch(_normalise_operand_atom(value))
-                if match is not None and match["value_label"]:
-                    if (end > index + 1 and not any(match[scope] for scope in ("hand", "held", "all", "self", "other"))
-                            and re.fullmatch(r"\+[0-9]+", match["amount"])
-                            and self._inside_detail_body(box, title, roi)
-                            and box[1] >= y + height and _text_connected(scope, box, title[0])):
-                        atoms[index:end] = [*atoms[index + 1:end], atoms[index]]
-                        moved = True
-                    break
-                bx, by, bw, bh = box
-                if by < y or by + bh > y + height or not (bx + bw <= x or bx >= x + width):
-                    break
-        return "\n".join(value for value, _ in atoms) if moved else text
+        grouped = assemble_wrapped_target_growth(atoms, title, roi)
+        grouped = separate_cross_column_target_growth(grouped)
+        if grouped is atoms:
+            return text
+        grouped_text = "\n".join(value for value, _ in grouped)
+        return text if grouped_text == "\n".join(value for value, _ in atoms) else grouped_text
 
     def _simd_detail_view_complete(self, image, rows, candidate_ids):
         try:
@@ -794,6 +875,7 @@ class DetailEffectOcr:
             (body_items[field], body_items[fragment])
             for field, fragment in self._native_omission_operand_conflicts(body_atoms, include_symbols=True)
         )
+        background = self._wide_crop_parameter_background(image, card_id, title_box, roi, native_items, evidence)
         enlarged = cv2.resize(
             crop,
             None,
@@ -808,6 +890,7 @@ class DetailEffectOcr:
                 lambda projected: self._merge_title_anchored_effect_observations(
                     image, card_id, matches[0], title_pattern, roi, native_items,
                     native_roi_items, (*native_conflicts, *omission_conflicts), projected,
+                    background=self._current_parameter_background(background),
                 ),
             )
         finally:
@@ -824,26 +907,38 @@ class DetailEffectOcr:
         """Use the shared ROI order and keep rejected backend observations separate."""
         context = getattr(self.port, "context", None)
         selected = None
+        simd_conflict = None
 
-        def project(rows):
+        def build_eligible_view(rows):
             projected = project_domain_items(rows, roi)
             if projected is None:
                 raise ArenaReaderError("skill_card_detail_domain_unconfirmed", "derived OCR crosses its input crop")
-            return projected
+            titles = tuple(item for item in projected if re.fullmatch(title_pattern, _text(item).strip()))
+            if len(titles) != 1 or not self._overlaps_operand(_box(titles[0]), native_title_box):
+                raise ArenaReaderError(
+                    "skill_card_detail_effect_roi_empty",
+                    "bounded ROI has no unique same-position detail title",
+                )
+            title_box = _box(titles[0])
+            if not any(_text(item).strip() and self._inside_detail_body(_box(item), title_box, roi) for item in projected):
+                raise ArenaReaderError("skill_card_detail_effect_roi_empty", "bounded ROI contains no effect body")
+            view = build(projected)
+            if not view.scoped_body_text.strip():
+                raise ArenaReaderError("skill_card_detail_effect_roi_empty", "bounded ROI contains no usable effect body")
+            return view
 
         def accept(rows):
-            nonlocal selected
+            nonlocal selected, simd_conflict
             self.port._check_cancelled()
             try:
-                projected = project(rows)
-                titles = tuple(item for item in projected if re.fullmatch(title_pattern, _text(item).strip()))
-                if len(titles) != 1 or not self._overlaps_operand(_box(titles[0]), native_title_box):
-                    return False
-                title_box = _box(titles[0])
-                if not self._scoped_omission_body_text(projected, title_box, roi):
-                    return False
-                selected = build(projected)
-            except ArenaReaderError:
+                selected = build_eligible_view(rows)
+            except ArenaReaderError as error:
+                if error.code in {
+                    "skill_card_detail_effect_view_conflict",
+                    "skill_card_detail_numeric_boundary_unconfirmed",
+                    "skill_card_detail_structural_field_conflict",
+                }:
+                    simd_conflict = error
                 self.port._increment("derived_roi_simd_ocr_rejections")
                 return False
             self.port._increment("derived_roi_simd_ocr_acceptances")
@@ -860,15 +955,23 @@ class DetailEffectOcr:
 
         if context is not None:
             self.port._check_cancelled()
-        result = read_ocr_node(
-            context, image, "ArenaReaderOCR",
-            override={"recognition": "OCR", "expected": r".+", "order_by": "Vertical"},
-            all_results=True, accept=accept, prefer_gpu=True, native_read=native_read,
-        )
-        return selected if selected is not None else build(project(result.rows))
+        try:
+            result = read_ocr_node(
+                context, image, "ArenaReaderOCR",
+                override={"recognition": "OCR", "expected": r".+", "order_by": "Vertical"},
+                all_results=True, accept=accept, prefer_gpu=True, native_read=native_read,
+            )
+            return selected if selected is not None else build_eligible_view(result.rows)
+        except ArenaReaderError as error:
+            if simd_conflict is not None and error.code in {"ocr_empty", "skill_card_detail_effect_roi_empty"}:
+                # Maa may correct a bad SIMD value. A missing Maa observation
+                # cannot corroborate or disprove an already visible conflict.
+                raise simd_conflict from error
+            raise
 
     def _merge_title_anchored_effect_observations(
         self, image, card_id, title, title_pattern, roi, native_items, native_roi_items, disputed, projected,
+        *, background=(),
     ) -> str:
         title_box = _box(title)
         if self._numeric_fragment_pairs(projected):
@@ -900,6 +1003,15 @@ class DetailEffectOcr:
             native_roi_items = [item for item in native_roi_items if (_text(item), _box(item)) not in affected]
             if excluded:
                 self.port._increment("skill_card_detail_enlarged_fragment_omissions")
+        if background:
+            projected = self._without_parameter_background(projected, background, title_box, roi, image.shape[1])
+            background_keys = {(atom["text"], atom["box"]) for atom in background}
+            native_items = tuple(item for item in native_items if (_text(item), _box(item)) not in background_keys)
+            native_roi_items = [item for item in native_roi_items if (_text(item), _box(item)) not in background_keys]
+        incomplete = self._superseded_native_effect_label(image, native_items, projected, title_box, roi)
+        if incomplete is not None:
+            excluded = (*excluded, incomplete)
+            native_roi_items = [item for item in native_roi_items if item is not incomplete]
         original_items = native_items
         native_body = tuple(item for item in native_roi_items if self._inside_detail_body(_box(item), title_box, roi))
         native_items = self._coalesce_omission_field_atoms(native_items, native_body, card_id)
@@ -910,11 +1022,11 @@ class DetailEffectOcr:
             tuple((_text(item), _box(item)) for item in native_roi_items), title_box, roi,
             self.port._spatial_ocr_rows(native_roi_items),
         )
-        native_text = repair.text if repair.changed else self._ordered_effect_atom_text(native_roi_items)
+        native_text = repair.text if repair.changed else self._ordered_effect_atom_text(native_roi_items, title_box, roi)
         if deferred:
             native_text = "\n".join((native_text, *self._isolated_numeric_atom_lines(deferred)))
         full_text = self._repaired_full_effect_text(
-            native_items, native_roi_items, repair, excluded=excluded, deferred=deferred,
+            native_items, native_roi_items, repair, title_box, roi, excluded=excluded, deferred=deferred,
         )
         derived_body = tuple(item for item in projected if self._inside_detail_body(_box(item), title_box, roi))
         derived_items = self._coalesce_omission_field_atoms(projected, derived_body, card_id)
@@ -933,7 +1045,8 @@ class DetailEffectOcr:
             derived_items, title_pattern, roi,
             native_items=native_roi_items, native_title=title_box, card_id=card_id,
         )
-        observations = tuple(value for value in (native_text, enlarged_text) if value.strip())
+        scoped_native_body = self._scoped_omission_body_text(native_roi_items, title_box, roi)
+        observations = tuple(value for value in (native_text if scoped_native_body else "", enlarged_text) if value.strip())
         texts = tuple(dict.fromkeys(observations))
         if not texts:
             raise ArenaReaderError(
@@ -960,22 +1073,20 @@ class DetailEffectOcr:
                 tuple((_text(item), _box(item)) for item in filtered), title_box,
                 roi, self.port._spatial_ocr_rows(filtered),
             )
-            native_text = composed.text if composed.changed else self._ordered_effect_atom_text(filtered)
+            native_text = composed.text if composed.changed else self._ordered_effect_atom_text(filtered, title_box, roi)
             if deferred:
                 native_text = "\n".join((native_text, *self._isolated_numeric_atom_lines(deferred)))
             full_text = self._repaired_full_effect_text(
-                native_items, filtered, composed,
+                native_items, filtered, composed, title_box, roi,
                 excluded=(*excluded, *(native_roi_items[index] for index in recovered.excluded_indices)),
                 deferred=deferred,
             )
             merged = self.port._merge_skill_card_effect_detail_views(card_id, (native_text, enlarged_text, full_text))
             self.port._increment("skill_card_detail_wrapped_decoration_repairs")
         return _TitleBoundEffectRoiText(
-            merged, len(observations), recovered_full_text=full_text,
+            merged, 1 if incomplete is not None else len(observations), recovered_full_text=full_text,
             scoped_body_text=self._scoped_omission_body_text(derived_items, title_box, roi),
-            scoped_native_text="\n".join((
-                _text(title), self._scoped_omission_body_text(native_roi_items, title_box, roi),
-            )),
+            scoped_native_text="\n".join((_text(title), scoped_native_body)),
             source_binding=self._effect_roi_source_binding(
                 image, card_id, roi, native_items, full_text,
             ),
@@ -1043,20 +1154,99 @@ class DetailEffectOcr:
             )
             enhanced = cv2.cvtColor(enlarged, cv2.COLOR_GRAY2BGR)
             roi = (left, top, roi_width, roi_height)
+            title_box = _box(matches[0])
+            background = self._wide_crop_parameter_background(
+                image, card_id, title_box, roi, native_items, self.port._cached_full_frame_ocr_evidence(image),
+            )
 
             def build(projected):
                 self._assert_effect_numeric_atom_boundaries(projected)
+                projected = self._without_parameter_background(
+                    projected, self._current_parameter_background(background), title_box, roi, width,
+                )
+                full_text = None
+                incomplete = self._superseded_native_effect_label(image, native_items, projected, title_box, roi)
+                if incomplete is not None:
+                    local = tuple(item for item in native_items if _inside_roi(_box(item), roi))
+                    self._assert_native_view_numeric_fragments(
+                        local, image, title_box, roi, self.port._cached_full_frame_ocr_evidence(image),
+                    )
+                    full_text = self._repaired_full_effect_text(
+                        native_items, local, EffectBodyRecovery(""), title_box, roi, excluded=(incomplete,),
+                    )
                 return _TitleBoundEffectRoiText(
                     self._repair_derived_effect_text(projected, title_pattern, roi), 1,
-                    scoped_body_text=self._scoped_omission_body_text(projected, _box(matches[0]), roi),
+                    recovered_full_text=full_text,
+                    scoped_body_text=self._scoped_omission_body_text(projected, title_box, roi),
                 )
 
-            return self._read_derived_effect_roi(enhanced, roi, title_pattern, _box(matches[0]), build)
+            return self._read_derived_effect_roi(enhanced, roi, title_pattern, title_box, build)
         finally:
             self.port._add_timing(
                 "skill_card_detail_enhanced_effect_roi_ocr",
                 self.clock.perf_counter() - started,
             )
+
+    def _superseded_native_effect_label(self, image, native_items, projected, title_box, roi):
+        """Use the actual numeric OCR once; never copy it into an independent vote."""
+        native = tuple((_text(item), _box(item)) for item in native_items)
+        derived = tuple((_text(item), _box(item)) for item in projected)
+        anchor = incomplete_timed_percent_anchor(native, derived, title_box, roi)
+        if anchor is None:
+            return None
+        evidence = self.port._cached_full_frame_ocr_evidence(image)
+        if (not isinstance(evidence, _FullFrameOcrEvidence) or evidence.image is not image
+                or not evidence.hit or evidence.kind == "derived_roi"):
+            return None
+        raw = tuple((_text(item), _box(item)) for item in evidence.all_items)
+        if raw != native and incomplete_timed_percent_anchor(raw, derived, title_box, roi) != anchor:
+            return None
+        return next(item for item in native_items if (_text(item), _box(item)) == anchor)
+
+    def _wide_crop_parameter_background(self, image, card_id, title_box, roi, native_items, evidence):
+        """Use the frozen source OCR already available for this failed detail."""
+        if (not isinstance(evidence, _FullFrameOcrEvidence) or evidence.image is not image
+                or not evidence.hit or evidence.kind == "derived_roi"):
+            return None
+        height, width = image.shape[:2]
+        geometry = {"title_box": title_box, "effect_roi": roi, "frame_width": width}
+        candidates = isolated_wide_crop_parameter_atoms(native_items, **geometry)
+        if not candidates or roi != self.port._title_anchored_effect_roi(width, height, title_box):
+            return None
+        binding = self._effect_roi_source_binding(image, card_id, roi, native_items, "")
+        if binding is None or any(getattr(frame, "shape", None) != image.shape for frame in binding.source_frames):
+            return None
+        raw = isolated_wide_crop_parameter_atoms(evidence.all_items, **geometry)
+        candidates = tuple(atom for atom in candidates if atom in raw)
+        if not candidates:
+            return None
+        sources = []
+        for frame in binding.source_frames:
+            observed = self.port._cached_full_frame_ocr_evidence(frame)
+            if (isinstance(observed, _FullFrameOcrEvidence) and observed.image is frame
+                    and observed.hit and observed.kind != "derived_roi"):
+                sources.append(observed.all_items)
+        background = certify_parameter_background(candidates, sources)
+        return (binding, background) if background else None
+
+    def _current_parameter_background(self, observation):
+        if observation is None:
+            return ()
+        binding, background = observation
+        return background if self._effect_roi_source_binding_is_current(binding) else ()
+
+    def _without_parameter_background(self, projected, background, title_box, roi, width):
+        excluded = matched_parameter_background(
+            projected, background, title_box=title_box, effect_roi=roi, frame_width=width,
+        )
+        if not excluded:
+            return projected
+        retained = tuple(item for item in projected if (_text(item), _box(item)) not in excluded)
+        if not self._scoped_omission_body_text(retained, title_box, roi):
+            raise ArenaReaderError(
+                "skill_card_detail_effect_roi_empty", "title-bound reread only contained confirmed background",
+            )
+        return retained
 
     @staticmethod
     def _neighboring_effect_atoms(first, second):
@@ -1068,10 +1258,18 @@ class DetailEffectOcr:
 
     def _scoped_omission_body_text(self, items, title_box, roi):
         in_body = tuple(item for item in items if self._inside_detail_body(_box(item), title_box, roi))
+        atoms = tuple((_text(item), _box(item)) for item in in_body)
+        grouped = assemble_wrapped_target_growth(atoms, title_box, roi, separator="")
+        if grouped is not atoms:
+            in_body = tuple({"text": text, "box": box} for text, box in grouped)
         spans = []
-        for _, _, row in self.port._spatial_ocr_rows(in_body):
+        rows = self.port._spatial_ocr_rows(in_body)
+        ordered = tuple(atom for _, _, row in rows for atom in row)
+        protected = iter(separate_cross_column_target_growth(ordered))
+        for _, _, row in rows:
             previous = None
-            for text, box in row:
+            for _ in row:
+                text, box = next(protected)
                 if previous is not None and self._neighboring_effect_atoms(previous, box):
                     spans[-1] += text
                 else:
@@ -1087,11 +1285,12 @@ class DetailEffectOcr:
         titles = [item for item in items if re.search(title_pattern, _text(item))]
         if len(titles) != 1:
             return self._ordered_effect_atom_text(items)
+        title_box = _box(titles[0])
         if native_title is not None and card_id is not None:
             operand = recover_overlapping_enthusiasm_operand(
                 tuple((_text(item), _box(item)) for item in native_items),
                 tuple((_text(item), _box(item)) for item in items),
-                native_title, _box(titles[0]),
+                native_title, title_box,
             )
             if operand is not None and int(operand[1]) in self.port.catalog._fixed_enthusiasm_effect_values(card_id):
                 index, value = operand
@@ -1099,11 +1298,11 @@ class DetailEffectOcr:
                               for i, item in enumerate(items))
                 self.port._increment("skill_card_detail_overlapping_enthusiasm_operands_recovered")
         repair = self.recover_skill_effect_body(
-            tuple((_text(item), _box(item)) for item in items), _box(titles[0]), roi,
+            tuple((_text(item), _box(item)) for item in items), title_box, roi,
             self.port._spatial_ocr_rows(items),
         )
         if not repair.changed:
-            return self._ordered_effect_atom_text(items)
+            return self._ordered_effect_atom_text(items, title_box, roi)
         replacements = {index: value for index, _, value in repair.replacements}
         repaired = tuple({"text": replacements.get(index, _text(item)), "box": _box(item)}
                          for index, item in enumerate(items))
@@ -1136,7 +1335,7 @@ class DetailEffectOcr:
                     and all(a is b for a, b in zip(current.source_frames, binding.source_frames, strict=True)))
 
     def _recover_source_background_effect_roi(
-        self, image, card_id, view, *, budget: _SourceBackgroundOcrBudget,
+        self, image, card_id, view, *, budget: _SourceBackgroundOcrBudget, accept=None,
     ):
         """Exclude proven old nonnumeric labels only after coverage failed.
 
@@ -1163,57 +1362,75 @@ class DetailEffectOcr:
                              or _box(item)[1] + _box(item)[3] <= top or _box(item)[1] >= top + height)]
         if not outer_labels:
             return None
-        sources = []
-        for source in binding.source_frames:
-            if not self._effect_roi_source_binding_is_current(binding):
+        def source_atoms(source, evidence):
+            if (not isinstance(evidence, _FullFrameOcrEvidence) or evidence.image is not source
+                    or not evidence.hit or evidence.kind == "derived_roi"):
+                return ()
+            return tuple({"text": _text(item), "box": _box(item)} for item in evidence.all_items)
+
+        native = tuple({"text": _text(item), "box": _box(item)} for item in binding.native_items)
+        attempted = set()
+
+        def try_sources(sources):
+            if len(sources) < 2:
                 return None
-            evidence = self.port._cached_full_frame_ocr_evidence(source)
-            if evidence is None and budget.remaining > 0:
-                budget.remaining -= 1
-                self.port._increment("skill_card_detail_source_background_ocr_reads")
-                try:
-                    self.port._with_full_frame_ocr_kind("source_reference", self.port._full_ocr_text, source)
-                except ArenaReaderError:
-                    # Optional source attribution must not turn a failed
-                    # source OCR into a new terminal detail failure. Stop and
-                    # supersession exceptions are separate and propagate.
-                    if not self._effect_roi_source_binding_is_current(binding):
-                        return None
-                    self.port._increment("skill_card_detail_source_background_ocr_failures")
-                    return None
-                evidence = self.port._cached_full_frame_ocr_evidence(source)
-            if not self._effect_roi_source_binding_is_current(binding):
-                return None
-            sources.append(tuple({"text": _text(item), "box": _box(item)} for item in evidence.all_items)
-                           if isinstance(evidence, _FullFrameOcrEvidence) and evidence.image is source
-                           and evidence.hit and evidence.kind != "derived_roi" else ())
-        removed = certified_source_background_lines(
-            tuple({"text": _text(item), "box": _box(item)} for item in binding.native_items),
-            effect_roi=binding.effect_roi, full_text=binding.full_text, source_frames=tuple(sources),
-        )
-        if not removed:
-            return None
-        scoped_full = "\n".join(line for line in binding.full_text.splitlines() if line not in removed)
-        try:
-            merged = self.port._merge_skill_card_effect_detail_views(
-                card_id, tuple(scoped_full if part == binding.full_text.strip() else part for part in atomic_views),
+            removed = certified_source_background_lines(
+                native, effect_roi=binding.effect_roi, full_text=binding.full_text, source_frames=tuple(sources),
             )
-        except ArenaReaderError:
-            # Keep the original unmodified views and their existing recovery
-            # path if removing old labels cannot preserve semantic agreement.
-            return None
-        if not self._effect_roi_source_binding_is_current(binding):
-            return None
-        self.port._increment("skill_card_detail_source_background_recoveries")
-        self.logger.debug(json.dumps({"event": "arena_skill_detail_source_background_recovered",
-                                     "key": binding.key, "card_id": card_id,
-                                     "removed_old_labels": sorted(removed)}, ensure_ascii=False))
-        return _TitleBoundEffectRoiText(
-            merged, view.observation_count, recovered_full_text=scoped_full,
-            scoped_body_text=view.scoped_body_text,
-            scoped_native_text=view.scoped_native_text,
-            source_binding=binding._replace(full_text=scoped_full),
-        )
+            if not removed or removed in attempted or not self._effect_roi_source_binding_is_current(binding):
+                return None
+            attempted.add(removed)
+            scoped_full = "\n".join(line for line in binding.full_text.splitlines() if line not in removed)
+            try:
+                merged = self.port._merge_skill_card_effect_detail_views(
+                    card_id, tuple(scoped_full if part == binding.full_text.strip() else part for part in atomic_views),
+                )
+            except ArenaReaderError:
+                # Removing old labels may only produce a compatible view.
+                return None
+            candidate = _TitleBoundEffectRoiText(
+                merged, view.observation_count, recovered_full_text=scoped_full,
+                scoped_body_text=view.scoped_body_text, scoped_native_text=view.scoped_native_text,
+                source_binding=binding._replace(full_text=scoped_full),
+            )
+            if accept is not None and not accept(candidate):
+                return None
+            if not self._effect_roi_source_binding_is_current(binding):
+                return None
+            self.port._increment("skill_card_detail_source_background_recoveries")
+            self.logger.debug(json.dumps({"event": "arena_skill_detail_source_background_recovered",
+                                         "key": binding.key, "card_id": card_id,
+                                         "removed_old_labels": sorted(removed)}, ensure_ascii=False))
+            return candidate
+
+        sources, missing = [], []
+        for frame in binding.source_frames:
+            evidence = self.port._cached_full_frame_ocr_evidence(frame)
+            if evidence is None:
+                missing.append(frame)
+            else:
+                sources.append(source_atoms(frame, evidence))
+        recovered = try_sources(sources)
+        if recovered is not None:
+            return recovered
+        for frame in missing:
+            if budget.remaining <= 0 or ocr_deadline_expired() or not self._effect_roi_source_binding_is_current(binding):
+                return None
+            budget.remaining -= 1
+            self.port._increment("skill_card_detail_source_background_ocr_reads")
+            try:
+                self.port._with_full_frame_ocr_kind("source_reference", self.port._full_ocr_text, frame)
+            except ArenaReaderError:
+                if self._effect_roi_source_binding_is_current(binding):
+                    self.port._increment("skill_card_detail_source_background_ocr_failures")
+                return None
+            if not self._effect_roi_source_binding_is_current(binding):
+                return None
+            sources.append(source_atoms(frame, self.port._cached_full_frame_ocr_evidence(frame)))
+            recovered = try_sources(sources)
+            if recovered is not None:
+                return recovered
+        return None
 
     def _assert_detail_recovery_binding(self, image: Any, card_id: int) -> None:
         frames = getattr(self.port, "_card_detail_images", None)
@@ -1397,7 +1614,7 @@ class DetailEffectOcr:
         return len(matches) >= 2
 
     def _repaired_full_effect_text(
-        self, full_items: Sequence[Any], local_items: Sequence[Any], repair: EffectBodyRecovery,
+        self, full_items: Sequence[Any], local_items: Sequence[Any], repair: EffectBodyRecovery, title_box, roi,
         *, excluded: Sequence[Any] = (), deferred: Sequence[Any] = (),
     ) -> str:
         """Preserve outer semantic evidence when replacing a failed local view.
@@ -1421,23 +1638,32 @@ class DetailEffectOcr:
         # Determine the reading region before ordering: a remote attribute
         # label must not be inserted between a local effect and its operand.
         # Outer atoms remain available to the same catalog conflict check.
-        return "\n".join(value for value in (self._ordered_effect_atom_text(local),
-                                              self._ordered_effect_atom_text(outer),
-                                              *self._isolated_numeric_atom_lines(deferred)) if value)
+        ordered = (*self._ordered_effect_atoms(local, title_box, roi), *self._ordered_effect_atoms(outer))
+        return "\n".join((
+            *(text for text, _ in separate_cross_column_target_growth(ordered)),
+            *self._isolated_numeric_atom_lines(deferred),
+        ))
 
     @staticmethod
     def _isolated_numeric_atom_lines(items: Sequence[Any]) -> tuple[str, ...]:
         return tuple(f"{NUMERIC_TOKEN_BOUNDARY}{_text(item)}{NUMERIC_TOKEN_BOUNDARY}" for item in items)
 
-    def _ordered_effect_atom_text(self, items: Sequence[Any]) -> str:
+    def _ordered_effect_atom_text(self, items: Sequence[Any], title_box=None, roi=None) -> str:
         """Restore local reading order without concatenating numeric atoms.
 
         This is restricted to failed detail views already bound to one title.
         Keeping each atom on its own line lets the catalog retain its existing
         digit-to-digit lexical boundary protection.
         """
+        ordered = self._ordered_effect_atoms(items, title_box, roi)
+        return "\n".join(text for text, _ in separate_cross_column_target_growth(ordered))
+
+    def _ordered_effect_atoms(self, items: Sequence[Any], title_box=None, roi=None):
         self._assert_effect_numeric_atom_boundaries(items)
-        return "\n".join(text for _, _, atoms in self.port._spatial_ocr_rows(items) for text, _ in atoms)
+        ordered = tuple(atom for _, _, atoms in self.port._spatial_ocr_rows(items) for atom in atoms)
+        if title_box is not None:
+            ordered = assemble_wrapped_target_growth(ordered, title_box, roi)
+        return ordered
 
     def _merge_skill_card_effect_detail_views(
         self,

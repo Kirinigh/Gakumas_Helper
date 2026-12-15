@@ -78,6 +78,7 @@ class IoReaderPort(Protocol):
     def _click(self, box: tuple[int, int, int, int], *, settle_seconds: float = ...) -> None: ...
     def _full_frame_ocr_evidence_for(
         self, image: Any, *, accept: Callable[[Sequence[Any]], bool] | None = ...,
+        finish_native_on_deadline: bool = ...,
     ) -> _FullFrameOcrEvidence: ...
     def _increment(self, name: str) -> None: ...
 
@@ -227,8 +228,11 @@ class IoReader:
         *,
         spatial_reading_order: bool = False,
         accept: Callable[[Sequence[Any]], bool] | None = None,
+        finish_native_on_deadline: bool = False,
     ) -> str:
         options = {"accept": accept} if accept is not None else {}
+        if finish_native_on_deadline:
+            options["finish_native_on_deadline"] = True
         evidence = self.port._full_frame_ocr_evidence_for(image, **options)
         if not evidence.hit:
             raise ArenaReaderError("ocr_empty", "full-screen OCR returned no text")

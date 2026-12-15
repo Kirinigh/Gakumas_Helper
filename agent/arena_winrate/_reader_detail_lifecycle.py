@@ -29,7 +29,7 @@ from arena_winrate.recognition_probe import RecognitionProbe
 from arena_winrate._card_detail_state import CardBox, CardKey, CardDetailState, ClosedCardDetail, card_detail_state
 from arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence
 
-from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.live_decision.simd_ocr import limit_ocr_deadline, without_vulkan_cold_wait
 
 
 class DetailLifecycleIoPort(Protocol):
@@ -484,6 +484,7 @@ class DetailLifecycleReader:
                 self.io._short_press(click_box, duration_ms=120)
             last_contact_released_at = self.clock.monotonic()
             deadline = self.clock.monotonic() + 1.5
+            poll_interval = 0.25
             while self.clock.monotonic() < deadline:
                 # Prepare the already frozen source while the popup renders,
                 # then capture its current contents. Keep this inside the
@@ -498,11 +499,12 @@ class DetailLifecycleReader:
                 try:
                     detail_capture_started_at = self.clock.monotonic()
                     detail_image = self.io._capture()
-                    last_text = self.port._skill_card_detail_ocr_text(
-                        detail_image,
-                        phase="open",
-                        key=key,
-                    )
+                    with limit_ocr_deadline(deadline, clock=self.clock.monotonic):
+                        last_text = self.port._skill_card_detail_ocr_text(
+                            detail_image,
+                            phase="open",
+                            key=key,
+                        )
                 except ArenaReaderError:
                     last_text = ""
                 try:
@@ -562,9 +564,12 @@ class DetailLifecycleReader:
                     last_error = str(error)
                     evidence = self.port._cached_full_frame_ocr_evidence(detail_image)
                     if evidence is not None and self.port._retry_transient_communication_items(evidence.filtered_items):
-                        self.io._sleep(0.25)
+                        # Keep the existing transition wait after a proven communication dialog.
+                        self.io._sleep(poll_interval)
                         continue
-                self.io._sleep(0.25)
+                if self.clock.monotonic() + poll_interval >= deadline:
+                    break
+                self.io._sleep(poll_interval)
             # A failed OCR/identity read does not prove that the overlay stayed
             # closed. The same card point is a toggle while a detail is open,
             # so every retry first performs an inert backdrop dismissal and

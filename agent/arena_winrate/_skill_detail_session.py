@@ -7,7 +7,7 @@ from typing import Any
 from collections import deque
 from dataclasses import replace
 
-from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.live_decision.simd_ocr import limit_ocr_deadline, without_vulkan_cold_wait
 
 from .reader import _NATIVE_GENERIC_COST_CANDIDATE, ArenaReaderError, ClickedSkillCard
 
@@ -26,6 +26,9 @@ from ._reader_evidence import (
     _SourceBackgroundOcrBudget,
     _effect_roi_observation_count,
 )
+
+_POSITIVE_CROP_OCR_SECONDS = 0.20
+_POSITIVE_CROP_MINIMUM_REMAINING_SECONDS = 0.60
 
 
 class SkillDetailSession:
@@ -77,26 +80,37 @@ class SkillDetailSession:
                 or getattr(self.roi_text, "source_binding", None) is None):
             return False
         self.same_frame_source_background_attempted = True
+        confirmation = None
+
+        def accept(recovered):
+            nonlocal confirmation
+            native_text = recovered.recovered_full_text
+            context = (native_text, recovered, _effect_roi_observation_count(recovered))
+            combined = self.backend._merge_skill_card_effect_detail_views(card_id, (native_text, recovered))
+            try:
+                resolved = self.backend._resolve_clicked_card_text(
+                    self.candidate_ids, combined,
+                    expected_customization_count=self.expected_customization_count,
+                    allow_zero_without_badge_count=self.allow_zero_without_badge_count,
+                    allow_auxiliary_badge_glyph=False,
+                    generic_cost_fallback_policy=self.generic_cost_fallback_policy,
+                    allow_generic_cost_fallback=self.auxiliary_badge_glyph_allowed,
+                    generic_cost_coverage_context=context, key=self.key,
+                )
+            except ArenaReaderError as source_error:
+                if source_error.code == "skill_card_detail_ambiguous":
+                    return False
+                raise
+            confirmation = (native_text, context, combined, resolved)
+            return True
+
         recovered = recover(
-            self.detail_image, card_id, self.roi_text, budget=self.source_background_ocr_budget,
+            self.detail_image, card_id, self.roi_text, budget=self.source_background_ocr_budget, accept=accept,
         )
-        if recovered is None:
+        if recovered is None or confirmation is None:
             return False
         self.roi_text = recovered
-        self._consume_effect_roi_full_text()
-        self.same_frame_effect_roi_context = (
-            self.text, self.roi_text, _effect_roi_observation_count(self.roi_text),
-        )
-        self.combined_text = self.backend._merge_skill_card_effect_detail_views(card_id, (self.text, self.roi_text))
-        self.resolved = self.backend._resolve_clicked_card_text(
-            self.candidate_ids, self.combined_text,
-            expected_customization_count=self.expected_customization_count,
-            allow_zero_without_badge_count=self.allow_zero_without_badge_count,
-            allow_auxiliary_badge_glyph=False,
-            generic_cost_fallback_policy=self.generic_cost_fallback_policy,
-            allow_generic_cost_fallback=self.auxiliary_badge_glyph_allowed,
-            generic_cost_coverage_context=self.same_frame_effect_roi_context, key=self.key,
-        )
+        self.text, self.same_frame_effect_roi_context, self.combined_text, self.resolved = confirmation
         return True
 
     def __init__(
@@ -201,6 +215,8 @@ class SkillDetailSession:
 
         self.positive_confirmation_wait_from_capture = False
 
+        self.positive_crop_confirmation = None
+
         self.cost_fallback_candidate: ClickedSkillCard | None = None
 
         self.cost_fallback_confirmation_reads = 0
@@ -245,7 +261,8 @@ class SkillDetailSession:
 
         while True:
             if self.text:
-                step = self._resolve_frame()
+                with limit_ocr_deadline(self.deadline, clock=self.clock.monotonic):
+                    step = self._resolve_frame()
                 if step is _FrameStep.REPEAT:
                     continue
                 if step is _FrameStep.STOP:
@@ -254,15 +271,26 @@ class SkillDetailSession:
                     return step
             if self.terminal_error is not None:
                 break
-            if self.clock.monotonic() >= self.deadline:
+            with limit_ocr_deadline(self.deadline, clock=self.clock.monotonic):
+                read_next_frame = self._read_next_frame()
+            if not read_next_frame:
                 break
-            self._read_next_frame()
         return self._raise_failure()
 
     def _resolve_frame(self):
         self.positive_confirmation_wait_from_capture = False
         self.auxiliary_badge_glyph_allowed = self.frame_is_settled
         try:
+            if self.positive_crop_confirmation is not None:
+                self.resolved, observations, proof = self.positive_crop_confirmation
+                self.positive_crop_confirmation = None
+                if not matches_detail_identity_transaction(proof, self.backend._detail_identity_transaction(self.key)):
+                    raise ArenaReaderError("skill_card_detail_domain_unconfirmed", "positive confirmation opening changed")
+                self.resolved_count = sum(self.resolved.customizations.values())
+                self._confirm_positive_evidence()
+                self.detail_identity_observations.extend(observations)
+                self.backend._increment("skill_card_detail_positive_confirmation_crop_acceptances")
+                return self._finish_without_count_override(identity_observed=True)
             step = self._resolve_current_text()
             if step is not _FrameStep.NEXT:
                 return step
@@ -364,21 +392,7 @@ class SkillDetailSession:
                 )
             reason = "badge_count_override" if self.count_mismatch and not cost_fallback_confirmed else None
             if reason is None:
-                self.backend._record_cost_customization_fallback(
-                    self.key,
-                    self.resolved,
-                    target=self.target,
-                    stage_number=self.stage_number,
-                    member_slot=self.member_slot,
-                )
-                self.backend._maybe_register_badge_glyph_exemplar(
-                    self.key,
-                    self.resolved,
-                    target=self.target,
-                    stage_number=self.stage_number,
-                    member_slot=self.member_slot,
-                )
-                return self.finish_resolution(self.resolved)
+                return self._finish_without_count_override()
 
             self.resolution_reads += 1
             if not self.confirmation_started:
@@ -522,14 +536,19 @@ class SkillDetailSession:
 
     def _read_next_frame(self):
         wait_seconds = 0.08
-        if self.positive_confirmation_wait_from_capture and self.frame_capture_started_at is not None:
+        clean_positive = self.positive_confirmation_wait_from_capture
+        if clean_positive and self.frame_capture_started_at is not None:
             # Only a clean first positive result may count its capture/OCR
             # processing toward the existing 80 ms interval. The next vote
             # still needs a new capture and OCR; settle/recovery waits stay fixed.
             wait_seconds = max(0.0, self.frame_capture_started_at + 0.08 - self.clock.monotonic())
         # One-shot permission: a failed capture/OCR must use the ordinary wait.
         self.positive_confirmation_wait_from_capture = False
+        if self.clock.monotonic() + wait_seconds >= self.deadline:
+            return False
         self.backend._sleep(wait_seconds)
+        if self.clock.monotonic() >= self.deadline:
+            return False
         self.backend._increment("skill_card_detail_ocr_rereads")
         try:
             previous_capture_started_at = self.frame_capture_started_at
@@ -540,11 +559,20 @@ class SkillDetailSession:
                     detail_capture_started_at - previous_capture_started_at,
                 )
             self.detail_image = self.backend._capture()
-            self.text = self.backend._skill_card_detail_ocr_text(
-                self.detail_image,
-                phase="reread",
-                key=self.key,
-            )
+            if self.clock.monotonic() >= self.deadline:
+                raise ArenaReaderError("ocr_empty", "skill-card detail OCR deadline expired")
+            cropped = None
+            if clean_positive:
+                try:
+                    cropped = self._try_positive_confirmation_crop(detail_capture_started_at)
+                except (ArenaCatalogError, ArenaReaderError):
+                    # An optional proof may be inconclusive. Keep the newly
+                    # captured frame for the established full observation.
+                    pass
+            if cropped is None:
+                self.text = self.backend._skill_card_detail_ocr_text(self.detail_image, phase="reread", key=self.key)
+            else:
+                self.text, self.positive_crop_confirmation = cropped
         except ArenaReaderError as error:
             self.text = ""
             self.last_error = str(error)
@@ -583,6 +611,40 @@ class SkillDetailSession:
             self.same_frame_enhanced_effect_roi_attempted = False
             self.same_frame_source_background_attempted = False
             self.same_frame_effect_roi_context = None
+        return True
+
+    def _try_positive_confirmation_crop(self, capture_started_at):
+        expected = self.positive_candidate
+        read_crop = getattr(self.backend, "_read_positive_confirmation_crop", None)
+        previous = self.backend._card_detail_images.get(self.key)
+        now = self.clock.monotonic()
+        if (read_crop is None or previous is None or expected is None
+                or expected.resolution_source != "detail_unconstrained"
+                or self.deadline - now < _POSITIVE_CROP_MINIMUM_REMAINING_SECONDS):
+            return None
+        evidence = self.backend._cached_full_frame_ocr_evidence(previous)
+        if evidence is None or evidence.kind != "detail_capture" or not evidence.hit:
+            return None
+        before = self.backend._detail_identity_observation(self.key, self.candidate_ids, expected)
+        if (before is None or before.detail_image is not previous
+                or before.transaction_token != self.transaction_token):
+            return None
+        titles_match = self.backend._same_proven_skill_card_title
+        first_proof = build_detail_identity_proof(expected, (before,), titles_match)
+        if first_proof is None or not matches_detail_identity_transaction(first_proof, self.backend._detail_identity_transaction(self.key)):
+            return None
+        # Preserve the existing full-frame fallback reserve if the helper
+        # stalls or the cropped observation does not complete the proof.
+        with limit_ocr_deadline(now + _POSITIVE_CROP_OCR_SECONDS, clock=self.clock.monotonic):
+            cropped = read_crop(previous, self.detail_image, expected)
+        if cropped is None or not matches_detail_identity_transaction(first_proof, self.backend._detail_identity_transaction(self.key)):
+            return None
+        text, title, resolved = cropped
+        after = before._replace(title=title, detail_image=self.detail_image, capture_started_at=capture_started_at)
+        proof = build_detail_identity_proof(resolved, (before, after), titles_match)
+        if proof is None:
+            return None
+        return text, (resolved, (before, after), proof)
 
     def _raise_failure(self):
         self.backend._record_duration_sample(
@@ -621,18 +683,26 @@ class SkillDetailSession:
             f"OCR={self.text[:400]!r}",
         )
 
-    def finish_resolution(self, value: ClickedSkillCard) -> ClickedSkillCard:
+    def _finish_without_count_override(self, *, identity_observed: bool = False):
+        self.backend._record_cost_customization_fallback(
+            self.key, self.resolved, target=self.target, stage_number=self.stage_number, member_slot=self.member_slot,
+        )
+        self.backend._maybe_register_badge_glyph_exemplar(
+            self.key, self.resolved, target=self.target, stage_number=self.stage_number, member_slot=self.member_slot,
+        )
+        return self.finish_resolution(self.resolved, identity_observed=identity_observed)
+
+    def finish_resolution(self, value: ClickedSkillCard, *, identity_observed: bool = False) -> ClickedSkillCard:
         # Exact title proves only the business ID.  Reuse the already
         # accepted detail frame for every customization evidence mode;
         # never add a click, capture, or reread solely to create this proof.
-        identity_observation = self.backend._detail_identity_observation(
-            self.key,
-            self.candidate_ids,
-            value,
-        )
-        if identity_observation is not None:
-            self.detail_identity_observations.append(identity_observation)
-            del self.detail_identity_observations[:-2]
+        if not identity_observed:
+            identity_observation = self.backend._detail_identity_observation(
+                self.key, self.candidate_ids, value,
+            )
+            if identity_observation is not None:
+                self.detail_identity_observations.append(identity_observation)
+                del self.detail_identity_observations[:-2]
         self.backend._record_detail_identity_proof(
             self.key,
             value,
@@ -643,6 +713,54 @@ class SkillDetailSession:
             self.clock.perf_counter() - self.resolution_started,
         )
         return value
+
+    @staticmethod
+    def _empty_effect_roi(error):
+        return error.code in {"ocr_empty", "skill_card_detail_effect_roi_empty"}
+
+    def _read_enhanced_effect_roi(self, card_id):
+        if (
+            not self.frame_is_settled
+            or self.same_frame_enhanced_effect_roi_attempted
+            or self.clock.monotonic() >= self.deadline
+        ):
+            return None
+        self.same_frame_enhanced_effect_roi_attempted = True
+        try:
+            text = self.backend._skill_card_title_anchored_enhanced_effect_roi_text(self.detail_image, card_id)
+        except ArenaReaderError as error:
+            if not self._empty_effect_roi(error):
+                raise
+        else:
+            if text.strip():
+                return text
+        self.backend._increment("skill_card_detail_enhanced_effect_roi_empty")
+        return None
+
+    def _read_ordinary_effect_roi(self, card_id, *, allow_enhanced_when_empty):
+        if self.clock.monotonic() >= self.deadline:
+            raise ArenaReaderError(
+                "skill_card_detail_effect_roi_empty", "no time remained for a title-bound effect reread",
+            )
+        try:
+            text = self.backend._skill_card_title_anchored_effect_roi_text(self.detail_image, card_id)
+            if not text.strip():
+                raise ArenaReaderError(
+                    "skill_card_detail_effect_roi_empty", "ordinary title-bound effect reread returned no observation",
+                )
+        except ArenaReaderError as error:
+            if not allow_enhanced_when_empty or not self._empty_effect_roi(error):
+                raise
+            # The enhanced crop alone cannot reconcile a disputed raw operand.
+            # Recheck the original frame's validator before using that crop.
+            validate_native = getattr(self.text, "validate", None)
+            if validate_native is not None:
+                validate_native(card_id, self.key)
+            text = self._read_enhanced_effect_roi(card_id)
+            if text is None:
+                raise
+            return text, True
+        return text, False
 
     def _resolve_current_text(self):
         try:
@@ -690,10 +808,14 @@ class SkillDetailSession:
                 source_card_box=self.backend._skill_card_source_box(self.key),
                 source_card_slot=self.key[1],
             )
-            self.roi_text = self.backend._skill_card_title_anchored_effect_roi_text(
-                self.detail_image,
-                card_id,
-            )
+            try:
+                self.roi_text, enhanced_without_ordinary = self._read_ordinary_effect_roi(
+                    card_id, allow_enhanced_when_empty=initial_error.code == "skill_card_detail_ambiguous",
+                )
+            except ArenaReaderError as roi_error:
+                if initial_error.code != "skill_card_detail_ambiguous" and self._empty_effect_roi(roi_error):
+                    raise initial_error from roi_error
+                raise
             self._consume_effect_roi_full_text()
             self.same_frame_effect_roi_context = (
                 self.text,
@@ -733,63 +855,49 @@ class SkillDetailSession:
                         return _FrameStep.NEXT
                 enhanced_resolved: ClickedSkillCard | None = None
                 unresolved_error = combined_error
-                if not self.same_frame_enhanced_effect_roi_attempted:
-                    self.same_frame_enhanced_effect_roi_attempted = True
-                    try:
-                        enhanced_roi_text = self.backend._skill_card_title_anchored_enhanced_effect_roi_text(
-                            self.detail_image,
+                enhanced_roi_text = self._read_enhanced_effect_roi(card_id)
+                if enhanced_roi_text is not None:
+                    self.roi_text = _TitleBoundEffectRoiText(
+                        self.backend._merge_skill_card_effect_detail_views(
                             card_id,
+                            (self.roi_text, enhanced_roi_text),
+                        ),
+                        _effect_roi_observation_count(self.roi_text) + 1,
+                        recovered_full_text=getattr(self.roi_text, "recovered_full_text", None),
+                        source_binding=getattr(self.roi_text, "source_binding", None),
+                        scoped_native_text=getattr(self.roi_text, "scoped_native_text", ""),
+                        scoped_body_text=_OCR_EFFECT_VIEW_BOUNDARY.join(filter(None, (
+                            getattr(self.roi_text, "scoped_body_text", ""),
+                            getattr(enhanced_roi_text, "scoped_body_text", ""),
+                        ))),
+                    )
+                    self.combined_text = self.backend._merge_skill_card_effect_detail_views(
+                        card_id,
+                        (self.text, self.roi_text),
+                    )
+                    self.same_frame_effect_roi_context = (
+                        self.text,
+                        self.roi_text,
+                        _effect_roi_observation_count(self.roi_text),
+                    )
+                    try:
+                        enhanced_resolved = self.backend._resolve_clicked_card_text(
+                            self.candidate_ids,
+                            self.combined_text,
+                            expected_customization_count=(self.expected_customization_count),
+                            allow_zero_without_badge_count=(self.allow_zero_without_badge_count),
+                            allow_auxiliary_badge_glyph=False,
+                            generic_cost_fallback_policy=(self.generic_cost_fallback_policy),
+                            allow_generic_cost_fallback=(self.auxiliary_badge_glyph_allowed),
+                            generic_cost_coverage_context=(self.same_frame_effect_roi_context),
+                            key=self.key,
                         )
                     except ArenaReaderError as enhancement_error:
-                        if enhancement_error.code not in {
-                            "ocr_empty",
-                            "skill_card_detail_effect_roi_empty",
-                        }:
+                        if enhancement_error.code != "skill_card_detail_ambiguous":
                             raise
-                        self.backend._increment("skill_card_detail_enhanced_effect_roi_empty")
+                        unresolved_error = enhancement_error
                     else:
-                        roi_observation_count = _effect_roi_observation_count(self.roi_text) + int(bool(enhanced_roi_text.strip()))
-                        self.roi_text = _TitleBoundEffectRoiText(
-                            self.backend._merge_skill_card_effect_detail_views(
-                                card_id,
-                                (self.roi_text, enhanced_roi_text),
-                            ),
-                            roi_observation_count,
-                            recovered_full_text=getattr(self.roi_text, "recovered_full_text", None),
-                            source_binding=getattr(self.roi_text, "source_binding", None),
-                            scoped_native_text=getattr(self.roi_text, "scoped_native_text", ""),
-                            scoped_body_text=_OCR_EFFECT_VIEW_BOUNDARY.join(filter(None, (
-                                getattr(self.roi_text, "scoped_body_text", ""),
-                                getattr(enhanced_roi_text, "scoped_body_text", ""),
-                            ))),
-                        )
-                        self.combined_text = self.backend._merge_skill_card_effect_detail_views(
-                            card_id,
-                            (self.text, self.roi_text),
-                        )
-                        self.same_frame_effect_roi_context = (
-                            self.text,
-                            self.roi_text,
-                            _effect_roi_observation_count(self.roi_text),
-                        )
-                        try:
-                            enhanced_resolved = self.backend._resolve_clicked_card_text(
-                                self.candidate_ids,
-                                self.combined_text,
-                                expected_customization_count=(self.expected_customization_count),
-                                allow_zero_without_badge_count=(self.allow_zero_without_badge_count),
-                                allow_auxiliary_badge_glyph=False,
-                                generic_cost_fallback_policy=(self.generic_cost_fallback_policy),
-                                allow_generic_cost_fallback=(self.auxiliary_badge_glyph_allowed),
-                                generic_cost_coverage_context=(self.same_frame_effect_roi_context),
-                                key=self.key,
-                            )
-                        except ArenaReaderError as enhancement_error:
-                            if enhancement_error.code != "skill_card_detail_ambiguous":
-                                raise
-                            unresolved_error = enhancement_error
-                        else:
-                            self.backend._increment("skill_card_detail_enhanced_effect_roi_recoveries")
+                        self.backend._increment("skill_card_detail_enhanced_effect_roi_recoveries")
                 if enhanced_resolved is not None:
                     self.resolved = enhanced_resolved
                 else:
@@ -831,6 +939,8 @@ class SkillDetailSession:
                         self.same_frame_effect_roi_context = None
             self.text = self.combined_text
             self.backend._card_detail_texts[self.key] = self.combined_text
+            if enhanced_without_ordinary:
+                self.backend._increment("skill_card_detail_enhanced_effect_roi_recoveries")
             self.backend._increment("skill_card_detail_same_frame_effect_roi_recoveries")
         return _FrameStep.NEXT
 
@@ -890,6 +1000,7 @@ class SkillDetailSession:
             return _FrameStep.NEXT
 
         field_conflict = None
+        allow_empty_enhancement = True
         if self.same_frame_effect_roi_context is None and (inferred_omission or self._has_structural_omission()):
             try:
                 self._confirm_native_omission(preserve_body_boundaries=inferred_omission)
@@ -912,10 +1023,17 @@ class SkillDetailSession:
                     raise
                 if error.code == "skill_card_detail_structural_field_conflict":
                     field_conflict = error
+                allow_empty_enhancement = error.code not in {
+                    "skill_card_detail_effect_view_conflict",
+                    "skill_card_detail_numeric_boundary_unconfirmed",
+                    "skill_card_detail_structural_field_conflict",
+                    "skill_card_detail_count_conflict",
+                }
                 self.backend._increment("skill_card_detail_native_omission_fallbacks")
             else:
                 return _FrameStep.NEXT
 
+        enhanced_without_ordinary = False
         if self.same_frame_effect_roi_context is not None:
             full_detail_text, self.roi_text, _ = self.same_frame_effect_roi_context
             effect_roi_title_bound = True
@@ -944,9 +1062,8 @@ class SkillDetailSession:
             effect_roi_title_bound = True
             self.same_frame_effect_roi_attempted = True
             try:
-                self.roi_text = self.backend._skill_card_title_anchored_effect_roi_text(
-                    self.detail_image,
-                    self.resolved.card_id,
+                self.roi_text, enhanced_without_ordinary = self._read_ordinary_effect_roi(
+                    self.resolved.card_id, allow_enhanced_when_empty=allow_empty_enhancement,
                 )
             except ArenaReaderError as error:
                 if field_conflict is None or error.code == "skill_card_detail_id_changed":
@@ -1021,6 +1138,8 @@ class SkillDetailSession:
                 full_detail_text, effect_text, effect_roi_title_bound=effect_roi_title_bound,
             )
         self.text = self.backend._card_detail_texts[self.key] = self.combined_text
+        if enhanced_without_ordinary:
+            self.backend._increment("skill_card_detail_enhanced_effect_roi_recoveries")
         return _FrameStep.NEXT
 
     def _certify_negative_evidence(self, full_detail_text, effect_roi_text, *, effect_roi_title_bound):
@@ -1164,11 +1283,13 @@ class SkillDetailSession:
                     "skill_card_cost_fallback_detail_image_missing",
                     "generic-cost fallback has no accepted detail image",
                 )
-            if self.resolved.detail_evidence_mode == _NATIVE_GENERIC_COST_CANDIDATE and self._confirm_native_cost_effects():
-                return _FrameStep.NEXT
-            self.roi_text = self.backend._skill_card_title_anchored_effect_roi_text(
-                self.detail_image,
-                self.resolved.card_id,
+            allow_empty_enhancement = True
+            if self.resolved.detail_evidence_mode == _NATIVE_GENERIC_COST_CANDIDATE:
+                native_confirmed, allow_empty_enhancement = self._confirm_native_cost_effects()
+                if native_confirmed:
+                    return _FrameStep.NEXT
+            self.roi_text, enhanced_without_ordinary = self._read_ordinary_effect_roi(
+                self.resolved.card_id, allow_enhanced_when_empty=allow_empty_enhancement,
             )
             self._consume_effect_roi_full_text()
             self.same_frame_effect_roi_context = (
@@ -1194,6 +1315,8 @@ class SkillDetailSession:
             self.resolved = combined_resolved
             self.text = self.combined_text
             self.backend._card_detail_texts[self.key] = self.combined_text
+            if enhanced_without_ordinary:
+                self.backend._increment("skill_card_detail_enhanced_effect_roi_recoveries")
             self.backend._increment("skill_card_cost_fallback_title_bound_roi_confirmations")
         return _FrameStep.NEXT
 
@@ -1221,13 +1344,18 @@ class SkillDetailSession:
         except ArenaReaderError as error:
             if error.code in {"skill_card_detail_id_changed", "skill_card_detail_domain_unconfirmed"}:
                 raise
-            return False
+            return False, error.code not in {
+                "skill_card_detail_effect_view_conflict",
+                "skill_card_detail_numeric_boundary_unconfirmed",
+                "skill_card_detail_structural_field_conflict",
+                "skill_card_detail_count_conflict",
+            }
         if not self.backend._same_clicked_card_resolution(self.resolved, scoped_resolved):
-            return False
+            return False, False
         self.resolved = replace(scoped_resolved, detail_evidence_mode="conservative_generic_cost_bound")
         self.text = self.backend._card_detail_texts[self.key] = native_text
         self.backend._increment("skill_card_cost_fallback_native_confirmations")
-        return True
+        return True, False
 
     def _confirm_cost_assumption(self):
         if self.conservative_cost_assumption is not None:

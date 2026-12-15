@@ -1205,6 +1205,8 @@ class MaaArenaReaderBackend:
         plan: str | None = None,
         slot_index: int | None = None,
         allow_placeholder_details: bool = False,
+        require_body: bool = False,
+        visual_id_if_body_missing: int | None = None,
     ) -> int:
         return self._component_p_item_detail_workflow().confirm_detail(
             box,
@@ -1217,6 +1219,8 @@ class MaaArenaReaderBackend:
             plan=plan,
             slot_index=slot_index,
             **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
+            **({"require_body": True} if require_body else {}),
+            **({"visual_id_if_body_missing": visual_id_if_body_missing} if visual_id_if_body_missing is not None else {}),
         )
 
     def _confirm_p_item_detail_once(
@@ -1232,6 +1236,7 @@ class MaaArenaReaderBackend:
         plan: str | None = None,
         slot_index: int | None = None,
         allow_placeholder_details: bool = False,
+        require_body: bool = False,
     ) -> int:
         return self._component_p_item_detail_workflow().confirm_detail_once(
             box,
@@ -1244,6 +1249,7 @@ class MaaArenaReaderBackend:
             plan=plan,
             slot_index=slot_index,
             **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
+            **({"require_body": True} if require_body else {}),
         )
 
     def _assert_p_item_reference_catalog_compatibility(self) -> None:
@@ -1481,8 +1487,11 @@ class MaaArenaReaderBackend:
 
     def _full_frame_ocr_evidence_for(
         self, image: Any, *, accept: Callable[[Sequence[Any]], bool] | None = None,
+        finish_native_on_deadline: bool = False,
     ) -> _FullFrameOcrEvidence:
-        return self._component_detail_capture_evidence()._full_frame_ocr_evidence_for(image, accept=accept)
+        return self._component_detail_capture_evidence()._full_frame_ocr_evidence_for(
+            image, accept=accept, finish_native_on_deadline=finish_native_on_deadline,
+        )
 
     _skill_card_title_row_has_neutral_ink = staticmethod(_reader_visual._skill_card_title_row_has_neutral_ink)
 
@@ -1851,6 +1860,9 @@ class MaaArenaReaderBackend:
     def _skill_card_detail_ocr_text(self, image: Any, *, phase: str, key: tuple[int, int] | None = None) -> str:
         return self._component_detail_effect_ocr()._skill_card_detail_ocr_text(image, phase=phase, key=key)
 
+    def _read_positive_confirmation_crop(self, previous, image, expected: ClickedSkillCard):
+        return self._component_detail_effect_ocr()._read_positive_confirmation_crop(previous, image, expected)
+
     _title_anchored_effect_roi = staticmethod(_reader_visual._title_anchored_effect_roi)
 
     _background_parameter_column_left = staticmethod(_reader_visual._background_parameter_column_left)
@@ -1874,9 +1886,9 @@ class MaaArenaReaderBackend:
     def _skill_card_title_anchored_enhanced_effect_roi_text(self, image: Any, card_id: int) -> str:
         return self._component_detail_effect_ocr()._skill_card_title_anchored_enhanced_effect_roi_text(image, card_id)
 
-    def _recover_source_background_effect_roi(self, image, card_id, view, *, budget):
+    def _recover_source_background_effect_roi(self, image, card_id, view, *, budget, accept=None):
         return self._component_detail_effect_ocr()._recover_source_background_effect_roi(
-            image, card_id, view, budget=budget,
+            image, card_id, view, budget=budget, accept=accept,
         )
 
     def _merge_skill_card_effect_detail_views(self, card_id: int, detail_texts: Sequence[str]) -> str:
@@ -2047,8 +2059,12 @@ class MaaArenaReaderBackend:
     def _full_ocr_text(
         self, image: Any, *, spatial_reading_order: bool = False,
         accept: Callable[[Sequence[Any]], bool] | None = None,
+        finish_native_on_deadline: bool = False,
     ) -> str:
-        return self._component_io_reader()._full_ocr_text(image, spatial_reading_order=spatial_reading_order, accept=accept)
+        return self._component_io_reader()._full_ocr_text(
+            image, spatial_reading_order=spatial_reading_order, accept=accept,
+            finish_native_on_deadline=finish_native_on_deadline,
+        )
 
     _p_item_detail_panel_rows = staticmethod(_reader_visual._p_item_detail_panel_rows)
 

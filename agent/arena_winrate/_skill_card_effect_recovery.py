@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from collections.abc import Sequence
 
-from .catalog import _normalise_text
+from .catalog import _TARGET_GROWTH_FIELD, _TARGET_GROWTH_SCOPE_ATOM, _normalise_text, _normalise_effect_text
 from ._detail_text_layout import (
     NUMERIC_TOKEN_BOUNDARY,
     Box,
@@ -28,6 +29,10 @@ _VALUE_LABELS = (
 )
 _VALUE = re.compile(r"(?P<label>[^+\-\d%％]+)(?P<value>[+＋][0-9]+(?:[%％])?(?:[（(][0-9]+ターン[）)])?)\Z")
 _DECORATION = re.compile(r"^[★☆✦◆◇・＊*+＋\s]*")
+_LEADING_EFFECT_MARKER = re.compile(r"[★☆✦◆◇・]+")
+_TIMED_PERCENT_LABEL = "好印象強化"
+_TIMED_PERCENT_VALUE = re.compile(r"\+[0-9]+%\([0-9]+ターン\)")
+_OPERAND_START = re.compile(r"^[0-9+\-−%.()×/％（）]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +46,195 @@ class EffectBodyRecovery:
     @property
     def changed(self) -> bool:
         return bool(self.reordered_indices or self.replacements or self.excluded_indices or self.deferred_indices)
+
+
+def incomplete_timed_percent_anchor(
+    native: Sequence[Atom], derived: Sequence[Atom], title: Box, roi: Box,
+) -> Atom | None:
+    """Find a bare native label superseded by one complete, same-position OCR field."""
+    native_labels = [atom for atom in native if _TIMED_PERCENT_LABEL in _normalise_text(atom[0])]
+    derived_labels = [atom for atom in derived if _TIMED_PERCENT_LABEL in _normalise_text(atom[0])]
+    if len(native_labels) != 1 or len(derived_labels) != 1:
+        return None
+    native_label, derived_label = native_labels[0], derived_labels[0]
+    if _normalise_text(native_label[0]) != _TIMED_PERCENT_LABEL:
+        return None
+
+    def in_body(box: Box) -> bool:
+        return box[1] >= title[1] + title[3] and _inside_roi(box, roi)
+
+    def overlap(a: Box, b: Box) -> bool:
+        return (max(a[0], b[0]) < min(a[0] + a[2], b[0] + b[2])
+                and max(a[1], b[1]) < min(a[1] + a[3], b[1] + b[3]))
+
+    a, b = native_label[1], derived_label[1]
+    if not (in_body(a) and in_body(b) and overlap(a, b)
+            and abs(a[0] - b[0]) <= min(a[3], b[3]) / 2
+            and abs(a[1] + a[3] / 2 - b[1] - b[3] / 2) <= min(a[3], b[3]) / 2):
+        return None
+    tail = _normalise_text(derived_label[0]).removeprefix(_TIMED_PERCENT_LABEL)
+    if tail:
+        if not _TIMED_PERCENT_VALUE.fullmatch(tail) or b[0] + b[2] <= a[0] + a[2]:
+            return None
+        operand_box = (a[0] + a[2], b[1], b[0] + b[2] - a[0] - a[2], b[3])
+        field_atoms = (derived_label,)
+    else:
+        candidates = [
+            (text, box) for text, box in derived
+            if _TIMED_PERCENT_VALUE.fullmatch(_normalise_text(text)) and in_body(box)
+            and _text_connected(b, box, title[0])
+            and (
+                (box[1] >= b[1] + b[3] and max(b[0], box[0]) < min(b[0] + b[2], box[0] + box[2]))
+                or (
+                    0 <= box[0] - b[0] - b[2] <= min(b[3], box[3]) / 2
+                    and min(b[1] + b[3], box[1] + box[3]) - max(b[1], box[1]) >= min(b[3], box[3]) / 2
+                )
+            )
+        ]
+        if len(candidates) != 1:
+            return None
+        operand = candidates[0]
+        operand_box = operand[1]
+        field_atoms = (derived_label, operand)
+    if any(atom not in field_atoms and overlap(atom[1], operand_box) for atom in derived):
+        return None
+    # Any native mark in the operand area might be an actual value or unit.
+    # A close digit on either field row could extend it even without overlap.
+    for text, box in native:
+        if (text, box) == native_label:
+            continue
+        if overlap(box, operand_box):
+            return None
+        compact = _normalise_text(unicodedata.normalize("NFKC", text))
+        unit = compact in {"ターン", "回", "倍"}
+        starts_operand = unit or _OPERAND_START.match(compact.lstrip("★☆✦◆◇・＊*")) is not None
+        may_be_operand = unit or any(char.isnumeric() or char in "+-−%.()×/" for char in compact)
+        for field_box in (a, operand_box):
+            x, y, w, h = field_box
+            scale = min(h, box[3])
+            if (may_be_operand and max(y, box[1]) < min(y + h, box[1] + box[3])
+                    and _gaps(field_box, box)[0] <= scale):
+                return None
+            # The native value may wrap even when the derived engine joins
+            # the whole effect into one box. Keep such a value attached to
+            # its native label for the existing conflict check.
+            if (starts_operand and 0 <= box[1] - y - h <= 2 * scale
+                    and (max(x, box[0]) < min(x + w, box[0] + box[2]) or abs(title[0] - box[0]) <= scale)):
+                return None
+    return native_label
+
+
+def assemble_wrapped_target_growth(
+    atoms: tuple[Atom, ...], title: Box, roi: Box, *, separator: str = "\n",
+) -> tuple[Atom, ...]:
+    """Group complete, uniquely connected growth rows within one OCR observation."""
+    scopes = [i for i, (text, _) in enumerate(atoms) if _TARGET_GROWTH_SCOPE_ATOM.fullmatch(text.strip())]
+    if not scopes:
+        return atoms
+
+    def in_body(box: Box) -> bool:
+        return box[1] >= title[1] + title[3] and _inside_roi(box, roi)
+
+    values = [
+        i for i, (text, box) in enumerate(atoms)
+        if "加" in text and in_body(box)
+        and (field := _TARGET_GROWTH_FIELD.fullmatch(_normalise_effect_text(unicodedata.normalize("NFKC", text))))
+        and field["value_label"] and not any(field[group] for group in ("hand", "held", "all", "self", "other"))
+        and re.fullmatch(r"\+[0-9]+", field["amount"])
+    ]
+    pairs = [
+        (head, tail) for head in scopes for tail in values
+        if in_body(scope := atoms[head][1]) and (value := atoms[tail][1])[1] >= scope[1] + scope[3]
+        # The generic row connector allows a return to the title's indent.
+        # Ownership of a value also needs overlap within the same text column.
+        and max(scope[0], value[0]) < min(scope[0] + scope[2], value[0] + value[2])
+        and _text_connected(scope, value, title[0])
+    ]
+    head_counts = Counter(head for head, _ in pairs)
+    tail_counts = Counter(tail for _, tail in pairs)
+    grouped: dict[int, int] = {}
+    isolated: set[int] = set()
+    for head, tail in pairs:
+        if head_counts[head] != 1 or tail_counts[tail] != 1:
+            continue
+        scope, value = atoms[head][1], atoms[tail][1]
+        sx, sy, sw, sh = scope
+        vx, vy, vw, vh = value
+        side_numbers: set[int] = set()
+        for i, (text, box) in enumerate(atoms):
+            x, y, width, height = box
+            if i in (head, tail) or not sy <= y + height / 2 < vy + vh:
+                continue
+            text = text.strip()
+            # Independently boxed page numbers can span both rows in Y.
+            # Keep them as numbers with their own lexical boundaries.
+            if re.fullmatch(r"[0-9]+", text) and x - max(sx + sw, vx + vw) > 2 * max(height, sh, vh):
+                if min(head, tail) < i < max(head, tail):
+                    side_numbers.add(i)
+                continue
+            # A leading bullet may overlap the scope's loose left edge.
+            if (_LEADING_EFFECT_MARKER.fullmatch(text) and x < sx
+                    and x + width - sx <= min(sh, height) / 3
+                    and min(y + height, sy + sh) - max(y, sy) >= min(sh, height) / 2):
+                continue
+            # Retain the existing treatment of an isolated Latin glyph at
+            # the leading edge; it cannot be a continuation of the amount.
+            if x + width <= sx and sy <= y and y + height <= sy + sh and re.fullmatch(r"[A-Za-z]", text):
+                continue
+            break
+        else:
+            grouped[tail] = head
+            isolated.update(side_numbers)
+
+    if not grouped:
+        return atoms
+    heads = set(grouped.values())
+    return tuple(
+        (separator.join((atoms[grouped[i]][0], text)), box) if i in grouped
+        else (f"{NUMERIC_TOKEN_BOUNDARY}{text}{NUMERIC_TOKEN_BOUNDARY}", box) if i in isolated
+        else (text, box)
+        for i, (text, box) in enumerate(atoms) if i not in heads
+    )
+
+
+def separate_cross_column_target_growth(atoms: tuple[Atom, ...]) -> tuple[Atom, ...]:
+    """Preserve a clause boundary when reading order brings separate columns together."""
+    scopes = [i for i, (text, _) in enumerate(atoms) if _TARGET_GROWTH_SCOPE_ATOM.fullmatch(text.strip())]
+    if not scopes:
+        return atoms
+
+    # The catalog can cross a single numeric boundary before a short
+    # postposed scope. Preserve a full break between separate columns.
+    boundary = NUMERIC_TOKEN_BOUNDARY * 2
+    protected: dict[int, Atom] = {}
+    for index in scopes:
+        text, scope = atoms[index]
+        for neighbor in (index - 1, index + 1):
+            if not 0 <= neighbor < len(atoms):
+                continue
+            candidate, box = atoms[neighbor]
+            if max(scope[0], box[0]) < min(scope[0] + scope[2], box[0] + box[2]):
+                continue
+            gap_x, _ = _gaps(scope, box)
+            scale = min(scope[3], box[3])
+            overlap = min(scope[1] + scope[3], box[1] + box[3]) - max(scope[1], box[1])
+            if overlap >= .5 * scale and gap_x <= 2 * scale:
+                continue
+            compact = _normalise_effect_text(unicodedata.normalize("NFKC", candidate))
+            if neighbor < index:
+                compact = compact.rstrip(NUMERIC_TOKEN_BOUNDARY)
+                value = next((field for field in _TARGET_GROWTH_FIELD.finditer(compact)
+                              if field.end() == len(compact)), None)
+            else:
+                value = _TARGET_GROWTH_FIELD.match(compact)
+            if (value is None or not (value["value_label"] or not value["amount"])
+                    or any(value[owner] for owner in ("hand", "held", "all", "self", "other"))):
+                continue
+            text = boundary + text if neighbor < index else text + boundary
+        if text != atoms[index][0]:
+            protected[index] = (text, scope)
+
+    return tuple(protected.get(i, atom) for i, atom in enumerate(atoms)) if protected else atoms
 
 
 def recover_overlapping_enthusiasm_operand(
@@ -334,6 +528,11 @@ def recover_skill_effect_body(
             if repaired != original:
                 values[index] = repaired
                 replacements.append((index, original, repaired))
-    return EffectBodyRecovery(
-        "\n".join(values[index] for index in order), tuple(moved), tuple(replacements),
-    )
+    ordered = tuple((values[index], atoms[index][1]) for index in order)
+    grouped = assemble_wrapped_target_growth(ordered, title_box, search_roi)
+    grouped = separate_cross_column_target_growth(grouped)
+    original_text = "\n".join(text for text, _ in ordered)
+    grouped_text = "\n".join(text for text, _ in grouped)
+    if grouped_text != original_text:
+        moved.extend(index for index, atom in zip(order, ordered, strict=True) if atom not in grouped and index not in moved)
+    return EffectBodyRecovery(grouped_text, tuple(moved), tuple(replacements))

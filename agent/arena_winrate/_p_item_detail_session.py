@@ -7,7 +7,15 @@ from dataclasses import replace
 
 from .reader import ArenaReaderError
 from ._detail_title_region import isolated_p_item_body_region
-from ._p_item_detail_evidence import PItemDetailEvidence, resolve_p_item_ocr_body
+from ._p_item_detail_evidence import PItemDetailEvidence, p_item_body_support, resolve_p_item_ocr_body
+
+
+class PItemBodyUnconfirmed(ArenaReaderError):
+    """A stable detail title whose compatible IDs lack confirming body evidence."""
+
+    def __init__(self, detail, compatible_ids):
+        super().__init__("p_item_detail_ambiguous", detail)
+        self.compatible_ids = compatible_ids
 
 
 class _FrameStep(Enum):
@@ -32,6 +40,7 @@ class PItemDetailSession:
         unrepresented_ids,
         visual_tiebreak_ids,
         allow_placeholder_details=False,
+        require_body=False,
     ):
         self.backend = backend
         self.clock = clock
@@ -45,6 +54,7 @@ class PItemDetailSession:
         self.unrepresented_ids = unrepresented_ids
         self.visual_tiebreak_ids = visual_tiebreak_ids
         self.allow_placeholder_details = allow_placeholder_details
+        self.require_body = require_body
 
     def run(self):
         self.slot_scope = {} if self.slot_index is None else {"slot_index": self.slot_index}
@@ -176,8 +186,7 @@ class PItemDetailSession:
             error_code = (
                 "p_item_detail_ambiguous" if self.detail_confirmed or self.candidate_title_seen else "p_item_detail_open_or_title_failed"
             )
-            return ArenaReaderError(
-                error_code,
+            detail = (
                 f"P-item detail did not uniquely confirm {tuple(self.candidate_ids)!r}: "
                 f"{self.last_error}; states={self.transaction_states!r}; "
                 f"text_resolution={self.last_text_resolution!r}; "
@@ -188,8 +197,15 @@ class PItemDetailSession:
                 f"source_visual_errors="
                 f"{tuple(round(value, 6) for value in self.last_source_visual_errors)!r}; "
                 f"title_OCR={self.last_title_text[:160]!r}; "
-                f"panel_OCR={self.last_panel_text[:240]!r}; OCR={self.last_text[:400]!r}",
+                f"panel_OCR={self.last_panel_text[:240]!r}; OCR={self.last_text[:400]!r}"
             )
+            result = self.last_text_result
+            if (self.require_body and self.consecutive_family_titles >= 2 and not self.detail_conflicted_ids
+                    and not self.ordinary_fallback_blocked
+                    and result is not None and result.status in {"unique", "ambiguous"}
+                    and not result.diagnostics.get("unbound_reference_ids") and not p_item_body_support(result)):
+                return PItemBodyUnconfirmed(detail, result.ids)
+            return ArenaReaderError(error_code, detail)
         return None
 
     def _wait_for_detail(self):
@@ -255,7 +271,7 @@ class PItemDetailSession:
                 self.detail_confirmed = True
                 self.transaction_states.extend(("DETAIL_CONFIRMED", "RESOLVED"))
                 break
-            elif self.matches:
+            elif self.matches or (self.require_body and self.raw_matches):
                 self.consecutive_source_transition_reads = 0
                 self.last_unique_match = None
                 self.consecutive_unique_matches = 0
@@ -264,7 +280,11 @@ class PItemDetailSession:
                 self.detail_confirmed = True
                 self.consecutive_source_reads = 0
                 self.transaction_states.append("DETAIL_CONFIRMED")
-                self.last_error = f"P-item detail matched multiple candidate titles {self.matches!r}"
+                self.last_error = (
+                    f"P-item title recognized; body unresolved: {self.last_text_resolution}"
+                    if self.require_body and not self.matches
+                    else f"P-item detail matched multiple candidate titles {self.matches!r}"
+                )
             else:
                 self.consecutive_source_transition_reads = 0
                 self.last_unique_match = None
@@ -295,6 +315,8 @@ class PItemDetailSession:
                 break
             self.backend._sleep(0.12)
         else:
+            if self.require_body:
+                return
             self._try_ordinary_title_fallback()
 
     def _record_family_title(self, new_detail):
@@ -613,7 +635,7 @@ class PItemDetailSession:
                         self.last_title_text = ""
                         self.raw_matches = ()
                         self.last_source_row_uncertain = True
-            self.matches = () if requires_unique_body else self.raw_matches
+            self.matches = () if requires_unique_body or self.require_body else self.raw_matches
             self.effect_disambiguated = False
             text_resolver = getattr(self.backend.catalog, "resolve_clicked_p_item_text", None)
             if callable(text_resolver) and self.last_title_text and self.raw_matches:
@@ -627,6 +649,7 @@ class PItemDetailSession:
                     text_atoms.append({"text": self.last_title_text, "box": row_box})
                 sources = self.evidence.source_text_atoms()
                 text_started = self.clock.perf_counter()
+                exact_title = bool(self.evidence.match_title_rows_exact(self.last_title_text))
                 text_result, panel_used = resolve_p_item_ocr_body(
                     text_resolver,
                     text_atoms,
@@ -640,7 +663,8 @@ class PItemDetailSession:
                     visual_tiebreak_p_item_ids=self.visual_tiebreak_ids,
                     title_text=self.last_title_text,
                     detail_text=self.last_text,
-                    allow_one_substitution=not bool(self.evidence.match_title_rows_exact(self.last_title_text)),
+                    allow_one_substitution=not exact_title,
+                    require_body=self.require_body,
                 )
                 if panel_used:
                     self.backend._increment("p_item_detail_panel_reuses")
@@ -675,17 +699,24 @@ class PItemDetailSession:
                         "ids": text_result.ids,
                         **text_result.diagnostics,
                     }
-                if text_result.status == "unique":
+                if self.require_body:
+                    if exact_title and p_item_body_support(text_result):
+                        self.matches = text_result.ids
+                        if requires_unique_body:
+                            self.last_source_row_uncertain = False
+                        self.effect_disambiguated = True
+                elif text_result.status == "unique":
                     self.matches = text_result.ids
                     if requires_unique_body:
                         self.last_source_row_uncertain = False
                 elif not requires_unique_body:
                     self.matches = self.raw_matches
-                if text_result.status != "unique" and len(self.matches) == 1:
-                    self.matches = ()
-                self.effect_disambiguated = text_result.status == "unique" and (
-                    len(self.raw_matches) != 1 or text_result.ids != self.raw_matches
-                )
+                if not self.require_body:
+                    if text_result.status != "unique" and len(self.matches) == 1:
+                        self.matches = ()
+                    self.effect_disambiguated = text_result.status == "unique" and (
+                        len(self.raw_matches) != 1 or text_result.ids != self.raw_matches
+                    )
         except Exception as error:
             self.terminal_error = error
             self.last_error = str(error)
