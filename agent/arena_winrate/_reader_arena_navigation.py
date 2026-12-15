@@ -27,6 +27,9 @@ from arena_winrate.upstream_component import ArenaComponentError
 
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 
+from .rating_points import read_arena_rating
+from ._detail_capture_evidence import _FullFrameOcrEvidence
+
 
 class ArenaNavigationReaderPort(Protocol):
     """Only the state and callbacks needed by this responsibility."""
@@ -39,6 +42,7 @@ class ArenaNavigationReaderPort(Protocol):
     _box_center_point: Any
 
     def _capture(self) -> Any: ...
+    def _cached_full_frame_ocr_evidence(self, image: Any) -> _FullFrameOcrEvidence | None: ...
 
     _challenge_selection_committed: Any
 
@@ -427,8 +431,30 @@ class ArenaNavigationReader:
                 "arena_challenge_preclick_guard_failed",
                 f"expected three opponent cards immediately before selection, got {len(opponents)}",
             )
-        ordered = sorted(opponents, key=lambda item: (_box(item)[1], _box(item)[0]))
-        target_box = _box(ordered[position])
+        opponent_boxes = tuple(sorted((_box(item) for item in opponents), key=lambda box: (box[1], box[0])))
+        target_box = opponent_boxes[position]
+        rating_before = None
+        try:
+            # The page guard already recognized this exact frame. A cache miss is optional.
+            evidence = self.port._cached_full_frame_ocr_evidence(image)
+            if evidence is not None and evidence.hit:
+                height, width = image.shape[:2]
+                rating_before = read_arena_rating(
+                    evidence.filtered_items, width=width, height=height, opponent_boxes=opponent_boxes,
+                )
+                if (
+                    rating_before.get("attempts") is None
+                    and rating_before.get("total") is not None
+                    and rating_before.get("season_end") is not None
+                ):
+                    # The full frame can lose the first digit of the small X/5 label.
+                    attempts_roi = tuple(round(coord * width / 720) for coord in (550, 10, 113, 60))
+                    detail = self.port._ocr_detail(image, r".+", roi=attempts_roi)
+                    if detail and detail.hit:
+                        rows = detail.filtered_results or detail.all_results or ()
+                        rating_before["attempts"] = read_arena_rating(rows, width=width, height=height)["attempts"]
+        except Exception as error:
+            self.logger.debug(f"竞技场战前 Pt 证据读取失败：{type(error).__name__}")
         self.port._click(target_box)
         self.port._wait_for_stage_member_list((6,), pre_start=True)
         deadline = self.clock.monotonic() + 3.0
@@ -438,13 +464,16 @@ class ArenaNavigationReader:
             if len(starts) == 1:
                 self.port._challenge_selection_committed = True
                 self.port._increment("arena_challenge_selection_clicks")
-                return {
+                guard = {
                     "position": position,
                     "opponent_count": 3,
                     "target_box": list(target_box),
                     "challenge_start_count": 1,
                     "full_lineup_reread": False,
                 }
+                if rating_before is not None:
+                    guard["rating_before"] = rating_before
+                return guard
             if len(starts) > 1:
                 break
             self.port._sleep(0.2)

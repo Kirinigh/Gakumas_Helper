@@ -21,6 +21,56 @@ CHALLENGE_LIFECYCLE_FINISHED = "FINISHED"
 CHALLENGE_LIFECYCLE_RECOVERED_FINISHED = "RECOVERED_FINISHED"
 
 
+def _settled_rating_points(pending: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, Any]:
+    before = pending.get("rating_before") or {}
+    after = evidence.get("rating_after") or {}
+    direct = pending.get("rating_reward")
+    before_total = before.get("total")
+    after_total = after.get("total")
+    before_attempts = before.get("attempts")
+    after_attempts = after.get("attempts")
+    balance_delta = None
+    if (
+        type(before_total) is int
+        and type(after_total) is int
+        and after_total > before_total >= 0
+        and type(before_attempts) is int
+        and type(after_attempts) is int
+        and 0 <= after_attempts < before_attempts <= 5
+        and before_attempts == after_attempts + 1
+        and before.get("season_end")
+        and before["season_end"] == after.get("season_end")
+        and pending.get("contest_day")
+        and pending.get("contest_day") == evidence.get("rating_contest_day")
+    ):
+        balance_delta = after_total - before_total
+
+    actual = None
+    source = "unknown"
+    reason = "missing_evidence"
+    direct_conflicts_with_before = (
+        direct is not None and type(before_total) is int
+        and direct["total"] - before_total != direct["delta"]
+    )
+    direct_conflicts_with_after = (
+        direct is not None and balance_delta is not None
+        and (balance_delta != direct["delta"] or after_total != direct["total"])
+    )
+    if pending.get("rating_reward_conflict") is True or direct_conflicts_with_before or direct_conflicts_with_after:
+        reason = "conflicting_evidence"
+    elif direct is not None:
+        actual, source, reason = direct["delta"], "reward_screen", None
+    elif balance_delta is not None:
+        actual, source, reason = balance_delta, "balance_delta", None
+    return {
+        "actual": actual,
+        "source": source,
+        "reason": reason,
+        "reward_screen": direct,
+        "balance_delta": balance_delta,
+    }
+
+
 def _score_tokens(text: str) -> tuple[int, ...]:
     """Extract every integer score token from one OCR row."""
 
@@ -1233,6 +1283,39 @@ class ArenaChallengeRecordStore:
         self._write_atomic(self.pending_path, pending)
         return destination
 
+    def note_rating_before(self, capture_id: str, observation: Mapping[str, Any]) -> None:
+        pending = self._pending_for_capture(capture_id)
+        if (
+            pending.get("lifecycle_state") == CHALLENGE_LIFECYCLE_INTENT
+            and not pending.get("battle_started")
+            and "rating_before" not in pending
+        ):
+            pending["rating_before"] = dict(observation)
+            self._write_atomic(self.pending_path, pending)
+
+    def note_rating_reward(self, capture_id: str, observation: Mapping[str, Any]) -> None:
+        total, delta = observation.get("total"), observation.get("delta")
+        if type(total) is not int or total < 0 or type(delta) is not int:
+            return
+        pending = self._pending_for_capture(capture_id)
+        if (
+            pending.get("lifecycle_state") not in {
+                CHALLENGE_LIFECYCLE_RESULT_RECORDED, CHALLENGE_LIFECYCLE_RETURN_UNVERIFIED,
+            }
+            or pending.get("contest_day") != contest_day_key()
+            or pending.get("rating_reward_conflict") is True
+        ):
+            return
+        rating_reward = {"total": total, "delta": delta}
+        previous = pending.get("rating_reward")
+        if previous == rating_reward:
+            return
+        if previous is None:
+            pending["rating_reward"] = rating_reward
+        else:
+            pending["rating_reward_conflict"] = True
+        self._write_atomic(self.pending_path, pending)
+
     def recorded_result_path(self, capture_id: str) -> Path | None:
         """Reuse known winners or an explicitly unresolved, observed post-battle result."""
 
@@ -1849,6 +1932,8 @@ class ArenaChallengeRecordStore:
             record["intent"]["result_recovery"] = self._recovery_budget(pending)
         if "return_recovery" in pending:
             record["intent"]["return_recovery"] = dict(pending["return_recovery"])
+        if pending.get("capture_rating_points") is True:
+            record["rating_points"] = _settled_rating_points(pending, evidence)
         record["lifecycle"] = {"state": terminal_state, "updated_at": now}
         record["return_verification"] = {
             "status": "verified",

@@ -526,7 +526,7 @@
       "ChallengeRetryBeforeFinish"
     ]
   },
-  "ChallengeFinish": {
+  "ChallengeFinishButton": {
     "recognition": {
       "type": "TemplateMatch",
       "param": {
@@ -537,6 +537,14 @@
           300
         ],
         "template": "challenge_finish.png"
+      }
+    }
+  },
+  "ChallengeFinish": {
+    "recognition": {
+      "type": "Custom",
+      "param": {
+        "custom_recognition": "ArenaChallengeFinishRating"
       }
     },
     "action": {

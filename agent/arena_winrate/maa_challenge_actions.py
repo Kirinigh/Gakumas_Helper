@@ -20,6 +20,12 @@ from .reader import ArenaPageState, classify_arena_page
 from .recovery import ARENA_LOADING_TEXT, error_retry_box
 from .task_log import arena_task_log, diagnostic_logger, report_action_failure
 from .cancellation import cancellation_for
+from .rating_points import (
+    rating_reward_roi,
+    read_arena_rating,
+    read_rating_reward,
+    arena_rating_header_roi,
+)
 from .challenge_flow import (
     CHALLENGE_LIFECYCLE_INTENT,
     ArenaChallengeFlowError,
@@ -101,6 +107,48 @@ def _full_ocr(context: Context, image, *, accept):
     )
     cancellation_for(context).check()
     return observed.rows
+
+
+def _rating_ocr(context, image, roi):
+    cancellation_for(context).check()
+    rows = read_ocr_node(
+        context, image, "ArenaReaderOCR",
+        override={"recognition": "OCR", "expected": r".+", "roi": list(roi), "order_by": "Vertical"},
+        all_results=True, order="native",
+    ).rows
+    cancellation_for(context).check()
+    return rows
+
+
+def observe_finish_rating(context, image, rows=()):
+    """Read on a recognized reward frame, with at most one optional OCR call."""
+    height, width = image.shape[:2]
+    if not rows:
+        rows = _rating_ocr(context, image, rating_reward_roi(width, height))
+    return read_rating_reward(rows, width=width, height=height)
+
+
+def _add_return_rating(context, image, rows, pending, evidence):
+    before = pending.get("rating_before")
+    day = contest_day_key()
+    if not (
+        before and before.get("total") is not None and before.get("attempts") is not None
+        and before.get("season_end") and pending.get("contest_day") == day
+        and hasattr(image, "shape")
+    ):
+        return
+    try:
+        height, width = image.shape[:2]
+        if not rows and pending.get("rating_reward") is not None:
+            return
+        if not rows:
+            rows = _rating_ocr(context, image, arena_rating_header_roi(width, height))
+        observation = read_arena_rating(rows, width=width, height=height)
+        if observation["total"] is not None and contest_day_key() == day:
+            evidence["rating_after"] = observation
+            evidence["rating_contest_day"] = day
+    except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+        logger.debug(f"竞技场回场 Pt 观察缺失: {error}")
 
 
 def _result_rows_ready(rows):
@@ -221,7 +269,7 @@ def _wait_started_connection(context, argv, store, pending, image, rows):
         if connecting or started is not None:
             # An old CONNECTING label cannot override an arrived result/reward
             # page. These are observations only, never result-leaving inputs.
-            for recognition in ("ArenaReaderOpponentCards", "ArenaChallengeFormalResultPage", "ChallengeFinish", "CloseButton"):
+            for recognition in ("ArenaReaderOpponentCards", "ArenaChallengeFormalResultPage", "ChallengeFinishButton", "CloseButton"):
                 cancellation_for(context).check()
                 detail = context.run_recognition(recognition, image)
                 cancellation_for(context).check()
@@ -393,6 +441,7 @@ def recover_skipped_challenge_result(
         path = store.complete_unknown_result(capture_id, evidence=evidence)
     _show_saved_result(context, capture_id, store, result_path=path)
     if page == "arena":
+        _add_return_rating(context, image, rows, pending, evidence)
         store.complete_return(capture_id, evidence=evidence)
         arena_task_log.returned(context, capture_id, exhausted=exhausted)
     name = getattr(argv, "node_name", None)
@@ -971,6 +1020,7 @@ class ArenaChallengeVerifyRefreshAction(CustomAction):
                 continue
             retry_proof_center = None
             if page_state == "RETURNED" and retry_box is None and not loading:
+                _add_return_rating(context, image, rows, pending, last_return_evidence)
                 try:
                     result_path = self._record_store.complete_return(
                         pending_capture_id,

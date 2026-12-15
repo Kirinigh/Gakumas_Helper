@@ -691,7 +691,7 @@ class _ArenaEntryRecoveryBackend(MaaArenaReaderBackend):
                 result_page = bool(
                     matches(r"^(?:WIN|LOSE|LOSS|VICTORY|DEFEAT|勝利|敗北)$")
                     or self._recognize("ChallengeNext", image)
-                    or self._recognize("ChallengeFinish", image)
+                    or self._recognize("ChallengeFinishButton", image)
                 )
                 if time.monotonic() >= deadline:
                     break
@@ -1516,6 +1516,7 @@ class ChallengeAuto(CustomAction):
                     {
                         "capture_id": challenge_id,
                         "source_capture_id": source_capture_id,
+                        "capture_rating_points": True,
                         "start_reservation_required": True,
                         "origin_task_id": None if display_run is None else display_run.task_id,
                         "origin_run_id": None if display_run is None else display_run.run_id,
@@ -1546,6 +1547,12 @@ class ChallengeAuto(CustomAction):
                     raise ArenaChallengeFlowError(
                         "contest day changed after opponent selection and before start"
                     )
+                rating_before = guard.get("rating_before")
+                if isinstance(rating_before, Mapping):
+                    try:
+                        record_store.note_rating_before(challenge_id, rating_before)
+                    except (ArenaChallengeFlowError, OSError) as error:
+                        logger.warning(f"竞技场赛前 Pt 未记录: {error}")
             except ArenaTaskCancelled:
                 if begun:
                     try:
@@ -1688,4 +1695,14 @@ class ArenaChallengeLeaveResult(CustomAction):
                 return _stop_with_error(context, "竞技场结果尚未保存，保留当前页面继续结果恢复")
             if on_error_page:
                 return finish_current_challenge_return(context, store)
+            if getattr(argv, "node_name", "") == "ChallengeFinish":
+                best = getattr(getattr(argv, "reco_detail", None), "best_result", None)
+                detail = getattr(best, "detail", None)
+                if isinstance(detail, Mapping) and detail.get("capture_id") == pending.get("capture_id"):
+                    rating_reward = detail.get("rating_reward")
+                    if isinstance(rating_reward, Mapping):
+                        try:
+                            store.note_rating_reward(pending["capture_id"], rating_reward)
+                        except (ArenaChallengeFlowError, OSError) as error:
+                            logger.warning(f"竞技场结算 Pt 未记录: {error}")
         return _challenge_recognized_click(context, argv)
