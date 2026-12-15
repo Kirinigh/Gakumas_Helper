@@ -179,3 +179,21 @@ The bundled Hiro runtime is fixed to [matto49/hiro-gakumas-hero](https://github.
 The runtime uses both the pinned recognition pack and the KAA game-image references loaded by Hiro. Its 551-image idol gallery already includes the 47 references shipped in the preceding release. The fixture and font notices retain the provenance and rights of the game assets. Hiro's source licenses apply to its software, and the GakumasHelper license applies to its adapter. Additional source and license details are in `THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md`.
 
 The build recompresses the PNG pixel streams in the two pinned skill-card directories (4,163 files). File names and non-pixel PNG chunks are retained, and Pillow and OpenCV both decode each transformed image to identical pixels. An additional 21 UI templates retain the same decoded pixels after removal of EXIF metadata.
+
+### v1.0.2 compact repack
+
+The compact repack derives all four recognition indexes from the pinned v1.0.2 galleries. The shipped Hiro Python files contain the indexed loaders and retain the detailed deck review and existing desktop integration. The project source revision and pinned Hiro and master revisions are preserved. See the runtime manifest for exact artifact bindings.
+
+The original runtime manifest is `efb8aa2f7108da7d9b9c0ca28e0fccfd448a85dde5408a92e41111fe3dda0266`. The compact runtime manifest is `fe1e53435c67bf5b305923b5099911ced03daca3497f73a0f1ff9851df8eabde`. It removes 4,206 stock card PNG paths after inventory verification. The corresponding-source archive contains the actual indexed reader source.
+
+### v1.0.3 updater proxy repair
+
+The MFA Core patch `E466B4437C7DCB8B9394ED9EA6F2ACC34DAF2CC9A773D425EBDE88527D71F44A` rebuilds the updater as `DA27DF68AFE2AE054E6FF4EFE7B7E7CC64ECF1E13164DC4A0A3463C5BBE6C7A7` from the pinned v2.15.2 source. The corresponding-source archive includes that source, the exact patch and build manifest. The compressed Hiro runtime and all recognition assets retain the compact v1.0.2 bytes.
+
+### v1.0.4 arena, recognition and cultivation
+
+The production snapshot for season 57 is [gakumas-tools/gakumas-tools at e186e903](https://github.com/gakumas-tools/gakumas-tools/tree/e186e9036362f913dc592f9628fcdb94b17bdb5f). The engine retains the historical project URL in its component manifest. Its 83-file source archive and the upstream BSD-3-Clause license accompany this release. Game data and artwork retain their respective rights. The engine code license does not grant rights to the game's content.
+
+The skill and arena galleries share the existing table of 3,445 upgrade markers. All 939 previously enabled skill IDs retain their recognition data. IDs 940 and 941 and P-item IDs 530 and 531 are catalog entries only. Their placeholder images are disabled for recognition. The 464 P-item references and the existing HIF masks are retained. Card 47 now has a typed stamina cost and is no longer in the generic cost set. The other 53 generic references are unchanged.
+
+The bundled text recognition helper is rebuilt from the SIMD OCR helper source under tools/task275/simd_ocr in this release. The pinned Hiro runtime, its corresponding source, and the v1.0.3 MFA Core patch are unchanged. The cultivation and arena changes reside in this project's host code.
