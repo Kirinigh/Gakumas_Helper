@@ -1,14 +1,14 @@
 {
   "artifact": {
     "path": "card_cost_reference.npz",
-    "sha256": "D99A1BF02BA6DB222B170E9F50F7A44D0321AABD450AFBF92DF23AC4366F9B2F"
+    "sha256": "22EE183022097AC90EFEAFAE93E967AEEB0EA7BC362C523515C47EE6532451ED"
   },
-  "candidate_manifest_sha256": "7CA2FF0A046AC24C2B8988ED8C200FA7837468CB7ECA33CF960C25395E18CE65",
+  "candidate_manifest_sha256": "2E450C1AF924BA2B638E91508EFD08E8CE8DA3973DAB286410F51DB1E73D6C62",
   "component": "arena_cost_reference",
   "privacy": "PUBLIC_SAFE_AGGREGATE_ONLY",
   "promotion_evidence": {
-    "catalog_contract_sha256": "3CB7978E6F38F98909489A0E6EE42985AF873D5A4736C508F2CCCE4B615A33A5",
-    "catalog_file_set_sha256": "0F9F2309335901A1CF3D032733A1B7F60DA0306E14F2AC1958F1BE5232E16280",
+    "catalog_contract_sha256": "D441FFE880F11FD2969727E1006356C22C78B6A80624495262E674C04132FE13",
+    "catalog_file_set_sha256": "E1E0B003322C9A6A24F655E1A4D47A3D79A7702566E4DA3B7BF333919D2F9F50",
     "descriptor_fixture_set_sha256": "5740B066D36541962602D2D14DAB7C9618FCB565F7031635E673B0CBD1B416F7",
     "descriptor_replay": {
       "expanded_positive_cases": 98,
@@ -25,7 +25,7 @@
         617
       ]
     },
-    "generic_card_count": 54,
+    "generic_card_count": 53,
     "negative_perturbation": {
       "fixed_two_rejection_cases": 77,
       "invalid_topology_rejection_cases": 21,
@@ -40,25 +40,25 @@
   "validation": {
     "array_count": 9,
     "base_self_replay": {
-      "passed": 54,
-      "sample_count": 54
+      "passed": 53,
+      "sample_count": 53
     },
     "blank_rejection": {
-      "passed": 54,
-      "sample_count": 54
+      "passed": 53,
+      "sample_count": 53
     },
-    "generic_card_count": 54,
+    "generic_card_count": 53,
     "independent_live_holdout": "PENDING",
     "nonzero_alternate_self_replay": {
-      "passed": 47,
-      "sample_count": 47
+      "passed": 46,
+      "sample_count": 46
     },
     "rule_version": "arena-generic-cost-v8-id-independent-zero-topology",
-    "source_revision": "2c575a4610b9628e7944032f1e50fedb726b0dcd",
-    "source_set_sha256": "F212CD1B2DCC19F39964238299C7E9175C83253589225D2767A467997E15B92B",
+    "source_revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
+    "source_set_sha256": "91923732DE1C0C1852EC0225A2611D9B560C921946DCE688EA193917EE6BABF7",
     "sparse_rejection": {
-      "passed": 54,
-      "sample_count": 54
+      "passed": 53,
+      "sample_count": 53
     },
     "template_count": 12
   }
