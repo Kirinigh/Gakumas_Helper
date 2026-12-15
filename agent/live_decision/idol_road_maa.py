@@ -1442,6 +1442,18 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         retained_slots = set()
         for slot, candidate in enumerate(survivors):
             prefix = prefixes.get(slot)
+            if slot in frame.estimated_upgrade_slots and slot not in explicit_upgrades and slot not in titles:
+                # ScreenTracker estimated the grade, not the family. A narrow
+                # crop must not replace a known artwork with a different card.
+                card = hand[slot]
+                if self.hiro_card_id(image, fresh.boxes[slot], slot, possible_forms={card},
+                                     require_artwork=True) == card:
+                    if self.hiro_card_id(image, fresh.boxes[slot], slot, possible_forms={candidate},
+                                         require_artwork=True) == candidate:
+                        hand[slot] = candidate
+                    if hand[slot] in known:
+                        retained_slots.add(slot)
+                        continue
             if not prefix:
                 continue
             cards = self.kernel.cards

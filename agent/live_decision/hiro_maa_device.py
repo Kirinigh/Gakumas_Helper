@@ -205,7 +205,12 @@ class HiroMaaDevice:
         if self._recover_window_swipes and expected is not None and min(current) <= 0:
             raise MaaInputGeometryUnavailable('Maa input target size unavailable')
         self._frame_window_size = None
-        raise hiro_module('devices.base').DeviceUnavailable(f'{MAA_CAPTURE_ERROR_PREFIX}窗口尺寸已变化，请重新读取画面')
+        error = hiro_module('devices.base').DeviceUnavailable(f'{MAA_CAPTURE_ERROR_PREFIX}窗口尺寸已变化，请重新读取画面')
+        if (expected and min(*expected, *current) > 0 and not self._uncertain_input
+                and (expected[0] - expected[1]) * (current[0] - current[1]) < 0):
+            # This point was rejected before a controller job existed.
+            error.maa_rotation_before_dispatch = (expected, current)
+        raise error
 
     def refresh_for_tap(self, take_shot):
         # Hiro's guard can refresh an old frame while holding a point from it.

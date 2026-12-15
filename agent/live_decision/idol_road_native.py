@@ -501,11 +501,22 @@ class NativeTowerSession:
 
     def overlapping_hand_forms(self, before, action, frame, *, confirmed_play=False):
         trial = self._fork(before, action, frame, observed_draws=frame.turns == before.state.turns_remaining)
-        if (isinstance(trial, NativeChoice) or trial.ended or trial.remain_turn != frame.turns
-                or len(trial.zone('hand')) != len(frame.hand)):
+        if (confirmed_play and action is not None and action.kind is ActionKind.PLAY_CARD
+                and not isinstance(trial, NativeChoice) and frame.turns == before.state.turns_remaining
+                and (trial.ended or trial.current_turn > self.native.current_turn)
+                and self.exam.get('produce') == 'produce-008'):
+            # Read covered titles against the same held-turn simulation as
+            # observe_frame, not the different hand it projects for next turn.
+            trial = self._fork(before, action, frame, observed_draws=True, extra_action=True)
+        if isinstance(trial, NativeChoice) or trial.ended or trial.remain_turn != frame.turns:
+            return Counter(), ()
+        hand = trial.zone('hand')
+        if len(hand) != len(frame.hand) and not (
+                confirmed_play and action is not None and action.kind is ActionKind.PLAY_CARD
+                and self.exam.get('produce') == 'produce-008' and trial.current_turn == self.native.current_turn
+                and action.card_instance_id not in hand and len(hand) < len(frame.hand)):
             return Counter(), ()
         refs = self._cards(trial, before.state, frame.hand)
-        hand = trial.zone('hand')
         older_discards = set(self.native.zone('grave'))
         forms = Counter(refs[guid].card_id for guid in (
             hand + trial.zone('deck') +
@@ -782,6 +793,10 @@ class NativeTowerSession:
                 confirmed_draw_copies=confirmed_draw_copies, source=source,
                 recovered_item_uses={wire: uses[1] for wire, uses in confirmed_beginning_items.items()})
         if (action is not None and action.kind is ActionKind.USE_DRINK
+                and getattr(self, 'confirmed_drink', None) == (before.snapshot_id, action)
+                and frame.frame_id != before.snapshot_id and frame.turns == before.state.turns_remaining):
+            frame = self._drink_draw_frame(before, frame, predicted)
+        if (action is not None and action.kind is ActionKind.USE_DRINK
                 and self.rules.drink_forms.get(action.drink_id) == 'pdrink_00-3-005'):
             if confirmed_draw_cost_growth is None:
                 return self._observe_created_drink_card(before, action, frame, predicted)
@@ -905,13 +920,30 @@ class NativeTowerSession:
                     self.observed_delta['actions_remaining'] = 1
         return step
 
+    def _drink_draw_frame(self, before, frame, predicted):
+        # Draw and AddCard both append to the right. Use Hiro's retained
+        # instances before the narrower row hides their upgrade badges.
+        old = before.state.deck.hand
+        n = len(old)
+        if len(frame.hand) <= n or predicted.zone('hand')[:n] != [c.instance_id for c in old]:
+            return frame
+        refs = self._cards(predicted, before.state)
+        previous = tuple(refs[c.instance_id].card_id for c in old)
+        if all(seen == known or (slot not in frame.explicit_upgrade_slots
+                   and self._base_card_id(seen) == self._base_card_id(known)
+                   and (seen == self._base_card_id(known) or slot in frame.estimated_upgrade_slots))
+               for slot, (seen, known) in enumerate(zip(frame.hand[:n], previous, strict=True))):
+            return replace(frame, hand=previous + frame.hand[n:])
+        return frame
+
     def _observe_created_drink_card(self, before, action, frame, predicted):
         # The upstream Rust pool search currently consumes the drink without creating the card.
         # Bind the actual new instance instead of choosing a random card for the player.
         if (getattr(self, 'confirmed_drink', None) != (before.snapshot_id, action)
                 or frame.frame_id == before.snapshot_id or frame.turns != before.state.turns_remaining):
             return None
-        old = Counter(card.card_id for card in before.state.deck.hand)
+        previous = tuple(card.card_id for card in before.state.deck.hand)
+        old = Counter(previous)
         visible = Counter(frame.hand)
         if visible == old and len(frame.hand) == before.state.hand_limit:
             # Hiro's AddCard sends an overflowing card to the top of the deck.
@@ -924,7 +956,16 @@ class NativeTowerSession:
         if card is None:
             return None
         wire, grade = _wire_card(self.rules.kernel, cid, card.name.endswith('+'), native=True)
-        if f'{wire}@{grade}' not in _green_juice_pool(before.plan_type):
+        # HIF can give an off-plan SSR. Validate the actually displayed
+        # card against its own official pool, keeping the idol's plan intact.
+        plan = card.plan if self.exam['produce'] == 'produce-008' and card.plan else before.plan_type
+        pool = _green_juice_pool(plan)
+        # Hiro's creation pool lists the + form. In HIF the actual inserted
+        # card can already show further upgrades. Bind the visible master
+        # grade only for that new slot, never a covered survivor's estimate.
+        raised = (self.exam['produce'] == 'produce-008' and grade > 1 and f'{wire}@1' in pool
+                  and frame.hand[-1] == cid and len(frame.hand) - 1 in frame.explicit_upgrade_slots)
+        if f'{wire}@{grade}' not in pool and not raised:
             return None
         hand = predicted.zone('hand')
         if hand == self.native.zone('hand'):
@@ -978,10 +1019,18 @@ class NativeTowerSession:
         visible = Counter(frame.hand)
         kept = Counter(card.card_id for card in survivors)
         if (played.instance_id in held_hand or any(card.instance_id not in held_hand for card in survivors)
-                or not kept < visible or visible[played.card_id] > kept[played.card_id]):
+                or not kept < visible):
+            return None
+        same_form = visible[played.card_id] > kept[played.card_id]
+        if same_form and (self.exam.get('produce') != 'produce-008' or frame.hand == previous_frame.hand
+                          or frame.hand != (*[card.card_id for card in survivors], played.card_id)
+                          or (frame.score, frame.stamina, frame.genki) == (
+                              previous_frame.score, previous_frame.stamina, previous_frame.genki)):
             return None
         if self._align_observed_draw(before, frame, held, held_draw=True):
             return self._match(before, action, frame, held)
+        if same_form:
+            return None  # A second physical copy must already exist.
         learned = self._align_partial_formation(before, frame, held, confirmed_draw=True)
         return self._match(before, action, frame, held, learned=learned) if learned else None
 
@@ -1820,7 +1869,53 @@ class NativeTowerSession:
     def _match_confirmed_same_turn(self, before, action, frame, predicted, previous_frame):
         if action.kind is not ActionKind.PLAY_CARD:
             return None
+        if (self.exam.get('produce') == 'produce-008' and frame.end_available and not predicted.ended
+                and predicted.current_turn == self.native.current_turn and predicted.remain_turn == frame.turns
+                and len(frame.hand) > len(predicted.zone('hand'))):
+            # A bonus draw can also occur when the engine kept the turn.
+            # Bind it from the same observed pools as a recovered held turn.
+            step = self._match_held_draw(before, action, frame, predicted, previous_frame)
+            if step is not None:
+                return step
         step = self._match_same_turn_upgrades(before, action, frame, predicted, previous_frame)
+        if step is None:
+            if (self.exam.get('produce') == 'produce-008' and frame.end_available and frame.hand
+                    and not predicted.ended and predicted.current_turn == self.native.current_turn
+                    and predicted.remain_turn == frame.turns == before.state.turns_remaining
+                    and previous_frame is not None and previous_frame.frame_id == before.snapshot_id
+                    and frame.frame_id != previous_frame.frame_id and frame.attribute == previous_frame.attribute
+                    and frame.turns == previous_frame.turns):
+                # A projected trigger may draw an extra card that never
+                # appears. Keep every surviving hand instance and put back
+                # only the simulated draws that came from the deck.
+                survivors = [c for c in before.state.deck.hand if c.instance_id != action.card_instance_id]
+                hand = predicted.zone('hand')
+                extra = hand[len(survivors):]
+                if (extra and tuple(c.card_id for c in survivors) == frame.hand
+                        and hand[:len(survivors)] == [c.instance_id for c in survivors]
+                        and set(extra) <= set(self.native.zone('deck'))):
+                    predicted.set_zone('hand', hand[:len(survivors)])
+                    predicted.set_zone('deck', extra + predicted.zone('deck'))
+                    # The confirmed play and exact remaining instances already
+                    # identify the action. A simultaneous recovery or bonus can
+                    # change HP and score. _match syncs these from the HUD.
+                    step = self._match(before, action, frame, predicted)
+                elif (extra and len(hand) == len(frame.hand)
+                      and hand[:len(survivors)] == [c.instance_id for c in survivors]
+                      and action.card_instance_id not in hand
+                      and set(extra) <= set(self.native.zone('deck'))
+                      and (frame.score, frame.stamina, frame.genki) != (
+                          previous_frame.score, previous_frame.stamina, previous_frame.genki)):
+                    # The draw can expose an earlier misread under the overlap.
+                    # Require the confirmed card to have left and an actual new
+                    # card from the deck. Rebind from known instances only.
+                    played = next(c for c in before.state.deck.hand if c.instance_id == action.card_instance_id)
+                    kept = Counter(c.card_id for c in survivors)
+                    visible = Counter(frame.hand)
+                    if (visible[played.card_id] <= kept[played.card_id] and kept & visible
+                            and frame.hand[-1] in {c.card_id for c in before.state.deck.draw_pile}
+                            and self._align_observed_draw(before, frame, predicted, rebind_survivors=True)):
+                        step = self._match(before, action, frame, predicted)
         if step is None:
             if not self._confirmed_same_turn_play(before, action, frame, predicted, previous_frame):
                 return None
@@ -1841,7 +1936,8 @@ class NativeTowerSession:
             return None
         played = action.card_instance_id
         survivors = {card.instance_id for card in before.state.deck.hand} - {played}
-        if set(predicted.zone('hand')) != survivors or len(frame.hand) <= len(survivors):
+        uncovered = self.exam.get('produce') == 'produce-008' and len(frame.hand) == len(survivors)
+        if set(predicted.zone('hand')) != survivors or (not uncovered and len(frame.hand) <= len(survivors)):
             return None
         status = _observed_fields(frame)
         modeled = _native_observed_statuses(predicted, json.loads(predicted.export_json())['status']['effects'])
@@ -1866,9 +1962,21 @@ class NativeTowerSession:
         if isinstance(trial, NativeChoice) or trial.current_turn != self.native.current_turn:
             return None
         hand = set(trial.zone('hand'))
-        if not survivors < hand <= eligible:
+        if uncovered:
+            # When a five-card row opens up, both the grade of the spent
+            # card and the identity of a covered neighbour can be corrected.
+            # Use the visible costs and status changes, not predicted points.
+            prior = _observed_fields(previous_frame)
+            actual = _native_observed_statuses(trial, json.loads(trial.export_json())['status']['effects'])
+            if (hand != survivors or (trial.stamina, trial.block) != (frame.stamina, frame.genki)
+                    or not any(key in prior and prior[key] != value and modeled[key] != value
+                               and actual[key] == value for key, value in status.items())
+                    or any(actual[key] != value for key, value in status.items())
+                    or not self._align_observed_draw(before, frame, trial, rebind_survivors=True)):
+                return None
+        elif not survivors < hand <= eligible:
             return None
-        step = self._match(before, action, frame, trial, require_observed_agreement=True)
+        step = self._match(before, action, frame, trial, require_observed_agreement=not uncovered)
         if step is not None:
             self.observed_delta['played_card_grade'] = 1
         return step
@@ -1981,7 +2089,11 @@ class NativeTowerSession:
             return 0
         known = {card.card_id for card in refs.values()}
         same_turn = predicted.current_turn == self.native.current_turn
-        if self.exam['produce'] == 'tower' and (same_turn or confirmed_draw):
+        # The host tries the raw frame before re-reading a covered grade
+        # against the confirmation. Do not invent a second form on that pass.
+        covered_draw = (self.exam['produce'] == 'produce-008' and same_turn
+                        and len(frame.hand) >= len(predicted_hand) and frame.estimated_upgrade_slots)
+        if (self.exam['produce'] == 'tower' and (same_turn or confirmed_draw)) or covered_draw:
             old_hand = set(self.native.zone('hand')) if same_turn else set()
             tracked = {refs[guid].card_id for guid in predicted_hand if guid in old_hand} if same_turn else known
             families = {self._base_card_id(cid) for cid in tracked}
@@ -2070,7 +2182,13 @@ class NativeTowerSession:
             if (predicted.current_turn != self.native.current_turn + 1
                     or not frame.end_available or not frame.hand):
                 return False
-            if shortfall > 0:
+            # A complete HIF turn can show the normal three cards even when
+            # a projected extra draw did not fire. Follow Hiro's visible draw
+            # and return unobserved instances to the deck below.
+            full_hif_draw = (self.exam['produce'] == 'produce-008' and len(frame.hand) >= 3
+                             and frame.frame_id != before.snapshot_id
+                             and frame.turns == before.state.turns_remaining - 1)
+            if shortfall > 0 and not full_hif_draw:
                 # The first frame of a deal may show a partial hand. The previous
                 # draw penalty explains when the stable opening can be shorter.
                 effects = json.loads(self.native.export_json())['status']['effects']
@@ -2100,9 +2218,11 @@ class NativeTowerSession:
             if guid is not None:
                 deck.remove(guid)
             else:
-                if held_draw:
-                    return False  # The visible extra draw can bind an existing card in the draw pile.
+                if held_draw and self.exam.get('produce') != 'produce-008':
+                    return False
                 matches = [guid for guid in grave if guid in older_discards and refs[guid].card_id == cid]
+                if held_draw and len({refs[guid].semantic_key for guid in matches}) != 1:
+                    return False
                 if not matches:
                     matches = [guid for guid in extra_discards if guid in grave and refs[guid].card_id == cid]
                     if len({refs[guid].semantic_key for guid in matches}) > 1:
@@ -2110,7 +2230,9 @@ class NativeTowerSession:
                 if not matches:
                     return False
                 guid = matches[0]
-                if shortfall:
+                if shortfall or held_draw:
+                    # Only an older discard can reappear. Return any simulated
+                    # draw to the deck and leave the just-played card spent.
                     grave.remove(guid)
                 else:
                     grave[grave.index(guid)] = replaced.pop()
@@ -2238,15 +2360,29 @@ class NativeTowerSession:
             rx = self.native.clone()
             refs = self._cards(rx, before.state, frame.hand)
             pool = rx.zone('hand') + rx.zone('deck')
+            retained = tuple(refs[g].card_id for g in rx.zone('hand'))
+            late_deal = (self.exam['produce'] == 'produce-008' and frame.end_available
+                         and 0 < len(retained) < len(frame.hand) and frame.hand[:len(retained)] == retained
+                         and (frame.score, frame.genki) == (before.state.score, before.state.genki))
+            grave = rx.zone('grave') if late_deal else []
             hand = []
             for cid in frame.hand:
                 guid = next((guid for guid in pool if refs[guid].card_id == cid), None)
                 if guid is None:
-                    return None
-                pool.remove(guid)
+                    # Hiro prefers hand/deck before matching a revealed card
+                    # from the discard pile. Never copy it or replay the effect.
+                    matches = [g for g in grave if refs[g].card_id == cid]
+                    if len({refs[g].semantic_key for g in matches}) != 1:
+                        return None
+                    guid = matches[0]
+                    grave.remove(guid)
+                else:
+                    pool.remove(guid)
                 hand.append(guid)
             rx.set_zone('hand', hand)
             rx.set_zone('deck', pool)
+            if late_deal:
+                rx.set_zone('grave', grave)
         elif frame.turns == before.state.turns_remaining - 1:
             rx = self._fork(before, None, frame, observed_draws=True)
             if isinstance(rx, NativeChoice):

@@ -120,6 +120,76 @@ def _replace(module, name, value):
             setattr(module, name, original)
 
 
+def _loading_footer(boxes):
+    return any(x > 500 and y > 1100 and text.strip().upper() in ('LOADING', 'CONNECTING')
+               for text, _, (x, y, _, _) in boxes)
+
+
+def _pending_title(frame):
+    """Re-enter Hiro's title recovery if a communication dialog hid the first title frame."""
+    boxes = getattr(frame, 'boxes', ())
+    if not boxes:
+        return False
+    date = hiro_module('loop.date_change')
+    texts = [date._norm(text) for text, _, _ in boxes]
+    if any('ゲームデータのダウンロード' in t for t in texts) and any(
+            t.startswith('Ver') and y < 150 for t, _, (_, y, _, _) in boxes):
+        # The blurred version label survives the mandatory download dialog,
+        # but the producer ID used by finish.at_title generally does not.
+        raise date.DateChanged('标题页游戏数据下载')
+    if not _loading_footer(boxes):
+        return False
+    if hiro_module('runtime.finish').at_title(texts):
+        raise date.DateChanged('通信重试后回到标题页')
+    return True
+
+
+@contextmanager
+def _hiro_title_loading(date, nia, rt=None):
+    """Keep Hiro's title recovery, but don't tap through a pending connection."""
+    assist_step = date._safe_step
+    recover_to_home = date.recover_to_home
+    comm_error = hiro_module('loop.comm_error').comm_error
+    download_words = hiro_module('runtime.loop').DOWNLOAD_WORDS
+
+    def recover(shoot, click, ocr, at_home, *, home_button=None, **kwargs):
+        def observe(image):
+            boxes = ocr(image)
+            if rt is not None and not comm_error(boxes) and any(
+                    hint in date._norm(t) for t, _, _ in boxes for hint in download_words):
+                # This path runs outside Runtime.run. Apply the same high-water
+                # check on the same shot, including Hiro's recheck interval.
+                frame = rt.screen.frame
+                if frame.img is image:
+                    rt._loading_download_moved(frame)
+            return boxes
+
+        def home(image):
+            # The X of タイトルへ matches Hiro's home template. A retry belongs
+            # to interrupts.comm, which rechecks the dialog on a fresh frame.
+            point = home_button(image)
+            if point is not None and rt is not None and comm_error(rt.screen.frame.boxes):
+                return None
+            return point
+
+        return recover_to_home(shoot, click, observe, at_home, home_button=home if home_button else None, **kwargs)
+
+    def handle(assist, image, boxes):
+        # Only reached after Hiro has handled explicit dialogs and controls.
+        # The moving title background can hide the orange CONNECTING template
+        # while the white LOADING tile remains readable in the bottom right.
+        if rt is not None and comm_error(boxes):
+            # Keep the upstream re-read, retry budget and original device receipt.
+            hiro_module('runtime.interrupts').comm(rt.screen.frame, rt)
+            return True
+        if _loading_footer(boxes) or nia._connecting(image):
+            return True
+        return assist_step(assist, image, boxes)
+
+    with _replace(date, '_safe_step', handle), _replace(date, 'recover_to_home', recover):
+        yield
+
+
 @contextmanager
 def _hiro_diagnostics(log):
     """Route the pinned runtime's Python logs through the same diagnostic sink."""
@@ -225,7 +295,29 @@ def _hiro_reward_drink_button():
     """Locate the discard button on the moving detail panel during Hiro's reward swap."""
     swap = hiro_module('produce.drink_swap')
     original = swap.discard_owned
+    resolve = swap.resolve_overflow
     crop_ocr = hiro_module('vision.ocr').ocr_boxes
+
+    def overflow(discard, *, held=None, incoming=None, **options):
+        # Long reward descriptions can push every owned checkbox off screen.
+        # Keep the actual incoming rows and let Hiro scroll for the old ones.
+        checkboxes, fallback = swap.checkboxes, swap.overflow_rows
+        visible = []
+
+        def locate(image):
+            visible[:] = checkboxes(image)
+            return visible
+
+        def rows(boxes):
+            header = swap.find_text(boxes, swap.OVERFLOW_HEADER)
+            if header and visible and all(y < header[1] for y, _ in visible):
+                return [y for y, _ in visible], []
+            if held and incoming and incoming.get('center') and all(h.get('center') for h in held):
+                return [int(incoming['center'][1])], [int(h['center'][1]) for h in held]
+            return fallback(boxes)
+
+        with _replace(swap, 'checkboxes', locate), _replace(swap, 'overflow_rows', rows):
+            return resolve(discard, **options)
 
     def discard(run, slot, slots=None):
         wait, tap = run.until_text, run.tap_confirmed
@@ -300,7 +392,7 @@ def _hiro_reward_drink_button():
         with _replace(run, 'tap_confirmed', tap_button), _replace(run, 'until_text', wait_for_button):
             return original(run, slot, slots)
 
-    with _replace(swap, 'discard_owned', discard):
+    with _replace(swap, 'discard_owned', discard), _replace(swap, 'resolve_overflow', overflow):
         yield
 
 
@@ -309,6 +401,11 @@ def _hiro_card_changes():
     """Adapt explicit selection conflicts and actual exchange receipts to the pinned Hiro flow."""
     card_ops = hiro_module('produce.card_ops')
     vision = hiro_module('vision.deck')
+    core = hiro_module('produce.hif').HifCore
+    original_column = core._stage1_column
+    original_mark = card_ops._stage1_mark
+    original_row = vision._change1_row
+    selected_mark = None
     ledger = hiro_module('loop.events')
     exam = hiro_module('exec.exam')
     prediction = hiro_module('state.events')
@@ -324,6 +421,44 @@ def _hiro_card_changes():
 
     class SelectionConflict(Exception):
         pass
+
+    def candidate_row(marks):
+        row = original_row(marks)
+        if len(row) < 2 or len(row) == len(marks):
+            return row
+        # Hiro keeps the leftmost hit per card. An effect icon can precede the
+        # real letter inside ROW_TOL. Prefer the hit aligned with its peers.
+        y = sorted(p[1] for p in row)[len(row) // 2]
+        for i, (x, _) in enumerate(row):
+            gap = vision.CHANGE1_MIN_GAP
+            row[i] = min((p for p in marks if abs(p[0] - x) < gap
+                          and (not i or p[0] - row[i - 1][0] >= gap)
+                          and (i + 1 == len(row) or row[i + 1][0] - p[0] >= gap)),
+                         key=lambda p: (abs(p[1] - y), abs(p[0] - x)))
+        return row
+
+    def column(self, pick, decision):
+        nonlocal selected_mark
+        selected_mark = None
+        candidates = self.s.state.page_fields.get('candidates') or []
+        center = next((c.get('center') for c in candidates if c.get('index') == pick), None)
+        if not center:
+            return original_column(self, pick, decision)
+        # Hiro's reader already located the card, including the extra event column.
+        # Invert read_change_candidates' crop to recover the actual A/M mark.
+        x = center[0] - vision.CHANGE1_DX - vision.CHANGE1_CELL // 2
+        y = center[1] - vision.CHANGE1_DY - vision.CHANGE1_CELL // 2
+        selected_mark = x, y
+        return pick
+
+    def mark(marks, index):
+        if selected_mark is None:
+            return original_mark(marks, index)
+        x, y = selected_mark
+        # Use fresh marks only. An effect icon on the same card can also match A/M.
+        return min((m for m in marks if abs(m.rect.x1 - x) <= card_ops.CHANGE1_COL_TOL
+                    and abs(m.rect.y1 - y) <= vision.ROW_TOL),
+                   key=lambda m: abs(m.rect.x1 - x) + abs(m.rect.y1 - y), default=None)
 
     def change(*args, **kwargs):
         original_read = vision.read_card_dialog
@@ -398,6 +533,9 @@ def _hiro_card_changes():
 
     with (
         _replace(ledger, '_CHANGE_IN', {}),
+        _replace(vision, '_change1_row', candidate_row),
+        _replace(core, '_stage1_column', column),
+        _replace(card_ops, '_stage1_mark', mark),
         _replace(card_ops, 'change_stage2', change),
         _replace(ledger, 'events_from_step', events),
         _replace(ledger, '_apply_deck', apply),
@@ -514,15 +652,34 @@ def _reject_hif_scenario_selection(frame):
 
 def _resume_hiro_hif(rt):
     drive = rt.drive
+    loop = hiro_module('runtime.loop')
+    download = object()
+
+    def downloading(frame):
+        if loop.download_percent(frame) is None:
+            return False
+        rt._loading_download_moved(frame)
+        return True
 
     def drive_resume(step, *args, **kwargs):
         def check(frame):
             _reject_hif_scenario_selection(frame)
             if _hif_defeat_exit_button(frame) is not None:
                 return 'already'
+            if _pending_title(frame):
+                return None
+            if downloading(frame):
+                # A loading comic may be classified as a produce TRANSITION.
+                # It does not prove that the saved cultivation has reopened.
+                return download
             return step(frame)
 
-        return drive(check, *args, **kwargs)
+        while (outcome := drive(check, *args, **kwargs)) is download:
+            ready, _ = rt.wait_until(lambda f: not downloading(f),
+                                     hiro_module('loop.date_change').MAX_RECOVER_S)
+            if not ready:
+                raise loop.ResumeBlocked('续跑时游戏数据仍在下载')
+        return outcome
 
     with _replace(rt, 'drive', drive_resume):
         return hiro_module('runtime.finish').resume_produce(rt)
@@ -566,6 +723,28 @@ def _hiro_interval_execution(rt, execute):
     blocked = hiro_module('runtime.loop').ResumeBlocked
     logger = logging.getLogger(__name__)
 
+    def handle_overflow(frame, hit):
+        if hit.name not in ('PDRINK_MAX', 'PDRINK_MAX_CONFIRM'):
+            return False
+        outcome = rt.handlers[hit.name](rt, frame, hit)
+        if outcome.kind == 'stop':
+            raise blocked(f'{hit.name}：{outcome.reason}')
+        return True
+
+    class IntervalPurchase(interval.Run):
+        def until(self, check, timeout, *, tick=None, min_checks=1):
+            def advance(img):
+                # shop._buy normally taps the animation here. A full drink
+                # rack puts a selectable row under that exact tap instead.
+                if pages.dialog_header(img) is not None:
+                    frame = hiro_module('runtime.frame').Frame(img, rt.clock())
+                    if handle_overflow(frame, rt.classify(img)):
+                        return
+                tick(img)
+
+            settling = tick and list(shop.CONFIRM_TAP) in self.taps
+            return super().until(check, timeout, tick=advance if settling else tick, min_checks=min_checks)
+
     def wait(predicate, timeout):
         def ready(frame):
             hit = rt.classify(frame.img)
@@ -581,6 +760,8 @@ def _hiro_interval_execution(rt, execute):
 
         def purchased(frame, hit):
             nonlocal acquired
+            if handle_overflow(frame, hit):
+                return False
             if hit.name == 'ACQUIRE':
                 fields = hit.fields or pages.acquire_over(frame.img) or {}
                 acquired = acquired or any(item.get(key) and item[key] == fields.get(key)
@@ -640,7 +821,11 @@ def _hiro_interval_execution(rt, execute):
                        seconds=result.seconds + resumed.seconds)
 
     def execute_current(action, fields):
-        result = execute(action, fields)
+        if action.kind is kinds.INTERVAL_BUY:
+            with _replace(interval, 'Run', IntervalPurchase):
+                result = execute(action, fields)
+        else:
+            result = execute(action, fields)
         if action.kind is kinds.INTERVAL_END and (not result.ok or list(shop.END_TAP) not in result.taps):
             return finish(action, fields, result)
         if result.ok:
@@ -682,10 +867,16 @@ def _is_next_goal_talk(frame):
 
 
 def _advance_cultivation(advance, rt, frame, hit):
+    if hit.name in ('unknown', 'LOADING', 'DIALOG') and _pending_title(frame):
+        return False
     if hit.name == 'DIALOG':
         dialog = frame.dialog or {}
         finish = hiro_module('runtime.finish')
-        if finish.photo_pick.is_photo_confirm([row.text.replace(' ', '') for row in frame.texts]):
+        texts = [row.text.replace(' ', '') for row in frame.texts]
+        # A bright LIVE photo can supply a false orange dialog header.
+        # Hiro's normal unknown-page path already finishes this same gallery.
+        if finish.photo_pick.is_photo_confirm(texts) or (
+                not dialog.get('danger') and finish.photo_pick.is_photo_page(texts)):
             finish.finish_produce_end(rt)
             rt.finished = True
             return True
@@ -1113,6 +1304,19 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     elif mode in ('qualify', 'main'):
         defeat_exit_submitted = False
 
+        if mode == 'main' and core.retry_cap() == 0:
+            # Hiro's in-exam exit honours a zero retry cap. On resume the
+            # generic interrupt runs before both resume_produce and advance.
+            # Hand only this same end button back to the guarded exit below.
+            end_prompt = hiro_module('runtime.interrupts').retry_end_confirm
+
+            def route_end_prompt(frame, runtime):
+                if frame.has_dialog and _hif_defeat_exit_button(frame) is not None:
+                    return None
+                return end_prompt(frame, runtime)
+
+            rt.interrupts = tuple(route_end_prompt if fn is end_prompt else fn for fn in rt.interrupts)
+
         def advance_hif(runtime, frame, hit):
             nonlocal defeat_exit_submitted
             if hit.name == 'unknown':
@@ -1138,6 +1342,11 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
                 hiro_module('runtime.nav').tap_match(runtime, button)
                 defeat_exit_submitted = True
                 core.rec.log('exam_failed', exam=label)
+                if core.retry_cap() == 0:
+                    # As in HifCore's exam exit, let the confirmation slide
+                    # away before the generic interrupt reads its fading text.
+                    hif.ops.wait_change(frame.img, roi=button.rect.xywh, timeout=hif.EXAM_END_SETTLE, use_signature=False)
+                    hif.ops.wait_stable(timeout=hif.EXAM_END_SETTLE)
                 return True
             return play.advance(runtime, frame, hit)
 
@@ -1374,6 +1583,20 @@ def _resume_hajime_lesson_opening(trace, session, image, difficulty):
     return hajime.lesson_label(attribute, SimpleNamespace(sp=args.get('sp')), options)
 
 
+def _run_cultivation_steps(rt, mode, log):
+    unavailable = hiro_module('devices.base').DeviceUnavailable
+    while True:
+        try:
+            return rt.run(until=lambda: getattr(rt, 'finished', False))
+        except unavailable as error:
+            rotation = getattr(error, 'maa_rotation_before_dispatch', None)
+            if mode != 'main' or not rotation:
+                raise
+            # Keep the same Hiro runtime. Its next tick captures and classifies
+            # the new orientation without repeating the rejected point.
+            log(dict(event='hiro_maa_performance_rotated', before=rotation[0], after=rotation[1]))
+
+
 def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_attr=None, enter=None,
                          play_exam, log, fallback=None, save_frame=None, retry=True,
                          opening_submitted=None, reward_policy='hiro', resume_saved=False, entered_save=False,
@@ -1397,6 +1620,7 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                      else Path(trace_root) / mode)
         rt = scope.enter_context(hiro_maa_route(device, read_ocr, clock=clock, sleep=sleep))
         scope.enter_context(_hiro_diagnostics(log))
+        scope.enter_context(_hiro_title_loading(date, nia, rt))
         if mode in ('qualify', 'main'):
             from .hiro_card_rewards import hif_reward_options
 
@@ -1488,7 +1712,7 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                         rt.gkh_resume_exam = not goal_dialogue and (
                             scene.name in ('EXAM', 'HIF_EXAM', 'TOWER_EXAM', 'unknown')
                             or scene.name == 'PRACTICE' and position is not None and position.is_file())
-                rt.run(until=lambda: getattr(rt, 'finished', False))
+                _run_cultivation_steps(rt, mode, log)
                 return rt.screen.frame
             except date.DateChanged:
                 # An interruption before the AP click may re-enter opening.

@@ -488,7 +488,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         return info['hwnd'], verified
 
     hwnd, endpoint = current_endpoint()
-    identity = _endpoint_identity(hwnd, endpoint, follow_window=not campaign)
+    # A finals win rotates this same game window for the performance. Reuse
+    # the frame-bound viewport checks, keeping calibrated HIF sessions pinned.
+    follow_window = not campaign or (hif_segment == 'main' and not inherit_policy and not uses_hif_transaction(profile))
+    identity = _endpoint_identity(hwnd, endpoint, follow_window=follow_window)
     game = endpoint['game']
     if cli_resume and str(game['pid']) != os.environ.get('GKH_HIF_RESUME_GAME_PID'):
         raise ValueError('The MaaCLI game process differs from the requested HIF session')
@@ -548,7 +551,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         current = context.get_task_job()
         if context.tasker.stopping or current.job_id != task.task_id or not current.status.running:
             raise ValueError('the active Maa Produce task changed')
-        if _endpoint_identity(*current_endpoint(), follow_window=not campaign) != identity:
+        if _endpoint_identity(*current_endpoint(), follow_window=follow_window) != identity:
             raise ValueError('the active Maa input endpoint changed')
 
     def quote_receipt(starts):
@@ -600,7 +603,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             if context.tasker.controller.set_screenshot_target_long_side(1280) is not True:
                 raise ValueError('the Maa Produce viewport could not be configured')
             device = HiroMaaDevice(context, authorize, log=report_event,
-                                   read_window_size=None if campaign else lambda: _maa_client_size(hwnd),
+                                   read_window_size=(lambda: _maa_client_size(hwnd)) if follow_window else None,
                                    recover_window_swipes=mode == 'hajime')
             device.produce_run_id = run_id
             resume_schedule = None

@@ -362,6 +362,16 @@ class HifMaaExam(CultivationMaaExam):
                     # Keep Hiro's left inset from the neighboring NPC and trim
                     # the top of the strip where bright artwork joins the glyphs.
                     score = read_ranking_digits(image, (left + 5, top + 3, width - 5, bottom - top - 3))
+                if score is None or (bars.get('my_score_read') or {}).get('method') == 'vote':
+                    # A bright border can leave Hiro's glyphs uncertain even
+                    # when they agree with its enlarged OCR. Use the same two
+                    # crops as read_finals_ranking, keeping the last digit.
+                    right = left + width
+                    text, _ = hiro_module('vision.digits').read_text(
+                        image, (left + 6, top, right - 1, bottom - 2))
+                    if (text.isdecimal() and (score is None or int(text) // 10 == score)
+                            and vision._ocr_int(image, (left + 5, top, right, bottom)) == int(text)):
+                        score = int(text)
         if score is None:
             score = self.score_reader(self.context, image)
         return self._audition_attribute(image), score

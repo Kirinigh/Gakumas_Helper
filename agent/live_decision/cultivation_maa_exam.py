@@ -333,6 +333,20 @@ def cultivation_idol(rows, tables):
     return idols.pop()
 
 
+def _cultivation_card_catalog(plan, produce):
+    cards = read_exam_card_catalog(plan, native=True)
+    if produce == 'produce-008':
+        # HIF exchanges can put a different plan's card in a real hand. Keep
+        # the idol's plan for artwork, drinks and policy, but let Hiro's
+        # recognized IDs bind to their own native master rows in both rounds.
+        for other in PlanType:
+            if other is not plan:
+                for cid, card in read_exam_card_catalog(other, native=True).items():
+                    if card.plan is other:
+                        cards.setdefault(cid, card)
+    return cards
+
+
 def bind_audition(entry, turns, tables, master, audition_row, score_bonus_permils, *, observed_bonus=None):
     """Bind the selected idol, mode and exam in Hiro's engine master."""
     idol, = [row for row in tables['IdolCard'] if row['id'] == entry.idol]
@@ -714,6 +728,34 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             self.log(dict(event='hajime_lesson_archived_opening_grades', exam=label, cards=proof))
         return proof
 
+    def _late_hif_deal(self, prior, fresh):
+        """Recognize a deal that finished after the previous effect was observed."""
+        from dataclasses import replace
+
+        frame = fresh.observation
+        if (self.entry.produce != 'produce-008' or not frame.end_available
+                or not 0 < len(prior.hand) < len(frame.hand)
+                or (frame.turns, frame.attribute, frame.score, frame.genki, frame.drinks) !=
+                (prior.turns, prior.attribute, prior.score, prior.genki, prior.drinks)):
+            return None
+        # Appending a card covers the right edge of the retained cards. Keep
+        # their known grades only when the ordered identities still agree.
+        for slot, old in enumerate(prior.hand):
+            seen = frame.hand[slot]
+            if seen == old:
+                continue
+            if (slot in frame.explicit_upgrade_slots or slot in prior.estimated_upgrade_slots
+                    or (self.kernel.cards[old].base_card_id or old) != (self.kernel.cards[seen].base_card_id or seen)):
+                return None
+        hand = prior.hand + frame.hand[len(prior.hand):]
+        estimated = frozenset(i for i in frame.estimated_upgrade_slots if i >= len(prior.hand))
+        return replace(fresh, observation=replace(frame, hand=hand, estimated_upgrade_slots=estimated))
+
+    def reobserve_visible(self, image, request, fresh):
+        if self.live_screen is not None:
+            fresh = self._late_hif_deal(self.live_screen.observation, fresh) or fresh
+        return super().reobserve_visible(image, request, fresh)
+
     def restore_committed_exam(self, label):
         from .exam_loop import ExamSettlement
         from .hiro_maa_exam import _settled_exam_frame
@@ -769,11 +811,13 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         prior = self._prior_frame(saved)
         grades = (self.verified_hand_grades(image, fresh, prior)
                   if not pending and fresh_key is not None and saved['frame'][:7] != fresh_key[:7] else {})
-        if (fresh_key is None and not panel) or (not pending and saved['frame'][:7] != fresh_key[:7] and not grades):
+        deal = self._late_hif_deal(prior, fresh) if not pending and fresh is not None else None
+        if (fresh_key is None and not panel) or (
+                not pending and saved['frame'][:7] != fresh_key[:7] and not grades and not deal):
             raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
         if pending and (not pending['job'] or pending.get('sending')):
             raise ValueError('上次考试输入的 Maa 回执缺失，无法核销。')
-        before = prior if pending or grades else fresh.observation
+        before = prior if pending or grades or deal else fresh.observation
         self._restored_exam_box, self.native_session = open_native_decision_box(
             self.algorithm, self.native_rules, None, self.loadout, self.observed_types, item_uses={}, statuses=(),
             exam=exam, resumed=(saved, before))
@@ -798,12 +842,12 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             # The live masks choose today's legal moves. OCR of a faint buff
             # can also change; reconcile its current value through the normal
             # idle observation instead of requiring an identical status row.
-            if grades or saved['frame'][9:] != fresh_key[9:]:
+            if grades or deal or saved['frame'][9:] != fresh_key[9:]:
                 box = self._restored_exam_box
                 if grades:
                     current = self.native_session.observed_grades(box.request, fresh.observation, grades)
                 else:
-                    observed = self.reobserve_visible(image, box.request, fresh)
+                    observed = self.reobserve_visible(image, box.request, deal or fresh)
                     current, fresh = observed if observed is not None else (None, fresh)
                 if current is None:
                     raise ValueError('上次考试的状态效果与当前画面无法对账。')
@@ -1746,7 +1790,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         self.multipliers = bonus
         drinks_path = _data('p_drinks.csv')
         items_path = _data('p_items.csv')
-        cards = read_exam_card_catalog(plan, native=True)
+        cards = _cultivation_card_catalog(plan, self.entry.produce)
         drinks = compile_drink_catalog(drinks_path, plan_type=plan).drinks
         self.item_catalog = compile_item_catalog(items_path, plan_type=plan)
         self.kernel = PythonNiaProKernel(cards, drinks, self.item_catalog.items)
