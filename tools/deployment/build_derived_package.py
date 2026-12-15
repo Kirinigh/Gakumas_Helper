@@ -1460,7 +1460,9 @@ def build_derived_package(
             raise BuildError(
                 f"upstream package version mismatch: {upstream_interface.get('version')!r} != {upstream_tag!r}"
             )
-        shutil.copytree(payload, candidate)
+        # Both directories are in private same-volume staging. Move the verified
+        # payload into place without materializing a second full expansion.
+        os.replace(payload, candidate)
 
         # A release archive must never inherit logs, caches, instance settings,
         # or other mutable state accidentally packed by an upstream build.
