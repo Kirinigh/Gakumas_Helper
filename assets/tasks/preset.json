@@ -45,7 +45,8 @@
               "arena_win_rate_simulations": "2000",
               "arena_win_rate_timeout_seconds": "300"
             },
-            "每日挑战自动重算己方数据": "No"
+            "每日挑战自动重算己方数据": "No",
+            "竞技场选敌策略": "first_qualified"
           }
         },
         {

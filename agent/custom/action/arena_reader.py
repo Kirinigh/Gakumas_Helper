@@ -1176,8 +1176,12 @@ class MaaArenaReaderBackend:
     def enter_team(self, target: TeamTarget) -> None:
         return self._component_arena_navigation_reader().enter_team(target)
 
-    def select_opponent_for_challenge(self, position: int) -> dict[str, Any]:
-        return self._component_arena_navigation_reader().select_opponent_for_challenge(position)
+    def select_opponent_for_challenge(
+        self, position: int, *, before_click: Callable[[dict[str, Any] | None], int] | None = None,
+    ) -> dict[str, Any]:
+        return self._component_arena_navigation_reader().select_opponent_for_challenge(
+            position, before_click=before_click,
+        )
 
     def select_stage(self, target: TeamTarget, stage_number: int) -> None:
         return self._component_arena_navigation_reader().select_stage(target, stage_number)

@@ -13,6 +13,10 @@ DEFAULT_LOWER_THRESHOLD_PERCENT = 20
 DEFAULT_SIMULATIONS = 2000
 DEFAULT_TIMEOUT_SECONDS = 300
 DEFAULT_SEASON_SELECTION = "latest"
+DEFAULT_RATING_STRATEGY = "first_qualified"
+PT_AFTER_THREE = "pt_after_three"
+EXPECTED_PT_STRATEGY = "expected_pt"
+RATING_STRATEGIES = (DEFAULT_RATING_STRATEGY, PT_AFTER_THREE, EXPECTED_PT_STRATEGY)
 MIN_ARENA_GRADE = 1
 MAX_ARENA_GRADE = 7
 
@@ -88,6 +92,7 @@ class ArenaRuntimeConfig:
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
     bundle_dir: Path = DEFAULT_BUNDLE_DIR
     lower_threshold_percent: int = DEFAULT_LOWER_THRESHOLD_PERCENT
+    rating_strategy: str = DEFAULT_RATING_STRATEGY
 
     @property
     def threshold(self) -> float:
@@ -100,6 +105,12 @@ class ArenaRuntimeConfig:
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "ArenaRuntimeConfig":
         season = _season_selection(value.get("season", DEFAULT_SEASON_SELECTION))
+        rating_strategy = value.get("rating_strategy", DEFAULT_RATING_STRATEGY)
+        # Saved comparison-only settings chose the first qualified opponent.
+        if rating_strategy == "shadow":
+            rating_strategy = DEFAULT_RATING_STRATEGY
+        if rating_strategy not in RATING_STRATEGIES:
+            raise ValueError("竞技场积分选敌策略无效")
         grade_override = _grade_override(value.get("grade_override"))
         threshold_percent = _integer(
             value.get("threshold_percent", DEFAULT_THRESHOLD_PERCENT),
@@ -134,4 +145,5 @@ class ArenaRuntimeConfig:
             timeout_seconds=timeout_seconds,
             bundle_dir=bundle_dir.resolve(),
             lower_threshold_percent=lower,
+            rating_strategy=rating_strategy,
         )

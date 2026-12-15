@@ -58,6 +58,7 @@ class ProgressiveArenaService:
 
     def _evaluate(self, reader, own, adapter, own_score_cache, allow_click):
         backend = reader.backend
+        policy = getattr(backend, "rating_strategy", None)
         previous_hook = getattr(backend, "_progressive_read_check", None)
         stopped = Event()
 
@@ -127,6 +128,8 @@ class ProgressiveArenaService:
             elif len(estimates) == 2 and all(row["qualification_lower"] <= self.lower_threshold for row in candidate.estimates):
                 decision = replace(candidate, selected_position=2, selected_opponent_id="opponent-2",
                                    decision_rule=QUICK_THIRD_OPPONENT_RULE)
+            if decision is not None and policy is not None:
+                decision = policy.choose(decision)
             if decision is not None:
                 timeline["decision_ready"] = time.perf_counter() - started
 
@@ -239,6 +242,8 @@ class ProgressiveArenaService:
                             # An already-running result can make this speculative
                             # read unnecessary; never turn its failure into a zero rate.
                             collect(wait=True)
+                            if decision is None and policy is not None:
+                                decision = policy.optional_failure("additional_read_failed")
                             if decision is not None:
                                 raise ArenaReadSuperseded("selected despite speculative read failure") from error
                             if retry_remaining == 0 or getattr(error, "retry_whole_read", True) is False:
@@ -260,7 +265,12 @@ class ProgressiveArenaService:
                 except Exception as recovery_error:
                     record_return_failure(recovery_error)
                     return evaluation("adapter_failure", f"{error.error}; recovery also failed: {recovery_error}")
-                return evaluation("adapter_failure", error.error)
+                decision = policy.optional_failure("additional_simulation_failed") if policy is not None else None
+                if decision is None:
+                    return evaluation("adapter_failure", error.error)
+                failures.append(ArenaProviderAttemptFailure(
+                    attempts, type(error.error).__name__, "additional_simulation_failed", str(error.error), None, False,
+                ))
             except ArenaReadSuperseded:
                 try:
                     return_to_arena()

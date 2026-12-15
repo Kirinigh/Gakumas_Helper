@@ -28,6 +28,7 @@ from arena_winrate.upstream_component import ArenaComponentError
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 
 from .rating_points import read_arena_rating
+from .rating_strategy import RatingStrategy
 from ._detail_capture_evidence import _FullFrameOcrEvidence
 
 
@@ -45,6 +46,7 @@ class ArenaNavigationReaderPort(Protocol):
     def _cached_full_frame_ocr_evidence(self, image: Any) -> _FullFrameOcrEvidence | None: ...
 
     _challenge_selection_committed: Any
+    rating_strategy: RatingStrategy | None
 
     def _check_cancelled(self) -> None: ...
     def _click(self, box: tuple[int, int, int, int], *, settle_seconds: float = ...) -> None: ...
@@ -398,7 +400,21 @@ class ArenaNavigationReader:
             self.port._click(_box(ordered[target.opponent_position]))
         self.port._wait_for_stage_member_list((3,) if target.is_own_team else (6,))
 
-    def select_opponent_for_challenge(self, position: int) -> dict[str, Any]:
+    def _complete_rating_attempts(self, image: Any, rating: dict[str, Any]) -> None:
+        if rating.get("attempts") is not None or rating.get("total") is None or not rating.get("season_end"):
+            return
+        # The full-frame OCR sometimes returns only "/5". Use the same frame,
+        # and never borrow a ticket count from a different observation.
+        height, width = image.shape[:2]
+        attempts_roi = tuple(round(coord * width / 720) for coord in (550, 10, 113, 60))
+        detail = self.port._ocr_detail(image, r".+", roi=attempts_roi)
+        if detail and detail.hit:
+            rows = detail.filtered_results or detail.all_results or ()
+            rating["attempts"] = read_arena_rating(rows, width=width, height=height)["attempts"]
+
+    def select_opponent_for_challenge(
+        self, position: int, *, before_click: Callable[[dict[str, Any] | None], int] | None = None,
+    ) -> dict[str, Any]:
         """Perform one lightweight same-session guard, then open the target.
 
         The configured selection rule has already chosen this opponent. This
@@ -432,7 +448,6 @@ class ArenaNavigationReader:
                 f"expected three opponent cards immediately before selection, got {len(opponents)}",
             )
         opponent_boxes = tuple(sorted((_box(item) for item in opponents), key=lambda box: (box[1], box[0])))
-        target_box = opponent_boxes[position]
         rating_before = None
         try:
             # The page guard already recognized this exact frame. A cache miss is optional.
@@ -442,19 +457,16 @@ class ArenaNavigationReader:
                 rating_before = read_arena_rating(
                     evidence.filtered_items, width=width, height=height, opponent_boxes=opponent_boxes,
                 )
-                if (
-                    rating_before.get("attempts") is None
-                    and rating_before.get("total") is not None
-                    and rating_before.get("season_end") is not None
-                ):
-                    # The full frame can lose the first digit of the small X/5 label.
-                    attempts_roi = tuple(round(coord * width / 720) for coord in (550, 10, 113, 60))
-                    detail = self.port._ocr_detail(image, r".+", roi=attempts_roi)
-                    if detail and detail.hit:
-                        rows = detail.filtered_results or detail.all_results or ()
-                        rating_before["attempts"] = read_arena_rating(rows, width=width, height=height)["attempts"]
+                self._complete_rating_attempts(image, rating_before)
         except Exception as error:
             self.logger.debug(f"竞技场战前 Pt 证据读取失败：{type(error).__name__}")
+        # A Pt override is optional. Reserve exactly the final position before
+        # the first click, using this same verified frame for either decision.
+        if before_click is not None:
+            position = before_click(rating_before)
+            if type(position) is not int or position not in (0, 1, 2):
+                raise ArenaReaderError("arena_challenge_position_invalid", "invalid reserved challenge position")
+        target_box = opponent_boxes[position]
         self.port._click(target_box)
         self.port._wait_for_stage_member_list((6,), pre_start=True)
         deadline = self.clock.monotonic() + 3.0
@@ -604,7 +616,8 @@ class ArenaNavigationReader:
         *,
         observations: Sequence[Any] | None = None,
     ) -> tuple[ArenaPageState, tuple[int, int, int, int, int]]:
-        opponent_count = len(self.port._recognize("ArenaReaderOpponentCards", image))
+        opponents = self.port._recognize("ArenaReaderOpponentCards", image)
+        opponent_count = len(opponents)
 
         def classify(items):
             check_game_session(items)
@@ -640,7 +653,21 @@ class ArenaNavigationReader:
                 observations = self.port._ocr(image, r".+", accept=accept)
             else:
                 observations = self.port._ocr(image, r".+")
-        return classify(observations)
+        state, counts = classify(observations)
+        policy = getattr(self.port, "rating_strategy", None)
+        if state is ArenaPageState.READY and policy is not None and policy.board is None:
+            # Use only the accepted OCR pass, never an intermediate acceptance probe.
+            board = {}
+            try:
+                height, width = image.shape[:2]
+                boxes = sorted((_box(item) for item in opponents), key=lambda box: (box[1], box[0]))
+                board = read_arena_rating(observations, width=width, height=height, opponent_boxes=boxes)
+                if all(board["win_previews"]):
+                    self._complete_rating_attempts(image, board)
+            except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as error:
+                self.logger.debug(f"竞技场选敌 Pt 证据读取失败：{type(error).__name__}")
+            policy.observe(board)
+        return state, counts
 
     def _grade_label_visible(self, rows: Sequence[Any]) -> bool:
         return sum(self.normalize_latin_anchor(_text(item)) == "GRADE" for item in rows) == 1

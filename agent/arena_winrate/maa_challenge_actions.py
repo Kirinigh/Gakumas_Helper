@@ -67,6 +67,35 @@ def _show_saved_result(context, capture_id, store, result=None, *, result_path=N
         logger.warning(f"Could not display the saved arena result: {error}")
 
 
+def _show_settled_rating(context, capture_id, store, path, *, record=None):
+    """Display only the committed settlement, never the forecast or a later game."""
+    try:
+        state = arena_task_log.current(context)
+        if state is None or capture_id in state.returned:
+            return
+        if record is None:
+            record = store._load_result(path)
+        store._require_result_capture_id(record, capture_id)
+        if not record["intent"].get("rating_strategy") or record["return_verification"]["status"] != "verified":
+            return
+        points = record.get("rating_points") or {}
+        actual = points.get("actual")
+        if type(actual) is not int:
+            user_logger.info("竞技场本局实得 Pt 未确认")
+            return
+        before = record["intent"].get("rating_before", {}).get("total")
+        after = points.get("reward_screen") or record["return_verification"]["evidence"].get("rating_after", {})
+        source = "累计差" if points["source"] == "balance_delta" else "结算"
+        if source == "结算" and points.get("balance_delta") == actual:
+            source = "结算与累计差一致"
+        message = f"竞技场本局实得 {actual:+d} Pt（{source}）"
+        if type(before) is int and after.get("total") == before + actual:
+            message += f"，累计 {before:,} → {after['total']:,} Pt"
+        user_logger.info(message)
+    except Exception as error:
+        logger.warning(f"竞技场积分摘要生成失败：{error}")
+
+
 def _show_resumed_return(context, capture_id, store, path):
     """Reflect a completed child pipeline in its original parent task only."""
     if arena_task_log.current(context) is None:
@@ -79,6 +108,7 @@ def _show_resumed_return(context, capture_id, store, path):
         if record["lifecycle"]["state"] not in {"FINISHED", "RECOVERED_FINISHED"}:
             return
         _show_saved_result(context, capture_id, store, record["result"])
+        _show_settled_rating(context, capture_id, store, path, record=record)
         arena_task_log.returned(context, capture_id, exhausted=record["return_verification"]["evidence"].get("daily_attempts_exhausted", False))
     except Exception:
         logger.exception("竞技场已恢复对局的摘要生成失败")
@@ -139,11 +169,19 @@ def _add_return_rating(context, image, rows, pending, evidence):
         return
     try:
         height, width = image.shape[:2]
-        if not rows and pending.get("rating_reward") is not None:
+        # For an opted-in loss, cross-check the award against the existing home frame
+        # even when the finish row was readable. Never wait for another screenshot.
+        candidate = pending.get("result_recovery", {}).get("candidate") or {}
+        check_loss = pending.get("rating_strategy") and candidate.get("outcome") == "LOSS"
+        if not rows and pending.get("rating_reward") is not None and not check_loss:
             return
-        if not rows:
-            rows = _rating_ocr(context, image, arena_rating_header_roi(width, height))
-        observation = read_arena_rating(rows, width=width, height=height)
+        observation = read_arena_rating(rows or (), width=width, height=height)
+        header = ("total", "attempts", "season_end")
+        if not rows or (check_loss and any(observation[key] is None for key in header)):
+            details = _rating_ocr(context, image, arena_rating_header_roi(width, height))
+            scoped = read_arena_rating(details, width=width, height=height)
+            if all(observation[key] is None or observation[key] == scoped[key] for key in header):
+                observation = scoped
         if observation["total"] is not None and contest_day_key() == day:
             evidence["rating_after"] = observation
             evidence["rating_contest_day"] = day
@@ -542,7 +580,9 @@ def recover_skipped_challenge_result(
     _show_saved_result(context, capture_id, store, result_path=path)
     if page == "arena":
         _add_return_rating(context, image, rows, pending, evidence)
-        store.complete_return(capture_id, evidence=evidence)
+        result_path = store.complete_return(capture_id, evidence=evidence)
+        if pending.get("rating_strategy"):
+            _show_settled_rating(context, capture_id, store, result_path)
         arena_task_log.returned(context, capture_id, exhausted=exhausted)
     name = getattr(argv, "node_name", None)
     override = getattr(context, "override_next", None)
@@ -1217,6 +1257,8 @@ class ArenaChallengeVerifyRefreshAction(CustomAction):
                     )
                 )
                 _show_saved_result(context, pending_capture_id, self._record_store, result_path=result_path)
+                if pending.get("rating_strategy"):
+                    _show_settled_rating(context, pending_capture_id, self._record_store, result_path)
                 arena_task_log.returned(context, pending_capture_id, exhausted=last_return_evidence["daily_attempts_exhausted"])
                 return True
             if observed_at >= max(deadline, retry_deadline):

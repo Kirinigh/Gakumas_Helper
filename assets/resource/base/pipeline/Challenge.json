@@ -1030,5 +1030,16 @@
       "param": {}
     },
     "next": []
+  },
+  "ChallengeRatingStrategyConfig": {
+    "recognition": {
+      "type": "DirectHit",
+      "param": {}
+    },
+    "action": {
+      "type": "DoNothing",
+      "param": {}
+    },
+    "attach": {}
   }
 }

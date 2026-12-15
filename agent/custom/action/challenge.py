@@ -35,7 +35,7 @@ from arena_winrate import (
     own_score_cache_prepared_for_current_task,
 )
 from maa.custom_action import CustomAction
-from arena_winrate.config import resolve_cached_arena_grade
+from arena_winrate.config import DEFAULT_RATING_STRATEGY, resolve_cached_arena_grade
 from arena_winrate.reader import ArenaPageState
 from arena_winrate.catalog import ArenaEntityCatalog
 from arena_winrate.decision import HIGHEST_WIN_RATE_FALLBACK_RULE
@@ -57,6 +57,7 @@ from arena_winrate.user_messages import (
     win_rate_stop_user_status,
 )
 from arena_winrate.challenge_flow import DEFAULT_CHALLENGE_RECORD_ROOT
+from arena_winrate.rating_strategy import RatingStrategy
 from arena_winrate._arena_page_flow import recovery_ocr_visible
 from arena_winrate._reader_resources import manifest_identity, reader_resource_pools
 from arena_winrate.upstream_component import reset_failed_arena_component_checks
@@ -82,6 +83,7 @@ logger = diagnostic_logger(user_logger)
 
 _CHALLENGE_CONFIG_CARRIERS = (
     "ChallengeStrategyConfig",
+    "ChallengeRatingStrategyConfig",
     "ChallengeSeasonConfig",
     "ChallengeGradeConfig",
     "ChallengeAutoRecalculateConfig",
@@ -196,6 +198,9 @@ def _resolved_challenge_params(context: Context) -> dict[str, object]:
     carrier_by_key: dict[str, str] = {}
     for carrier_name in _CHALLENGE_CONFIG_CARRIERS:
         carrier = context.get_node_data(carrier_name)
+        if carrier_name == "ChallengeRatingStrategyConfig" and carrier is None:
+            # Older resources have no Pt option. Keep their win-rate choice.
+            continue
         if not isinstance(carrier, Mapping):
             raise ValueError(f"{carrier_name} node data is unavailable")
         attached = carrier.get("attach")
@@ -1403,6 +1408,14 @@ class ChallengeAuto(CustomAction):
                     component.bundle_dir,
                     known_grade=effective_grade,
                 )
+                record_store = ArenaChallengeRecordStore()
+                policy = None
+                if config.rating_strategy != DEFAULT_RATING_STRATEGY:
+                    policy = RatingStrategy(
+                        config.rating_strategy, contest_day=contest_day, season=season.season, store=record_store,
+                    )
+                    if not policy.after_three:
+                        backend.rating_strategy = policy
                 reader = ArenaLineupReader(backend, season)
                 provider = ProgressiveArenaService(
                     adapter,
@@ -1456,6 +1469,7 @@ class ChallengeAuto(CustomAction):
                 json.dumps(
                     {
                         "event": "arena_win_rate_evaluation",
+                        **({"rating_strategy": policy.summary} if policy is not None and policy.summary else {}),
                         "executed": False,
                         "source_capture_id": (
                             None
@@ -1482,7 +1496,17 @@ class ChallengeAuto(CustomAction):
                     win_rate_stop_user_status(evaluation, location=_failure_location(backend, evaluation.error)),
                     log_detail=evaluation.error,
                 )
-            user_logger.info(opponent_rates_message(evaluation.decision))
+            if policy is not None and policy.after_three:
+                # Leave the progressive reader, early exits and quick third untouched.
+                # Only a full set of estimates needs Pt from the two normal page checks.
+                if policy.should_compare_three(evaluation.decision):
+                    backend.rating_strategy = policy
+                else:
+                    policy = None
+            if policy is None or not policy.needs_preclick:
+                if policy is not None:
+                    user_logger.info(policy.message())
+                user_logger.info(opponent_rates_message(evaluation.decision))
             if contest_day_key() != contest_day:
                 return _stop_with_error(
                     context,
@@ -1496,24 +1520,33 @@ class ChallengeAuto(CustomAction):
 
             source_capture_id = str(provider.snapshot["capture_id"])
             selected_position = evaluation.decision.selected_position
-            challenge_id = new_challenge_id(selected_position)
-            selected_row = next((
-                row
-                for row in evaluation.decision.estimates
-                if row["position"] == selected_position
-            ), None)
-            if evaluation.decision.decision_rule == HIGHEST_WIN_RATE_FALLBACK_RULE:
+            if (evaluation.decision.decision_rule == HIGHEST_WIN_RATE_FALLBACK_RULE
+                    and (policy is None or not policy.after_three)):
+                selected_row = next(row for row in evaluation.decision.estimates if row["position"] == selected_position)
                 logger.info(
                     "竞技场未有对手达到 "
                     f"{evaluation.decision.threshold * 100:.0f}% 门槛，"
                     f"按最高预测胜率选择第 {selected_position + 1} 位对手"
                     f"（胜率 {float(selected_row['win_rate']) * 100:.2f}%）"
                 )
-            record_store = ArenaChallengeRecordStore()
             display_run = arena_task_log.current(context)
             begun = False
-            try:
+            challenge_id = None
+
+            def reserve_selection(before=None):
+                nonlocal begun, challenge_id
                 cancellation_for(context).check()
+                decision = evaluation.decision
+                if policy is not None and policy.needs_preclick:
+                    # Keep the original win-rate choice if the two boards disagree.
+                    decision = policy.confirm(decision, before)
+                    user_logger.info(policy.message())
+                    user_logger.info(opponent_rates_message(decision))
+                    if contest_day_key() != contest_day:
+                        raise ArenaChallengeFlowError("contest day changed before opponent selection")
+                position = decision.selected_position
+                row = next((item for item in decision.estimates if item["position"] == position), None)
+                challenge_id = new_challenge_id(position)
                 record_store.begin(
                     {
                         "capture_id": challenge_id,
@@ -1526,16 +1559,15 @@ class ChallengeAuto(CustomAction):
                         "contest_day": contest_day,
                         "season": season.season,
                         "stageIds": list(season.stage_ids),
-                        "selected_position": selected_position,
-                        "selected_opponent_id": evaluation.decision.selected_opponent_id,
-                        "decision_rule": evaluation.decision.decision_rule,
-                        "threshold": evaluation.decision.threshold,
+                        "selected_position": position,
+                        "selected_opponent_id": decision.selected_opponent_id,
+                        "decision_rule": decision.decision_rule,
+                        **({"rating_strategy": policy.summary} if policy is not None else {}),
+                        "threshold": decision.threshold,
                         "lower_threshold": config.lower_threshold,
-                        "selected_win_rate_known": selected_row is not None,
-                        "estimate": selected_row,
-                        "estimates": [
-                            dict(row) for row in evaluation.decision.estimates
-                        ],
+                        "selected_win_rate_known": row is not None,
+                        "estimate": row,
+                        "estimates": [dict(item) for item in decision.estimates],
                         "provider_attempts": evaluation.attempts,
                         "opponent_read_summary": opponent_read_summary,
                         "cost_customization_fallbacks": list(opponent_cost_fallbacks),
@@ -1543,7 +1575,14 @@ class ChallengeAuto(CustomAction):
                 )
                 begun = True
                 cancellation_for(context).check()
-                guard = backend.select_opponent_for_challenge(selected_position)
+                return position
+
+            try:
+                if policy is not None and policy.needs_preclick:
+                    guard = backend.select_opponent_for_challenge(selected_position, before_click=reserve_selection)
+                else:
+                    reserve_selection()
+                    guard = backend.select_opponent_for_challenge(selected_position)
                 cancellation_for(context).check()
                 if contest_day_key() != contest_day:
                     raise ArenaChallengeFlowError(

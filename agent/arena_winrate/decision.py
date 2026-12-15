@@ -11,6 +11,8 @@ VISIBLE_OPPONENT_FAMILY_SIZE = 3
 FAMILYWISE_DECISION_RULE = "bonferroni_one_sided_wilson_lower"
 HIGHEST_WIN_RATE_FALLBACK_RULE = "highest_observed_win_rate_fallback"
 QUICK_THIRD_OPPONENT_RULE = "first_two_below_lower_choose_third"
+EXPECTED_PT_RULE = "highest_expected_pt_among_qualified"
+FULL_READ_PT_RULE = "highest_expected_pt_after_three"
 
 
 @dataclass(frozen=True)

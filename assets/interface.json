@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaGakumasu",
-  "version": "v1.0.3",
+  "version": "v1.0.4",
   "contact": "QQ群: 799823681",
   "icon": "./logo.ico",
   "license": "./LICENSE",
@@ -144,7 +144,11 @@
       "description": ".local/arena-win-rate/own-score-cache-summary.md",
       "label": "$每日挑战",
       "pipeline_override": {
-        "Challenge": {"attach": {"advance_formal_season": true}},
+        "Challenge": {
+          "attach": {
+            "advance_formal_season": true
+          }
+        },
         "ChallengeReadyPeriod": {
           "action": {
             "type": "Custom",
@@ -160,6 +164,7 @@
       "entry": "Challenge",
       "option": [
         "竞技场期数",
+        "竞技场选敌策略",
         "竞技场胜率参数",
         "每日挑战自动重算己方数据"
       ],
@@ -238,13 +243,13 @@
       "dynamic_cases": true,
       "label": "$竞技场赛季",
       "description": "$竞技场期数选择说明",
-      "default_case": "season-56",
+      "default_case": "season-57",
       "cases": [
         {
           "name": "latest",
           "label": "$竞技场最新期格式",
           "label_args": {
-            "season": "56"
+            "season": "57"
           },
           "pipeline_override": {
             "ChallengeSeasonConfig": {
@@ -253,7 +258,7 @@
               }
             }
           },
-          "replacement_case": "season-56"
+          "replacement_case": "season-57"
         },
         {
           "name": "season-50",
@@ -1038,6 +1043,20 @@
               }
             }
           }
+        },
+        {
+          "name": "season-57",
+          "label": "$竞技场固定期格式",
+          "label_args": {
+            "season": "57"
+          },
+          "pipeline_override": {
+            "ChallengeSeasonConfig": {
+              "attach": {
+                "season": 57
+              }
+            }
+          }
         }
       ]
     },
@@ -1109,6 +1128,7 @@
           "option": [
             "竞技场期数",
             "竞技场 Grade",
+            "竞技场选敌策略",
             "竞技场胜率参数",
             "每日挑战自动重算己方数据"
           ],
@@ -2567,6 +2587,47 @@
             "IdolRoad": {
               "attach": {
                 "require_three_stars": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "竞技场选敌策略": {
+      "type": "select",
+      "label": "$竞技场选敌策略",
+      "description": "$竞技场选敌策略说明",
+      "default_case": "first_qualified",
+      "cases": [
+        {
+          "name": "first_qualified",
+          "label": "$竞技场首个达标",
+          "pipeline_override": {
+            "ChallengeRatingStrategyConfig": {
+              "attach": {
+                "rating_strategy": "first_qualified"
+              }
+            }
+          }
+        },
+        {
+          "name": "pt_after_three",
+          "label": "$竞技场算满三人比积分",
+          "pipeline_override": {
+            "ChallengeRatingStrategyConfig": {
+              "attach": {
+                "rating_strategy": "pt_after_three"
+              }
+            }
+          }
+        },
+        {
+          "name": "expected_pt",
+          "label": "$竞技场最高期望积分",
+          "pipeline_override": {
+            "ChallengeRatingStrategyConfig": {
+              "attach": {
+                "rating_strategy": "expected_pt"
               }
             }
           }

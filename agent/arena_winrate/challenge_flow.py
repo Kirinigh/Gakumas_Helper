@@ -1177,6 +1177,50 @@ class ArenaChallengeRecordStore:
         self.pending_path = self.root / "pending-challenge-v1.json"
         self.results_root = self.root / "challenge-results-v1"
 
+    def rating_history(self, contest_day: str, season: int, season_end: str) -> list[dict[str, Any]]:
+        """Read only settled challenges for this contest day, including after a restart."""
+        # IDs use UTC. Filter by the actual local game day in the record, not by file mtime.
+        day = datetime.fromisoformat(contest_day)
+        history = []
+        for offset in (-1, 0, 1):
+            stamp = (day + timedelta(days=offset)).strftime("%Y%m%d")
+            for path in self.results_root.glob(f"arena-{stamp}T*.json"):
+                try:
+                    record = self._load_result(path)
+                    self._require_result_capture_id(record, path.stem)
+                    intent = record["intent"]
+                    result = record["result"]
+                    verification = record["return_verification"]
+                    before = intent["rating_before"]
+                    if (
+                        intent["contest_day"] != contest_day or result["contest_day"] != contest_day
+                        or intent["season"] != season or before["season_end"] != season_end
+                        or record["lifecycle"]["state"] not in {
+                            CHALLENGE_LIFECYCLE_FINISHED, CHALLENGE_LIFECYCLE_RECOVERED_FINISHED,
+                        }
+                        or verification["status"] != "verified" or verification["evidence_origin"] != "product"
+                        or result["outcome"] not in ("WIN", "LOSS")
+                    ):
+                        continue
+                    points = record["rating_points"]
+                    actual = points["actual"]
+                    if type(actual) is not int or actual <= 0:
+                        continue
+                    settled = _settled_rating_points(
+                        dict(intent, rating_reward=points.get("reward_screen")), verification["evidence"],
+                    )
+                    if settled != points:
+                        continue
+                    total, attempts = before["total"], before["attempts"]
+                    if type(total) is int and total >= 0 and type(attempts) is int and 1 <= attempts <= 5:
+                        history.append({
+                            "total": total, "attempts": attempts, "actual": actual, "outcome": result["outcome"],
+                        })
+                except (ArenaChallengeFlowError, AttributeError, KeyError, TypeError, ValueError):
+                    # Legacy and incomplete entries cannot establish a balance chain.
+                    continue
+        return history
+
     def begin(self, intent: Mapping[str, Any]) -> dict[str, Any]:
         capture_id = str(intent.get("capture_id", "")).strip()
         if not capture_id or not re.fullmatch(r"[A-Za-z0-9._-]+", capture_id):
