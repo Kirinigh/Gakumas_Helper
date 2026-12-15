@@ -87,20 +87,20 @@ def resolve_cached_arena_grade(
 class ArenaRuntimeConfig:
     season: str | int = DEFAULT_SEASON_SELECTION
     grade_override: int | None = None
-    threshold_percent: int = DEFAULT_THRESHOLD_PERCENT
+    threshold_percent: int | None = DEFAULT_THRESHOLD_PERCENT
     simulations: int = DEFAULT_SIMULATIONS
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
     bundle_dir: Path = DEFAULT_BUNDLE_DIR
-    lower_threshold_percent: int = DEFAULT_LOWER_THRESHOLD_PERCENT
+    lower_threshold_percent: int | None = DEFAULT_LOWER_THRESHOLD_PERCENT
     rating_strategy: str = DEFAULT_RATING_STRATEGY
 
     @property
-    def threshold(self) -> float:
-        return self.threshold_percent / 100
+    def threshold(self) -> float | None:
+        return None if self.threshold_percent is None else self.threshold_percent / 100
 
     @property
-    def lower_threshold(self) -> float:
-        return self.lower_threshold_percent / 100
+    def lower_threshold(self) -> float | None:
+        return None if self.lower_threshold_percent is None else self.lower_threshold_percent / 100
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "ArenaRuntimeConfig":
@@ -112,20 +112,24 @@ class ArenaRuntimeConfig:
         if rating_strategy not in RATING_STRATEGIES:
             raise ValueError("竞技场积分选敌策略无效")
         grade_override = _grade_override(value.get("grade_override"))
-        threshold_percent = _integer(
-            value.get("threshold_percent", DEFAULT_THRESHOLD_PERCENT),
-            field="threshold_percent",
-        )
+        # Saved profiles may still carry inactive inputs after switching strategies.
+        threshold_percent = lower = None
+        if rating_strategy != EXPECTED_PT_STRATEGY:
+            threshold_percent = _integer(
+                value.get("threshold_percent", DEFAULT_THRESHOLD_PERCENT), field="threshold_percent",
+            )
+            if not 0 <= threshold_percent <= 100:
+                raise ValueError("threshold_percent must be from 0 to 100")
+            lower = _integer(
+                value.get("lower_threshold_percent", DEFAULT_LOWER_THRESHOLD_PERCENT), field="lower_threshold_percent",
+            )
+            if not 0 <= lower <= threshold_percent:
+                raise ValueError("快速选择下限必须在0与胜率门槛之间")
         simulations = _integer(value.get("simulations", DEFAULT_SIMULATIONS), field="simulations")
         timeout_seconds = _integer(
             value.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
             field="timeout_seconds",
         )
-        if not 0 <= threshold_percent <= 100:
-            raise ValueError("threshold_percent must be from 0 to 100")
-        lower = _integer(value.get("lower_threshold_percent", DEFAULT_LOWER_THRESHOLD_PERCENT), field="lower_threshold_percent")
-        if not 0 <= lower <= threshold_percent:
-            raise ValueError("快速选择下限必须在0与胜率门槛之间")
         if simulations < 1000:
             raise ValueError("simulations must be at least 1000")
         if timeout_seconds < 1:

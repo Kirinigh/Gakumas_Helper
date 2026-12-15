@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from agent.arena_winrate.config import ArenaRuntimeConfig
-from agent.arena_winrate.decision import OpponentEstimate, select_first_qualified
+from agent.arena_winrate.decision import FULL_READ_PT_RULE, OpponentEstimate, select_first_qualified
 from agent.arena_winrate.challenge_flow import ArenaChallengeRecordStore
 from agent.arena_winrate.rating_strategy import RatingStrategy
 
@@ -27,13 +27,26 @@ def policy(tmp_path, before, mode="expected_pt"):
 def baseline(*wins, threshold=.7, ties=0):
     return select_first_qualified([
         OpponentEstimate(f"opponent-{i}", i, w, 2000-w-ties, ties, 2000) for i, w in enumerate(wins)
-    ], threshold=threshold, allow_fallback=len(wins) == 3)
+    ], threshold=threshold, allow_fallback=threshold is None or len(wins) == 3)
 
 
 @pytest.mark.parametrize("invalid", ["", "max", None, True, 1, [], {}])
 def test_invalid_strategy_is_rejected(invalid):
     with pytest.raises(ValueError):
         ArenaRuntimeConfig.from_mapping({"rating_strategy": invalid})
+
+
+def test_highest_pt_ignores_stale_gate_inputs_but_not_simulation_settings():
+    saved = {"threshold_percent": "bad", "lower_threshold_percent": 200, "simulations": 3000, "timeout_seconds": 97}
+    config = ArenaRuntimeConfig.from_mapping({**saved, "rating_strategy": "expected_pt"})
+    assert config.threshold is config.lower_threshold is None
+    assert (config.simulations, config.timeout_seconds) == (3000, 97)
+    for mode in ("first_qualified", "pt_after_three"):
+        with pytest.raises(ValueError):
+            ArenaRuntimeConfig.from_mapping({**saved, "rating_strategy": mode})
+    for invalid in ({"simulations": 999}, {"timeout_seconds": 0}):
+        with pytest.raises(ValueError):
+            ArenaRuntimeConfig.from_mapping({**saved, **invalid, "rating_strategy": "expected_pt"})
 
 
 def test_retired_shadow_setting_uses_the_unchanged_first_qualified_path():
@@ -44,7 +57,7 @@ def test_retired_shadow_setting_uses_the_unchanged_first_qualified_path():
 
 
 @pytest.mark.parametrize("condition", ["tie", "missing", "overlap", "only_third_qualified", "first_qualified"])
-def test_pt_after_three_keeps_win_rate_choice_without_decisive_evidence(tmp_path, condition):
+def test_pt_after_three_distinguishes_equal_choices_from_missing_evidence(tmp_path, condition):
     original = baseline(1200, 1230, 1250, ties=int(condition == "tie"))
     if condition == "only_third_qualified":
         original = baseline(1420, 1250, 1450)
@@ -52,18 +65,23 @@ def test_pt_after_three_keeps_win_rate_choice_without_decisive_evidence(tmp_path
         original = baseline(1500, 1980, 1910)
     previews = (125, 125, None if condition == "missing" else 125)
     p = policy(tmp_path, board(previews=previews), "pt_after_three")
-    assert p.choose(original) is original and not p.reorders
+    chosen = p.choose(original)
+    assert chosen.selected_position == original.selected_position and not p.reorders
+    if condition in ("overlap", "only_third_qualified"):
+        assert chosen.decision_rule == FULL_READ_PT_RULE and p.summary["reason"] == "maximum"
+    else:
+        assert chosen is original
 
 
 def test_pt_after_three_distinguishes_timing_from_the_other_two_modes(tmp_path):
-    # Early success: only the existing qualified-only Pt mode can read on.
+    # Early success: only highest Pt can read on.
     home = board(previews=(140, 130, 90))
     early = baseline(1500)
     assert policy(tmp_path, home, "pt_after_three").choose(early) is early
     assert policy(tmp_path, home).choose(early) is None
-    # Full read: only the middle mode can choose a lower-rate non-qualifier.
+    # Full read: both Pt modes compare everyone.
     late = baseline(1300, 1100, 1520)
-    assert policy(tmp_path, home).choose(late).selected_position == 2
+    assert policy(tmp_path, home).choose(late).selected_position == 0
     assert policy(tmp_path, home, "pt_after_three").choose(late).selected_position == 0
 
 
@@ -77,17 +95,59 @@ def test_pt_after_three_does_not_claim_unverified_pt_when_both_rules_pick_third(
     assert p.summary["proposed_position"] is None and p.summary["unconfirmed_position"] == 2
 
 
-def test_example_uses_bracketed_total_and_defers_when_the_loss_assumption_changes_the_winner(tmp_path):
+@pytest.mark.parametrize("mode", ["expected_pt", "pt_after_three"])
+@pytest.mark.parametrize(("previews", "wins"), [
+    ((135, 114, 89), (0, 1436, 1882)),
+    ((135, 115, 92), (0, 1419, 1791)),
+])
+def test_highest_pt_selects_the_reported_90_31_even_when_only_third_qualified(tmp_path, mode, previews, wins):
+    # Two synthetic inputs reproduce the screenshot, not the original match data.
+    p = policy(tmp_path, board(4357, previews=previews), mode)
+    old = baseline(*wins)
+    assert [r["qualified"] for r in old.estimates] == [False, False, True]
+    decision = baseline(*wins, threshold=None) if mode == "expected_pt" else old
+    chosen = p.choose(decision)
+    assert chosen.selected_position == 1 and chosen.selected_opponent_id == "opponent-1"
+    assert p.summary["reason"] == "maximum"
+    assert "1 号期望 30.00，2 号期望 90.31，3 号期望 85.52，推荐 2 号" in p.message()
+    assert not any(word in p.message() for word in ("门槛", "下限", "达标", "重叠"))
+
+
+def test_highest_pt_distinguishes_skipped_opponents_from_a_zero_win_rate(tmp_path):
+    p = policy(tmp_path, board(previews=(151, 124, 88)))
+    assert p.choose(baseline(0, 1960, threshold=None)).selected_position == 1
+    assert p.summary["reason"] == "upper_bound_stop"
+    assert "1 号期望 40.00" in p.message() and "3 号" not in p.message()
+
+
+def test_example_uses_point_estimate_even_when_the_loss_range_changes_the_winner(tmp_path):
     p = policy(tmp_path, board())
-    original = baseline(1500, 1960, 1980)
-    assert p.choose(original) is original
+    original = baseline(1500, 1960, 1980, threshold=None)
+    assert original.selected_position == 2 and p.choose(original).selected_position == 0
     assert p.summary["loss_bounds"] == [30, 40]
     assert p.summary["loss_reference"] == 40
-    assert p.summary["reason"] == "overlap"
+    assert p.summary["reason"] == "maximum"
     assert [row["expected_pt"] for row in p.summary["candidates"]] == pytest.approx([123.25, 122.32, 87.52])
-    assert p.message().startswith("最高期望，")
+    assert p.message().startswith("最高期望，") and p.message().endswith("推荐 1 号")
     assert "当前 3,122 Pt" in p.message() and "败局 +40 Pt（按档估算）" in p.message()
-    assert "收益区间重叠" in p.message()
+
+
+@pytest.mark.parametrize(("wins", "previews", "selected"), [
+    ((1000, 1250, 1500), (140, 120, 90), 1),  # 90 Pt tie, higher win rate.
+    ((1000, 1000, 1500), (140, 140, 90), 0),  # Same mean and rate, first position.
+    ((1000, 1191, 1500), (140, 124, 90), 1),  # 90.022 beats 90, despite overlapping intervals.
+])
+def test_mean_ranking_breaks_ties_only_within_the_best_group(tmp_path, wins, previews, selected):
+    p = policy(tmp_path, board(previews=previews))
+    assert p.choose(baseline(*wins, threshold=None)).selected_position == selected
+
+
+def test_only_an_unknown_loss_uses_the_whole_range(tmp_path):
+    p = policy(tmp_path, board(attempts=4))
+    original = baseline(1500, 1960, 1980, threshold=None)
+    assert p.choose(original) is original and p.summary["reason"] == "unknown_loss_reward"
+    assert p.choose(baseline(1800, 1960, 1980, threshold=None)).selected_position == 0
+    assert all(row["expected_pt"] is None for row in p.summary["candidates"])
 
 
 @pytest.mark.parametrize(("total", "reference", "bounds"), [
@@ -171,7 +231,7 @@ def test_conflicts_restore_the_original_rule(tmp_path, problem):
     if problem == "outlier":
         current = board(4110, 4)
     p = policy(tmp_path, current)
-    original = baseline(1500)
+    original = baseline(1500, 1850, 1900, threshold=None)
     assert p.choose(original) is original
     assert p.summary["reason"] in ("loss_conflict", "history_conflict")
 
@@ -183,7 +243,7 @@ def test_conflicts_restore_the_original_rule(tmp_path, problem):
 ])
 def test_missing_points_restore_original_stopping_behavior(tmp_path, bad):
     p = policy(tmp_path, {**board(), **bad})
-    original = baseline(1500)
+    original = baseline(1500, 1850, 1900, threshold=None)
     assert p.choose(original) is original
     assert p.summary["reason"] == "missing_board"
     assert not p.reorders and p.confirm(original, None) is original

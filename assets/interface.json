@@ -165,7 +165,6 @@
       "option": [
         "竞技场期数",
         "竞技场选敌策略",
-        "竞技场胜率参数",
         "每日挑战自动重算己方数据"
       ],
       "pipeline_override": {
@@ -1129,7 +1128,6 @@
             "竞技场期数",
             "竞技场 Grade",
             "竞技场选敌策略",
-            "竞技场胜率参数",
             "每日挑战自动重算己方数据"
           ],
           "pipeline_override": {
@@ -2602,6 +2600,9 @@
         {
           "name": "first_qualified",
           "label": "$竞技场首个达标",
+          "option": [
+            "竞技场胜率参数"
+          ],
           "pipeline_override": {
             "ChallengeRatingStrategyConfig": {
               "attach": {
@@ -2613,6 +2614,9 @@
         {
           "name": "pt_after_three",
           "label": "$竞技场算满三人比积分",
+          "option": [
+            "竞技场胜率参数"
+          ],
           "pipeline_override": {
             "ChallengeRatingStrategyConfig": {
               "attach": {
@@ -2624,6 +2628,9 @@
         {
           "name": "expected_pt",
           "label": "$竞技场最高期望积分",
+          "option": [
+            "竞技场期望模拟参数"
+          ],
           "pipeline_override": {
             "ChallengeRatingStrategyConfig": {
               "attach": {
@@ -2633,6 +2640,52 @@
           }
         }
       ]
+    },
+    "竞技场期望模拟参数": {
+      "type": "input",
+      "label": "$竞技场期望模拟参数",
+      "description": "$竞技场期望模拟参数说明",
+      "inputs": [
+        {
+          "name": "arena_win_rate_simulations",
+          "label": "$模拟次数",
+          "description": "$模拟次数说明",
+          "default": "2000",
+          "pipeline_type": "int",
+          "verify": "^[1-9]\\d{3,}$",
+          "pattern_msg": "$模拟次数输入说明"
+        },
+        {
+          "name": "arena_win_rate_timeout_seconds",
+          "label": "$模拟超时（秒）",
+          "description": "$模拟超时说明",
+          "default": "300",
+          "pipeline_type": "int",
+          "verify": "^[1-9]\\d*$",
+          "pattern_msg": "$模拟超时输入说明"
+        }
+      ],
+      "pipeline_override": {
+        "ChallengeChoose": {
+          "on_error": [
+            "ChallengeWinRateStop"
+          ]
+        },
+        "ChallengeStrategyConfig": {
+          "attach": {
+            "mode": "win_rate",
+            "simulations": "{arena_win_rate_simulations}",
+            "timeout_seconds": "{arena_win_rate_timeout_seconds}"
+          }
+        },
+        "ChallengeSkip": {
+          "next": [
+            "ChallengeResultRecord",
+            "ChallengeSkip",
+            "ChallengeOutcomeContinue"
+          ]
+        }
+      }
     }
   },
   "github": "https://github.com/Kirinigh/Gakumas_Helper"

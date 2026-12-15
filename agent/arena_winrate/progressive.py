@@ -29,7 +29,9 @@ class ProgressiveArenaService:
 
     def __init__(self, adapter, *, threshold, lower_threshold=DEFAULT_LOWER_THRESHOLD_PERCENT / 100, simulations=2000, seed=400,
                  confidence=0.95, cancel_check=lambda: None):
-        if not 0 <= lower_threshold <= threshold <= 1:
+        if (threshold is None) != (lower_threshold is None) or (
+            threshold is not None and not 0 <= lower_threshold <= threshold <= 1
+        ):
             raise ValueError("lower threshold must be between zero and the upper threshold")
         if type(simulations) is not int or simulations < 1000:
             raise ValueError("simulations must be an integer of at least 1000")
@@ -59,6 +61,9 @@ class ProgressiveArenaService:
     def _evaluate(self, reader, own, adapter, own_score_cache, allow_click):
         backend = reader.backend
         policy = getattr(backend, "rating_strategy", None)
+        highest_pt = policy is not None and not policy.after_three
+        if not highest_pt and self.threshold is None:
+            raise ValueError("win-rate selection requires both thresholds")
         previous_hook = getattr(backend, "_progressive_read_check", None)
         stopped = Event()
 
@@ -120,12 +125,14 @@ class ProgressiveArenaService:
             batches.append(batch)
             estimates.extend(batch.estimates)
             candidate = select_first_qualified(
-                estimates, threshold=self.threshold, confidence=self.confidence,
-                family_size=3, allow_fallback=len(estimates) == 3,
+                estimates, threshold=None if highest_pt else self.threshold, confidence=self.confidence,
+                family_size=3, allow_fallback=highest_pt or len(estimates) == 3,
             )
             if candidate.selected_position is not None:
                 decision = candidate
-            elif len(estimates) == 2 and all(row["qualification_lower"] <= self.lower_threshold for row in candidate.estimates):
+            elif not highest_pt and len(estimates) == 2 and all(
+                row["qualification_lower"] <= self.lower_threshold for row in candidate.estimates
+            ):
                 decision = replace(candidate, selected_position=2, selected_opponent_id="opponent-2",
                                    decision_rule=QUICK_THIRD_OPPONENT_RULE)
             if decision is not None and policy is not None:
@@ -159,7 +166,7 @@ class ProgressiveArenaService:
             return ArenaEvaluation(
                 status=status, attempts=attempts, safe_to_click=status == "selected" and allow_click, decision=decision,
                 error=None if error is None else str(error), provider_attempt_failures=tuple(failures),
-                distribution_summary={"mode": "progressive", "lower_threshold": self.lower_threshold,
+                distribution_summary={"mode": "progressive", "lower_threshold": None if highest_pt else self.lower_threshold,
                                       "simulated_positions": [item.position for item in estimates],
                                       "simulation_seconds": simulation_seconds,
                                       "batches": [{"stages": batch.stage_distributions, "parallelism": batch.parallelism}

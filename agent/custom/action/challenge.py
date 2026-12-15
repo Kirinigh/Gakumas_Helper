@@ -1199,9 +1199,10 @@ class ChallengeAuto(CustomAction):
                         context,
                         "每日挑战的自动重算己方数据参数必须为布尔值，已安全停止",
                     )
+            selection_summary = "最高期望" if config.threshold_percent is None else f"胜率门槛 {config.threshold_percent}%"
             logger.info(
                 "竞技场胜率模式参数: "
-                f"赛季={config.season}, 门槛={config.threshold_percent}%, 模拟次数={config.simulations}, "
+                f"赛季={config.season}, {selection_summary}, 模拟次数={config.simulations}, "
                 f"超时={config.timeout_seconds}s, Grade覆盖={config.grade_override}"
             )
             try:
@@ -1392,10 +1393,12 @@ class ChallengeAuto(CustomAction):
                     f"有效值={effective_grade}, 来源={grade_state.source}, "
                     f"识别值={grade_state.recognized_grade}, 覆盖值={grade_state.grade_override}"
                 )
+                if config.threshold_percent is not None:
+                    selection_summary += f"，快速选择下限 {config.lower_threshold_percent}%"
                 arena_task_log.background(
                     context,
                     f"竞技场日常：Grade {effective_grade}；"
-                    f"胜率门槛 {config.threshold_percent}%，快速选择下限 {config.lower_threshold_percent}%；"
+                    f"{selection_summary}；"
                     f"模拟 {config.simulations} 次，累计超时 {config.timeout_seconds} 秒；"
                     + ("本次任务已刷新己方数据" if prepared_own_score else "使用已保存的己方数据"),
                     user_logger,

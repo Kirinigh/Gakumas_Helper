@@ -1,9 +1,10 @@
-"""Compare expected Pt among qualifiers or after three completed simulations."""
+"""Rank all simulated opponents by expected Pt, independently of qualification."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Mapping
 from datetime import datetime
+from fractions import Fraction
 from dataclasses import replace
 
 from .config import PT_AFTER_THREE, EXPECTED_PT_STRATEGY
@@ -11,7 +12,6 @@ from .decision import (
     EXPECTED_PT_RULE,
     FULL_READ_PT_RULE,
     FAMILYWISE_DECISION_RULE,
-    QUICK_THIRD_OPPONENT_RULE,
     HIGHEST_WIN_RATE_FALLBACK_RULE,
     ArenaDecision,
     wilson_interval,
@@ -78,21 +78,19 @@ def _valid_board(board: Mapping[str, Any], contest_day: str) -> bool:
     )
 
 
-def _expected(win: int, rate: float, loss: int) -> float:
+def _expected(win: int, rate: float | Fraction, loss: int) -> float | Fraction:
     return loss + rate * (win - loss)
 
 
-def _compare(
-    decision: ArenaDecision, previews: list[int], model: dict, *, compare_all: bool,
-) -> tuple[int | None, str, list[dict]]:
-    """A unique winner must beat rivals for the same loss payout at both endpoints."""
+def _compare(decision: ArenaDecision, previews: list[int], model: dict) -> tuple[int | None, str, list[dict]]:
+    """Compare the displayed model's unrounded means. Confidence bounds are diagnostic only."""
     losses = model["loss_bounds"]
     reference = model["loss_reference"]
+    payouts = (reference,) if reference is not None else losses
     rows = []
-    # Protect both ends of all three simulated rates. Qualification itself is
-    # still the original one-sided Bonferroni test, independent of this comparison.
     confidence = 1 - (1 - decision.familywise_confidence) / decision.family_size
     estimates = {row["position"]: row for row in decision.estimates}
+    rates = {}
     for position, win in enumerate(previews):
         entry = {"position": position, "win_pt": win, "qualified": None, "expected_pt": None, "bounds": None}
         rows.append(entry)
@@ -100,34 +98,38 @@ def _compare(
         if estimate is None:
             continue
         entry["qualified"] = estimate["qualified"]
-        if estimate["ties"] or win <= losses[1]:
+        if estimate["ties"] or win <= max(payouts):
             continue
+        rates[position] = Fraction(estimate["wins"], estimate["trials"])
         lower, upper = wilson_interval(estimate["wins"], estimate["trials"], confidence)
         if reference is not None:
-            entry["expected_pt"] = _expected(win, estimate["win_rate"], reference)
+            entry["expected_pt"] = float(_expected(win, rates[position], reference))
         entry["bounds"] = [[_expected(win, lower, loss), _expected(win, upper, loss)] for loss in losses]
 
-    if decision.decision_rule == QUICK_THIRD_OPPONENT_RULE:
-        return None, "quick_third", rows
-    if not compare_all and decision.decision_rule != FAMILYWISE_DECISION_RULE:
-        return None, "none_qualified", rows
-    if min(previews) <= losses[1]:
+    if min(previews) <= max(payouts):
         return None, "invalid_reward", rows
-    eligible = rows if compare_all else [row for row in rows if row["qualified"]]
-    if not eligible or any(row["bounds"] is None for row in eligible):
+    if len(rates) != len(estimates) or not rates:
         return None, "unknown_tie_reward", rows
-    unread = [row["win_pt"] for row in rows if row["qualified"] is None]
-    if unread and max(row["bounds"][0][0] for row in eligible) <= max(unread):
-        # A later qualified opponent could still win even at a lower preview.
-        return None, "need_more", rows
-    for candidate in eligible:
-        if all(
-            candidate is other
-            or all(candidate["bounds"][i][0] > other["bounds"][i][1] for i in (0, 1))
-            for other in eligible
-        ):
-            return candidate["position"], "separated" if not unread else "upper_bound_stop", rows
-    return None, "overlap", rows
+
+    unread = [win for position, win in enumerate(previews) if position not in estimates]
+    # Without a payout estimate the mean is linear in the common loss payout.
+    # Only use the range when no point estimate exists.
+    winners = set()
+    need_more = False
+    for loss in payouts:
+        score, _, neg_position = max(
+            (_expected(previews[pos], rate, loss), rate, -pos) for pos, rate in rates.items()
+        )
+        if unread and score <= max(unread):
+            # A perfect record against an unread opponent could still tie or beat this score.
+            need_more = True
+        winners.add(-neg_position)
+    best = winners.pop() if len(winners) == 1 else None
+    if need_more:
+        return best, "need_more", rows
+    if best is None:
+        return None, "unknown_loss_reward", rows
+    return best, "upper_bound_stop" if unread else "maximum", rows
 
 
 class RatingStrategy:
@@ -145,6 +147,7 @@ class RatingStrategy:
         self.model: dict = {"reason": "missing_board"}
         self.summary: dict = {}
         self._baseline: ArenaDecision | None = None
+        self._best_known: int | None = None
 
     @staticmethod
     def should_compare_three(decision: ArenaDecision) -> bool:
@@ -181,26 +184,36 @@ class RatingStrategy:
         reason = self.model.get("reason")
         proposed, rows = None, []
         if not reason:
-            proposed, reason, rows = _compare(original, self.board["win_previews"], self.model, compare_all=self.after_three)
+            proposed, reason, rows = _compare(original, self.board["win_previews"], self.model)
+        self._best_known = proposed
+        if reason == "need_more":
+            proposed = None
         self.summary = {
             "mode": self.mode, "before": self.board, **self.model,
             "baseline_position": original.selected_position, "baseline_rule": original.decision_rule,
             "proposed_position": proposed, "reason": reason, "candidates": rows,
         }
         self._baseline = original
-        if reason == "need_more":
+        if proposed is None and not self.after_three and len(original.estimates) < 3:
+            # Without usable Pt the fallback is the best simulated win rate across all three.
             return None
         if proposed is None:
             return original
+        return self._select(original, proposed)
+
+    def _select(self, original: ArenaDecision, proposed: int) -> ArenaDecision:
         selected = next(row for row in original.estimates if row["position"] == proposed)
         return replace(original, selected_position=proposed, selected_opponent_id=selected["opponent_id"],
                        decision_rule=FULL_READ_PT_RULE if self.after_three else EXPECTED_PT_RULE)
 
     def optional_failure(self, reason: str) -> ArenaDecision | None:
-        """Only an extra read requested after qualification can be dispensed with."""
+        """Keep the best available evidence if a supplemental comparison fails."""
         if self._baseline is None or self.summary.get("reason") != "need_more":
             return None
         self.summary["reason"] = reason
+        if len(self._baseline.estimates) > 1 and self._best_known is not None:
+            self.summary["proposed_position"] = self._best_known
+            return self._select(self._baseline, self._best_known)
         return self._baseline
 
     @property
@@ -243,16 +256,18 @@ class RatingStrategy:
             if row["expected_pt"] is not None:
                 parts.append(f"{row['position'] + 1} 号期望 {row['expected_pt']:.2f}")
         if summary["proposed_position"] is not None:
-            parts.append(f"收益优先推荐 {summary['proposed_position'] + 1} 号")
+            if summary["reason"] in ("additional_read_failed", "additional_simulation_failed"):
+                parts.append("第三队未算完，仅比较前两队")
+            parts.append(f"推荐 {summary['proposed_position'] + 1} 号")
         else:
             reason = {
-                "quick_third": "快速选第三位", "none_qualified": "无人达标",
-                "need_more": "仍有对手未模拟", "overlap": "收益区间重叠",
+                "need_more": "仍有对手未模拟", "unknown_loss_reward": "败局积分未知，无法确定最高期望",
                 "unknown_tie_reward": "平局收益未知", "loss_conflict": "败局收益有冲突",
                 "history_conflict": "累计分记录不一致",
                 "preclick_changed": "选择前未能复核积分",
                 "additional_read_failed": "额外读队未完成",
                 "additional_simulation_failed": "额外模拟未完成",
             }.get(summary["reason"], "积分证据不足")
-            parts.append(f"{reason}，沿用胜率规则")
+            fallback = "沿用原选择" if self.after_three else "按已模拟的最高胜率选择"
+            parts.append(f"{reason}，{fallback}")
         return "，".join(parts)
