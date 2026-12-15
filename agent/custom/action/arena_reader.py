@@ -8,6 +8,7 @@ has no operation capable of starting a contest match.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import unicodedata
@@ -249,6 +250,9 @@ class Task085PItemReader:
 
     def __init__(self, gallery: PItemRenderedReferenceGallery) -> None:
         self.gallery = gallery
+        cores = os.cpu_count() or 1
+        self.slot_worker_limit = 4 if cores >= 8 else 2
+        self._allow_candidate_split = cores >= 18
 
     @property
     def maximum_detail_fallbacks_per_member(self) -> int:
@@ -300,12 +304,20 @@ class Task085PItemReader:
         if identity_thresholds_by_slot is not None and len(identity_thresholds_by_slot) != len(boxes):
             raise PItemReferenceError("P-item identity thresholds must match the screen slots")
 
+        # A four-slot scoped read can run up to nine independent batches.
+        # Keep at least half of a large host available for Maa and simulation.
+        split = (
+            self._allow_candidate_split and len(boxes) == 4 and eligible_p_item_ids_by_slot is not None
+            and isinstance(self.gallery, PItemRenderedReferenceGallery)
+        )
+
         def classify(entry: tuple[int, tuple[int, int, int, int]]) -> PItemReferenceDecision:
             slot_index, box = entry
             return self.gallery.classify(
                 images,
                 box,
                 plan=plan,
+                **({"candidate_workers": 3 if slot_index == 0 else 2} if split else {}),
                 allow_scale_fallback=(True if scale_fallback_allowed_by_slot is None else scale_fallback_allowed_by_slot[slot_index]),
                 eligible_p_item_ids=(eligible_p_item_ids if eligible_p_item_ids_by_slot is None else eligible_p_item_ids_by_slot[slot_index]),
                 **({} if identity_thresholds_by_slot is None or identity_thresholds_by_slot[slot_index] is None
@@ -314,7 +326,9 @@ class Task085PItemReader:
                    else {"review_accepted_scale": review_primary_scale}),
             )
 
-        with ThreadPoolExecutor(max_workers=min(2, len(boxes))) as executor:
+        # Slots share only fixed references. Keep the original two-worker
+        # ceiling on smaller hosts where arena simulation may run alongside.
+        with ThreadPoolExecutor(max_workers=min(self.slot_worker_limit, len(boxes))) as executor:
             return tuple(executor.map(classify, enumerate(boxes)))
 
 

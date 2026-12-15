@@ -428,6 +428,43 @@ class DetailTitleIdentity:
             if (normalized := (normalizer(line) if normalizer is not None else re.sub(r"\s+", "", line)))
         )
 
+    def _split_title_with_clipped_alias(self, image, rows, atoms, candidate_ids) -> str | None:
+        """Identify one split line, never two independent observations of a title."""
+        if len(rows) != 2 or not candidate_ids:
+            return None
+        (_, _, title, union), (_, _, suffix, tail) = sorted(rows, key=lambda row: row[1])
+        if not suffix or suffix != title[1:] or (title, union) in atoms:
+            return None
+        aliases = getattr(self.port.catalog, "skill_card_title_aliases", None)
+        if aliases is None:
+            return None
+        try:
+            card_id = self.port.catalog.confirm_clicked_skill_card_by_exact_title(title)
+            if card_id not in candidate_ids or suffix not in aliases(card_id):
+                return None
+        except ArenaCatalogError:
+            return None
+
+        # A segment must be the union of precisely these two raw tokens.
+        # Require ink in the leading glyph outside the alias box itself.
+        x, y, w, h = union
+        parts = sorted(
+            ((text, box) for text, box in atoms
+             if box[0] < x + w and box[0] + box[2] > x and box[1] < y + h and box[1] + box[3] > y),
+            key=lambda part: part[1][0],
+        )
+        if len(parts) != 2 or parts[0][0] != title[0] or parts[1] != (suffix, tail):
+            return None
+        left, top, width, height = parts[0][1]
+        tx, ty, tw, th = tail
+        if not (
+            x == left < tx <= left + width < tx + tw == x + w
+            and y == ty <= top < top + height <= ty + th == y + h
+            and self.port._skill_card_title_row_has_neutral_ink(image, (left, top, tx - left, height))
+        ):
+            return None
+        return title
+
     def _trusted_skill_card_title_rows(
         self,
         image: Any,
@@ -560,7 +597,10 @@ class DetailTitleIdentity:
                     for other in rows
                 )
             )
-            trusted_rows = tuple(line for _, _, line, _ in sorted(maximal_rows))
+            split_title = None
+            if normalized_source_card_box is not None and len(maximal_rows) == 2:
+                split_title = self._split_title_with_clipped_alias(image, maximal_rows, original_candidates, candidate_ids)
+            trusted_rows = (split_title,) if split_title else tuple(line for _, _, line, _ in sorted(maximal_rows))
         finally:
             if hasattr(self.port, "_runtime_timing_seconds"):
                 self.port._add_timing(

@@ -605,7 +605,8 @@ class PItemReadWorkflow:
             "primary_image_risk": primary_risk,
             "eligible_candidate_counts_by_screen_slot": (None if slot_domains is None else [len(domain) for domain in slot_domains]),
             "reference_gallery_sha256": getattr(gallery, "gallery_sha256", None),
-            "background_workers": 2,
+            # Count the slot pool here, independently of per-slot candidate batches.
+            "background_workers": getattr(self.port.p_item_reader, "slot_worker_limit", 2),
             "ranking_routes": [decision.ranking_route for decision in decisions],
             "full_fallbacks": sum(int(decision.full_fallback_used) for decision in decisions),
             "screen_slot_to_engine_slot": [1, 4, 3, 2],

@@ -538,8 +538,37 @@ class PItemRenderedReferenceGallery:
         canonical_slot_size: tuple[int, int] | None = None,
         resize_candidates_only: bool = False,
         score_cache: _PItemScoreCache | None = None,
+        candidate_workers: int = 1,
     ) -> tuple[PItemReferenceHit, ...]:
         import cv2
+
+        # Partition only independent ID sets, never the ordered scales of a
+        # candidate. All batches must finish before applying either cutoff.
+        if (candidate_workers > 1 and len(candidate_indexes) > 1
+                and len(candidate_indexes) * len(deltas) >= 64 and not resize_candidates_only):
+            from concurrent.futures import ThreadPoolExecutor
+
+            count = min(candidate_workers, 3, len(candidate_indexes))
+
+            def rank_batch(indexes):
+                cache = {} if score_cache is None else {
+                    (i, d): score_cache[i, d] for i in indexes for d in deltas if (i, d) in score_cache
+                }
+                hits = self._rank_candidates(
+                    image, box, candidate_indexes=indexes, deltas=deltas,
+                    canonical_slot_size=canonical_slot_size, score_cache=cache,
+                )
+                return hits, cache
+
+            with ThreadPoolExecutor(max_workers=count - 1) as pool:
+                pending = [pool.submit(rank_batch, candidate_indexes[i::count]) for i in range(1, count)]
+                batches = [rank_batch(candidate_indexes[::count]), *(job.result() for job in pending)]
+            combined = []
+            for hits, scores in batches:
+                combined.extend(hits)
+                if score_cache is not None:
+                    score_cache.update(scores)
+            return tuple(sorted(combined, key=lambda hit: (-hit.similarity, hit.p_item_id)))
 
         array = np.asarray(image)
         x, y, width, height = box
@@ -631,6 +660,7 @@ class PItemRenderedReferenceGallery:
         profile: PItemReferenceAccelerationProfile | None = None,
         candidate_indexes: tuple[int, ...] | None = None,
         score_cache: _PItemScoreCache | None = None,
+        candidate_workers: int = 1,
     ) -> tuple[PItemReferenceHit, ...]:
         return self._rank_candidates(
             image,
@@ -643,6 +673,7 @@ class PItemRenderedReferenceGallery:
                 else (profile.canonical_slot_width, profile.canonical_slot_height)
             ),
             score_cache=score_cache,
+            candidate_workers=candidate_workers,
         )
 
     def _rank_coarse_fine(
@@ -653,6 +684,7 @@ class PItemRenderedReferenceGallery:
         profile: PItemReferenceAccelerationProfile,
         candidate_indexes: tuple[int, ...] | None = None,
         score_cache: _PItemScoreCache | None = None,
+        candidate_workers: int = 1,
     ) -> _PItemCoarseFineResult:
         if score_cache is None:
             score_cache = {}
@@ -668,6 +700,7 @@ class PItemRenderedReferenceGallery:
                 profile.canonical_slot_height,
             ),
             score_cache=score_cache,
+            candidate_workers=candidate_workers,
         )
         candidate_ids = {
             hit.p_item_id for hit in coarse[: profile.candidate_limit]
@@ -689,6 +722,7 @@ class PItemRenderedReferenceGallery:
                 profile.canonical_slot_height,
             ),
             score_cache=score_cache,
+            candidate_workers=candidate_workers,
         )
         coarse_ranks = {
             hit.p_item_id: index
@@ -742,6 +776,7 @@ class PItemRenderedReferenceGallery:
         box: tuple[int, int, int, int],
         *,
         plan: str,
+        candidate_workers: int = 1,
         eligible_p_item_ids: frozenset[int] | None = None,
         allow_scale_fallback: bool = True,
         identity_thresholds: tuple[float, float] | None = None,
@@ -827,6 +862,8 @@ class PItemRenderedReferenceGallery:
                 ranking_route="not_ranked",
             )
         ranking_scope = {}
+        if candidate_workers > 1:
+            ranking_scope["candidate_workers"] = candidate_workers
         if eligible_p_item_ids is not None:
             eligible_p_item_ids = frozenset(eligible_p_item_ids)
             indexes = self._candidate_index_cache.get(eligible_p_item_ids)

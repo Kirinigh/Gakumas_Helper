@@ -1393,7 +1393,8 @@ def _skill_card_empty_observation(
     gray_p95 = float(np.percentile(gray, 95))
     dark_pixel_ratio = float(np.mean(gray <= 24))
     edge_density = float(np.mean(edges > 0))
-    channel_range = np.max(inner, axis=2) - np.min(inner, axis=2)
+    b, g, r = cv2.split(inner)
+    channel_range = np.maximum(np.maximum(b, g), r) - np.minimum(np.minimum(b, g), r)
     mean_channel_range = float(np.mean(channel_range))
     uniform_neutral_placeholder = bool(
         mean_channel_range <= 8.0
