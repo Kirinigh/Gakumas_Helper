@@ -10,6 +10,7 @@ from typing import Any
 from collections.abc import Sequence
 
 from .reader import ArenaReaderError
+from ._reader_errors import ArenaSessionInvalid
 from ._detail_operand_structure import has_unfinished_operands
 
 CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR = 0.75
@@ -37,6 +38,17 @@ def _box(item: Any) -> tuple[int, int, int, int]:
 
 def _text(item: Any) -> str:
     return str(_value(item, "text", ""))
+
+
+def check_game_session(items: Sequence[Any] | str) -> None:
+    """A return-to-title error can leave all the background anchors visible."""
+    # The native recognizer splits the notice at 有効. The quick reader
+    # sometimes renders the return button's hiragana へ as katakana ヘ.
+    text = items if isinstance(items, str) else "".join(_text(item) for item in items)
+    body = "".join(text.split())
+    if "別の端末でログイン" in body or ("アクセストークン" in body and "期限が切れ" in body):
+        if "通信エラ" in body or re.search(r"タイトル[へヘ]", body):
+            raise ArenaSessionInvalid()
 
 
 def _has_support_bonus_heading(text: str) -> bool:

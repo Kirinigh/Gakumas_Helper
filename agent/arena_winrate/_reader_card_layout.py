@@ -18,11 +18,13 @@ from arena_winrate import (
 )
 from card_selection.model import isolate_card_candidates
 from arena_winrate._reader_io import read_screen_ocr
+from arena_winrate._source_ocr import prepare_source_ocr
 from arena_winrate._reader_visual import _box, _text, _value
 from arena_winrate.badge_reference import CardIdentityCache
 from arena_winrate._card_detector_input import prepare_card_detector_input
+from arena_winrate._detail_capture_evidence import frame_evidence_state
 
-from agent.live_decision.simd_ocr import warm_vulkan_ocr, without_vulkan_cold_wait
+from agent.live_decision.simd_ocr import warm_vulkan_ocr, prefetch_vulkan_sequence, without_vulkan_cold_wait
 
 
 def _has_duplicate_marker(text: str) -> bool:
@@ -316,6 +318,7 @@ class CardLayoutReader:
         # Never carry the previous generation's detections through a recapture,
         # including when the new capture times out or is cancelled.
         self.port._frozen_card_detections = {}
+        frame_evidence_state(self.port).source_batch = None
         rows_by_group: dict[int, list[tuple[tuple[int, int, int, int], ...]]] = {index: [] for index in groups}
         content_by_group: dict[int, list[tuple[tuple[str, Any], ...]]] = {index: [] for index in groups}
         identity_by_group: dict[int, list[tuple[dict[str, Any], ...]]] = {index: [] for index in groups}
@@ -323,9 +326,11 @@ class CardLayoutReader:
         monotonic_started = self.clock.monotonic()
         deadline = monotonic_started + timeout_seconds
         absolute_deadline = monotonic_started + maximum_timeout_seconds
-        next_capture_not_before = monotonic_started
         capture_times: list[float] = []
         started = self.clock.perf_counter()
+        # GetTickCount64 can advance in 15.625 ms steps on Windows. Use the
+        # high-resolution counter for capture spacing, not the timeout clock.
+        next_capture_not_before = started
         last_error = "no complete card frame"
         last_failure_code = "skill_card_layout_unstable"
         replaced_capture = False
@@ -350,13 +355,13 @@ class CardLayoutReader:
             )
 
         while self.clock.monotonic() < deadline:
-            remaining = next_capture_not_before - self.clock.monotonic()
+            remaining = next_capture_not_before - self.clock.perf_counter()
             while remaining > 0:
                 self.port._sleep(remaining)
-                remaining = next_capture_not_before - self.clock.monotonic()
+                remaining = next_capture_not_before - self.clock.perf_counter()
             if self.clock.monotonic() >= deadline:
                 break
-            capture_started = self.clock.monotonic()
+            capture_started = self.clock.perf_counter()
             next_capture_not_before = capture_started + interval_seconds
             image = None
             try:
@@ -560,6 +565,8 @@ class CardLayoutReader:
                         "card_layout_accepted_stable_span",
                         stable_span,
                     )
+                    if groups == (0, 1) and allow_fixed_secondary:
+                        frame_evidence_state(self.port).source_batch = prepare_source_ocr(self.port, stable_frames)
                     return
                 if len(detections) == 3:
                     detections.pop(0)
@@ -570,7 +577,7 @@ class CardLayoutReader:
                         values.pop(0)
                     for values in identity_by_group.values():
                         values.pop(0)
-            remaining = max(0.0, next_capture_not_before - self.clock.monotonic())
+            remaining = max(0.0, next_capture_not_before - self.clock.perf_counter())
             self.port._add_timing(
                 "card_stability_processing_overlap",
                 max(0.0, interval_seconds - remaining),
@@ -607,14 +614,10 @@ class CardLayoutReader:
     ) -> tuple[tuple[tuple[bool, ...], ...], list[dict[str, Any]]]:
         import cv2
 
-        observations = []
-        diagnostics = []
         targets = sorted({int(index) for index in target_slots})
-        allow_batch = True
+        prepared = []
         for frame_index, image in enumerate(frames):
             height, width = image.shape[:2]
-            flags = [False] * len(row)
-            frame_diagnostics = []
             crops = {}
             features = {}
             for index in targets:
@@ -639,6 +642,28 @@ class CardLayoutReader:
                         image[card_y : card_y + card_height, card_x : card_x + card_width, :3],
                     )
                 )
+            prepared.append((crops, features))
+
+        # A three-label strip can consume several slots in one read. Do not
+        # speculate on individual crops when the original batch may run.
+        sequence = ()
+        if phase == "targeted" and len(prepared) == 3 and not any(
+            sum(pixels is not None and features[i].get("neutral_label_score", 0) >= 1.0
+                for i, (_, pixels) in crops.items()) == 3 for crops, features in prepared
+        ):
+            sequence = tuple(pixels for crops, _ in prepared for _, pixels in crops.values() if pixels is not None)
+            for pixels in sequence:
+                pixels.setflags(write=False)
+        with prefetch_vulkan_sequence(sequence):
+            return self._read_marker_crops(prepared, row, targets, phase)
+
+    def _read_marker_crops(self, prepared, row, targets, phase):
+        observations = []
+        diagnostics = []
+        allow_batch = True
+        for crops, features in prepared:
+            flags = [False] * len(row)
+            frame_diagnostics = []
             batch = None
             if allow_batch:
                 batch = self._read_duplicate_marker_batch(

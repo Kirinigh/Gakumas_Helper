@@ -1188,6 +1188,9 @@ class MaaArenaReaderBackend:
     def open_member(self, target: TeamTarget, stage_number: int, slot: int) -> None:
         return self._component_member_navigation_reader().open_member(target, stage_number, slot)
 
+    def prepare_p_item_reference(self) -> None:
+        self._component_p_item_read_workflow().prepare_reference()
+
     def read_support_bonus(self, target: TeamTarget) -> float:
         return self._component_member_navigation_reader().read_support_bonus(target)
 
@@ -1875,8 +1878,10 @@ class MaaArenaReaderBackend:
             source_card_slot=source_card_slot,
         )
 
-    def _skill_card_detail_ocr_text(self, image: Any, *, phase: str, key: tuple[int, int] | None = None) -> str:
-        return self._component_detail_effect_ocr()._skill_card_detail_ocr_text(image, phase=phase, key=key)
+    def _skill_card_detail_ocr_text(
+        self, image: Any, *, phase: str, key: tuple[int, int] | None = None, cost_check=None,
+    ) -> str:
+        return self._component_detail_effect_ocr()._skill_card_detail_ocr_text(image, phase=phase, key=key, cost_check=cost_check)
 
     def _read_positive_confirmation_crop(self, previous, image, expected: ClickedSkillCard):
         return self._component_detail_effect_ocr()._read_positive_confirmation_crop(previous, image, expected)

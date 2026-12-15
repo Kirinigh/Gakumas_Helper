@@ -36,6 +36,61 @@ _TIMED_PERCENT_VALUE = re.compile(r"\+[0-9]+%\([0-9]+ターン\)")
 _OPERAND_START = re.compile(r"^[0-9+\-−%.()×/％（）]")
 
 
+def separate_source_caption(
+    atoms: Sequence[Atom], title: Box, roi: Box, image, sources: tuple,
+) -> str | None:
+    """Keep a proven source heading from turning 元気 into the different effect 固定元気."""
+    import numpy as np
+
+    if (not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3
+            or image.dtype != np.uint8 or len(sources) != 3):
+        return None
+    for index, frame in enumerate(sources):
+        if (not isinstance(frame, np.ndarray) or frame.shape != image.shape or frame.dtype != image.dtype
+                or np.shares_memory(frame, image) or any(np.shares_memory(frame, old) for old in sources[:index])):
+            return None
+    lines = [text for text, _ in atoms]
+    if (lines.count("固定") != 1 or lines.count("総合力") != 1
+            or sum("固定" in line for line in lines) != 1 or sum("元気+" in line for line in lines) != 1):
+        return None
+    index = lines.index("固定")
+    if (not 1 < index < len(lines) - 1 or atoms[index - 1][1] != title
+            or not re.fullmatch(r"元気\+[1-9][0-9]*", lines[index + 1])):
+        return None
+    x, y, w, h = atoms[index][1]
+    sx, sy, sw, sh = atoms[lines.index("総合力")][1]
+    bx, by, bw, bh = atoms[index + 1][1]
+    rx, ry, rw, rh = roi
+    height, width = image.shape[:2]
+    # A separate column, headed by the unchanged source score label. The
+    # entire operand must lie under this title, with no adjoining fragments.
+    if (min(w, h, sw, sh, bw, bh) <= 0 or not 0 <= sx <= x < x + w <= sx + sw
+            or not 0 <= sy < sy + sh <= y or y - sy - sh > h or sx + sw >= rx
+            or x + w + h >= rx or not y <= by < y + h or by < title[1] + title[3]
+            or not rx <= title[0] <= bx < bx + bw <= min(width, rx + rw)
+            or not ry <= by < by + bh <= min(height, ry + rh)):
+        return None
+    for i, (_, (ax, ay, aw, ah)) in enumerate(atoms):
+        if i in (index, index + 1):
+            continue
+        if (ay < by + bh and ay + ah > by and ax < bx + bw + bh and ax + aw > bx - bh
+                or ay < y + h and ay + ah > y and ax < x + w + h and ax + aw > x - h):
+            return None
+    margin = max(1, h // 3)
+    if x < margin or y < margin or y + h + margin > height:
+        return None
+    caption = np.s_[y - margin:y + h + margin, x - margin:x + w + margin]
+    score = np.s_[sy:sy + sh, sx:sx + sw]
+    effect = np.s_[by:by + bh, bx:bx + bw]
+    if any(np.ptp(image[region]) < 40 for region in (np.s_[y:y + h, x:x + w], score, effect)):
+        return None
+    if any(not np.array_equal(frame[caption], image[caption]) or not np.array_equal(frame[score], image[score])
+           or np.count_nonzero(frame[effect] != image[effect]) < image[effect].size // 2 for frame in sources[-2:]):
+        return None
+    lines[index] += NUMERIC_TOKEN_BOUNDARY
+    return "\n".join(lines)
+
+
 @dataclass(frozen=True, slots=True)
 class EffectBodyRecovery:
     text: str
@@ -137,6 +192,127 @@ def incomplete_timed_percent_anchor(
     return native_label
 
 
+def order_next_turn_stance(atoms: tuple[Atom, ...], title: Box, roi: Box, *, spatial_rows=None) -> tuple[Atom, ...]:
+    """Restore only an intact time prefix and stance on the same body line.
+
+    The native reader sorts by the top edge, so the taller right half
+    can precede its prefix even when the two baselines coincide.
+    """
+    prefixes = [i for i, (text, _) in enumerate(atoms) if text.strip() == "次のターン、"]
+    if len(prefixes) != 1 or not (index := prefixes[0]):
+        return atoms
+    effect, right = atoms[index - 1]
+    if effect != "温存に変更" or sum(effect in text for text, _ in atoms) != 1:
+        return atoms
+    if not any(box == title for _, box in atoms[:index - 1]):
+        return atoms
+    left = atoms[index][1]
+    x, y, width, height = left
+    a, b, w, h = right
+    scale = min(height, h)
+    if (min(width, w, scale) <= 0 or max(height, h) > 1.5 * scale
+            or min(y, b) < max(roi[1], title[1] + title[3]) or abs(x - title[0]) > title[3]
+            or abs(y + height / 2 - b - h / 2) > scale / 3
+            or a <= x or a + w <= x + width or a - x - width > scale / 2
+            or not (roi[0] <= x and a + w <= roi[0] + roi[2] and max(y + height, b + h) <= roi[1] + roi[3])):
+        return atoms
+    # Require a preceding connected body row. Reject a third word or
+    # operand in the line, even when sorted outside the adjacent pair.
+    previous = False
+    for i, (text, box) in enumerate(atoms):
+        if i in (index - 1, index) or not text.strip():
+            continue
+        u, v, dx, dy = box
+        if u + dx < roi[0] or u > roi[0] + roi[2]:
+            continue
+        if min(v + dy, y + height, b + h) > max(v, y, b) and u + dx >= x - scale:
+            return atoms
+        if (i < index - 1 and v >= title[1] + title[3] and v + dy <= min(y, b)
+                and sum(ch.isalpha() for ch in text) >= 2 and _inside_roi(box, roi)
+                and _text_connected(box, left, title[0])):
+            previous = True
+    if not previous:
+        return atoms
+    ordered = atoms[:index - 1] + (atoms[index], atoms[index - 1]) + atoms[index + 1:]
+    if x + width - a > scale / 2:
+        # An icon can enlarge both OCR boxes into the same gap. For
+        # overlaps beyond the simple pair, require the entire connected
+        # paragraph to independently yield exactly this transposition.
+        if (spatial_rows is None or x + width - a > (height + h) / 4
+                or abs(y + height / 2 - b - h / 2) > 1 or h <= height or b >= y):
+            return atoms
+        upper = [i for i, (text, _) in enumerate(atoms) if text == "強気に変更"]
+        lower = [i for i, (text, _) in enumerate(atoms) if text == "重複不可試験・ステージ中1回"]
+        if len(upper) != 1 or len(lower) != 1 or not upper[0] < index - 1 < index < lower[0]:
+            return atoms
+        top, bottom = atoms[upper[0]][1], atoms[lower[0]][1]
+        if (min(width, w, top[2]) < 4 * scale or top[0] > x + width
+                or abs(bottom[0] - title[0]) > scale
+                or not _inside_roi(top, roi) or not _inside_roi(bottom, roi)
+                or not (0 <= b - top[1] - top[3] <= scale / 2 and 0 <= bottom[1] - b - h <= scale / 2)
+                or not _text_connected(top, left, title[0]) or not _text_connected(left, bottom, title[0])):
+            return atoms
+        for i, (text, box) in enumerate(atoms):
+            if not text.strip() or i in (upper[0], lower[0], index - 1, index):
+                continue
+            u, v, dx, dy = box
+            if min(dx, dy) <= 0:
+                return atoms
+            if (u + dx <= roi[0] or u >= roi[0] + roi[2] or v + dy <= top[1] or v >= bottom[1] + bottom[3]):
+                continue
+            if not (text == "★" and max(dx, dy) < scale and u + dx <= top[0]
+                    and top[1] <= v < v + dy <= top[1] + top[3]):
+                return atoms
+        proof = recover_skill_effect_body(atoms, title, roi, spatial_rows())
+        if (proof.reordered_indices != (index, index - 1) or proof.replacements
+                or proof.text != "\n".join(value for value, _ in ordered)):
+            return atoms
+    return ordered
+
+
+def complete_wrapped_score(
+    atoms: tuple[Atom, ...], title: Box, roi: Box, expected: tuple[str, ...],
+) -> bool:
+    """Check printed rows as intact atoms. Never join a split number to its neighbour."""
+    titles = [i for i, (_, box) in enumerate(atoms) if box == title]
+    if len(expected) != 7 or len(titles) != 1:
+        return False
+    groups = [[i for i, (text, _) in enumerate(atoms) if text == label] for label in expected]
+    if any(len(group) != 1 for group in groups):
+        return False
+    indices = [group[0] for group in groups]
+    if titles[0] >= indices[0] or indices != sorted(indices):
+        return False
+    boxes = [atoms[i][1] for i in indices]
+    rx, ry, rw, rh = roi
+    previous = title
+    for x, y, w, h in boxes:
+        if (min(h, w) <= 0 or not rx <= x < x + w <= rx + rw or not ry <= y < y + h <= ry + rh
+                or not 0 <= y - previous[1] - previous[3] <= min(h, previous[3]) / 2
+                or not _text_connected(previous, (x, y, w, h), title[0])):
+            return False
+        previous = x, y, w, h
+    head, score = boxes[3:5]
+    if (abs(score[0] - title[0]) > score[3] / 2 or not 0 <= head[0] - score[0] <= score[3]
+            or head[0] + head[2] <= score[0] + score[2] or min(head[2], score[2]) < 4 * score[3]):
+        return False
+    left, top, _, height = boxes[5]
+    bottom = boxes[-1][1] + boxes[-1][3]
+    for index, (text, (x, y, w, h)) in enumerate(atoms):
+        if index == titles[0] or index in indices or not text.strip():
+            continue
+        if re.search("[+＋]|消費|元気|ターン|スコア|重複不可|やる気|好印象|好調|強気|使用数|スキルカード|増加|増強|集中", text):
+            return False
+        if y >= bottom or y + h <= title[1] or x + w <= title[0] - title[3]:
+            continue
+        # A detached, non-numeric glyph at the left of the final bonus
+        # cannot complete either formula. Otherwise require a clean column.
+        if not (text in {"令", "中", "會"} and 0 < min(w, h) <= max(w, h) < height
+                and top <= y < y + h <= top + height and x + w <= left - height / 2):
+            return False
+    return True
+
+
 def assemble_wrapped_target_growth(
     atoms: tuple[Atom, ...], title: Box, roi: Box, *, separator: str = "\n",
 ) -> tuple[Atom, ...]:
@@ -173,9 +349,18 @@ def assemble_wrapped_target_growth(
         scope, value = atoms[head][1], atoms[tail][1]
         sx, sy, sw, sh = scope
         vx, vy, vw, vh = value
-        side_numbers: set[int] = set()
+        side_tokens: set[int] = set()
         for i, (text, box) in enumerate(atoms):
             x, y, width, height = box
+            # Keep an isolated 固, only if wholly outside the panel,
+            # far from both lines and level with the amount.
+            if text == "固" and head + 1 == i == tail - 1 and y < vy + vh and y + height > sy:
+                if not (0 <= x and 0 < width <= height and vh / 1.5 <= height <= 1.5 * vh
+                        and x + width < roi[0] and min(sx, vx) - x - width > 2 * max(sh, vh, height)
+                        and abs(y - vy) <= vh / 2 and abs(y + height / 2 - vy - vh / 2) <= vh / 3):
+                    break
+                side_tokens.add(i)
+                continue
             if i in (head, tail) or not sy <= y + height / 2 < vy + vh:
                 continue
             text = text.strip()
@@ -183,7 +368,7 @@ def assemble_wrapped_target_growth(
             # Keep them as numbers with their own lexical boundaries.
             if re.fullmatch(r"[0-9]+", text) and x - max(sx + sw, vx + vw) > 2 * max(height, sh, vh):
                 if min(head, tail) < i < max(head, tail):
-                    side_numbers.add(i)
+                    side_tokens.add(i)
                 continue
             # A leading bullet may overlap the scope's loose left edge.
             if (_LEADING_EFFECT_MARKER.fullmatch(text) and x < sx
@@ -197,7 +382,7 @@ def assemble_wrapped_target_growth(
             break
         else:
             grouped[tail] = head
-            isolated.update(side_numbers)
+            isolated.update(side_tokens)
 
     if not grouped:
         return atoms

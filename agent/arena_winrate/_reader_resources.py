@@ -64,6 +64,7 @@ class ReaderResources:
         self.task_id = task_id
         self.active = True
         self._entries: dict[str, tuple[object, Any]] = {}
+        self._source_ocr = None
         self._lock = RLock()
 
     def load(self, name: str, identity: object, factory: Callable[[], Any]) -> tuple[Any, bool]:
@@ -84,10 +85,33 @@ class ReaderResources:
                 self._entries[name] = (identity, value)
         return value, False
 
+    def source_ocr(self, revision: str):
+        """Own a single resource-only process, never frame data or replies."""
+        from ._source_ocr import SourceOcr, _packaged_worker
+
+        with self._lock:
+            if not self.active or self.task_id is None or not revision:
+                return None
+            if self._source_ocr is not None:
+                return self._source_ocr if self._source_ocr.worker.revision == revision else None
+        # The Maa version check must stay outside the terminal callback lock.
+        worker = _packaged_worker(revision)
+        if worker is None:
+            return None
+        with self._lock:
+            if self.active and self._source_ocr is None:
+                self._source_ocr = SourceOcr(worker)
+                return self._source_ocr
+        worker.close()
+        return None
+
     def close(self) -> None:
         with self._lock:
             self.active = False
             self._entries.clear()
+            source, self._source_ocr = self._source_ocr, None
+        if source is not None:
+            source.close()
 
 
 class ReaderResourcePools:
@@ -105,8 +129,10 @@ class ReaderResourcePools:
     def finish(self, task_id: int) -> None:
         with self._lock:
             pool = self._tasks.pop(task_id, None)
-            if pool is not None:
-                pool.close()
+        # A native process can take time to leave. Its task has already
+        # been unbound and no other task needs to wait for that cleanup.
+        if pool is not None:
+            pool.close()
 
     def for_context(self, context: Any) -> ReaderResources:
         try:

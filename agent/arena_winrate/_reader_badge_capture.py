@@ -366,9 +366,7 @@ class BadgeCapture:
             return None
 
         self.port._increment("skill_card_badge_glyph_fresh_group_attempts")
-        monotonic_started = self.clock.monotonic()
-        deadline = monotonic_started + self.fresh_group_timeout_seconds
-        next_capture_not_before = monotonic_started
+        deadline = self.clock.monotonic() + self.fresh_group_timeout_seconds
         capture_times: list[float] = []
         frames: list[Any] = []
         frame_ids: set[int] = set()
@@ -377,6 +375,7 @@ class BadgeCapture:
             list[tuple[tuple[int, int, int, int], ...]],
         ] = {group_index: [] for group_index in groups}
         timing_started = self.clock.perf_counter()
+        next_capture_not_before = timing_started
         fresh_outcome, fresh_reason = "interrupted", None
 
         def reject(reason: str) -> None:
@@ -388,14 +387,15 @@ class BadgeCapture:
 
         try:
             for _ in range(self.fresh_group_max_frames):
-                remaining = next_capture_not_before - self.clock.monotonic()
-                if remaining > 0:
+                remaining = next_capture_not_before - self.clock.perf_counter()
+                while remaining > 0:
                     if self.clock.monotonic() + remaining >= deadline:
                         return reject("deadline")
                     self.port._sleep(remaining)
+                    remaining = next_capture_not_before - self.clock.perf_counter()
                 if self.clock.monotonic() >= deadline:
                     return reject("deadline")
-                capture_started = self.clock.monotonic()
+                capture_started = self.clock.perf_counter()
                 next_capture_not_before = capture_started + self.fresh_group_interval_seconds
                 try:
                     image = self.port._capture()

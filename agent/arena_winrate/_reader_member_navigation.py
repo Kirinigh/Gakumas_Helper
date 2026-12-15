@@ -20,8 +20,9 @@ from arena_winrate import (
 )
 from arena_winrate import grade as grade_rules
 from arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box
-from arena_winrate._reader_io import read_screen_ocr
+from arena_winrate._reader_io import read_navigation_ocr
 from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from arena_winrate._reader_errors import ArenaSessionInvalid
 from arena_winrate._reader_visual import _box, _text
 from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, member_detail_ocr_visible
 from arena_winrate._reader_evidence import _DetailIdentityProof
@@ -34,6 +35,8 @@ from arena_winrate._member_read_session import (
 )
 
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+
+_SUPPORT_FIRST_FRAME_SECONDS = 0.15
 
 
 class MemberNavigationReaderPort(Protocol):
@@ -101,6 +104,7 @@ class MemberNavigationReaderPort(Protocol):
     _spatial_ocr_rows: Any
     _support_bonus_from_overlay: Any
     _support_bonus_retried_teams: Any
+    _support_first_frame_at: float | None
 
     def _team_stage_total_anchors(self, target: TeamTarget, image: Any) -> tuple[tuple[int, int, int, int], ...]: ...
     _own_preparation_start: datetime | None
@@ -246,6 +250,7 @@ class MemberNavigationReader:
 
     def open_member(self, target: TeamTarget, stage_number: int, slot: int) -> None:
         self.port._last_detail_failure_location = None
+        self.port._support_first_frame_at = None
         boxes = self.port._member_boxes.get((target.team_id, stage_number), {})
         box = boxes.get(slot)
         if box is None:
@@ -259,8 +264,11 @@ class MemberNavigationReader:
         )
         detail_options = {"stage_number": stage_number} if getattr(self.port, "_own_preparation_start", None) is not None else {}
         self.port._long_press(box)
+        released_at = self.clock.perf_counter()
         try:
             self.port._assert_member_detail(**detail_options)
+        except ArenaSessionInvalid:
+            raise
         except ArenaReaderError as error:
             if error.code != "member_detail_anchor_missing":
                 raise
@@ -278,10 +286,21 @@ class MemberNavigationReader:
                 raise
             self.port._team_stage_total_anchors(target, image)
             self.port._long_press(box)
+            released_at = self.clock.perf_counter()
             self.port._assert_member_detail(**detail_options)
+        self.port._support_first_frame_at = released_at + _SUPPORT_FIRST_FRAME_SECONDS
 
     @without_vulkan_cold_wait()
     def read_support_bonus(self, target: TeamTarget) -> float:
+        # The member anchors can be readable before the info button is live.
+        # Count both anchor queries and gallery setup before the fresh
+        # capture. Never delay members that do not need this panel.
+        start = getattr(self.port, "_support_first_frame_at", None)
+        self.port._support_first_frame_at = None
+        if start is not None:
+            remaining = start - self.clock.perf_counter()
+            if remaining > 0:
+                self.port._sleep(remaining)
         image = self.port._capture()
         height, width = image.shape[:2]
         info_box = (
@@ -309,7 +328,7 @@ class MemberNavigationReader:
                     or self.port._support_bonus_from_overlay(text, close_count=closes) is not None
                 )
 
-            items = read_screen_ocr(getattr(self.port, "context", None), self.port._ocr, overlay, accept)
+            items = read_navigation_ocr(getattr(self.port, "context", None), self.port._ocr, overlay, accept)
             try:
                 last_text = self.port._full_ocr_text(overlay)
             except ArenaReaderError:
@@ -362,14 +381,21 @@ class MemberNavigationReader:
             recovery_deadline = self.clock.monotonic() + 8.0
             self.port._increment("support_bonus_open_retries")
             self._toggle_support_bonus(info_box, "opening")
+            # A retry reuses one OCR per frame. Both recorded dropped closes
+            # still had a moving but readable panel at +0.27 s, settled by
+            # +0.50 s. Keep the immediate probe and time only its next capture.
+            panel_ready_at = self.clock.perf_counter() + 0.50
             reads = 0
             while reads < 3 and self.clock.monotonic() < recovery_deadline:
                 reads += 1
                 value = read_overlay(reuse_close_label=True)
                 if value is not None:
                     break
-                if reads < 3 and self.clock.monotonic() + 0.08 < recovery_deadline:
-                    self.port._sleep(0.08)
+                if reads < 3:
+                    delay = max(0.08, panel_ready_at - self.clock.perf_counter())
+                    if self.clock.monotonic() + delay >= recovery_deadline:
+                        break
+                    self.port._sleep(delay)
             elapsed = self.clock.perf_counter() - recovery_started
             self.port._record_duration_sample("support_bonus_recovery", elapsed)
             self.logger.info(
@@ -403,6 +429,8 @@ class MemberNavigationReader:
                     self._toggle_support_bonus(info_box, "closing")
                     self.port._assert_support_bonus_closed()
                     cleanup = "closed and member page confirmed"
+                except ArenaSessionInvalid:
+                    raise
                 except ArenaReaderError as error:
                     cleanup = f"member return unconfirmed: {error}"
             raise ArenaReaderError(
@@ -448,7 +476,7 @@ class MemberNavigationReader:
                 break
             toggle.recovery_reads += 1
             image = self.port._capture()
-            items = read_screen_ocr(
+            items = read_navigation_ocr(
                 getattr(self.port, "context", None), self.port._ocr, image,
                 lambda rows: error_retry_box(rows) is not None or member_detail_ocr_visible(rows),
             )
@@ -637,6 +665,8 @@ class MemberNavigationReader:
                 timeout_seconds=2.0,
                 **options,
             )
+        except ArenaSessionInvalid:
+            raise
         except ArenaReaderError as error:
             if error.code != "stage_member_list_timeout":
                 raise
@@ -790,7 +820,7 @@ class MemberNavigationReader:
         deadline = self.clock.monotonic() + timeout_seconds
         while self.clock.monotonic() < deadline:
             image = self.port._capture()
-            items = read_screen_ocr(
+            items = read_navigation_ocr(
                 getattr(self.port, "context", None), self.port._ocr, image,
                 lambda rows: error_retry_box(rows) is not None or bool(self.port._matching_ocr_items(rows, ARENA_LOADING_TEXT))
                 or (member_detail_ocr_visible(rows) and stage_matches(rows)),

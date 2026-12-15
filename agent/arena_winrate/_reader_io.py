@@ -11,7 +11,7 @@ from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 from ._screencap import ArenaCaptureError, checked_screencap
 from .cancellation import ArenaTaskCancelled, ArenaReadSuperseded, cancellation_for
 from ._reader_errors import ArenaReaderError
-from ._reader_visual import _text, _value
+from ._reader_visual import _text, _value, check_game_session
 from ._detail_capture_evidence import _FullFrameOcrEvidence
 
 
@@ -24,6 +24,17 @@ def read_screen_ocr(context, read, image, accept):
         return accept(tuple(row for row in rows if _value(row, "score", 0) >= 0.3))
 
     return read(image, r".+", accept=accept_filtered)
+
+
+def read_navigation_ocr(context, read, image, accept):
+    """Check both fast proposals and the actual returned rows, including native reads."""
+    def checked(rows):
+        check_game_session(rows)
+        return accept(rows)
+
+    rows = read_screen_ocr(context, read, image, checked)
+    check_game_session(rows)
+    return rows
 
 
 class OcrDetailRows(NamedTuple):

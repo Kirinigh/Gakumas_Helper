@@ -14,7 +14,7 @@ from dataclasses import field, dataclass
 from collections.abc import Mapping
 
 from .cancellation import ArenaReadSuperseded
-from ._reader_errors import ArenaReaderError
+from ._reader_errors import ArenaReaderError, ArenaSessionInvalid
 from ._member_retry_errors import fixed_member_read_failure, p_item_text_reference_unavailable
 
 if TYPE_CHECKING:
@@ -262,6 +262,8 @@ class MemberReadSession:
                             target, stage_number, member_slot,
                             error_code=recovery_code,
                         )
+                    except ArenaSessionInvalid:
+                        raise
                     except Exception as recovery_error:
                         raise ArenaReaderError(
                             "member_reopen_recovery_failed",

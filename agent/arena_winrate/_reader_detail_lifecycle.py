@@ -18,6 +18,7 @@ from arena_winrate import (
 )
 from p_item_recognition import PItemReferenceError
 from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from arena_winrate._reader_errors import ArenaSessionInvalid
 from arena_winrate._detail_identity import (
     DetailIdentityTransaction,
     build_detail_identity_proof,
@@ -27,9 +28,11 @@ from arena_winrate._detail_identity import (
 from arena_winrate._reader_evidence import _DetailIdentityProof, _DetailIdentityObservation
 from arena_winrate.recognition_probe import RecognitionProbe
 from arena_winrate._card_detail_state import CardBox, CardKey, CardDetailState, ClosedCardDetail, card_detail_state
-from arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence
+from arena_winrate._detail_capture_evidence import frame_evidence_state, _FullFrameOcrEvidence
 
 from agent.live_decision.simd_ocr import limit_ocr_deadline, without_vulkan_cold_wait
+
+_WARM_DETAIL_FIRST_CAPTURE_SECONDS = 0.080
 
 
 class DetailLifecycleIoPort(Protocol):
@@ -73,6 +76,7 @@ class DetailLifecycleReaderPort(Protocol):
     _card_restoration_signatures: dict[int, tuple[tuple[tuple[str, Any], ...], ...]]
     _card_rows: dict[int, tuple[CardBox, ...]]
     _card_source_guard_frames: dict[int, tuple[Any, ...]]
+    _card_source_ocr_counts: dict[int, dict[str, int]]
 
     def _card_visual_family_candidates(
         self, *, stage_number: int, image: Any, box: tuple[int, int, int, int], slot_index: int
@@ -524,6 +528,17 @@ class DetailLifecycleReader:
                 self.io._short_press(click_box, duration_ms=120)
             last_contact_released_at = self.clock.monotonic()
             deadline = self.clock.monotonic() + 1.5
+            # The first frozen source usually covers popup rendering. On a
+            # warm member page, immediate capture often sees only the title.
+            # Schedule only the primary contact, inside its original budget.
+            first_capture_at = None
+            if (
+                attempt == 0 and sources is not None
+                and sources is getattr(self.port, "_card_page_source_frames", {}).get(group_index)
+                and (getattr(self.port, "_card_source_ocr_counts", None)
+                     or frame_evidence_state(self.port).source_batch is not None)
+            ):
+                first_capture_at = self.clock.perf_counter() + _WARM_DETAIL_FIRST_CAPTURE_SECONDS
             poll_interval = 0.25
             while self.clock.monotonic() < deadline:
                 # Prepare the already frozen source while the popup renders,
@@ -536,9 +551,15 @@ class DetailLifecycleReader:
                 except ArenaCatalogError as error:
                     source_error = error
                     self.port._increment("skill_card_source_title_ocr_unavailable")
+                if first_capture_at is not None:
+                    remaining = first_capture_at - self.clock.perf_counter()
+                    first_capture_at = None
+                    if source_error is None and remaining > 0:
+                        self.io._sleep(remaining)
                 # Only OCR failure can fall back to other evidence on this
                 # frame. A failed capture must not reuse a prior poll/contact.
                 detail_capture_started_at = self.clock.monotonic()
+                capture_counter = self.clock.perf_counter()
                 detail_image = self.io._capture()
                 try:
                     with limit_ocr_deadline(deadline, clock=self.clock.monotonic):
@@ -547,6 +568,8 @@ class DetailLifecycleReader:
                             phase="open",
                             key=key,
                         )
+                except ArenaSessionInvalid:
+                    raise
                 except ArenaReaderError:
                     last_text = ""
                 try:
@@ -595,6 +618,7 @@ class DetailLifecycleReader:
                         image=detail_image,
                         contact_released_at=last_contact_released_at,
                         capture_started_at=detail_capture_started_at,
+                        capture_counter=capture_counter,
                         source_box=card_box,
                         interaction_box=click_box,
                     )
@@ -730,6 +754,9 @@ class DetailLifecycleReader:
             raise
         except ArenaReaderError as error:
             detail_failure = error
+            if isinstance(error, ArenaSessionInvalid):
+                overlay_opened = False
+                raise
             if error.code == "skill_card_detail_noninteractive":
                 raise
             raise ArenaReaderError(
@@ -839,6 +866,9 @@ class DetailLifecycleReader:
                     f"group {group_index}/slot {card_slot} was visually zero but "
                     f"detail resolved customizations {dict(inferred.customizations)!r}",
                 )
+        except ArenaSessionInvalid:
+            overlay_opened = False
+            raise
         finally:
             if overlay_opened:
                 self.port._dismiss_skill_card_detail()

@@ -4825,7 +4825,7 @@ class ArenaEntityCatalog:
 
 
     def has_complete_skill_card_effect_view(self, card_id: int, body: str) -> bool:
-        """Check that one legal effect group and its baseline action rows are visible."""
+        """Require one legal group and the visible rows at the selected levels."""
         try:
             resolved = self.resolve_effective_customizations_unconstrained(card_id, body)
         except ArenaCatalogError:
@@ -4833,9 +4833,204 @@ class ArenaEntityCatalog:
         card = self._cards_by_id[card_id]
         anchors = self._detail_coverage_anchors(card, resolved)
         compact = _normalise_effect_text(body)
-        return bool(anchors) and all(
-            self._detail_coverage_anchor_present(card, resolved, anchor, compact) for anchor in anchors
+        missing = tuple(
+            anchor for anchor in anchors
+            if not self._detail_coverage_anchor_present(card, resolved, anchor, compact)
         )
+        if not missing:
+            return bool(anchors)
+        if len(missing) != 1 or len(resolved) != 1 or not missing[0].startswith("元気の"):
+            return False
+        # A selected coefficient replaces the printed base row. It cannot
+        # substitute for other action rows, or for an independent capture.
+        key, level = next(iter(resolved.items()))
+        try:
+            return self._selected_genki_score_visible(
+                card, self._customizations[int(key)], level, compact,
+            ) and self.effective_customization_evidence_mode(
+                card_id, body, expected_count=level, resolved=resolved,
+            ) == "positive_unique"
+        except ArenaCatalogError:
+            return False
+
+    def _selected_genki_score_visible(
+        self, card: Mapping[str, Any], definition: Mapping[str, Any], level: int, compact: str,
+    ) -> bool:
+        """Cover only a pure self increment or the same timed action at a new level."""
+        if (any(definition.get(k) for k in ("conditions", "cost", "limit", "forceInitialHand"))
+                or card.get("effects") or _OCR_EFFECT_VIEW_BOUNDARY in compact
+                or compact.count("元気の") != 1 or compact.count("%分スコア") != 1):
+            return False
+        cost = self._typed_cost_descriptor(card)
+        if not cost or compact.count(cost[0]) != 1 or not _contains_exact_integer_token(compact, cost[0], cost[1]):
+            return False
+        self._assert_typed_detail_cost_atoms(card["id"], (compact,), expected_cost=cost[1])
+        condition = _normalise_text(card.get("conditions"))
+        if condition:
+            threshold = re.fullmatch(r"(?:@usable)?if:genki>=([0-9]+)", condition)
+            if (not threshold or compact.count("元気が") != 1
+                    or not _contains_exact_integer_token(compact, "元気が", int(threshold[1]), "以上の場合、使用可")):
+                return False
+        actions = _normalise_text(card.get("actions"))
+        coefficient = r"([0-9]+)(?:\.([0-9]{1,2}))?"
+        formula = rf"score\+=genki\*{coefficient}"
+        selected = _normalise_text(_selected_level_patch(definition.get("actions"), level))
+        growth = _normalise_text(_selected_level_patch(definition.get("effects"), level))
+
+        def percent(match: re.Match[str]) -> int:
+            return 100 * int(match[1]) + int(((match[2] or "") + "00")[:2])
+
+        if growth and not selected:
+            base = re.fullmatch(formula + r";(?:genki=0|at:turn\{drawCard\(([1-9][0-9]*)\);limit:1\})", actions)
+            change = re.fullmatch(r"at:prestage\{target:this\{g\.scoreByGenki\+=" + coefficient + r"\}\}", growth)
+            if not base or not change or not percent(change):
+                return False
+            if base[3] is None:
+                if compact.count("元気を") != 1 or "元気を0にする" not in compact:
+                    return False
+            elif (compact.count("枚引く") != 1
+                  or not re.search(rf"次のターン、スキルカードを{_OCR_NUMERIC_TOKEN_BOUNDARY}?{base[3]}枚引く", compact)):
+                return False
+            expected = percent(base) + percent(change)
+        elif selected and not growth:
+            timed = r"@triggerat:startOfTurn\{" + formula + r";limit:([1-9][0-9]*)\}"
+            base = re.fullmatch(r"genki\+=[0-9]+;" + timed, actions)
+            change = re.fullmatch(timed, selected)
+            if not base or not change or base[3] != change[3]:
+                return False
+            # Word wrapping must not turn a different scalar or duration
+            # into the required one. Keep numeric boundaries intact.
+            value, = _all_integer_increments(actions, "genki")
+            if compact.count("元気+") != 1 or not _contains_exact_integer_token(compact, "元気+", value):
+                return False
+            prefix = rf"以降の{base[3]}ターンの間、ターン開{_OCR_NUMERIC_TOKEN_BOUNDARY}?始時、"
+            if compact.count("以降の") != 1 or not re.search(prefix + rf"{_OCR_NUMERIC_TOKEN_BOUNDARY}?元気の", compact):
+                return False
+            expected = percent(change)
+        else:
+            return False
+        return (
+            expected > 0 and _added_score_formula_is_visible(compact, "元気", expected)
+            and re.search(rf"元気の{expected}%分スコア上{_OCR_NUMERIC_TOKEN_BOUNDARY}?昇", compact) is not None
+        )
+
+    def delayed_genki_score_rows(self, card_id: int, body: str, full: str) -> tuple[str, ...]:
+        """Require positive independent resolutions before checking a wrapped score row."""
+        titles = [line for line in full.splitlines() if _normalise_skill_card_title_text(line) in self._cards_by_display_title]
+        if len(titles) != 1 or self.confirm_clicked_skill_card_by_exact_title(titles[0]) != card_id:
+            return ()
+        card = self._cards_by_id[card_id]
+        if (card.get("conditions") or card.get("effects") or card.get("forceInitialHand")
+                or card.get("limit") != 1 or card.get("unique") is not True):
+            return ()
+        action = re.fullmatch(
+            r"at:startOfTurn\{genki\+=([1-9][0-9]*);limit:([1-9][0-9]*)\};"
+            r"at:turn\{score\+=genki\*([0-9]+)(?:\.([0-9]{1,2}))?;delay:([1-9][0-9]*);limit:1\}",
+            _normalise_text(card.get("actions")),
+        )
+        cost = re.fullmatch(r"stamina-=([1-9][0-9]*)", _normalise_text(card.get("cost")))
+        if not action or not cost or action[2] != action[5]:
+            return ()
+        percent = int(action[3]) * 100 + int(((action[4] or "") + "00")[:2])
+        if not percent or _OCR_EFFECT_VIEW_BOUNDARY in body or _OCR_EFFECT_VIEW_BOUNDARY in full:
+            return ()
+        resolved = self.resolve_effective_customizations_unconstrained(card_id, body)
+        if len(resolved) != 1 or self.resolve_effective_customizations_unconstrained(card_id, full) != resolved:
+            return ()
+        key, level = next(iter(resolved.items()))
+        definition = self._customizations[int(key)]
+        if any(definition.get(k) for k in ("conditions", "cost", "effects", "limit", "forceInitialHand")):
+            return ()
+        extra = re.fullmatch(
+            r"genki\+=([1-9][0-9]*)", _normalise_text(_selected_level_patch(definition.get("actions"), level)),
+        )
+        if not extra or extra[1] == action[1] or any(
+            self.effective_customization_evidence_mode(
+                card_id, text, expected_count=level, resolved=resolved,
+            ) != "positive_unique" for text in (body, full)
+        ):
+            return ()
+        # Neither the resolver's input nor any general numeric boundary changes.
+        return (
+            f"体力消費{cost[1]}", f"以降の{action[2]}ターンの間、ターン開", f"始時、元気+{action[1]}",
+            f"{int(action[5]) + 1}ターン後、元気の", f"{percent}%分スコア上昇", f"元気+{extra[1]}",
+            "重複不可試験・ステージ中1回",
+        )
+
+    def _direct_exchange_rows(self, card, expected):
+        """Only the literal exchange sequence and a single, direct scalar increase."""
+        if (len(expected) != 1 or card.get("conditions") or card.get("effects")
+                or card.get("limit") != 1 or card.get("unique") is not True):
+            return None
+        action = re.fullmatch(
+            r"([A-Za-z]+)\+=([1-9][0-9]*);exchangeHand;(drawCard;)?cardUsesRemaining\+=1;?",
+            _normalise_text(card.get("actions")),
+        )
+        if not action or action[1] not in _ADDED_NUMERIC_EFFECT_LABELS:
+            return None
+        key, level = next(iter(expected.items()))
+        definition = self._customizations.get(int(key))
+        if not definition or any(definition.get(k) for k in ("conditions", "cost", "actions", "limit", "forceInitialHand")):
+            return None
+        delta = _direct_prestage_target_this_increment(definition.get("effects"), action[1], level)
+        if not delta:
+            return None
+        prefix, suffix = _ADDED_NUMERIC_EFFECT_LABELS[action[1]]
+        scalar = f"{prefix}{int(action[2]) + delta}{suffix}"
+        return (prefix, scalar, bool(action[3]))
+
+    @staticmethod
+    def _complete_exchange_view(compact, rows):
+        prefix, scalar, draw = rows
+        # An extra scalar outside the catalog domain can survive a unique
+        # match. Count *all* markers and operands, including the wrapped +1.
+        if (_ADDED_NUMERIC_EFFECT_MARKERS.findall(compact) != [prefix]
+                or compact.count("スキルカード使用数") != 1 or compact.count("スキルカードを") != int(draw)
+                or compact.count("手札を") != 1 or compact.count("試験・ステージ中") != 1
+                or compact.count("重複不可") != 1 or "消費" in compact
+                or len(re.findall(r"\+(?=\d)", compact)) != 1 + int(prefix.endswith("+"))):
+            return False
+        # The two icons beside these rows produced standalone glyphs in
+        # both orders. Never skip a digit, a unit or an unknown character.
+        gap = rf"{_OCR_NUMERIC_TOKEN_BOUNDARY}?(?:[★十令又中]{_OCR_NUMERIC_TOKEN_BOUNDARY}?)?"
+        sequence = [re.escape(scalar) + r"(?!\d|[.,．，。]\d)", "手札をすべて入れ替える"]
+        if draw:
+            sequence.append("スキルカードを引く")
+        sequence.extend(("スキルカード使用数追加", r"\+1(?!\d|[.,．，。]\d)", "重複不可試験・ステージ中1回"))
+        return re.search(gap.join(sequence), compact) is not None
+
+    def has_complete_cost_bound_view(
+        self, card_id: int, body: str, full: str, values: tuple[int, ...], expected: Mapping[str, int],
+    ) -> bool:
+        """Admit a fresh positive view only when one measured cost is the sole ambiguity."""
+        if len(values) != 3 or not all(type(v) is int and v == values[0] for v in values):
+            return False
+        try:
+            self.certify_card_face_generic_cost(card_id, resolved=expected, frame_values=values)
+            card = self._cards_by_id[card_id]
+            rows = self._direct_exchange_rows(card, expected)
+            if rows is None:
+                return False
+            titles = [line for line in full.splitlines() if _normalise_skill_card_title_text(line) in self._cards_by_display_title]
+            if len(titles) != 1 or self.confirm_clicked_skill_card_by_exact_title(titles[0]) != card_id:
+                return False
+            for text in (body, full):
+                if not self._complete_exchange_view(_normalise_effect_text(text), rows):
+                    return False
+                pair = self.resolve_generic_cost_ambiguity(card_id, text, observed_badge_count=None)
+                if (pair.uses_independent_optional_absence or not pair.unenhanced_customizations
+                        or expected not in (pair.unenhanced_customizations, pair.enhanced_customizations)):
+                    return False
+                resolved = self.resolve_effective_customizations_with_generic_cost_evidence(
+                    card_id, text, generic_cost_frame_values=values,
+                )
+                if resolved != expected or self.effective_customization_evidence_mode(
+                    card_id, text, expected_count=sum(resolved.values()), resolved=resolved,
+                ) != "positive_unique":
+                    return False
+        except ArenaCatalogError:
+            return False
+        return True
 
     def resolve_generic_cost_ambiguity(
         self,

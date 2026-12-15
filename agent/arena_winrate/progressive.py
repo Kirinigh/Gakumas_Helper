@@ -15,6 +15,7 @@ from .adapter import MATCH_RULE, PROTOCOL_VERSION, SCORE_AGGREGATION
 from .service import DEFAULT_CALIBRATION_CACHE, ArenaEvaluation, ArenaProviderAttemptFailure
 from .decision import QUICK_THIRD_OPPONENT_RULE, select_first_qualified
 from .cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from ._reader_errors import ArenaSessionInvalid
 
 
 class _SimulationFailure(ArenaReadSuperseded):
@@ -221,6 +222,10 @@ class ProgressiveArenaService:
                                 str(getattr(error, "detail", error)), time.perf_counter() - attempt_started,
                                 getattr(error, "retry_whole_read", None),
                             ))
+                            # A selected earlier opponent cannot repair a lost session.
+                            if isinstance(error, ArenaSessionInvalid):
+                                self.cancel_check()
+                                return evaluation("observation_failure", f"snapshot provider failed: {error}")
                             # An already-running result can make this speculative
                             # read unnecessary; never turn its failure into a zero rate.
                             collect(wait=True)

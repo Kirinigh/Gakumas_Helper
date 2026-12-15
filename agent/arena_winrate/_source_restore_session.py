@@ -225,7 +225,7 @@ class SourceRestoreSession:
                 # The first matching page still needs an independent capture.
                 # Its processing time counts toward the existing frame interval;
                 # rejected geometry, overlays and identity evidence keep a full wait.
-                wait_seconds = max(0.0, self.previous_capture_started_at + wait_seconds - self.clock.monotonic())
+                wait_seconds = max(0.0, self.previous_capture_started_at + wait_seconds - self.clock.perf_counter())
             self.guard_confirmation_wait_from_capture = False
             self.backend._sleep(wait_seconds)
         self._raise_failure()
@@ -234,7 +234,7 @@ class SourceRestoreSession:
         self.guard_confirmation_wait_from_capture = False
         previous_detection = getattr(self.backend, "_card_detection_observation", None)
         try:
-            capture_started_at = self.clock.monotonic()
+            capture_started_at = self.clock.perf_counter()
             if self.previous_capture_started_at is not None:
                 self.backend._record_duration_sample(
                     "skill_card_source_restore_capture_start_span",

@@ -6,6 +6,7 @@ from enum import Enum, auto
 from dataclasses import replace
 
 from .reader import ArenaReaderError
+from ._reader_errors import ArenaSessionInvalid
 from ._detail_title_region import isolated_p_item_body_region
 from ._p_item_detail_evidence import PItemDetailEvidence, p_item_body_support, resolve_p_item_ocr_body
 
@@ -136,6 +137,8 @@ class PItemDetailSession:
             else:
                 self.backend._assert_member_detail()
             self.transaction_states.append("SOURCE_RESTORED")
+        except ArenaSessionInvalid:
+            raise
         except ArenaReaderError as recovery_error:
             elapsed = self.clock.perf_counter() - started
             self.backend._add_timing("p_item_detail_transactions", elapsed)
@@ -717,6 +720,8 @@ class PItemDetailSession:
                     self.effect_disambiguated = text_result.status == "unique" and (
                         len(self.raw_matches) != 1 or text_result.ids != self.raw_matches
                     )
+        except ArenaSessionInvalid:
+            raise
         except Exception as error:
             self.terminal_error = error
             self.last_error = str(error)

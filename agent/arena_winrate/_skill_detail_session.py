@@ -10,6 +10,7 @@ from dataclasses import replace
 from agent.live_decision.simd_ocr import limit_ocr_deadline, without_vulkan_cold_wait
 
 from .reader import _NATIVE_GENERIC_COST_CANDIDATE, ArenaReaderError, ClickedSkillCard
+from ._reader_errors import ArenaSessionInvalid
 
 
 class _FrameStep(Enum):
@@ -26,6 +27,7 @@ from ._reader_evidence import (
     _SourceBackgroundOcrBudget,
     _effect_roi_observation_count,
 )
+from ._card_detail_state import card_detail_state
 from ._detail_effect_layout import TierConflict, SplitTierConflict
 
 _POSITIVE_CROP_OCR_SECONDS = 0.20
@@ -170,11 +172,9 @@ class SkillDetailSession:
             {},
         ).get(self.key)
 
-        self.frame_capture_started_at = getattr(
-            self.backend,
-            "_card_detail_capture_started_at",
-            {},
-        ).get(self.key)
+        self.frame_capture_started_at = self.opened_capture_time
+        self.capture_counters = card_detail_state(self.backend).capture_counter
+        self.frame_counter = self.capture_counters.get(self.key)
 
         self.frame_is_settled = (
             self.last_contact_released_at is not None
@@ -567,7 +567,11 @@ class SkillDetailSession:
             # Only a clean first positive result may count its capture/OCR
             # processing toward the existing 80 ms interval. The next vote
             # still needs a new capture and OCR; settle/recovery waits stay fixed.
-            wait_seconds = max(0.0, self.frame_capture_started_at + 0.08 - self.clock.monotonic())
+            if self.frame_counter is not None:
+                wait_seconds = max(0.0, self.frame_counter + 0.08 - self.clock.perf_counter())
+            elif self.transaction_token is None:
+                # Legacy observations have only a monotonic timestamp.
+                wait_seconds = max(0.0, self.frame_capture_started_at + 0.08 - self.clock.monotonic())
         # One-shot permission: a failed capture/OCR must use the ordinary wait.
         self.positive_confirmation_wait_from_capture = False
         if self.clock.monotonic() + wait_seconds >= self.deadline:
@@ -579,26 +583,38 @@ class SkillDetailSession:
         try:
             previous_capture_started_at = self.frame_capture_started_at
             detail_capture_started_at = self.clock.monotonic()
+            capture_counter = self.clock.perf_counter()
             if previous_capture_started_at is not None:
                 self.backend._record_duration_sample(
                     "skill_card_detail_capture_start_span",
-                    detail_capture_started_at - previous_capture_started_at,
+                    capture_counter - self.frame_counter if self.frame_counter is not None
+                    else detail_capture_started_at - previous_capture_started_at,
                 )
             self.detail_image = self.backend._capture()
             if self.clock.monotonic() >= self.deadline:
                 raise ArenaReaderError("ocr_empty", "skill-card detail OCR deadline expired")
             cropped = None
+            options = {}
             if clean_positive:
                 try:
-                    cropped = self._try_positive_confirmation_crop(detail_capture_started_at)
+                    if self.positive_candidate is not None and self.positive_candidate.resolution_source == "detail_card_face_unique":
+                        check = self._cost_confirmation_check(detail_capture_started_at)
+                        if check is not None:
+                            options["cost_check"] = check
+                    else:
+                        cropped = self._try_positive_confirmation_crop(detail_capture_started_at)
+                except ArenaSessionInvalid:
+                    raise
                 except (ArenaCatalogError, ArenaReaderError):
                     # An optional proof may be inconclusive. Keep the newly
                     # captured frame for the established full observation.
                     pass
             if cropped is None:
-                self.text = self.backend._skill_card_detail_ocr_text(self.detail_image, phase="reread", key=self.key)
+                self.text = self.backend._skill_card_detail_ocr_text(self.detail_image, phase="reread", key=self.key, **options)
             else:
                 self.text, self.positive_crop_confirmation = cropped
+        except ArenaSessionInvalid:
+            raise
         except ArenaReaderError as error:
             self.text = ""
             self.last_error = str(error)
@@ -616,6 +632,7 @@ class SkillDetailSession:
                 self.backend._card_detail_capture_started_at = capture_times
             capture_times[self.key] = detail_capture_started_at
             self.frame_capture_started_at = detail_capture_started_at
+            self.capture_counters[self.key] = self.frame_counter = capture_counter
             self.frame_is_settled = (
                 self.last_contact_released_at is not None and self.frame_capture_started_at >= self.last_contact_released_at + 0.60
             )
@@ -638,6 +655,51 @@ class SkillDetailSession:
             self.same_frame_source_background_attempted = False
             self.same_frame_effect_roi_context = None
         return True
+
+    def _cost_confirmation_check(self, capture_started_at):
+        """Allow only a clean second read, using the cost certified on this contact."""
+        expected = self.positive_candidate
+        values = getattr(self, "generic_cost_frame_values", None)
+        if (self.transaction_token is None or self.positive_confirmation_reads != 1
+                or expected.detail_evidence_mode != "positive_unique" or expected.conservative_cost_assumption is not None
+                or not isinstance(values, tuple) or len(values) != 3
+                or not all(type(v) is int and v == values[0] for v in values)
+                or self.deadline - self.clock.monotonic() < _POSITIVE_CROP_MINIMUM_REMAINING_SECONDS):
+            return None
+        import numpy as np
+
+        previous = self.backend._card_detail_images.get(self.key)
+        if (self.backend._card_detail_open_ids.get(self.key) != expected.card_id
+                or previous is not self.opened_image or not isinstance(previous, np.ndarray)
+                or not isinstance(self.detail_image, np.ndarray) or previous.shape != self.detail_image.shape
+                or previous.dtype != self.detail_image.dtype or np.shares_memory(previous, self.detail_image)):
+            return None
+        evidence = self.backend._cached_full_frame_ocr_evidence(previous)
+        if (evidence is None or evidence.image is not previous or evidence.kind != "detail_capture"
+                or not evidence.hit or not evidence.all_items):
+            return None
+        before = self.backend._detail_identity_observation(self.key, self.candidate_ids, expected)
+        if (before is None or before.detail_image is not previous or before.transaction_token != self.transaction_token
+                or before.source_guard_frames is not self.source_guard_frames or before.capture_started_at != self.opened_capture_time
+                or before.customizations != tuple(sorted(expected.customizations.items()))
+                or before.evidence_mode != expected.detail_evidence_mode
+                or before.capture_started_at >= capture_started_at):
+            return None
+        proof = build_detail_identity_proof(expected, (before,), self.backend._same_proven_skill_card_title)
+        if proof is None or not matches_detail_identity_transaction(proof, self.backend._detail_identity_transaction(self.key)):
+            return None
+
+        def check(card_id, title, body, full):
+            catalog = self.backend.catalog
+            return (
+                card_id == expected.card_id == self.backend._card_detail_open_ids.get(self.key)
+                and catalog.confirm_clicked_skill_card_by_exact_title(title) == card_id
+                and catalog.confirm_clicked_skill_card_by_exact_title(before.title) == card_id
+                and catalog.has_complete_cost_bound_view(card_id, body, full, values, expected.customizations)
+                and matches_detail_identity_transaction(proof, self.backend._detail_identity_transaction(self.key))
+            )
+
+        return check
 
     def _try_positive_confirmation_crop(self, capture_started_at):
         if self.tier_conflict is not None:
@@ -793,6 +855,97 @@ class SkillDetailSession:
             return text, True
         return text, False
 
+    def _separate_source_caption(self) -> bool:
+        """Try a column boundary only after a full native detail failed to resolve."""
+        if (type(self.text) is not str or "固定\n元気+" not in self.text
+                or self.expected_customization_count is not None or self.cost_fallback_candidate is not None
+                or type(self.transaction_token) is not int or self.clock.monotonic() >= self.deadline):
+            return False
+        import re
+
+        from ._reader_visual import _box, _text
+        from ._skill_card_effect_recovery import separate_source_caption
+
+        reader, key = self.backend, self.key
+        image = reader._card_detail_images.get(key)
+        card_id = getattr(reader, "_card_detail_open_ids", {}).get(key)
+        sources = getattr(reader, "_card_detail_source_frames", {}).get(key)
+        if (image is None or type(card_id) is not int or not isinstance(sources, tuple)
+                or len(sources) != 3 or card_id not in self.candidate_ids):
+            return False
+
+        def current():
+            page = getattr(reader, "_card_page_source_frames", {}).get(key[0], ())
+            return (reader._card_detail_images.get(key) is image and reader._card_detail_texts.get(key) is self.text
+                    and reader._card_detail_open_ids.get(key) == card_id
+                    and reader._card_transaction_tokens.get(key) == self.transaction_token
+                    and reader._card_detail_source_frames.get(key) is sources and len(page) == 3
+                    and all(a is b for a, b in zip(sources, page, strict=True)))
+
+        if not current():
+            return False
+        evidence = reader._cached_full_frame_ocr_evidence(image)
+        if (evidence is None or evidence.image is not image or evidence.kind != "detail_capture"
+                or not evidence.hit or type(evidence.reco_id) is not int or evidence.reco_id <= 0
+                or "\n".join(_text(row) for row in evidence.all_items) != self.text):
+            return False
+        diagnostic = getattr(reader, "_card_face_cost_diagnostics", {}).get(key, {})
+        values = diagnostic.get("frame_values")
+        catalog = reader.catalog
+        if (diagnostic.get("card_id") != card_id or not isinstance(values, list) or len(values) != 3
+                or any(type(value) is not int or value != values[0] for value in values)
+                or not isinstance(diagnostic.get("hypotheses"), list) or values[0] not in diagnostic["hypotheses"]
+                or tuple(diagnostic["hypotheses"]) != tuple(catalog.generic_cost_hypotheses(card_id))):
+            return False
+        values = tuple(values)
+        reader._check_cancelled()
+        try:
+            pattern = catalog.skill_card_title_anchor_pattern(card_id)
+            atoms = tuple((_text(row), _box(row)) for row in evidence.all_items)
+            titles = [(t, box) for t, box in atoms if re.fullmatch(pattern, t)]
+            if len(titles) != 1 or catalog.confirm_clicked_skill_card_by_exact_title(titles[0][0]) != card_id:
+                return False
+            title = titles[0][1]
+            roi = reader._title_anchored_effect_roi(image.shape[1], image.shape[0], title)
+            text = separate_source_caption(atoms, title, roi, image, sources)
+            if text is None:
+                return False
+            # A scoped reading is a cross-check of the very same observation.
+            # Neither reading can elect an optional absence or cast a new vote.
+            scoped = reader._native_skill_card_omission_text(image, card_id, preserve_body_boundaries=True)
+            pair = catalog.resolve_generic_cost_ambiguity(card_id, text, observed_badge_count=None)
+            if (pair.uses_independent_optional_absence or not pair.unenhanced_customizations
+                    or pair != catalog.resolve_generic_cost_ambiguity(card_id, scoped, observed_badge_count=None)):
+                return False
+            local = catalog.resolve_effective_customizations_with_generic_cost_evidence(
+                card_id, scoped, generic_cost_frame_values=values,
+            )
+            if not local or catalog.effective_customization_evidence_mode(
+                card_id, scoped, expected_count=sum(local.values()), resolved=local,
+            ) != "positive_unique":
+                return False
+            resolved = reader._resolve_clicked_card_text(
+                self.candidate_ids, text, expected_customization_count=None,
+                allow_zero_without_badge_count=self.allow_zero_without_badge_count,
+                allow_auxiliary_badge_glyph=False, allow_generic_cost_fallback=False, key=key,
+            )
+        except ArenaCatalogError:
+            return False
+        except ArenaReaderError as error:
+            if error.code not in {"skill_card_detail_ambiguous", "skill_card_detail_positive_evidence_missing"}:
+                raise
+            return False
+        reader._check_cancelled()
+        if (resolved.card_id != card_id or resolved.resolution_source != "detail_card_face_unique"
+                or resolved.detail_evidence_mode != "positive_unique" or resolved.customizations != local
+                or resolved.conservative_cost_assumption is not None or self.clock.monotonic() >= self.deadline
+                or not current() or reader._cached_full_frame_ocr_evidence(image) is not evidence):
+            return False
+        self.resolved = resolved
+        self.text = reader._card_detail_texts[key] = text
+        reader._increment("skill_card_detail_source_caption_separations")
+        return True
+
     def _same_tier_opening(self, error):
         return error.same_opening(
             self.backend, self.key, self.detail_image, self.transaction_token, self.last_contact_released_at,
@@ -823,6 +976,8 @@ class SkillDetailSession:
                 raise
             if initial_error.code != "skill_card_detail_ambiguous" and self.clock.monotonic() >= self.deadline:
                 raise
+            if initial_error.code == "skill_card_detail_ambiguous" and self._separate_source_caption():
+                return _FrameStep.NEXT
             if not self.frame_is_settled:
                 self.backend._increment("skill_card_detail_render_incomplete_rereads")
                 raise ArenaReaderError(

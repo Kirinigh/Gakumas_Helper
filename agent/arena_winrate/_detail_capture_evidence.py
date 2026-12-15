@@ -15,8 +15,8 @@ from agent.live_decision.simd_ocr import ocr_deadline_expired
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
 from .catalog import ArenaCatalogError
-from ._reader_errors import ArenaReaderError
-from ._reader_visual import _text
+from ._reader_errors import ArenaReaderError, ArenaSessionInvalid
+from ._reader_visual import _text, check_game_session
 
 
 class _FullFrameOcrEvidence(NamedTuple):
@@ -74,6 +74,7 @@ class FrameEvidenceState:
         self.skill_card_recovered_title_frames = {}
         self.upgrade_title_roi_evidence = {}
         self.isolated_title_evidence = {}
+        self.source_batch = None
 
     def clear_member_observations(self) -> None:
         """Release captures in the established order, retaining cache views."""
@@ -83,6 +84,7 @@ class FrameEvidenceState:
         self.skill_card_recovered_title_frames.clear()
         self.upgrade_title_roi_evidence.clear()
         self.isolated_title_evidence.clear()
+        self.source_batch = None
 
 
 def frame_evidence_state(owner: Any) -> FrameEvidenceState:
@@ -124,6 +126,7 @@ def read_skill_detail_capture_text(port, image, phase, key, validate):
 
             def accept(rows):
                 port._check_cancelled()
+                check_game_session(rows)
                 return validate(image, rows, ids)
 
             options["accept"] = accept
@@ -132,6 +135,7 @@ def read_skill_detail_capture_text(port, image, phase, key, validate):
     text = port._with_full_frame_ocr_kind("detail_capture", port._full_ocr_text, image, **options)
     if options:
         port._check_cancelled()
+    check_game_session(text)
     return text
 
 
@@ -202,17 +206,25 @@ class DetailCaptureEvidence:
             raise ArenaCatalogError(f"group {group_index} has no frozen three-frame OCR source")
         started = self.clock.perf_counter()
         try:
-            frame_counts = tuple(
-                Counter(
-                    self.port._with_full_frame_ocr_kind(
-                        "skill_card_source",
-                        self.port._trusted_skill_card_title_rows,
-                        frame,
-                    )
+            frame_counts = []
+            for frame in frames:
+                rows = self.port._with_full_frame_ocr_kind(
+                    "skill_card_source", self.port._trusted_skill_card_title_rows, frame,
                 )
-                for frame in frames
-            )
+                # Title selection drops dialog lines. Check the actual full
+                # observation even when a previous caller read this frame.
+                evidence = self._cached_full_frame_ocr_evidence(frame)
+                if evidence is not None:
+                    check_game_session(evidence.all_items)
+                frame_counts.append(Counter(rows))
+        except ArenaSessionInvalid:
+            raise
         except Exception as error:
+            # Title filtering itself can fail. A complete session notice
+            # in the captured raw rows must still stop this transaction.
+            evidence = self._cached_full_frame_ocr_evidence(frame)
+            if evidence is not None:
+                check_game_session(evidence.all_items)
             raise ArenaCatalogError(f"group {group_index} source OCR could not be frozen") from error
         stable = {
             line: max(counts[line] for counts in frame_counts)
@@ -288,11 +300,15 @@ class DetailCaptureEvidence:
         override = {"recognition": "OCR", "expected": r".+", "order_by": "Vertical"}
         evidence = None
 
-        def native_read():
-            nonlocal evidence
-            detail = self.port._run_recognition(
+        def recognize():
+            return self.port._run_recognition(
                 "ArenaReaderOCR", image, pipeline_override={"ArenaReaderOCR": override},
             )
+
+        def native_read():
+            nonlocal evidence
+            batch = frame_evidence_state(self.port).source_batch if kind == "skill_card_source" and accept is None else None
+            detail = batch.read(self.port, image, recognize) if batch is not None else recognize()
             hit = bool(detail and detail.hit)
             filtered = tuple(detail.filtered_results or detail.all_results or ()) if hit else ()
             raw = tuple(detail.all_results or detail.filtered_results or ()) if hit else ()

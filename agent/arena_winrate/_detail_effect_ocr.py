@@ -38,6 +38,7 @@ from ._effect_source_background import (
 )
 from ._skill_card_effect_recovery import (
     EffectBodyRecovery,
+    order_next_turn_stance,
     assemble_wrapped_target_growth,
     recover_wrapped_effect_decoration,
     separate_cross_column_target_growth,
@@ -482,7 +483,9 @@ class DetailEffectOcr:
             }, ensure_ascii=False))
         return domain
 
-    def _skill_card_detail_ocr_text(self, image: Any, *, phase: str, key: tuple[int, int] | None = None) -> str:
+    def _skill_card_detail_ocr_text(
+        self, image: Any, *, phase: str, key: tuple[int, int] | None = None, cost_check=None,
+    ) -> str:
         """Read a frozen card frame with the original local recovery on errors.
 
         Whole-screen spatial concatenation loses token boundaries between
@@ -496,7 +499,12 @@ class DetailEffectOcr:
             raise ArenaReaderError("skill_card_detail_domain_unconfirmed", "detail transaction key is missing")
         started = self.clock.perf_counter()
         try:
-            text = read_skill_detail_capture_text(self.port, image, phase, key, self._simd_detail_view_complete)
+            def validate(frame, rows, ids):
+                if phase == "reread" and cost_check is not None:
+                    return self._simd_detail_view_complete(frame, rows, ids, cost_check=cost_check)
+                return self._simd_detail_view_complete(frame, rows, ids)
+
+            text = read_skill_detail_capture_text(self.port, image, phase, key, validate)
             lookup = getattr(self.port, "_cached_full_frame_ocr_evidence", None)
             evidence = lookup(image) if lookup is not None else None
             if evidence is not None and evidence.image is image and evidence.hit:
@@ -605,8 +613,11 @@ class DetailEffectOcr:
         return selected if result.rows else None
 
     def _separate_wrapped_growth_atoms(self, text, image, card_id, items, *, key=None):
-        """Assemble a wrapped field only with a unique candidate title anchor."""
-        if not any(_TARGET_GROWTH_SCOPE_ATOM.fullmatch(_text(item).strip()) for item in items):
+        """Order adjacent clauses only under one title in this capture."""
+        if not any(
+            (value := _text(item).strip()) == "次のターン、" or _TARGET_GROWTH_SCOPE_ATOM.fullmatch(value)
+            for item in items
+        ):
             return text
         try:
             ids = (card_id,) if card_id is not None else self.port._skill_detail_visual_ids(key)
@@ -620,14 +631,16 @@ class DetailEffectOcr:
         title = titles[0]
         height, width = image.shape[:2]
         roi = self.port._title_anchored_effect_roi_without_background_parameters(width, height, title, items)
-        grouped = assemble_wrapped_target_growth(atoms, title, roi)
+        if text != "\n".join(value for value, _ in atoms):
+            return text
+        grouped = order_next_turn_stance(atoms, title, roi, spatial_rows=lambda: self.port._spatial_ocr_rows(items))
+        grouped = assemble_wrapped_target_growth(grouped, title, roi)
         grouped = separate_cross_column_target_growth(grouped)
         if grouped is atoms:
             return text
-        grouped_text = "\n".join(value for value, _ in grouped)
-        return text if grouped_text == "\n".join(value for value, _ in atoms) else grouped_text
+        return "\n".join(value for value, _ in grouped)
 
-    def _simd_detail_view_complete(self, image, rows, candidate_ids):
+    def _simd_detail_view_complete(self, image, rows, candidate_ids, *, cost_check=None):
         try:
             patterns = {
                 card_id: re.compile(self.port.catalog.skill_card_title_anchor_pattern(card_id))
@@ -649,9 +662,42 @@ class DetailEffectOcr:
             if self._numeric_fragment_pairs(local):
                 return False
             body = self._scoped_omission_body_text(local, title_box, roi)
-            return self.port.catalog.has_complete_skill_card_effect_view(card_id, body)
+            if self.port.catalog.has_complete_skill_card_effect_view(card_id, body):
+                return True
+            if "ターン後、元気の" in body and "%分スコア上昇" in body:
+                from ._skill_card_effect_recovery import complete_wrapped_score
+
+                expected = getattr(self.port.catalog, "delayed_genki_score_rows", None)
+                atoms = tuple((_text(item), _box(item)) for item in rows)
+                raw = "\n".join(t for t, _ in atoms)
+                if expected and complete_wrapped_score(atoms, title_box, roi, expected(card_id, body, raw)):
+                    return True
+            if cost_check is None or len(candidate_ids) != 1 or self._split_cost_view_operand(rows):
+                return False
+            # Require agreement on the actual full text the normal resolver
+            # will consume. No prior body or numeric token is substituted.
+            raw = "\n".join(_text(row) for row in rows)
+            full = self._separate_wrapped_growth_atoms(raw, image, card_id, rows)
+            return cost_check(card_id, _text(title).strip(), body, full)
         except (ArenaCatalogError, ArenaReaderError):
             return False
+
+    @staticmethod
+    def _split_cost_view_operand(rows):
+        # A wrapped +1 may have no label on its own line. Do not accept a
+        # partial number on this path even if its neighbour is outside the ROI.
+        for row in rows:
+            if not re.fullmatch(r"[+＋−-][0-9]+", _text(row).strip()):
+                continue
+            x, y, w, h = _box(row)
+            for other in rows:
+                if other is row or not re.fullmatch(r"[0-9+＋−.,%-]+", _text(other).strip()):
+                    continue
+                u, v, width, height = _box(other)
+                if (min(y + h, v + height) > max(y, v)
+                        and max(x - u - width, u - x - w) <= min(height, h) / 2):
+                    return True
+        return False
 
     def _title_anchored_effect_roi_without_background_parameters(
         self,

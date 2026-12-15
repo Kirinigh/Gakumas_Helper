@@ -21,7 +21,7 @@ from .schema import SCHEMA_VERSION, validate_snapshot, validate_own_snapshot, va
 from .stages import ContestSeasonDefinition
 from .catalog import PIdolBindingError
 from .cancellation import ArenaReadSuperseded
-from ._reader_errors import ArenaReaderError
+from ._reader_errors import ArenaReaderError, ArenaSessionInvalid
 from ._reader_metrics import duration_percentiles
 from ._member_read_session import (
     MemberReadSession,
@@ -960,9 +960,13 @@ class ArenaLineupReader:
                 self.backend.ensure_arena_main(require_opponents=True)
                 active_target = None
             arena_grade = self._require_backend_grade()
+        except ArenaSessionInvalid:
+            raise
         except Exception as error:
             try:
                 self.backend.recover_to_arena_main(require_opponents=True)
+            except ArenaSessionInvalid:
+                raise
             except Exception as recovery_error:
                 raise ArenaReaderError(
                     "recovery_failed",
@@ -1004,11 +1008,15 @@ class ArenaLineupReader:
             self.backend.leave_team(target)
             self.backend.ensure_arena_main(require_opponents=False)
             active = False
+        except ArenaSessionInvalid:
+            raise
         except Exception as error:
             if isinstance(error, ArenaReaderError) and error.code.startswith("arena_own_preparation_") and not active:
                 raise
             try:
                 self.backend.recover_to_arena_main(require_opponents=False)
+            except ArenaSessionInvalid:
+                raise
             except Exception as recovery_error:
                 raise ArenaReaderError(
                     "recovery_failed",
@@ -1052,10 +1060,12 @@ class ArenaLineupReader:
             })
         except BaseException as error:
             del self._last_observations[first_observation:]
-            if not isinstance(error, Exception):
+            if not isinstance(error, Exception) or isinstance(error, ArenaSessionInvalid):
                 raise
             try:
                 self.backend.recover_to_arena_main(require_opponents=True)
+            except ArenaSessionInvalid:
+                raise
             except Exception as recovery_error:
                 raise ArenaReaderError("recovery_failed", f"{error}; recovery also failed: {recovery_error}",
                                        retry_whole_read=getattr(error, "retry_whole_read", True)) from error
@@ -1092,9 +1102,13 @@ class ArenaLineupReader:
                 self.backend.leave_team(target)
                 self.backend.ensure_arena_main(require_opponents=True)
                 active_target = None
+        except ArenaSessionInvalid:
+            raise
         except Exception as error:
             try:
                 self.backend.recover_to_arena_main(require_opponents=True)
+            except ArenaSessionInvalid:
+                raise
             except Exception as recovery_error:
                 raise ArenaReaderError(
                     "recovery_failed",
@@ -1138,6 +1152,8 @@ class ArenaLineupReader:
                         scope=MemberObservationScope.COMPLETE,
                         include_support_bonus=support_bonus is None,
                     )
+                except ArenaSessionInvalid:
+                    raise
                 except ArenaReaderError as error:
                     raise ArenaReaderError(
                         error.code,
@@ -1213,6 +1229,14 @@ class ArenaLineupReader:
         observation_id = f"member-{uuid4().hex}"
         observation_started = time.perf_counter()
         self.backend.open_member(target, stage_number, member_slot)
+        # The member anchors can be readable before the support toggle is
+        # interactive. Use that interval for the static gallery needed later.
+        # Keep support as the first observation, including on a reopen.
+        if include_support_bonus and scope is MemberObservationScope.COMPLETE:
+            prepare = getattr(self.backend, "prepare_p_item_reference", None)
+            if callable(prepare):
+                self._member_diagnostic("set_member_read_phase", "p_item_reference")
+                prepare()
         self._member_diagnostic("set_member_read_phase", "support_bonus")
         support_bonus = (
             self.backend.read_support_bonus(target) if include_support_bonus else None

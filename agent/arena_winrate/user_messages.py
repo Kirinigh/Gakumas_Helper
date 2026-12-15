@@ -18,6 +18,7 @@ _SKILL_CARD_LAYOUT_ERRORS = {
 }
 
 _ERROR_LABELS = (
+    ("arena_session_invalid", "游戏会话已失效，请先在游戏内确认登录状态"),
     ("unsupported_capture_resolution", "截图分辨率不受支持"),
     ("permissionerror", "访问被拒绝，请检查安装目录的写入权限"),
     ("access is denied", "访问被拒绝，请检查安装目录的写入权限"),

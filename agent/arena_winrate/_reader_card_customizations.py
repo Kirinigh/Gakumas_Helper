@@ -21,6 +21,7 @@ from arena_winrate import (
 
 from .reader import _NATIVE_GENERIC_COST_CANDIDATE
 from .catalog import _OCR_EFFECT_VIEW_BOUNDARY, ConflictingEffectTiers
+from ._reader_errors import ArenaSessionInvalid
 from ._detail_effect_ocr import _SkillDetailTextWithNumericFragments
 
 
@@ -395,6 +396,8 @@ class CardCustomizationsReader:
                                 if ordinary_drift and index - 1 in drift_slot_indices
                                 else infer_badge()
                             )
+                        except ArenaSessionInvalid:
+                            raise
                         except ArenaReaderError as error:
                             if error.code == "skill_card_detail_noninteractive":
                                 current_flags = list(

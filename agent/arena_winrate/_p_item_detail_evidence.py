@@ -9,6 +9,7 @@ from typing import Any
 from collections.abc import Sequence
 
 from .reader import ArenaReaderError
+from ._reader_errors import ArenaSessionInvalid
 from ._reader_visual import p_item_detail_ocr_atoms
 from ._reader_evidence import _NormalizedPItemRow, _PItemOcrObservation
 from ._p_item_detail_text import retain_native_detail_vetoes
@@ -107,6 +108,8 @@ class PItemDetailEvidence:
                         self.source_images,
                         self.source_boxes,
                     )
+                except ArenaSessionInvalid:
+                    raise
                 except Exception as error:
                     raise ArenaReaderError(
                         "p_item_source_title_evidence_invalid",

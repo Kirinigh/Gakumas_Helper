@@ -19,8 +19,8 @@ from arena_winrate import (
 from arena_winrate.grade import MemberSlotState, classify_member_slot, stage_member_slot_boxes
 from arena_winrate.stages import StageCatalogError, ContestStageCatalog, ContestSeasonDefinition
 from arena_winrate.recovery import error_retry_box
-from arena_winrate._reader_io import read_screen_ocr, read_validated_ocr_detail
-from arena_winrate._reader_visual import _box, _text, _support_bonus_dialog_headings, _support_bonus_overlay_visible
+from arena_winrate._reader_io import read_navigation_ocr, read_validated_ocr_detail
+from arena_winrate._reader_visual import _box, _text, check_game_session, _support_bonus_dialog_headings, _support_bonus_overlay_visible
 from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, RecoveryPageObservation, recovery_ocr_visible
 from arena_winrate._preparation_page import JAPAN_TIME, preparation_start, preparation_visible
 from arena_winrate.upstream_component import ArenaComponentError
@@ -117,7 +117,7 @@ class ArenaNavigationReader:
             # capture.  When Grade is unknown, keep the broad OCR first so the
             # shared OCR entry cannot be polluted by narrower page filters.
             if grade is None or expired_close:
-                grade_observations = tuple(read_screen_ocr(
+                grade_observations = tuple(read_navigation_ocr(
                     getattr(self.port, "context", None), self.port._ocr, image,
                     recovery_ocr_visible if expired_close else self._entry_ocr_visible,
                 ))
@@ -251,7 +251,7 @@ class ArenaNavigationReader:
         )
 
     def _read_preparation(self, image: Any) -> tuple[Any, ...]:
-        return tuple(read_screen_ocr(
+        return tuple(read_navigation_ocr(
             getattr(self.port, "context", None), self.port._ocr, image,
             lambda rows: preparation_start(rows) is not None and len(self._preparation_anchors(rows)) == 3,
         ))
@@ -512,7 +512,7 @@ class ArenaNavigationReader:
             if pending_support is not None and pending_support.recovery_deadline is None:
                 pending_support.recovery_deadline = self.clock.monotonic() + 8.0
             image = self.port._capture()
-            items = read_screen_ocr(getattr(self.port, "context", None), self.port._ocr, image, recovery_ocr_visible)
+            items = read_navigation_ocr(getattr(self.port, "context", None), self.port._ocr, image, recovery_ocr_visible)
             support = self.port._matching_ocr_items(items, r"^\s*サポートボーナス\s*$")
             closes = self.port._matching_ocr_items(items, r"^閉じる$")
             support_overlay = _support_bonus_overlay_visible(image, items)
@@ -607,6 +607,7 @@ class ArenaNavigationReader:
         opponent_count = len(self.port._recognize("ArenaReaderOpponentCards", image))
 
         def classify(items):
+            check_game_session(items)
             rehearsal_count = len(self.port._matching_ocr_items(items, r"^リハーサル$"))
             stage_label_count = len(self.port._matching_ocr_items(items, r"^ステージ\s*[123]$"))
             stage_total_count = len(self.port._matching_ocr_items(items, r"^総合力$"))
@@ -652,7 +653,7 @@ class ArenaNavigationReader:
     ) -> int:
         height, width = image.shape[:2]
         if observations is None:
-            observations = read_screen_ocr(
+            observations = read_navigation_ocr(
                 getattr(self.port, "context", None), self.port._ocr, image, self._grade_label_visible,
             )
         observations = tuple(observations)

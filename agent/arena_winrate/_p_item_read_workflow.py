@@ -213,6 +213,15 @@ class PItemReadWorkflow:
         self.reference_root = reference_root
         self.reader_factory = reader_factory
 
+    def prepare_reference(self) -> None:
+        """Load only the immutable gallery, without consuming member evidence."""
+        if self.port.p_item_reader is None:
+            self.port.p_item_reader = self.port._load_static_resource(
+                "p_item_reference",
+                self.reference_root,
+                self.reader_factory,
+            )
+
     def assert_catalog_compatibility(self) -> None:
         """Record missing references; the current Plan and slot decide recovery."""
 
@@ -255,12 +264,7 @@ class PItemReadWorkflow:
         confirm_binding = getattr(self.port, "_p_item_binding_confirmation_key", None) == key
         self.port._p_item_binding_confirmation_key = None
         self.port._p_item_source_ocr_cache = {}
-        if self.port.p_item_reader is None:
-            self.port.p_item_reader = self.port._load_static_resource(
-                "p_item_reference",
-                self.reference_root,
-                self.reader_factory,
-            )
+        self.prepare_reference()
         plan = self.port.season.stages[stage_number - 1].plan
         self.port._assert_p_item_reference_catalog_compatibility()
         catalog = getattr(self.port, "catalog", None)
