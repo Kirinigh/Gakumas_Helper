@@ -35,18 +35,26 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest().upper()
 
 
-def catalog_rows(path):
+def catalog_rows(path, *, allow_sparse=False):
     rows = read(path)
     require(isinstance(rows, list) and rows, "catalog must contain ordered rows")
-    require([row.get("id") for row in rows] == list(range(1, len(rows) + 1)), "catalog IDs must be contiguous and ordered")
-    require(all(type(row["id"]) is int for row in rows), "catalog IDs must be integers")
+    ids = [row.get("id") for row in rows]
+    require(all(type(bid) is int and bid > 0 for bid in ids), "catalog IDs must be positive integers")
+    if allow_sparse:
+        require(ids == sorted(set(ids)), "accepted catalog IDs must be unique and ordered")
+    else:
+        require(ids == list(range(1, len(rows) + 1)), "catalog IDs must be contiguous and ordered")
     for row in rows:
         require(isinstance(row.get("name"), str) and row["name"], "missing catalog name")
         require(type(row.get("upgraded")) is bool, "invalid catalog upgrade state")
     return rows
 
 
-def gallery_ids(root, old, accepted_count):
+def cultivation_only_support(row):
+    return row["mode"] == "produce" and row["sourceType"] == "support" and not row["pIdolId"]
+
+
+def gallery_ids(root, old, accepted_ids):
     root = Path(root).resolve()
     manifest_path = root / "manifest.json"
     manifest = read(manifest_path)
@@ -68,7 +76,7 @@ def gallery_ids(root, old, accepted_count):
     require(coverage["component"] == "p_item_reference" and coverage["business_id_count"] == len(ids), "classification gallery coverage mismatch")
     require(coverage["manifest_sha256"] == digest(manifest_path), "classification manifest binding mismatch")
     require(coverage["gallery_sha256"] == info["sha256"], "classification gallery binding mismatch")
-    require(ids <= set(range(1, accepted_count + 1)), "accepted gallery contains future catalog IDs")
+    require(ids <= accepted_ids, "accepted gallery refers to an unclassified item")
     return ids
 
 
@@ -82,14 +90,19 @@ def build(*, catalog, accepted_catalog, classification, gallery_root, output, pl
     require(not output.is_relative_to(gallery_root) and not placeholder_output.is_relative_to(gallery_root), "missing-image output must stay outside the recognition gallery")
     require(not output.exists() and not placeholder_output.exists(), "output already exists; refusing overwrite or duplicate append")
     current = catalog_rows(catalog)
-    accepted = catalog_rows(accepted_catalog)
-    accepted_count = len(accepted)
-    require(len(current) > accepted_count, "catalog has no new missing-reference rows")
-    require(current[:accepted_count] == accepted, "accepted catalog history changed")
+    accepted = catalog_rows(accepted_catalog, allow_sparse=True)
+    accepted_ids = [row["id"] for row in accepted]
+    accepted_set = set(accepted_ids)
+    accepted_limit = accepted_ids[-1]
+    require(len(current) > accepted_limit, "catalog has no new missing-reference rows")
+    history = current[:accepted_limit]
+    require([row for row in history if row["id"] in accepted_set] == accepted, "accepted catalog history changed")
+    require(all(cultivation_only_support(row) for row in history if row["id"] not in accepted_set),
+            "accepted catalog omits a non-cultivation-support item")
     old = read(classification)
     require(old.get("schema_version") == 1 and old.get("classification_rule") == "p_item_plan_and_four_kinds_v1", "unsupported accepted classification")
     require("temporary_missing_references" not in old and "temporary_placeholder_catalog" not in old.get("sources", {}), "duplicate missing-reference append")
-    require([row["business_id"] for row in old["items"]] == list(range(1, accepted_count + 1)), "accepted classification coverage mismatch")
+    require([row["business_id"] for row in old["items"]] == accepted_ids, "accepted classification coverage mismatch")
     require(digest(accepted_catalog) == old["sources"]["catalog"]["p_items_sha256"], "accepted catalog/classification digest mismatch")
     for row, item in zip(old["items"], accepted, strict=True):
         require(row["name"] == item["name"] and row["upgraded"] is item["upgraded"], "accepted classification identity changed")
@@ -99,12 +112,15 @@ def build(*, catalog, accepted_catalog, classification, gallery_root, output, pl
             ("rarity", "catalog_rarity"), ("welfare", "catalog_welfare"),
         )), "accepted classification source fields changed")
         require(fields.get("catalog_p_idol_id") == (item["pIdolId"] or None), "accepted classification owner changed")
-    represented = gallery_ids(gallery_root, old, accepted_count)
+    represented = gallery_ids(gallery_root, old, accepted_set)
     require(all(type(row["reference_available"]) is bool and row["reference_available"] == (row["business_id"] in represented) for row in old["items"]), "accepted reference availability mismatch")
-    new = current[accepted_count:]
+    # Cultivation-only support entries can occupy numbers between arena pairs.
+    new = [row for row in current[accepted_limit:] if not cultivation_only_support(row)]
+    require(new, "catalog has no new missing-reference rows")
     missing_ids = [row["id"] for row in new]
     require(len(new) % 2 == 0, "missing-reference rows must contain complete pairs")
     for normal, upgraded in zip(new[::2], new[1::2], strict=True):
+        require(upgraded["id"] == normal["id"] + 1, "normal/+ pair IDs must be adjacent")
         require(normal["upgraded"] is False and upgraded["upgraded"] is True, "normal/+ pair state order mismatch")
         require(normal["name"].rstrip("+＋") == upgraded["name"].rstrip("+＋") and not normal["name"].endswith(("+", "＋")) and upgraded["name"].endswith(("+", "＋")), "normal/+ pair name mismatch")
         require(all(normal[key] == upgraded[key] for key in ("plan", "rarity", "sourceType", "mode", "pIdolId", "welfare")), "normal/+ pair source mismatch")
@@ -125,7 +141,7 @@ def build(*, catalog, accepted_catalog, classification, gallery_root, output, pl
                 "temporary_missing_reference": {"rule_version": RULE, "reference_enabled": False, "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"},
             },
         })
-    result.update(revision=f"task095-temporary-missing-p-items-{len(current)}-v1", status=STATUS)
+    result.update(revision=f"task095-temporary-missing-p-items-{len(result['items'])}-v1", status=STATUS)
     result["temporary_missing_references"] = {"rule_version": RULE, "business_ids": missing_ids,
         "placeholder_image": PLACEHOLDER_IMAGE, "reference_enabled": False, "status": STATUS}
     result["sources"]["temporary_placeholder_catalog"] = {
@@ -136,8 +152,8 @@ def build(*, catalog, accepted_catalog, classification, gallery_root, output, pl
                          for facet, values in result["facets"].items()}
     result["counts"] = {facet: {value: len(ids) for value, ids in groups.items()} for facet, groups in result["indexes"].items()}
     result["official_unmapped_business_ids"] = [row["business_id"] for row in result["items"] if row["source"]["official"] is None]
-    result["gallery_coverage"]["without_reference_business_ids"] = sorted(set(range(1, len(current) + 1)) - represented)
-    require(result["items"][:accepted_count] == old["items"], "old classification records changed")
+    result["gallery_coverage"]["without_reference_business_ids"] = sorted({row["business_id"] for row in result["items"]} - represented)
+    require(result["items"][:len(accepted)] == old["items"], "old classification records changed")
     require({key: value for key, value in result["sources"].items() if key != "temporary_placeholder_catalog"} == old["sources"], "accepted source fields changed")
     output.parent.mkdir(parents=True, exist_ok=True)
     placeholder_output.parent.mkdir(parents=True, exist_ok=True)

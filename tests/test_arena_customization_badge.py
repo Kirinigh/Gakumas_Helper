@@ -1,0 +1,244 @@
+"""Verify the inactive badge rows and their original recognition references."""
+import json
+import hashlib
+import unittest
+from pathlib import Path
+
+import numpy as np
+from arena_winrate import BadgeReferenceError, BadgeReferenceGallery, CustomizationBadgeState
+
+BADGE_MODEL_ROOT = Path(__file__).parents[1] / "assets/resource/base/model/embedding/arena_badge_reference"
+
+
+class CustomizationBadgeTests(unittest.TestCase):
+    def test_manifest_loads_current_reference_route(self) -> None:
+        gallery = BadgeReferenceGallery.load(BADGE_MODEL_ROOT)
+
+        self.assertGreater(len(gallery.business_ids), 0)
+        self.assertFalse(hasattr(gallery, "measure"))
+        self.assertTrue(hasattr(gallery, "measure_identity"))
+        self.assertNotIn("POSITIVE", CustomizationBadgeState.__members__)
+
+    def test_live_529_reference_and_559_hard_negative_handoff_are_bound(self) -> None:
+        import io
+
+        current_manifest = json.loads(
+            (BADGE_MODEL_ROOT / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(current_manifest["schema_version"], 2)
+        self.assertEqual(
+            current_manifest["runtime"]["temporary_reference_rule_version"],
+            "temporary-placeholder-reference-v1",
+        )
+        self.assertEqual(
+            current_manifest["runtime"]["temporary_placeholder_business_ids"],
+            [940, 941],
+        )
+        inherited = current_manifest["build"]["inherited_validation"]
+        inherited_path = (BADGE_MODEL_ROOT / inherited["manifest_path"]).resolve()
+        self.assertTrue(inherited_path.is_relative_to(BADGE_MODEL_ROOT.resolve()))
+        inherited_bytes = inherited_path.read_bytes()
+        self.assertEqual(
+            hashlib.sha256(inherited_bytes).hexdigest().upper(),
+            inherited["manifest_sha256"],
+        )
+        self.assertEqual(inherited["row_count"], 3618)
+        self.assertEqual(inherited["scope"], "enabled_original_rows_only")
+        self.assertEqual(inherited["array_relation"], "EXACT_PREFIX")
+        manifest = json.loads(inherited_bytes)
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertNotIn("inherited_validation", manifest["build"])
+        self.assertNotIn("temporary_placeholder_business_ids", manifest["runtime"])
+        self.assertEqual(inherited["gallery_sha256"], manifest["gallery"]["sha256"])
+        current_gallery_path = BADGE_MODEL_ROOT / current_manifest["gallery"]["path"]
+        self.assertEqual(
+            hashlib.sha256(current_gallery_path.read_bytes()).hexdigest().upper(),
+            current_manifest["gallery"]["sha256"],
+        )
+        with np.load(current_gallery_path, allow_pickle=False) as current:
+            self.assertEqual(
+                set(current.files),
+                {"business_ids", "visual_group_ids", "reference_names", "top_coarse", "green_masks", "reference_enabled"},
+            )
+            self.assertEqual(len(current["business_ids"]), 3620)
+            self.assertEqual(current_manifest["source"]["reference_file_count"], 3620)
+            enabled = current["reference_enabled"]
+            self.assertEqual(enabled.dtype, np.dtype(np.bool_))
+            self.assertEqual(enabled.shape, (3620,))
+            self.assertTrue(enabled[:3618].all())
+            self.assertEqual(current["business_ids"][~enabled].tolist(), [940, 941])
+            self.assertEqual(current["business_ids"][3592:3600].tolist(), list(range(915, 923)))
+            self.assertEqual(current["business_ids"][3600:3606].tolist(), list(range(923, 929)))
+            inherited_arrays = {key: current[key][enabled].copy() for key in current.files if key != "reference_enabled"}
+        inherited_gallery = io.BytesIO()
+        np.savez_compressed(inherited_gallery, **inherited_arrays)
+        inherited_gallery_bytes = inherited_gallery.getvalue()
+        self.assertEqual(inherited_gallery_bytes, (inherited_path.parent / manifest["gallery"]["path"]).read_bytes())
+        self.assertEqual(current_manifest["build"]["appended_rows"], 2)
+        self.assertEqual(
+            hashlib.sha256(inherited_gallery_bytes).hexdigest().upper(),
+            inherited["gallery_sha256"],
+        )
+        current_arena = BADGE_MODEL_ROOT.parent / "arena_card"
+        current_arena_manifest_path = current_arena / "manifest.json"
+        current_arena_manifest = json.loads(current_arena_manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            current_manifest["source"]["arena_component_manifest_sha256"],
+            hashlib.sha256(current_arena_manifest_path.read_bytes()).hexdigest().upper(),
+        )
+        current_arena_gallery_path = current_arena / current_arena_manifest["gallery"]["path"]
+        self.assertEqual(
+            current_manifest["source"]["arena_gallery_sha256"],
+            current_arena_manifest["gallery"]["sha256"],
+        )
+        self.assertEqual(
+            hashlib.sha256(current_arena_gallery_path.read_bytes()).hexdigest().upper(),
+            current_manifest["source"]["arena_gallery_sha256"],
+        )
+        with np.load(current_arena_gallery_path, allow_pickle=False) as current_arena_arrays:
+            self.assertEqual(len(current_arena_arrays["card_ids"]), 8563)
+            self.assertEqual(
+                current_arena_arrays["card_ids"][~current_arena_arrays["reference_enabled"]].tolist(),
+                ["940", "941"],
+            )
+            new_ids = {"936", "937", "938", "939"}
+            self.assertEqual(
+                sorted(card_id for card_id in current_arena_arrays["card_ids"] if card_id in new_ids),
+                sorted(new_ids),
+            )
+        evaluation = manifest["evaluation"]
+        report_path = inherited_path.parent / evaluation["path"]
+        self.assertEqual(report_path.read_bytes(), (BADGE_MODEL_ROOT / evaluation["path"]).read_bytes())
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(evaluation["status"], "PASS")
+        self.assertEqual(
+            hashlib.sha256(report_path.read_bytes()).hexdigest().upper(),
+            evaluation["sha256"],
+        )
+        self.assertEqual(report["status"], "PASS")
+        self.assertEqual(len(report["gates"]), 9)
+        self.assertTrue(all(gate["status"] == "PASS" for gate in report["gates"].values()))
+        self.assertEqual(report["gates"]["fixed_geometry_stress"]["sample_count"], 41)
+        self.assertEqual(report["independent_live_holdout"], "PENDING")
+        self.assertEqual(
+            manifest["source"]["live_reference_updates"][-1][
+                "hard_negative_business_ids"
+            ],
+            [559],
+        )
+        self.assertEqual(report["scope"]["hard_negative_business_ids"], [559])
+        self.assertEqual(
+            report["gates"]["authoritative_hard_negative_blind_test"],
+            {
+                "low_confidence_count": 0,
+                "metrics": {
+                    "maximum_top_error": 8.359375,
+                    "minimum_group_margin": 10.880208,
+                    "minimum_top_error": 8.356771,
+                },
+                "per_business_id_sample_count": {"559": 14},
+                "sample_count": 14,
+                "status": "PASS",
+                "target_flip_count": 0,
+                "unique_file_count": 2,
+                "wrong_business_id_count": 0,
+                "wrong_visual_group_count": 0,
+            },
+        )
+        self.assertEqual(
+            report["confusion"]["business_id_sparse"],
+            [
+                {"count": 1, "expected_business_id": 528, "predicted_business_id": 528},
+                {"count": 2, "expected_business_id": 529, "predicted_business_id": 529},
+                {"count": 1, "expected_business_id": 558, "predicted_business_id": 558},
+                {"count": 15, "expected_business_id": 559, "predicted_business_id": 559},
+            ],
+        )
+        self.assertEqual(
+            hashlib.sha256(inherited_gallery_bytes).hexdigest().upper(),
+            manifest["gallery"]["sha256"],
+        )
+        self.assertEqual(
+            manifest["gallery"]["sha256"],
+            report["components"]["candidate"]["gallery_sha256"],
+        )
+        # The new schema-one evaluation binds all real references and the live row.
+        self.assertEqual(len(inherited_arrays["business_ids"]), 3618)
+        loaded = BadgeReferenceGallery.load(BADGE_MODEL_ROOT)
+        self.assertEqual(int(loaded.reference_enabled.sum()), 3618)
+        disabled = frozenset((940, 941))
+        self.assertEqual(set(loaded.business_ids[~loaded.reference_enabled]), disabled)
+        with self.assertRaisesRegex(BadgeReferenceError, "no clean-card references"):
+            loaded._eligible_scope(disabled)
+        new_ids = frozenset((936, 937, 938, 939))
+        indices, _, _ = loaded._eligible_scope(new_ids)
+        self.assertEqual(set(loaded.business_ids[indices]), new_ids)
+        source = manifest["source"]
+        self.assertEqual(
+            report["components"]["base"],
+            {
+                "gallery_sha256": "35AD9E742BEB41A10308D1B6B4D444F43E1274B391ECA429E62C9F573AF91382",
+                "manifest_sha256": "405BFD356B0A34FE73448B594CD09D3DC1809766B32108A862CBF7B40693BBA6",
+                "reference_row_count": 3617,
+            },
+        )
+        self.assertEqual(
+            source["base_manifest_sha256"],
+            report["components"]["base"]["manifest_sha256"],
+        )
+        self.assertEqual(
+            report["components"]["candidate"]["manifest_sha256"],
+            "57EB99B4695DB0F2DD7F48745AF0FB7511986629861F73B6329DD5396AAF70EC",
+        )
+        self.assertEqual(
+            report["gates"]["append_only_five_array_prefix"],
+            {"appended_prototype_count": 1, "inherited_row_count": 3617, "status": "PASS"},
+        )
+        inherited_replay = report["gates"]["inherited_full_replay"]
+        self.assertEqual(inherited_replay["status"], "PASS")
+        self.assertEqual(inherited_replay["sample_count"], 3617)
+        self.assertEqual(inherited_replay["candidate_changed_baseline_business_id_count"], 0)
+        self.assertEqual(inherited_replay["wrong_visual_group_count"], 0)
+        arena_base = BADGE_MODEL_ROOT.parent / "arena_card" / "preserved_base"
+        arena_manifest_path = arena_base / "manifest.json"
+        self.assertEqual(
+            hashlib.sha256(arena_manifest_path.read_bytes()).hexdigest().upper(),
+            source["arena_component_manifest_sha256"],
+        )
+        arena_manifest = json.loads(arena_manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            hashlib.sha256((arena_base / arena_manifest["gallery"]["path"]).read_bytes()).hexdigest().upper(),
+            source["arena_gallery_sha256"],
+        )
+        self.assertEqual(source["arena_gallery_sha256"], arena_manifest["gallery"]["sha256"])
+        with np.load(arena_base / arena_manifest["gallery"]["path"], allow_pickle=False) as raw_arena:
+            self.assertEqual(len(raw_arena["card_ids"]), 4385)
+        self.assertEqual(source["base_reference_file_count"], 3617)
+        self.assertEqual(source["added_reference_file_count"], 1)
+        self.assertEqual(source["retained_reference_file_count"], 3617)
+        self.assertEqual(source["replaced_reference_file_count"], 0)
+        arrays = inherited_arrays
+        # Real references through 939 precede the final live 529 row.
+        self.assertEqual(len(arrays["business_ids"]), source["reference_file_count"])
+        self.assertEqual(
+            len(arrays["business_ids"]),
+            report["components"]["candidate"]["reference_row_count"],
+        )
+        self.assertEqual(len(arrays["business_ids"]), 3618)
+        self.assertEqual(arrays["business_ids"][3396:3420].tolist(), list(range(865, 889)))
+        self.assertEqual(set(map(int, arrays["business_ids"][3420:3586])), set(range(889, 909)))
+        self.assertEqual(arrays["business_ids"][3586:3588].tolist(), [909, 910])
+        self.assertEqual(arrays["business_ids"][3588:3592].tolist(), [911, 912, 913, 914])
+        self.assertEqual(arrays["business_ids"][3592:3600].tolist(), list(range(915, 923)))
+        self.assertEqual(arrays["business_ids"][3600:3606].tolist(), list(range(923, 929)))
+        self.assertEqual(arrays["business_ids"][3606:3613].tolist(), list(range(929, 936)))
+        self.assertEqual(arrays["business_ids"][3613:3617].tolist(), list(range(936, 940)))
+        self.assertEqual(str(arrays["reference_names"][3617]), "L0001")
+        self.assertEqual(set(map(int, arrays["business_ids"])), set(range(1, 940)))
+        self.assertEqual(int(arrays["business_ids"][3617]), 529)
+        self.assertNotIn("reference_enabled", arrays)
+        self.assertEqual(
+            str(arrays["visual_group_ids"][3617]),
+            "p_card-03-sup-3_126",
+        )

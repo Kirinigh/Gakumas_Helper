@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": "task095-skill-classification-939-ui-20261208",
-  "status": "OFFLINE_VALIDATED",
+  "revision": "task095-temporary-placeholder-941-v1",
+  "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
   "classification_rule": "game_facets_v1_all_legend_other",
   "runtime_filtering_enabled": false,
   "sources": {
@@ -61,7 +61,12 @@
         "dataset_id": "task095-skill-card-extension-pc-705100-0097-936-939-20261208",
         "manifest_sha256": "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172"
       }
-    ]
+    ],
+    "temporary_placeholder_catalog": {
+      "repository": "https://github.com/gakumas-tools/gakumas-tools",
+      "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
+      "sha256": "A31770094AB019711606222F0A6FFF9C9337B05D31F029506383D6A85CA90F2F"
+    }
   },
   "facets": {
     "plan": {
@@ -21753,6 +21758,82 @@
         "originCharacterId": "",
         "kind_basis": "official_idol_origin"
       }
+    },
+    {
+      "business_id": 940,
+      "name": "海底のゆりかご",
+      "upgraded": false,
+      "internal_id": "p_card-02-ido-3_297",
+      "asset_id": "img_general_skillcard_ido-3_297",
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 171,
+        "catalog_rarity": "SSR",
+        "card_type": "active",
+        "official_plan": "ProducePlanType_Plan2",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hmsz-3-022",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:940",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
+            "sha256": "A31770094AB019711606222F0A6FFF9C9337B05D31F029506383D6A85CA90F2F"
+          },
+          "official_identity_status": "FROZEN_DECODED_MASTER",
+          "decoded_master_sha256": "9F263F8A2DE2E9EE943A3A7999080F3C6D5C17F77D068A81389E73C26624A6CE",
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 941,
+      "name": "海底のゆりかご+",
+      "upgraded": true,
+      "internal_id": "p_card-02-ido-3_297",
+      "asset_id": "img_general_skillcard_ido-3_297",
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 171,
+        "catalog_rarity": "SSR",
+        "card_type": "active",
+        "official_plan": "ProducePlanType_Plan2",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hmsz-3-022",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:940",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
+            "sha256": "A31770094AB019711606222F0A6FFF9C9337B05D31F029506383D6A85CA90F2F"
+          },
+          "official_identity_status": "FROZEN_DECODED_MASTER",
+          "decoded_master_sha256": "9F263F8A2DE2E9EE943A3A7999080F3C6D5C17F77D068A81389E73C26624A6CE",
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
     }
   ],
   "indexes": {
@@ -22446,7 +22527,9 @@
         919,
         920,
         921,
-        922
+        922,
+        940,
+        941
       ],
       "anomaly": [
         368,
@@ -23068,7 +23151,9 @@
         936,
         937,
         938,
-        939
+        939,
+        940,
+        941
       ],
       "support": [
         236,
@@ -24143,7 +24228,9 @@
         936,
         937,
         938,
-        939
+        939,
+        940,
+        941
       ],
       "SR": [
         70,
@@ -24610,18 +24697,18 @@
     "plan": {
       "free": 65,
       "sense": 305,
-      "logic": 315,
+      "logic": 317,
       "anomaly": 254
     },
     "kind": {
-      "p_idol": 362,
+      "p_idol": 364,
       "support": 120,
       "basic": 68,
       "other": 389
     },
     "rarity": {
       "L": 28,
-      "SSR": 458,
+      "SSR": 460,
       "SR": 218,
       "R": 154,
       "N": 81
@@ -24630,26 +24717,32 @@
   "gallery_coverage": [
     {
       "component": "skill-base",
-      "manifest_sha256": "F9815CB4763F34F39E2E3601F346CE1A8C9D89918C09F7EA489F72DA680FCCBC",
-      "gallery_sha256": "30276ECB98192D19BB2FC6A45A32E1A22FF6F9C48A5A21D951481CFC4AA753BE",
-      "row_count": 4385,
-      "business_id_count": 939,
+      "manifest_sha256": "39746B960CCD5DDD6C6A1CBA5EA71C6E7E73D8942191A1253D0C23691BA5879C",
+      "gallery_sha256": "6B66D39AF24CCC230A2B507734C78621A13BD3559976B4173A0E714BA77E5D98",
+      "row_count": 4387,
+      "business_id_count": 941,
+      "enabled_business_id_count": 939,
+      "temporary_placeholder_business_id_count": 2,
       "join_key": "business_id"
     },
     {
       "component": "skill-arena",
-      "manifest_sha256": "CD318A49FB583CF33114324781543E7A875258F09446FC68DC4DA619F7630D1A",
-      "gallery_sha256": "8A6357EFB96381C737EFA0072F86AE3DB5B9E9BF5130933311316B6330FC1AF5",
-      "row_count": 8561,
-      "business_id_count": 939,
+      "manifest_sha256": "49BF1AE6B399C7ECA198B954EEAFCEC1B0D53A149F5F780CB42BECF8091851C7",
+      "gallery_sha256": "196E2F94454B2AB434E448D01948EAEEBF9C8886D3D2E6B8BA971DBAC2856262",
+      "row_count": 8563,
+      "business_id_count": 941,
+      "enabled_business_id_count": 939,
+      "temporary_placeholder_business_id_count": 2,
       "join_key": "business_id"
     },
     {
       "component": "badge-reference",
-      "manifest_sha256": "32FFF3F016745155A16D20990A25F098DD10DF9AAE7F8B0D5430156CF55C07E8",
-      "gallery_sha256": "936659DFCAC0CF37844CB170989F5A0957A0F1FB209DD86EA6019B9714C576DB",
-      "row_count": 3618,
-      "business_id_count": 939,
+      "manifest_sha256": "A9512651A51D05D0944F0104B119803E9557BC57B43E679C44FD92DDE174024A",
+      "gallery_sha256": "6D48DE9F8B9C08FF00BEBAA249804BF81230A5165CFB3EC897657337E3435EC9",
+      "row_count": 3620,
+      "business_id_count": 941,
+      "enabled_business_id_count": 939,
+      "temporary_placeholder_business_id_count": 2,
       "join_key": "business_id"
     }
   ]

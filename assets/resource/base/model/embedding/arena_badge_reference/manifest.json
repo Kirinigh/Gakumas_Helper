@@ -2,10 +2,10 @@
   "build": {
     "tool_contract": "task095-temporary-placeholder-append-v1",
     "mode": "GALLERY_ONLY_NO_TRAINING",
-    "base_manifest_sha256": "EE17D0F81A62FBB4906B82E1CE98DD06377C9ADE32BFCB0DA412CF7A26642832",
-    "base_gallery_sha256": "F477C6F0037690E084147B8CE3B5CB3D29F1CC7520F79822CA0A21C3536D94EA",
+    "base_manifest_sha256": "32FFF3F016745155A16D20990A25F098DD10DF9AAE7F8B0D5430156CF55C07E8",
+    "base_gallery_sha256": "936659DFCAC0CF37844CB170989F5A0957A0F1FB209DD86EA6019B9714C576DB",
     "preserved_rows": 3618,
-    "appended_rows": 0,
+    "appended_rows": 2,
     "enabled_rows": 3618,
     "inherited_validation": {
       "manifest_path": "inherited/manifest.json",
@@ -14,23 +14,31 @@
       "row_count": 3618,
       "scope": "enabled_original_rows_only",
       "array_relation": "EXACT_PREFIX"
+    },
+    "enabled_parent_validation": {
+      "manifest_path": "inherited-manifest.json",
+      "manifest_sha256": "32FFF3F016745155A16D20990A25F098DD10DF9AAE7F8B0D5430156CF55C07E8",
+      "gallery_sha256": "936659DFCAC0CF37844CB170989F5A0957A0F1FB209DD86EA6019B9714C576DB",
+      "row_count": 3618,
+      "scope": "enabled_original_rows_only",
+      "array_relation": "EXACT_PREFIX"
     }
   },
   "component": "task410_arena_card_reference",
   "gallery": {
-    "business_card_id_count": 939,
+    "business_card_id_count": 941,
     "normalization_size": [
       96,
       96
     ],
     "path": "badge_reference_gallery.npz",
-    "sha256": "936659DFCAC0CF37844CB170989F5A0957A0F1FB209DD86EA6019B9714C576DB",
-    "visual_group_count": 482,
-    "bytes": 1500113
+    "sha256": "6D48DE9F8B9C08FF00BEBAA249804BF81230A5165CFB3EC897657337E3435EC9",
+    "visual_group_count": 483,
+    "bytes": 1500298
   },
   "production_handoff": {
-    "reason": "private-live target, inherited rows, geometry stress, and authoritative hard negatives passed offline; independent live holdout remains PENDING",
-    "status": "READY_WITH_REAL_SAMPLES_PENDING"
+    "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+    "reason": "user authorized inactive catalog placeholders; no new recognition or real-sample acceptance claimed"
   },
   "runtime": {
     "maximum_coarse_error": 60.0,
@@ -39,14 +47,17 @@
     "minimum_high_error_group_margin": 3.0,
     "reference_rule_version": "task410-r10-card-identity-only-v1",
     "temporary_reference_rule_version": "temporary-placeholder-reference-v1",
-    "temporary_placeholder_business_ids": []
+    "temporary_placeholder_business_ids": [
+      940,
+      941
+    ]
   },
   "schema_version": 2,
   "source": {
     "added_reference_file_count": 1,
     "arena_component": "arena_custom_card_embedding",
-    "arena_component_manifest_sha256": "E9838F0D9EEB0FA0554E664699A4B0A2A5AEE6B4ED0E57CC838C4F526B67634D",
-    "arena_gallery_sha256": "8A6357EFB96381C737EFA0072F86AE3DB5B9E9BF5130933311316B6330FC1AF5",
+    "arena_component_manifest_sha256": "DC254A9ED52A699F5A2274DCBC044A5C3CE75944AAEA6617F807D015DAAFAE15",
+    "arena_gallery_sha256": "DC59C4638D2E8811053B9C97EF8CC1BBB5B64CAB462FF83D2C0494C58E225D9A",
     "base_manifest_sha256": "405BFD356B0A34FE73448B594CD09D3DC1809766B32108A862CBF7B40693BBA6",
     "base_reference_file_count": 3617,
     "catalog_license": "BSD-3-Clause",
@@ -212,7 +223,7 @@
         ]
       }
     ],
-    "reference_file_count": 3618,
+    "reference_file_count": 3620,
     "reference_set_digest_contract": "sha256(base_reference_set_sha256 || public_dataset_id || NUL || public_dataset_revision || NUL || ordered(public_reference_name || NUL || business_id || NUL || visual_group_id || NUL || top_coarse_bytes || reused_green_mask_bytes))",
     "reference_set_sha256": "0152E2A2D4D1A716C960BF5ED2E169EB2EB744189C2928E3AD4C64FE4F98582A",
     "replaced_reference_file_count": 0,
@@ -1156,11 +1167,58 @@
       936,
       937,
       938,
-      939
+      939,
+      940,
+      941
     ],
-    "business_card_id_count": 939,
+    "business_card_id_count": 941,
     "business_card_id_min": 1,
-    "business_card_id_max": 939,
-    "business_card_id_set_sha256": "5F98F14333FA4817131CF1E6484B162CCF423576BA2C8A86F636E09A93653563"
+    "business_card_id_max": 941,
+    "business_card_id_set_sha256": "249A8F22F1F679E9081A51C7EF91E8E63DB1644A381D49C8D91DA229C155CC1F",
+    "inherited_source_domain": null,
+    "source_domain": "INHERITED_REFERENCES_WITH_EXCLUDED_TEMPORARY_PLACEHOLDERS",
+    "temporary_placeholders": {
+      "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+      "source_kind": "USER_AUTHORIZED_NEUTRAL_PLACEHOLDER_ART",
+      "historical_provenance_scope": "inherited enabled rows only",
+      "catalog": {
+        "repository": "https://github.com/gakumas-tools/gakumas-tools",
+        "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
+        "sha256": "A31770094AB019711606222F0A6FFF9C9337B05D31F029506383D6A85CA90F2F"
+      },
+      "image_path": "temporary-card.png",
+      "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+      "business_ids": [
+        940,
+        941
+      ],
+      "references": [
+        {
+          "business_id": 940,
+          "name": "海底のゆりかご",
+          "upgraded": false,
+          "visual_group_id": "provisional:940",
+          "reference_enabled": false
+        },
+        {
+          "business_id": 941,
+          "name": "海底のゆりかご+",
+          "upgraded": true,
+          "visual_group_id": "provisional:940",
+          "reference_enabled": false
+        }
+      ],
+      "replacement_required": "replace placeholders with verified actual card art and matching source identities; rebuild and validate after release"
+    }
+  },
+  "validation": {
+    "state": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+    "preserved_active_reference_rows": "ARRAY_PREFIX_IDENTICAL",
+    "placeholder_recognition_acceptance": "NOT_APPLICABLE_DISABLED",
+    "pending": [
+      "verified_card_art_and_identities",
+      "independent_live_recognition",
+      "full_read_latency"
+    ]
   }
 }

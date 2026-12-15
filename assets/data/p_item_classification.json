@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": "task095-p-item-classification-527-real-ui-20261208",
-  "status": "OFFLINE_VALIDATED",
+  "revision": "task095-temporary-missing-p-items-529-v1",
+  "status": "USER_AUTHORIZED_TEMPORARY_MISSING_REFERENCES",
   "classification_rule": "p_item_plan_and_four_kinds_v1",
   "runtime_filtering_enabled": false,
   "sources": {
@@ -25,7 +25,13 @@
     },
     "catalog_evidence_sha256": "1FEB646927EA1EB159094048079D87DC6D39B7845FA3666DEED1A25C87D8EA4B",
     "visual_dataset_manifest_sha256": "EAC98A86F5FF40F122675E374B3B764FFE95CBB44584198F2E7C1EC5F2D7795D",
-    "visual_crosswalk_sha256": "487AD54AD0929BEFA59AD09E32CEA30D227EFE9CC6AB7F72107CBF5293A3DB49"
+    "visual_crosswalk_sha256": "487AD54AD0929BEFA59AD09E32CEA30D227EFE9CC6AB7F72107CBF5293A3DB49",
+    "temporary_placeholder_catalog": {
+      "repository": "https://github.com/gakumas-tools/gakumas-tools",
+      "path": "packages/gakumas-data/json/p_items.json",
+      "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
+      "sha256": "35638FC2F2467C718BBE95331B26CB5D2B6D8D75D47A060C32D6282397A13749"
+    }
   },
   "facets": {
     "plan": {
@@ -19396,6 +19402,58 @@
         }
       },
       "paired_business_id": 528
+    },
+    {
+      "business_id": 530,
+      "name": "零れ落ちるメロディ",
+      "upgraded": false,
+      "plan": "logic",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 531,
+      "source": {
+        "catalog_plan": "logic",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 171,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
+    },
+    {
+      "business_id": 531,
+      "name": "零れ落ちるメロディ+",
+      "upgraded": true,
+      "plan": "logic",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 530,
+      "source": {
+        "catalog_plan": "logic",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 171,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
     }
   ],
   "indexes": {
@@ -19808,7 +19866,9 @@
         499,
         508,
         509,
-        510
+        510,
+        530,
+        531
       ],
       "anomaly": [
         166,
@@ -20274,7 +20334,9 @@
         526,
         527,
         528,
-        529
+        529,
+        530,
+        531
       ],
       "support_inheritable": [
         71,
@@ -20478,11 +20540,11 @@
     "plan": {
       "free": 50,
       "sense": 176,
-      "logic": 178,
+      "logic": 180,
       "anomaly": 123
     },
     "kind": {
-      "p_idol": 337,
+      "p_idol": 339,
       "support_inheritable": 50,
       "support_non_inheritable": 92,
       "other": 48
@@ -20497,7 +20559,9 @@
     436,
     437,
     438,
-    439
+    439,
+    530,
+    531
   ],
   "gallery_coverage": {
     "component": "p_item_reference",
@@ -20568,7 +20632,19 @@
       510,
       511,
       516,
-      517
+      517,
+      530,
+      531
     ]
+  },
+  "temporary_missing_references": {
+    "rule_version": "catalog-only-blank-reference-v1",
+    "business_ids": [
+      530,
+      531
+    ],
+    "placeholder_image": "resource/base/model/embedding/p_item_missing-reference.png",
+    "reference_enabled": false,
+    "status": "USER_AUTHORIZED_TEMPORARY_MISSING_REFERENCES"
   }
 }
