@@ -197,3 +197,11 @@ The production snapshot for season 57 is [gakumas-tools/gakumas-tools at e186e90
 The skill and arena galleries share the existing table of 3,445 upgrade markers. All 939 previously enabled skill IDs retain their recognition data. IDs 940 and 941 and P-item IDs 530 and 531 are catalog entries only. Their placeholder images are disabled for recognition. The 464 P-item references and the existing HIF masks are retained. Card 47 now has a typed stamina cost and is no longer in the generic cost set. The other 53 generic references are unchanged.
 
 The bundled text recognition helper is rebuilt from the SIMD OCR helper source under tools/task275/simd_ocr in this release. The pinned Hiro runtime, its corresponding source, and the v1.0.3 MFA Core patch are unchanged. The cultivation and arena changes reside in this project's host code.
+
+### v1.0.5 portable resources and updater
+
+The pinned Hiro revision and master commit are unchanged. `tools/deployment/compact_runtime.py` derives idol histograms, the two distinct support matrices, and per-reader item templates from the verified v1.0.4 stock inputs. Drinks use the existing source-file map. The additional nine item images remain available for formation matching. The original game assets and all of these derived representations retain the same attribution and rights boundaries. The original game images are not relicensed under the source code licenses.
+
+The bundled master tables use the original table codec and reconstruct the same SQLite database under the protected runtime data directory. The modified Hiro readers are supplied as `tools/deployment/hiro/portable-stock.patch` and as complete source in the corresponding source archive. The client-side cache builder follows the database schema of the pinned gakumas-player source included in that archive.
+
+The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF457321F9` produces `MFAAvalonia.Core.dll` with SHA-256 `16958A4829D03C1D89D687B8FF1634182A1195AA9C1EC2CB27FD4C7F5F954239`. The upstream source, compiler and offline dependency pins remain unchanged. The updated code handles selective file repair, rotated logs, verified staging cleanup and background file compression.
