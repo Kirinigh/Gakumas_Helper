@@ -3,6 +3,8 @@
 The release packer accepts only a candidate already produced by
 ``build_derived_package.py`` for the project's own update repository.  It
 revalidates the candidate before writing immutable GitHub Release assets.
+After changing the bundled RIS catalog, rebuild the derived candidate with
+that catalog before sealing the release.
 """
 
 from __future__ import annotations
@@ -2534,6 +2536,11 @@ def _validate_candidate(
         or re.fullmatch(r"[0-9a-f]{40}", source["revision"]) is None
     ):
         raise ReleaseBuildError("candidate public source provenance is invalid")
+
+    try:
+        derived_package._validate_arena_period_selector(candidate, interface)
+    except derived_package.BuildError as error:
+        raise ReleaseBuildError(str(error)) from error
 
     critical_files = build.get("critical_files")
     if not isinstance(critical_files, dict) or not critical_files:
