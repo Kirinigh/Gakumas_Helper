@@ -5,7 +5,7 @@ import json
 from copy import deepcopy
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock, call
 from collections.abc import Mapping
 
 import pytest
@@ -157,7 +157,8 @@ def test_own_action_calls_own_service_and_terminates_for_every_business_result(s
     assert context.requested == ["ArenaOwnScoreRun", "ChallengeSeasonConfig"]
     backend = namespace["MaaArenaReaderBackend"]
     backend.assert_called_once_with(
-        context, namespace["resolve_arena_component"].return_value.season, "fixed-test-bundle"
+        context, namespace["resolve_arena_component"].return_value.season, "fixed-test-bundle",
+        standalone_own_score=True, resolve_own_preparation_season=ANY,
     )
     # No known_grade is injected: read_own retains its fresh Grade-first contract.
     service.calculate.assert_called_once_with(
@@ -196,19 +197,47 @@ def test_own_action_component_failure_stops_before_reader():
     namespace["user_logger"].warning.assert_not_called()
 
 
-def test_own_recalculation_shows_actual_preview_season_before_the_first_read():
+def test_own_recalculation_reports_confirmed_regular_season_before_member_read():
     namespace = _action_namespace()
     context = _context()
     context.nodes["ChallengeSeasonConfig"] = {"attach": {"season": "latest"}}
     namespace["resolve_arena_component"].return_value.season = SimpleNamespace(season=52, preview=True)
 
-    def first_read(*_args):
+    def first_read(*_args, **_kwargs):
+        reader = namespace["ArenaLineupReader"]
+        reader.call_args.kwargs["report_own_season"](namespace["resolve_arena_component"].return_value.season, False)
         namespace["user_logger"].warning.assert_called_once()
         assert "第52期（RIS预览，latest）" in namespace["user_logger"].warning.call_args.args[0]
         raise namespace["ArenaReaderError"]("first member read failed")
 
-    namespace["MaaArenaReaderBackend"].side_effect = first_read
+    service = namespace["ArenaOwnScoreService"].return_value
+    service.calculate.side_effect = first_read
     assert not namespace["ArenaOwnScoreRecalculate"]().run(context, None)
     namespace["MaaArenaReaderBackend"].assert_called_once()
-    namespace["ArenaOwnScoreService"].assert_not_called()
+    namespace["resolve_arena_component"].assert_called_once()
     namespace["user_logger"].warning.assert_called_once()
+
+
+def test_own_recalculation_resolves_only_the_pinned_component_for_preparation():
+    namespace = _action_namespace()
+    context = _context()
+    resolver = namespace["resolve_arena_component"]
+    current = resolver.return_value
+    preview = SimpleNamespace(season=52, preview=True)
+    resolver.side_effect = [current, SimpleNamespace(**{**vars(current), "season": preview})]
+    service = namespace["ArenaOwnScoreService"].return_value
+
+    def first_read(*_args, **_kwargs):
+        backend = namespace["MaaArenaReaderBackend"]
+        reader = namespace["ArenaLineupReader"]
+        selection = backend.call_args.kwargs["resolve_own_preparation_season"]()
+        assert selection is preview
+        reader.call_args.kwargs["report_own_season"](selection, True)
+        namespace["user_logger"].info.assert_called_once()
+        assert "自动使用第52期" in namespace["user_logger"].info.call_args.args[0]
+        raise namespace["ArenaReaderError"]("end of entry check")
+
+    service.calculate.side_effect = first_read
+    assert not namespace["ArenaOwnScoreRecalculate"]().run(context, None)
+    bundle = resolver.call_args_list[0].args[0]
+    assert resolver.call_args_list == [call(bundle, 51), call(bundle, "latest")]

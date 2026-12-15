@@ -25,6 +25,7 @@ from arena_winrate import (
     SubprocessArenaAdapter,
     ArenaChallengeFlowError,
     ContestSeasonDefinition,
+    ArenaComponentResolution,
     ArenaChallengeRecordStore,
     contest_day_key,
     new_challenge_id,
@@ -878,6 +879,76 @@ class ArenaChallengeRecoverEntry(CustomAction):
             return False
 
 
+def _save_daily_challenge_season(context: Context, from_season: str | int, next_season: int) -> None:
+    cancellation_for(context).check()
+    result = context.run_action(
+        "ChallengeSaveNextSeason",
+        pipeline_override={
+            "ChallengeSaveNextSeason": {
+                "action": {
+                    "type": "Custom",
+                    "param": {
+                        "custom_action": "ArenaSaveNextSeason",
+                        "custom_action_param": {"from_season": from_season, "next_season": next_season},
+                    },
+                },
+            },
+        },
+    )
+    if result is None or not result.success:
+        raise ArenaComponentError("客户端未确认保存期数")
+
+
+def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeConfig) -> ArenaComponentResolution:
+    """Use one verified formal season for all reads and battles in this daily task."""
+    state = arena_task_log.current(context)
+    if state is not None and state.daily_formal_component is not None:
+        return state.daily_formal_component
+
+    component = resolve_arena_component(config.bundle_dir, config.season)
+    if (
+        state is None
+        or not isinstance(config.season, int)
+        or component.status not in {"current", "updated", "text_updated"}
+        or not component.remote_commit
+        or component.remote_commit != component.commit
+        or component.remote_latest_season is None
+        or component.remote_latest_season <= config.season
+    ):
+        return component
+
+    node = context.get_node_data("Challenge")
+    settings = node.get("attach") if isinstance(node, Mapping) else None
+    if isinstance(settings, str):
+        settings = json.loads(settings)
+    if not isinstance(settings, Mapping) or settings.get("advance_formal_season") is not True:
+        return component
+
+    # The second selection shares the first production check and activated bundle.
+    latest = resolve_arena_component(config.bundle_dir, "latest")
+    if (
+        latest.bundle_dir != component.bundle_dir
+        or latest.commit != component.commit
+        or latest.season.season != component.remote_latest_season
+        or latest.season.preview
+    ):
+        return component
+
+    try:
+        _save_daily_challenge_season(context, config.season, latest.season.season)
+    except ArenaTaskCancelled:
+        raise
+    except Exception as error:
+        cancellation_for(context).check()
+        logger.warning(f"每日挑战正式期保存失败：{error}")
+        user_logger.warning(f"本次每日挑战使用第 {latest.season.season} 期，客户端未确认保存期数。")
+    else:
+        user_logger.info(f"RIS 最新正式期为第 {latest.season.season} 期，每日挑战已从第 {config.season} 期切换。")
+    cancellation_for(context).check()
+    state.daily_formal_component = latest
+    return latest
+
+
 @AgentServer.custom_action("ChallengeAdvancePreparationSeason")
 class ChallengeAdvancePreparationSeason(CustomAction):
     """Request a saved season change after the daily preparation screen matched."""
@@ -899,26 +970,7 @@ class ChallengeAdvancePreparationSeason(CustomAction):
                 raise ArenaComponentError("当前 RIS 组件的预览期不一致")
             if isinstance(config.season, int) and config.season >= upcoming.season:
                 return True
-            cancellation_for(context).check()
-            result = context.run_action(
-                "ChallengeSaveNextSeason",
-                pipeline_override={
-                    "ChallengeSaveNextSeason": {
-                        "action": {
-                            "type": "Custom",
-                            "param": {
-                                "custom_action": "ArenaSaveNextSeason",
-                                "custom_action_param": {
-                                    "from_season": config.season,
-                                    "next_season": upcoming.season,
-                                },
-                            },
-                        },
-                    },
-                },
-            )
-            if result is None or not result.success:
-                raise ArenaComponentError("客户端未确认保存期数")
+            _save_daily_challenge_season(context, config.season, upcoming.season)
             user_logger.info(f"竞技场准备期：每日挑战的期数已更新到第 {upcoming.season} 期。")
         except Exception as error:
             logger.warning(f"竞技场准备期未更新期数: {error}")
@@ -956,7 +1008,7 @@ class ChallengePrepareOwnScore(CustomAction):
             return _stop_with_error(context, "每日挑战自动重算参数无效，已安全停止", error)
         try:
             logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
-            component = resolve_arena_component(config.bundle_dir, config.season)
+            component = _resolve_daily_challenge_component(context, config)
             season = component.season
             arena_task_log.season_selected(context, season, config.season, user_logger)
             for warning in component.warnings:
@@ -1147,7 +1199,10 @@ class ChallengeAuto(CustomAction):
             )
             try:
                 logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
-                component = resolve_arena_component(config.bundle_dir, config.season)
+                component = (
+                    _resolve_daily_challenge_component(context, config) if mode == "win_rate"
+                    else resolve_arena_component(config.bundle_dir, config.season)
+                )
                 season = component.season
                 arena_task_log.season_selected(
                     context, season, config.season, user_logger,

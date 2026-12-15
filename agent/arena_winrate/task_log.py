@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import time
 from uuid import uuid4
+from typing import TYPE_CHECKING
 from functools import wraps
 from threading import RLock
 from dataclasses import field, dataclass
 
 from .decision import QUICK_THIRD_OPPONENT_RULE, HIGHEST_WIN_RATE_FALLBACK_RULE
 from .badge_glyph_pool import badge_glyph_task_pools
+
+if TYPE_CHECKING:
+    from .upstream_component import ArenaComponentResolution
 
 
 def diagnostic_logger(logger):
@@ -29,6 +33,7 @@ class RunDisplay:
     enabled: bool = False
     background_shown: bool = False
     season_shown: bool = False
+    daily_formal_component: ArenaComponentResolution | None = None
     gallery_fallback_kinds: set[str] = field(default_factory=set)
     starts: set[str] = field(default_factory=set)
     battle_numbers: dict[str, int] = field(default_factory=dict)
@@ -96,7 +101,9 @@ class ArenaTaskLog:
             if preparation:
                 logger.info(f"已确认下一期准备页，本次重算自动使用第{season.season}期（{status}）。")
                 return
-            source = "latest" if selection == "latest" else "手动选择"
+            source = "手动选择" if selection == season.season else "自动切期"
+            if selection == "latest":
+                source = "latest"
             message = (
                 f"本次使用第{season.season}期（{status}，{source}）。"
                 "请核对游戏当期；不一致时停止任务，并在“竞技场期数”中手动选择。"

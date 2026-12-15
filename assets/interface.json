@@ -144,6 +144,7 @@
       "description": ".local/arena-win-rate/own-score-cache-summary.md",
       "label": "$每日挑战",
       "pipeline_override": {
+        "Challenge": {"attach": {"advance_formal_season": true}},
         "ChallengeReadyPeriod": {
           "action": {
             "type": "Custom",
