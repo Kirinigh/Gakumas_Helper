@@ -27,6 +27,7 @@ import {
 } from "./scoring.mjs";
 
 const SCHEMA_VERSION = "2.0";
+const ROUND_MODE = "--arena-round";
 const UPSTREAM_COMMIT = "5658ec13ec9978f1117ccc191dfb83c346d42f6f";
 const SCORE_AGGREGATION = "raw_sum_plus_stage_wide_first_place_20_percent";
 const MATCH_RULE = "best_of_three_strict_wins";
@@ -39,6 +40,13 @@ const CALIBRATION_FINALISTS = 4;
 const CALIBRATION_WARMUP_RUNS = 128;
 const WORKER_COST_WEIGHT = 0.0025;
 const SELECTION_NOISE_TOLERANCE = 0.01;
+
+// Only these revisions have been checked for identical seeded scores with
+// the private turn history disabled. A new RIS build uses the default player.
+const SCORE_ONLY_LOGGER = new Set([
+  "8318479742420d91097124e629d4e07a7695439b",
+  "8827b07f5aefa0b67c873723551ddf0e6b245873",
+]).has(UPSTREAM_COMMIT);
 
 function assertRequest(request) {
   if (!request || request.schema_version !== SCHEMA_VERSION) {
@@ -197,6 +205,11 @@ async function executeJob(job) {
   const stageConfig = new StageConfig(stage);
   const config = new IdolStageConfig(idolConfig, stageConfig, false);
   const engine = new StageEngine(config, []);
+  if (SCORE_ONLY_LOGGER) {
+    // startStage disables logging for prestage, then enables it on every
+    // play. Keep it disabled on this engine only. No shared prototype changes.
+    engine.logger.enable = engine.logger.disable;
+  }
   const strategy = new STRATEGIES.HeuristicStrategy(engine);
   engine.strategy = strategy;
   const scores = [];
@@ -252,11 +265,11 @@ function splitJobs(jobs, workerCount) {
   return chunks;
 }
 
-async function executeParallel(jobs, workerCount) {
+async function executeParallel(jobs, workerCount, dispatch = runWorker) {
   const chunks = splitJobs(jobs, workerCount);
   const partitions = Array.from({ length: workerCount }, () => []);
   chunks.forEach((job, index) => partitions[index % workerCount].push(job));
-  const batches = await Promise.all(partitions.map(runWorker));
+  const batches = await Promise.all(partitions.map(dispatch));
   const grouped = new Map();
   for (const result of batches.flat()) {
     if (!grouped.has(result.logical_job_id)) grouped.set(result.logical_job_id, []);
@@ -560,7 +573,7 @@ function makeJobs(request) {
   return jobs;
 }
 
-async function run(request) {
+async function run(request, round) {
   assertRequest(request);
   const jobs = makeJobs(request);
   let parallelism = await resolveParallelism(request, jobs[0]);
@@ -568,7 +581,8 @@ async function run(request) {
     const capacity = typeof availableParallelism === "function" ? availableParallelism() : cpus().length;
     parallelism = { ...parallelism, selected_workers: Math.min(parallelism.selected_workers, Math.max(1, Math.floor(capacity / 2))), reader_concurrent: true };
   }
-  const execution = await executeParallel(jobs, parallelism.selected_workers);
+  if (round) await round.resize(parallelism.selected_workers);
+  const execution = await executeParallel(jobs, parallelism.selected_workers, round?.dispatch);
   const ownStageScores = request.own_score_cache
     ? request.own_score_cache.stages.map((stage) => stage.member_scores)
     : request.own_team.stages.map((stage) =>
@@ -647,12 +661,81 @@ async function run(request) {
   };
 }
 
-if (!isMainThread) {
+// One sequential stream per progressive selection. Preserve splitJobs and
+// executeJob: each chunk still creates its own config, engine and strategy.
+// Calibration benchmarks always call the ordinary one-shot workers.
+async function runRound() {
+  const { createInterface } = await import("node:readline");
+  const workers = [];
+  let position = 0;
+  let offset;
+  async function resize(count) {
+    const removed = workers.splice(count);
+    await Promise.all(removed.map((worker) => worker.terminate()));
+  }
+  function dispatch(jobs, index) {
+    if (!workers[index]) {
+      workers[index] = new Worker(new URL(import.meta.url), { workerData: ROUND_MODE });
+    }
+    const worker = workers[index];
+    return new Promise((resolve, reject) => {
+      if (worker.threadId < 0) throw new Error("round worker stopped");
+      const exited = () => reject(new Error("round worker exited without a response"));
+      worker.once("exit", exited);
+      worker.once("error", reject);
+      worker.once("message", (results) => {
+        worker.off("exit", exited);
+        worker.off("error", reject);
+        if (results.length !== jobs.length || results.some((row, i) =>
+          row.job_id !== jobs[i].job_id || row.logical_job_id !== jobs[i].logical_job_id
+          || row.chunk_index !== jobs[i].chunk_index || row.scores.length !== jobs[i].simulations
+        )) {
+          reject(new Error("round worker returned a different partition"));
+        } else {
+          resolve(results);
+        }
+      });
+      worker.postMessage(jobs);
+    });
+  }
+  try {
+    if (!SCORE_ONLY_LOGGER) throw new Error("unverified round engine");
+    const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    for await (const line of input) {
+      const request = JSON.parse(line);
+      if (position === 0) {
+        offset = request.own_team.stages.reduce((n, s) => n + s.members.length, 0);
+      }
+      if (position >= 3 || request.opponent_positions?.[0] !== position
+          || request.opponent_seed_offset !== offset || !request.own_score_cache
+          || request.parallelism?.reader_concurrent !== true) {
+        throw new Error("unexpected progressive opponent or random stream offset");
+      }
+      const data = await run(request, { resize, dispatch });
+      offset += request.opponents[0].stages.reduce((n, s) => n + s.members.length, 0);
+      position++;
+      process.stdout.write(JSON.stringify(data) + "\n");
+    }
+  } catch (error) {
+    process.stdout.write(JSON.stringify({ error: String(error) }) + "\n");
+    process.exitCode = 2;
+  } finally {
+    await resize(0);
+  }
+}
+
+if (!isMainThread && workerData === ROUND_MODE) {
+  parentPort.on("message", async (jobs) => {
+    parentPort.postMessage(await executeWorkerJobs(jobs));
+  });
+} else if (!isMainThread) {
   try {
     parentPort.postMessage(await executeWorkerJobs(workerData));
   } catch (error) {
     throw error;
   }
+} else if (process.argv[2] === ROUND_MODE) {
+  await runRound();
 } else {
   let input = "";
   process.stdin.setEncoding("utf8");

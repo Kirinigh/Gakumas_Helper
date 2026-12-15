@@ -6,12 +6,13 @@ import time
 from copy import copy
 from uuid import uuid4
 from threading import Event
+from contextlib import nullcontext
 from dataclasses import replace
 from concurrent.futures import Future, TimeoutError, ThreadPoolExecutor
 
 from .config import DEFAULT_LOWER_THRESHOLD_PERCENT
 from .schema import validate_own_snapshot, validate_opponent_snapshot
-from .adapter import MATCH_RULE, PROTOCOL_VERSION, SCORE_AGGREGATION
+from .adapter import MATCH_RULE, PROTOCOL_VERSION, SCORE_AGGREGATION, SubprocessArenaAdapter
 from .service import DEFAULT_CALIBRATION_CACHE, ArenaEvaluation, ArenaProviderAttemptFailure
 from .decision import QUICK_THIRD_OPPONENT_RULE, select_first_qualified
 from .cancellation import ArenaTaskCancelled, ArenaReadSuperseded
@@ -46,10 +47,19 @@ class ProgressiveArenaService:
 
     def evaluate(self, reader, own_snapshot, *, own_score_cache=None, allow_click=False):
         own = validate_own_snapshot(own_snapshot)
+        adapter = copy(self.adapter)
+        session = (
+            adapter.progressive_session()
+            if type(adapter) is SubprocessArenaAdapter and own_score_cache is not None
+            else nullcontext()
+        )
+        with session:
+            return self._evaluate(reader, own, adapter, own_score_cache, allow_click)
+
+    def _evaluate(self, reader, own, adapter, own_score_cache, allow_click):
         backend = reader.backend
         previous_hook = getattr(backend, "_progressive_read_check", None)
         stopped = Event()
-        adapter = copy(self.adapter)
 
         def worker_cancel():
             if stopped.is_set():
