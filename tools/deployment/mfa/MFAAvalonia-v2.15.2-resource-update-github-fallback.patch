@@ -549,18 +549,107 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs b/MFAAvalonia/Extensions
 diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogExporter.cs
 --- a/MFAAvalonia/Helper/FileLogExporter.cs
 +++ b/MFAAvalonia/Helper/FileLogExporter.cs
-@@ -14,8 +14,6 @@
+@@ -14,8 +14,95 @@
  public static class FileLogExporter
  {
      public const int MAX_LINES = 42000;
 -    private const long MaxArchiveVolumeBytes = 24_500_000;
 -    private const long ZipEntryOverheadBytes = 128;
++    private static readonly System.Text.RegularExpressions.Regex RotatedLog = new(
++        @"^maafw\.bak\.\d{4}\.\d{1,2}\.\d{1,2}-\d{1,2}\.\d{1,2}\.\d{1,2}\.\d{1,7}\.log\z",
++        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
++
++    private static bool Archived(string path) => path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
++        && RotatedLog.IsMatch(Path.GetFileNameWithoutExtension(path));
++
++    private static string LogName(string path) => Archived(path) && !File.Exists(path[..^3])
++        ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path);
++
++    private static Stream OpenLog(string path)
++    {
++        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
++        if (!Archived(path) || File.Exists(path[..^3])) return stream;
++        try { return new GZipStream(stream, CompressionMode.Decompress); }
++        catch { stream.Dispose(); throw; }
++    }
++
++    internal static void ArchiveRotated(string root)
++    {
++        var directory = Path.Combine(root, "debug");
++        if (!Directory.Exists(directory) || File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) return;
++        foreach (var file in Directory.EnumerateFiles(directory, "maafw.bak.*.log", SearchOption.TopDirectoryOnly))
++        {
++            if (!RotatedLog.IsMatch(Path.GetFileName(file)) || !ExportSemaphore.Wait(0)) continue;
++            try { ArchiveOne(file); }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
++            {
++                // Busy, no free space or a different archive already present. Preserve the log for a later pass.
++            }
++            finally { ExportSemaphore.Release(); }
++        }
++    }
++
++    private static void ArchiveOne(string file)
++    {
++        var source = new FileInfo(file);
++        if ((source.Attributes & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0 || source.Length < 65536) return;
++        var stamp = source.LastWriteTimeUtc;
++        var target = file + ".gz";
++        var temporary = target + "." + Guid.NewGuid().ToString("N") + ".partial";
++        var created = false;
++        using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
++        try
++        {
++            if (!File.Exists(target))
++            {
++                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
++                {
++                    created = true;
++                    using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
++                        input.CopyTo(gzip);
++                    output.Flush(true);
++                    if (output.Length >= input.Length) return;
++                }
++                File.SetLastWriteTimeUtc(temporary, stamp);
++                if (!RoundTrips(input, temporary)) return;
++                File.Move(temporary, target);
++                created = false;
++            }
++            else if (File.GetAttributes(target).HasFlag(FileAttributes.ReparsePoint)
++                     || File.GetLastWriteTimeUtc(target) != stamp || !RoundTrips(input, target)) return;
++
++            var current = new FileInfo(file);
++            if (current.Length == input.Length && current.LastWriteTimeUtc == stamp && File.Exists(target))
++                File.Delete(file);
++        }
++        finally
++        {
++            if (created) File.Delete(temporary);
++        }
++    }
++
++    private static bool RoundTrips(Stream input, string path)
++    {
++        input.Position = 0;
++        using var saved = File.OpenRead(path);
++        using var gzip = new GZipStream(saved, CompressionMode.Decompress);
++        var left = new byte[65536];
++        var right = new byte[left.Length];
++        while (input.Position < input.Length)
++        {
++            var length = input.Read(left, 0, left.Length);
++            if (length == 0 || gzip.ReadAtLeast(right.AsSpan(0, length), length, throwOnEndOfStream: false) != length
++                || !left.AsSpan(0, length).SequenceEqual(right.AsSpan(0, length))) return false;
++        }
++        return gzip.ReadByte() == -1;
++    }
++
      private static readonly SemaphoreSlim ExportSemaphore = new(1, 1);
      // 定义需要处理的图片文件扩展名
      private static readonly string[] ImageExtensions =
-@@ -86,12 +84,20 @@
+@@ -86,12 +173,20 @@
                  string baseDirectory = AppPaths.DataRoot;
- 
+
                  // 获取符合条件的日志文件和图片文件
 +                var issues = new List<string>();
                  var eligibleFiles = await Task.Run(() => options == null
@@ -568,7 +657,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 -                    : GetEligibleFiles(baseDirectory, options));
 +                    ? GetEligibleFiles(baseDirectory, issues)
 +                    : GetEligibleFiles(baseDirectory, options, issues));
- 
+
                  if (!eligibleFiles.Any())
                  {
 +                    if (issues.Count > 0)
@@ -581,16 +670,16 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
                      LoggerHelper.Warning("未找到符合条件的日志文件或图片。");
                      ToastHelper.Warn(LangKeys.ExportLog.ToLocalization(), LangKeys.ExportLogNoEligibleFiles.ToLocalization());
                      return ExportLogResult.NoEligibleFiles;
-@@ -104,7 +110,7 @@
+@@ -104,7 +199,7 @@
                  try
                  {
                      var copiedCount = 0;
 -                    var skippedCount = 0;
 +                    var copiedPaths = new List<string>();
- 
+
                      await Task.Run(() =>
                      {
-@@ -113,7 +119,7 @@
+@@ -113,7 +208,7 @@
                          {
                              if (string.IsNullOrWhiteSpace(file.FullName))
                              {
@@ -598,12 +687,17 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +                                issues.Add("无有效源路径的文件未导出。");
                                  continue;
                              }
- 
-@@ -125,11 +131,11 @@
- 
+
+@@ -121,15 +216,15 @@
+                             {
+                                 var destDir = Path.Combine(tempDir, file.RelativePath ?? string.Empty);
+                                 Directory.CreateDirectory(destDir);
+-                                var destPath = Path.Combine(destDir, Path.GetFileName(file.FullName));
++                                var destPath = Path.Combine(destDir, LogName(file.FullName));
+
                                  CopyFileSnapshot(file.FullName, destPath);
                                  copiedCount++;
-+                                copiedPaths.Add(Path.GetRelativePath(baseDirectory, file.FullName));
++                                copiedPaths.Add(Path.GetRelativePath(tempDir, destPath));
                              }
                              catch (Exception ex)
                              {
@@ -613,10 +707,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
                              }
                          }
                      });
-@@ -141,16 +147,18 @@
+@@ -141,16 +236,18 @@
                          return ExportLogResult.Failed;
                      }
- 
+
 -                    var archiveFiles = await Task.Run(() => CreateArchiveVolumes(tempDir));
 -                    await PublishArchiveVolumesAsync(saveFile, archiveFiles);
 -
@@ -640,10 +734,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
                      ToastHelper.Success(LangKeys.ExportLog.ToLocalization(), LangKeys.ExportLogSuccess.ToLocalization());
                      return ExportLogResult.Success;
                  }
-@@ -183,149 +191,198 @@
+@@ -183,149 +280,198 @@
          }
      }
- 
+
 -    // 获取符合条件的文件（日志+图片）
 -    private static List<FileInfoEx> GetEligibleFiles(string baseDirectory)
 -    {
@@ -733,7 +827,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
          var debugDir = Path.Combine(baseDirectory, "debug");
          var logsDir = Path.Combine(baseDirectory, "logs");
 +        var failuresDir = Path.Combine(baseDirectory, ".local", "arena-win-rate", "reader-failures");
- 
+
          if (options.IncludeMaaLog)
          {
 -            foreach (var file in GetMaaLogFiles(debugDir))
@@ -751,7 +845,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +            var namedMaaLogs = debugFiles.Where(file =>
 +                Path.GetFileName(file).StartsWith("maa.log", StringComparison.OrdinalIgnoreCase)).ToArray();
 +            var maaLogs = !legacy && namedMaaLogs.Length > 0 ? namedMaaLogs : debugFiles.Where(file =>
-+                Path.GetExtension(file).Equals(".log", StringComparison.OrdinalIgnoreCase)
++                (Path.GetExtension(file).Equals(".log", StringComparison.OrdinalIgnoreCase) || Archived(file))
 +                && (legacy || !Path.GetFileName(file).StartsWith("custom.log", StringComparison.OrdinalIgnoreCase))
 +                && !IsPathUnderFolder(file, ExcludedFolder));
 +            candidateFiles.UnionWith(maaLogs);
@@ -838,7 +932,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +        }
          return eligibleFiles;
      }
- 
+
 -    private static IEnumerable<string> GetMaaLogFiles(string debugDir)
 -    {
 -        if (!Directory.Exists(debugDir))
@@ -965,26 +1059,26 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +    {
          var fileInfo = new FileInfo(file);
          var now = DateTime.Now;
- 
-@@ -382,7 +439,7 @@
+
+@@ -382,7 +528,7 @@
              .Any(segment => segment.Equals(folderName, StringComparison.OrdinalIgnoreCase));
      }
- 
+
 -    private static void TryAddEligibleFile(List<FileInfoEx> eligibleFiles, string baseDirectory, string file)
 +    private static void TryAddEligibleFile(List<FileInfoEx> eligibleFiles, string baseDirectory, string file, List<string>? issues)
      {
          try
          {
-@@ -391,7 +448,7 @@
+@@ -391,7 +537,7 @@
                  .Replace(baseDirectory, "")
                  .TrimStart(Path.DirectorySeparatorChar);
              var isImage = IsImageFile(file);
 -            var lineCount = isImage ? 0 : CountLines(file);
-+            var lineCount = Path.GetExtension(file).Equals(".log", StringComparison.OrdinalIgnoreCase) ? CountLines(file) : 0;
- 
++            var lineCount = Path.GetExtension(LogName(file)).Equals(".log", StringComparison.OrdinalIgnoreCase) ? CountLines(file) : 0;
+
              eligibleFiles.Add(new FileInfoEx
              {
-@@ -403,7 +460,7 @@
+@@ -403,7 +549,7 @@
          }
          catch (Exception ex)
          {
@@ -992,18 +1086,49 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +            RecordExportIssue(issues, baseDirectory, file, ex);
          }
      }
- 
-@@ -452,7 +509,7 @@
-         source.CopyTo(destination);
-     }
- 
+
+@@ -412,11 +558,7 @@
+     {
+         try
+         {
+-            using var stream = new FileStream(
+-                filePath,
+-                FileMode.Open,
+-                FileAccess.Read,
+-                FileShare.ReadWrite | FileShare.Delete);
++            using var stream = OpenLog(filePath);
+
+             using var reader = new StreamReader(stream);
+             int count = 0;
+@@ -447,12 +589,20 @@
+     // 尝试以共享方式读取文件快照，降低“文件占用导致复制失败”的概率
+     private static void CopyFileSnapshot(string sourcePath, string destPath)
+     {
+-        using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+-        using var destination = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+-        source.CopyTo(destination);
+-    }
+-
 -    private static List<string> CreateArchiveVolumes(string sourceDirectory)
++        using var source = OpenLog(sourcePath);
++        try
++        {
++            using var destination = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
++            source.CopyTo(destination);
++        }
++        catch
++        {
++            if (File.Exists(destPath)) File.Delete(destPath);
++            throw;
++        }
++    }
++
 +    private static string CreateArchive(string sourceDirectory)
      {
          var files = Directory.GetFiles(sourceDirectory, "*", SearchOption.AllDirectories)
              .OrderBy(file => Path.GetRelativePath(sourceDirectory, file), StringComparer.Ordinal)
-@@ -462,26 +519,9 @@
- 
+@@ -462,26 +612,9 @@
+
          try
          {
 -            var singleArchive = Path.Combine(archiveDirectory, "archive.zip");
@@ -1032,10 +1157,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
          }
          catch
          {
-@@ -491,47 +531,6 @@
+@@ -491,47 +624,6 @@
          }
      }
- 
+
 -    private static List<List<string>> GroupFilesIntoVolumes(string sourceDirectory, IEnumerable<string> files)
 -    {
 -        var groups = new List<List<string>>();
@@ -1080,10 +1205,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
      private static void CreateArchive(string archivePath, string sourceDirectory, IEnumerable<string> files)
      {
          using var stream = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None);
-@@ -543,51 +542,15 @@
+@@ -543,51 +635,15 @@
          }
      }
- 
+
 -    private static async Task PublishArchiveVolumesAsync(IStorageFile saveFile, IReadOnlyList<string> archiveFiles)
 -    {
 -        var archiveDirectory = Path.GetDirectoryName(archiveFiles[0]);
@@ -1139,7 +1264,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
          }
          finally
          {
-@@ -597,34 +560,6 @@
+@@ -597,34 +653,6 @@
                  catch { /* ignore cleanup errors */ }
              }
          }
@@ -1173,8 +1298,8 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 -        public override void Write(ReadOnlySpan<byte> buffer) => BytesWritten += buffer.Length;
      }
  }
- 
-@@ -656,7 +591,8 @@
+
+@@ -656,7 +684,8 @@
      NoEligibleFiles,
      Failed,
      Blocked,
@@ -1182,7 +1307,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +    InProgress,
 +    Partial
  }
- 
+
  public enum ExportImageCategory
 diff --git a/MFAAvalonia/Helper/TaskOptionGenerator.cs b/MFAAvalonia/Helper/TaskOptionGenerator.cs
 --- a/MFAAvalonia/Helper/TaskOptionGenerator.cs
@@ -2494,7 +2619,7 @@ diff --git a/MFAAvalonia/AppRuntime.cs b/MFAAvalonia/AppRuntime.cs
 --- a/MFAAvalonia/AppRuntime.cs
 +++ b/MFAAvalonia/AppRuntime.cs
 @@ -163,6 +163,8 @@
- 
+
      public static void Initialize(string[] args, string instanceKey)
      {
 +        if (args.Length == 3 && args[0] == "--gkh-update-worker")
@@ -2502,11 +2627,19 @@ diff --git a/MFAAvalonia/AppRuntime.cs b/MFAAvalonia/AppRuntime.cs
          Args = ParseArguments(args);
          _instanceKey = instanceKey;
          _executablePath = Environment.ProcessPath;
+@@ -182,6 +184,7 @@
+         if (isNewInstance)
+         {
+             WriteInstanceRecord();
++            if (OperatingSystem.IsWindows()) _ = Task.Run(() => PortableStorage.Run(AppPaths.InstallRoot));
+             _pipeCancellation = new CancellationTokenSource();
+             _ = RunCommandPipeServerAsync(_pipeCancellation.Token);
+         }
 diff --git a/MFAAvalonia/Helper/DerivedFileUpdate.cs b/MFAAvalonia/Helper/DerivedFileUpdate.cs
 new file mode 100644
 --- /dev/null
 +++ b/MFAAvalonia/Helper/DerivedFileUpdate.cs
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,622 @@
 +using System;
 +using System.IO;
 +using System.IO.Compression;
@@ -2554,6 +2687,7 @@ new file mode 100644
 +        public string to { get; set; } = "";
 +        public string base_state_sha256 { get; set; } = "";
 +        public State @base { get; set; } = new();
++        public Dictionary<string, Asset>? repairs { get; set; }
 +        public string asset { get; set; } = "";
 +        public long bytes { get; set; }
 +        public string sha256 { get; set; } = "";
@@ -2738,6 +2872,68 @@ new file mode 100644
 +            }
 +        }
 +    }
++    // Legacy deltas carry all runtime files. Selective deltas carry only changes.
++    // In both cases remove obsolete pip files and empty distribution records.
++    private static bool ManagedRuntime(State target) => target.runtime_refresh
++        || target.compatibility["runtime_refresh"]?.ToString() == "1";
++
++    private static string RepairGroup(string path)
++    {
++        path = path.ToLowerInvariant();
++        if (path == "interface.json" || path.StartsWith("python/scripts/")) return "pip-yaml";
++        var name = path.Split('/')[3];
++        if (name.StartsWith("pip") || name.StartsWith("yaml") || name.StartsWith("pyyaml")) return "pip-yaml";
++        if (name.StartsWith("cv2") || name.StartsWith("opencv")) return "cv";
++        if (name.StartsWith("onnxruntime")) return "ort";
++        if (name.StartsWith("pil")) return "pillow";
++        if (name.StartsWith("faiss")) return "faiss";
++        return name.StartsWith("numpy") ? "numpy" : "small";
++    }
++
++    private static async Task RepairUnchanged(Plan plan, Step step, JsonObject release, HttpClient client,
++        Action<string, long, long>? progress)
++    {
++        var target = step.Metadata.target;
++        if (target.runtime_refresh || !ManagedRuntime(target)) return;
++        var delta = step.Metadata.delta!;
++        var groups = target.files.Where(p => RuntimeRefreshPath(p.Key)
++                && delta.@base.files.TryGetValue(p.Key, out var old) && old == p.Value)
++            .GroupBy(p => RepairGroup(p.Key));
++        long total = plan.Steps.Sum(s => s.Asset.bytes);
++        foreach (var group in groups)
++        {
++            var needed = group.Where(p =>
++            {
++                var path = PathIn(plan.Root, p.Key);
++                return !File.Exists(path) || !Hash(path).Equals(p.Value, StringComparison.OrdinalIgnoreCase);
++            }).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
++            if (needed.Count == 0) continue;
++            var name = $"GakumasHelper-repair-{target.version}-{group.Key}.gkhrepair";
++            if (delta.repairs == null || !delta.repairs.TryGetValue(group.Key, out var part) || part.name != name)
++                throw new InvalidDataException("当前版本未提供必要的依赖补件。");
++            var asset = ResolveAsset(release, name);
++            if (asset.bytes <= 0 || asset.bytes != part.bytes || !asset.sha256.Equals(part.sha256, StringComparison.OrdinalIgnoreCase)
++                || (total += asset.bytes) >= plan.Full.bytes * 0.8)
++                throw new InvalidDataException("依赖补件不匹配或超过增量预算。");
++            var local = Path.Combine(plan.Work, name);
++            await Download(client, asset, local, plan.Budget, progress);
++            var expected = group.Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
++            using var zip = ZipFile.OpenRead(local);
++            foreach (var entry in zip.Entries)
++            {
++                if (!expected.Remove(entry.FullName) || (entry.ExternalAttributes >> 16 & 0xF000) == 0xA000)
++                    throw new InvalidDataException("依赖补件含重复、链接或清单外文件。");
++                if (!needed.Remove(entry.FullName)) continue;
++                var path = PathIn(step.Directory, entry.FullName);
++                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
++                entry.ExtractToFile(path);
++                if (!Hash(path).Equals(target.files[entry.FullName], StringComparison.OrdinalIgnoreCase))
++                    throw new InvalidDataException("依赖补件校验失败。");
++            }
++            if (expected.Count != 0 || needed.Count != 0) throw new InvalidDataException("依赖补件不完整。");
++        }
++    }
++
 +    internal static async Task<Plan> Prepare(string root, string work, string localVersion, string targetVersion,
 +        List<JsonObject> catalog, HttpClient client, Action<string, long, long>? progress = null)
 +    {
@@ -2785,7 +2981,7 @@ new file mode 100644
 +            }
 +            if (plan.Steps.Count == 0 || plan.Steps.Sum(s => s.Asset.bytes) >= plan.Full.bytes * 0.8)
 +                throw new InvalidDataException("增量总量未节省至少20%，采用完整更新。");
-+            VerifyTree(root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, plan.Steps[0].Metadata.target.runtime_refresh);
++            VerifyTree(root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, ManagedRuntime(plan.Steps[0].Metadata.target));
 +            downloadingDelta = true;
 +            foreach (var step in plan.Steps)
 +            {
@@ -2794,6 +2990,8 @@ new file mode 100644
 +                step.Directory = Path.Combine(work, "step-" + step.Metadata.target.version);
 +                progress?.Invoke("正在解压并校验增量更新 " + step.Metadata.target.version, 0, 0);
 +                Extract(step, archive, false);
++                // Subsequent steps start from a freshly verified target, so only step one can need repair.
++                if (step == plan.Steps[0]) await RepairUnchanged(plan, step, releases[step.Metadata.target.version], client, progress);
 +            }
 +            plan.IsDelta = true;
 +            plan.Reason = "相邻增量链已完整校验";
@@ -2882,18 +3080,18 @@ new file mode 100644
 +        {
 +            foreach (var step in plan.Steps)
 +            {
-+                if (plan.IsDelta) VerifyTree(plan.Root, step.Metadata.delta!.@base, step.Metadata.delta!.base_state_sha256, step.Metadata.target.runtime_refresh);
++                if (plan.IsDelta) VerifyTree(plan.Root, step.Metadata.delta!.@base, step.Metadata.delta!.base_state_sha256, ManagedRuntime(step.Metadata.target));
 +                var target = step.Metadata.target;
 +                var deleted = plan.IsDelta ? step.Metadata.delta!.@base.files.Keys.Except(target.files.Keys)
 +                    : ManagedFiles(plan.Root).Where(p => p != StateName && !target.files.ContainsKey(p));
-+                if (target.runtime_refresh)
++                if (ManagedRuntime(target))
 +                    deleted = deleted.Concat(ManagedFiles(plan.Root).Where(p => RuntimeRefreshPath(p) && !target.files.ContainsKey(p))).Distinct();
 +                foreach (var relative in deleted.ToArray())
 +                {
 +                    beforeMutation?.Invoke(relative);
 +                    transaction.DeleteFile(PathIn(plan.Root, relative));
 +                }
-+                if (target.runtime_refresh) PruneObsoleteDistributionMetadata(plan.Root, target, transaction);
++                if (ManagedRuntime(target)) PruneObsoleteDistributionMetadata(plan.Root, target, transaction);
 +                foreach (var source in Directory.EnumerateFiles(step.Directory, "*", SearchOption.AllDirectories))
 +                {
 +                    var relative = Path.GetRelativePath(step.Directory, source).Replace('\\', '/');
@@ -2948,7 +3146,7 @@ new file mode 100644
 +        Directory.CreateDirectory(shadow);
 +        // A locally modified base must not supply the worker for a full repair.
 +        var workerSource = plan.IsDelta ? plan.Root : plan.Steps.Single().Directory;
-+        if (plan.IsDelta) VerifyTree(plan.Root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, plan.Steps[0].Metadata.target.runtime_refresh);
++        if (plan.IsDelta) VerifyTree(plan.Root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, ManagedRuntime(plan.Steps[0].Metadata.target));
 +        // Run an unchanged copy outside the install tree, including its own Core/runtime.
 +        foreach (var relative in ManagedFiles(workerSource))
 +        {
@@ -3002,7 +3200,22 @@ new file mode 100644
 +            // scheme-less pipe input. Only a network fallback needs the proxy.
 +            ExecuteWithFallback(plan, () => PrepareWorkerFull(plan, secrets)).GetAwaiter().GetResult();
 +            WriteResult(plan, "success", "更新完成，已核对全部目标文件。");
-+            Process.Start(new ProcessStartInfo(PathIn(plan.Root, plan.Executable)) { UseShellExecute = true, WorkingDirectory = plan.Root });
++            using var restarted = Process.Start(new ProcessStartInfo(PathIn(plan.Root, plan.Executable))
++                { UseShellExecute = true, WorkingDirectory = plan.Root });
++            if (restarted != null)
++            {
++                try
++                {
++                    var id = Path.GetFileName(plan.Work);
++                    var expected = Path.Combine(plan.Root, ".local", "updates", id);
++                    if (Guid.TryParseExact(id, "N", out _) && Path.GetFullPath(plan.Work).Equals(expected, StringComparison.OrdinalIgnoreCase))
++                    {
++                        using var mark = new StreamWriter(new FileStream(Path.Combine(plan.Work, "committed"), FileMode.CreateNew));
++                        mark.Write(id + " " + plan.Target.state_sha256);
++                    }
++                }
++                catch (Exception) { /* Success does not depend on future staging cleanup. */ }
++            }
 +            return 0;
 +        }
 +        catch (Exception error)
@@ -3175,3 +3388,202 @@ diff --git a/MFAAvalonia/Helper/JsonHelper.cs b/MFAAvalonia/Helper/JsonHelper.cs
      }
  
      // 加载配置（基于LoadJson）
+diff --git a/MFAAvalonia/Helper/PortableStorage.cs b/MFAAvalonia/Helper/PortableStorage.cs
+new file mode 100644
+--- /dev/null
++++ b/MFAAvalonia/Helper/PortableStorage.cs
+@@ -0,0 +1,194 @@
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.IO;
++using System.Linq;
++using System.Runtime.InteropServices;
++using System.Text.Json;
++using System.Threading.Tasks;
++using Microsoft.Win32.SafeHandles;
++
++namespace MFAAvalonia.Helper;
++
++// Best-effort housekeeping. No changes to settings, recordings or active logs.
++internal static class PortableStorage
++{
++    private static readonly HashSet<string> Compressible = new(StringComparer.OrdinalIgnoreCase)
++        { ".dll", ".exe", ".pyd", ".node", ".so", ".json", ".otf" };
++
++    [StructLayout(LayoutKind.Sequential)]
++    private struct HandleInfo
++    {
++        public uint Attributes, CreatedLow, CreatedHigh, ReadLow, ReadHigh, WrittenLow, WrittenHigh;
++        public uint Volume, LengthHigh, LengthLow, Links, IndexHigh, IndexLow;
++    }
++
++    [DllImport("kernel32.dll", ExactSpelling = true)]
++    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out HandleInfo info);
++
++    [DllImport("wofutil.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
++    private static extern int WofIsExternalFile(string path, out int external, out uint provider, IntPtr data, ref uint length);
++
++    internal static async Task Run(string root)
++    {
++        await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
++        if (!OperatingSystem.IsWindows() || !File.Exists(Path.Combine(root, DerivedFileUpdate.StateName))) return;
++        try { CleanCommitted(root); } catch (Exception) { /* Preserve ambiguous or locked directories. */ }
++        try { await CompactProgram(root).ConfigureAwait(false); } catch (Exception) { /* Optional NTFS support. */ }
++        while (true)
++        {
++            try { FileLogExporter.ArchiveRotated(root); } catch (Exception) { /* Never interrupt an active task. */ }
++            await Task.Delay(TimeSpan.FromMinutes(30)).ConfigureAwait(false);
++        }
++    }
++
++    private static bool Candidate(string file, string digest)
++    {
++        var info = new FileInfo(file);
++        if (!info.Exists || info.Length < 512000 || (info.Attributes & (FileAttributes.Compressed | FileAttributes.Encrypted
++            | FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0) return false;
++        uint length = 0;
++        if (WofIsExternalFile(file, out var external, out _, IntPtr.Zero, ref length) != 0 || external != 0) return false;
++        using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
++        return GetFileInformationByHandle(handle, out var details) && details.Links == 1
++            && DerivedFileUpdate.Hash(file).Equals(digest, StringComparison.OrdinalIgnoreCase);
++    }
++
++    internal static async Task<int> CompactProgram(string root)
++    {
++        var program = Path.Combine(Environment.SystemDirectory, "compact.exe");
++        var volume = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(root))!);
++        if (!File.Exists(program) || volume.DriveType != DriveType.Fixed || volume.DriveFormat != "NTFS") return 0;
++        var manifest = DerivedFileUpdate.PathIn(root, DerivedFileUpdate.StateName);
++        var state = JsonSerializer.Deserialize<DerivedFileUpdate.State>(File.ReadAllText(manifest));
++        if (state == null || state.schema_version != 1 || !state.files.ContainsKey("GAKUMAS_HELPER_BUILD.json")) return 0;
++        var files = new List<string>();
++        foreach (var pair in state.files)
++        {
++            if (!Compressible.Contains(Path.GetExtension(pair.Key)) || pair.Key.IndexOfAny(Path.GetInvalidPathChars()) >= 0
++                || pair.Key.Contains('*') || pair.Key.Contains('?') || DerivedFileUpdate.Protected(pair.Key)) continue;
++            try
++            {
++                var file = DerivedFileUpdate.PathIn(root, pair.Key);
++                if (Candidate(file, pair.Value)) files.Add(file);
++            }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
++        }
++        var applied = 0;
++        foreach (var batch in files.Chunk(12))
++        {
++            var args = new ProcessStartInfo(program)
++            {
++                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory,
++                RedirectStandardOutput = true, RedirectStandardError = true,
++            };
++            args.ArgumentList.Add("/C");
++            args.ArgumentList.Add("/I");
++            args.ArgumentList.Add("/EXE:LZX");
++            foreach (var file in batch) args.ArgumentList.Add(file);
++            using var process = Process.Start(args);
++            if (process == null) break;
++            await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null),
++                process.StandardError.BaseStream.CopyToAsync(Stream.Null), process.WaitForExitAsync()).ConfigureAwait(false);
++            if (process.ExitCode != 0) break;
++            foreach (var file in batch)
++            {
++                uint length = 0;
++                WofIsExternalFile(file, out var backed, out _, IntPtr.Zero, ref length);
++                if (backed != 0) applied++;
++            }
++            if (applied == 0) break;
++        }
++        return applied;
++    }
++
++    private static bool Plain(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
++
++    internal static void CleanCommitted(string root)
++    {
++        var data = Path.Combine(root, ".local");
++        var updates = Path.Combine(data, "updates");
++        if (!Directory.Exists(updates) || !Plain(data) || !Plain(updates)) return;
++        foreach (var directory in Directory.EnumerateDirectories(updates))
++        {
++            try { CleanOne(root, directory); }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
++            { /* A running worker or interrupted cleanup can be retried on a later launch. */ }
++        }
++    }
++
++    private static void CleanOne(string root, string directory)
++    {
++        var id = Path.GetFileName(directory);
++        if (!Guid.TryParseExact(id, "N", out _) || !Plain(directory)) return;
++        var marker = Path.Combine(directory, "committed");
++        var file = Path.Combine(directory, "plan.json");
++        if (!File.Exists(marker) || !Plain(marker) || !File.Exists(file) || !Plain(file)) return;
++        var plan = JsonSerializer.Deserialize<DerivedFileUpdate.Plan>(File.ReadAllText(file));
++        if (plan == null || plan.Steps.Count == 0 || plan.Target.state_sha256.Length != 64
++            || !plan.Target.state_sha256.All(Uri.IsHexDigit) || !Path.GetFullPath(plan.Root).Equals(Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase)
++            || !Path.GetFullPath(plan.Work).Equals(directory, StringComparison.OrdinalIgnoreCase)
++            || File.ReadAllText(marker) != id + " " + plan.Target.state_sha256) return;
++        var names = new HashSet<string>(StringComparer.Ordinal) { "full.zip", "worker", "full" };
++        var trees = new Dictionary<string, DerivedFileUpdate.State> { ["full"] = plan.Target.target };
++        var worker = plan.IsDelta ? plan.Steps[0].Metadata.delta?.@base : plan.Target.target;
++        if (worker == null) return;
++        trees["worker"] = worker;
++        foreach (var step in plan.Steps)
++        {
++            var version = step.Metadata.target.version;
++            names.Add(version + ".json");
++            names.Add("step-" + version);
++            trees["step-" + version] = step.Metadata.target;
++            var delta = step.Metadata.delta;
++            if (delta == null) continue;
++            var deltaName = $"GakumasHelper-delta-{delta.from}-to-{version}.gkhdelta";
++            if (delta.to != version || delta.asset != deltaName) return;
++            names.Add(deltaName);
++            if (delta.repairs != null)
++                foreach (var group in delta.repairs.Keys) names.Add($"GakumasHelper-repair-{version}-{group}.gkhrepair");
++        }
++        var files = new List<string>();
++        var folders = new List<string>();
++        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
++        {
++            if (entry == file || entry == marker) continue;
++            var name = Path.GetFileName(entry);
++            if (!Plain(entry) || !names.Contains(name)) return;
++            if (trees.TryGetValue(name, out var state))
++            {
++                if (!Directory.Exists(entry) || !Collect(entry, entry, state, files, folders)) return;
++            }
++            else if (File.Exists(entry)) files.Add(entry);
++            else return;
++        }
++        // No recursive deletion: a rollback folder, user files or a link abort the entire pass.
++        foreach (var path in files) File.Delete(path);
++        foreach (var path in folders) Directory.Delete(path);
++        File.Delete(file);
++        File.Delete(marker);
++        Directory.Delete(directory);
++    }
++
++    private static bool Collect(string root, string directory, DerivedFileUpdate.State state, List<string> files, List<string> folders)
++    {
++        foreach (var child in Directory.EnumerateFileSystemEntries(directory))
++        {
++            if (!Plain(child)) return false;
++            var key = Path.GetRelativePath(root, child).Replace('\\', '/');
++            if (DerivedFileUpdate.Protected(key)) return false;
++            if (Directory.Exists(child))
++            {
++                if (!state.files.Keys.Any(p => p.StartsWith(key + "/", StringComparison.Ordinal))
++                    || !Collect(root, child, state, files, folders)) return false;
++            }
++            else
++            {
++                if (key is not ("changes.json" or DerivedFileUpdate.StateName) && !state.files.ContainsKey(key)) return false;
++                files.Add(child);
++            }
++        }
++        folders.Add(directory);
++        return true;
++    }
++}

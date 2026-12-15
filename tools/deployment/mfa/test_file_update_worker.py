@@ -64,8 +64,8 @@ def prepare(args):
     assets = work / "assets"
     assets.mkdir()
     metadata = file_update.build_adjacent(target, root, assets)
-    operation = root / ".local/updates/worker-test"
-    stage = operation / "step"
+    operation = root / ".local/updates/af036318b24d45b29d915d66208ee4fd"
+    stage = operation / "step-v12.3.2"
     stage.mkdir(parents=True)
     with zipfile.ZipFile(assets / metadata["delta"]["asset"]) as archive:
         archive.extractall(stage)
@@ -163,6 +163,9 @@ def main(args):
             assert (root / path.relative_to(work / "target")).read_bytes() == path.read_bytes()
     status = json.loads((root / ".local/runtime-data/update-result.json").read_text())
     assert status["status"] == "success"
+    operation = root / ".local/updates/af036318b24d45b29d915d66208ee4fd"
+    expected = operation.name + " " + file_update.digest(root / file_update.STATE)
+    assert (operation / "committed").read_text() == expected
     assert (root / ".local/restart-count").read_text() == "1"
     evidence = {"status": "PASS", "worker": "actual MFA host and rebuilt Core", "parent_exit_gate": True,
                 "target_restarts": 1, "all_target_files_match": True, "no_game_or_GUI": True,

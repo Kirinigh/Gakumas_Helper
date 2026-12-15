@@ -50,7 +50,7 @@ def run(args):
         "/nostdlib+", "/target:exe", "/langversion:14", "/nullable:enable", f'/out:"{output}"',
         f'/reference:"{json_lib}"',
         *(f'/reference:"{p}"' for p in sorted(refs.glob("*.dll"))), f'"{work / "Program.cs"}"',
-        *(f'"{source / "MFAAvalonia/Helper" / name}"' for name in ("GitHubApiRequests.cs", "DerivedFileUpdate.cs")),
+        *(f'"{source / "MFAAvalonia/Helper" / name}"' for name in ("GitHubApiRequests.cs", "DerivedFileUpdate.cs", "PortableStorage.cs")),
     ]), encoding="utf-8")
     (work / "FileUpdateHarness.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": {
         "tfm": "net10.0", "framework": {"name": "Microsoft.NETCore.App", "version": runtime.name}}}))
@@ -68,6 +68,10 @@ def run(args):
                                       capture_output=True, timeout=10)
     (work / "directory-safety.log").write_bytes(directory_safety.stdout + directory_safety.stderr)
     directory_safety.check_returncode()
+    storage = subprocess.run([str(dotnet), str(output), "--committed-storage", str(work / "storage")],
+                             capture_output=True, timeout=20)
+    (work / "storage.log").write_bytes(storage.stdout + storage.stderr)
+    storage.check_returncode()
     releases, assets, packages = [], {}, {}
     payload = hashlib.shake_256(b"unchanged-runtime").digest(131072)
     for index in range(1, 5):
@@ -83,6 +87,8 @@ def run(args):
         dependency = package / "python/Lib/site-packages"
         dependency.mkdir(parents=True)
         (dependency / "same.py").write_text("release dependency")
+        (dependency / "cv2").mkdir()
+        (dependency / "cv2/library.pyd").write_bytes(hashlib.shake_256(b"unchanged opencv").digest(8192))
         (dependency / "numpy.py").write_text(f"dependency release {index}")
         metadata = dependency / f"numpy-{index}.dist-info"
         (metadata / "licenses").mkdir(parents=True)
@@ -105,6 +111,10 @@ def run(args):
         package_assets = work / "assets" / version
         package_assets.mkdir(parents=True)
         update = file_update.build_adjacent(package, packages.get(f"v0.5.{index - 1}"), package_assets)
+        if update["delta"]:
+            with zipfile.ZipFile(package_assets / update["delta"]["asset"]) as compact:
+                assert not any(key.endswith(("same.py", "library.pyd")) for key in compact.namelist())
+            assert set(update["delta"]["repairs"]) == {"cv", "small"}
         full = package_assets / f"MaaGakumasu-win-x86_64-{version}.zip"
         with zipfile.ZipFile(full, "w", compression=zipfile.ZIP_DEFLATED) as zipped:
             for path in package.rglob("*"):
@@ -133,6 +143,9 @@ def run(args):
                  ("changelog_extra_code", "v0.5.3", "execute", False, 1),
                  ("changelog_sidecar", "v0.5.3", "execute", False, 1),
                  ("runtime_drift", "v0.5.3", "execute", True, 1),
+                 ("cv_missing", "v0.5.3", "execute", True, 1),
+                 ("missing_repair", "v0.5.3", "execute", False, 1),
+                 ("bad_repair", "v0.5.3", "execute", False, 1),
                  ("runtime_drift_chain", "v0.5.1", "execute", True, 3),
                  ("chain", "v0.5.1", "execute", True, 3),
                  ("modified", "v0.5.1", "execute", False, 1),
@@ -179,6 +192,13 @@ def run(args):
             (root / "reverse/empty").mkdir()
         catalog = json.loads(json.dumps([r for r in releases if name != "missing" or r["tag_name"] != "v0.5.2"]))
         case_assets = dict(assets)
+        if name in {"cv_missing", "bad_repair", "missing_repair"}:
+            (dependency / "cv2/library.pyd").unlink()
+            part = next(a for a in catalog[-1]["assets"] if a["name"].endswith("-cv.gkhrepair"))
+            if name == "missing_repair":
+                catalog[-1]["assets"].remove(part)
+            if name == "bad_repair":
+                part["digest"] = "sha256:" + "f" * 64
         if name in {"explicit_full", "size_full", "corrupt_delta", "reserved_metadata"}:
             release = catalog[-1]
             metadata_asset = next(a for a in release["assets"] if a["name"].endswith(".json"))
@@ -239,6 +259,14 @@ def run(args):
         result.check_returncode()
         summary = json.loads(result.stdout.strip().splitlines()[-1])
         assert summary["chosen_delta"] == delta and summary["count"] == count, (name, summary)
+        fetched = [Path(assets[key]).name for key in summary["requests"] if key in assets]
+        repairs = [file for file in fetched if file.endswith(".gkhrepair")]
+        if name in {"adjacent", "chain"}:
+            assert not repairs
+        if name.startswith("runtime_drift"):
+            assert len(repairs) == 1 and repairs[0].endswith("-small.gkhrepair"), fetched
+        if name == "cv_missing":
+            assert len(repairs) == 1 and repairs[0].endswith("-cv.gkhrepair"), fetched
         if config["save_release"]:
             assert (root / "resource/Release.md").read_text() == "downloaded preview"
         if config["save_changelog"] or config["save_release"]:

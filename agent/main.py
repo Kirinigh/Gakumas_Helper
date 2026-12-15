@@ -324,6 +324,8 @@ def check_and_install_dependencies():
     """
     检查并安装依赖
     """
+    from portable_dependencies import prune_empty_metadata
+    prune_empty_metadata(Path(parent_dir))
     configure_maafw_binary_path()
     required_maafw = read_required_maafw_version()
     overlay_error = None

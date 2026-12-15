@@ -152,6 +152,43 @@ internal static class Program
     {
         _root = args.Single();
         Directory.CreateDirectory(_root);
+        await Case("rotated_log_round_trip", async input =>
+        {
+            const string rel = "debug/maafw.bak.2026.12.15-01.02.03.4.log";
+            var original = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("已结束的日志\n", 8192)));
+            Write(input, rel, original);
+            Write(input, "debug/maafw.log", original);
+            Write(input, "debug/custom.log", original);
+            var source = Path.Combine(input, rel);
+            var changed = File.GetLastWriteTimeUtc(source);
+            using (var writer = new FileStream(source, FileMode.Open, FileAccess.Write, FileShare.Read))
+            {
+                FileLogExporter.ArchiveRotated(input);
+                Assert(File.Exists(source) && !File.Exists(source + ".gz"), "A live writer must win");
+            }
+            FileLogExporter.ArchiveRotated(input);
+            FileLogExporter.ArchiveRotated(input);
+            Assert(!File.Exists(source) && File.Exists(source + ".gz"), "Rotation did not finish");
+            Assert(File.GetLastWriteTimeUtc(source + ".gz") == changed, "Rotation changed the time window");
+            Assert(new FileInfo(source + ".gz").Length < original.Length, "Expected compression");
+            var (result, entries) = await Export(input, new());
+            Assert(result == ExportLogResult.Success && entries[rel].SequenceEqual(original), "Original rotated log was not exported");
+            Assert(!entries.ContainsKey(rel + ".gz"), "Unexpected compressed export entry");
+            Assert(File.Exists(Path.Combine(input, "debug/maafw.log")) && File.Exists(Path.Combine(input, "debug/custom.log")), "Active log touched");
+        });
+        await Case("rotated_log_keeps_conflict_and_old_window", async input =>
+        {
+            const string rel = "debug/maafw.bak.2026.12.15-01.02.05.432.log";
+            const string old = "debug/maafw.bak.2026.12.05-01.02.03.12.log";
+            Write(input, rel, new string('x', 80000));
+            Write(input, rel + ".gz", "prior data");
+            Write(input, old, new string('y', 80000), 7);
+            FileLogExporter.ArchiveRotated(input);
+            Assert(File.ReadAllText(Path.Combine(input, rel)).Length == 80000, "Conflict lost original");
+            Assert(File.ReadAllText(Path.Combine(input, rel + ".gz")) == "prior data", "Conflict overwrote existing data");
+            var (result, entries) = await Export(input, null);
+            Assert(result == ExportLogResult.Success && !entries.ContainsKey(old), "Legacy time window changed");
+        });
         await Case("default_real_zip", async input =>
         {
             Populate(input);

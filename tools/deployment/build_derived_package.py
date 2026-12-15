@@ -150,6 +150,11 @@ MFA_CORE_WORKER_PROXY_PATCH_SCOPE = [
     *MFA_CORE_PREPARATION_PATCH_SCOPE,
     "file_update_worker_proxy_compatibility",
 ]
+MFA_CORE_STORAGE_PATCH_SCOPE = [
+    *MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+    "verified_runtime_reuse",
+    "portable_storage_and_rotated_logs",
+]
 FORBIDDEN_DERIVED_UPDATE_KEYS = frozenset(
     {"mirrorchyan_rid", "mirrorchyan_multiplatform"}
 )
@@ -634,6 +639,7 @@ def _validate_mfa_core_bundle(bundle: Path) -> dict[str, Any]:
             MFA_CORE_PATCH_SCOPE,
             MFA_CORE_PREPARATION_PATCH_SCOPE,
             MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+            MFA_CORE_STORAGE_PATCH_SCOPE,
         )
         or not isinstance(patch_sha256, str)
         or re.fullmatch(r"[0-9A-Fa-f]{64}", patch_sha256) is None

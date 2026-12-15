@@ -165,6 +165,11 @@ MFA_CORE_WORKER_PROXY_PATCH_SCOPE = [
     *MFA_CORE_PREPARATION_PATCH_SCOPE,
     "file_update_worker_proxy_compatibility",
 ]
+MFA_CORE_STORAGE_PATCH_SCOPE = [
+    *MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+    "verified_runtime_reuse",
+    "portable_storage_and_rotated_logs",
+]
 FORBIDDEN_DERIVED_UPDATE_KEYS = frozenset(
     {"mirrorchyan_rid", "mirrorchyan_multiplatform"}
 )
@@ -2259,6 +2264,7 @@ def _validate_mfa_core_build_binding(
             MFA_CORE_PATCH_SCOPE,
             MFA_CORE_PREPARATION_PATCH_SCOPE,
             MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+            MFA_CORE_STORAGE_PATCH_SCOPE,
         )
         or not isinstance(patch.get("sha256"), str)
         or SHA256_PATTERN.fullmatch(patch["sha256"]) is None
@@ -3208,6 +3214,11 @@ def build_release_assets(
                 if (output_dir / delta["asset"]).exists():
                     raise ReleaseBuildError("delta output already exists")
                 final_paths[delta["asset"]] = output_dir / delta["asset"]
+                for part in delta.get("repairs", {}).values():
+                    destination = output_dir / part["name"]
+                    if destination.exists():
+                        raise ReleaseBuildError("runtime repair output already exists")
+                    final_paths[part["name"]] = destination
         manifest_path = temporary_root / manifest_name
         manifest_payload = (json.dumps(release_manifest, ensure_ascii=False, indent=2) + "\n").encode(
             "utf-8"
@@ -3220,14 +3231,15 @@ def build_release_assets(
         checksums_path.write_text(
             f"{package_sha256}  {package_name}\n{manifest_sha256}  {manifest_name}\n"
             + "".join(f"{file_update.digest(temporary_root / name)}  {name}\n"
-                      for name in final_paths if name.endswith(".gkhdelta")),
+                      for name in final_paths if name.endswith((".gkhdelta", ".gkhrepair"))),
             encoding="ascii",
         )
 
         for name, final_path in final_paths.items():
             os.replace(temporary_root / name, final_path)
     return {"package": final_paths[package_name], "manifest": final_paths[manifest_name], "checksums": final_paths[checksums_name],
-            **{"delta": path for name, path in final_paths.items() if name.endswith(".gkhdelta")}}
+            **{"delta": path for name, path in final_paths.items() if name.endswith(".gkhdelta")},
+            **{name: path for name, path in final_paths.items() if name.endswith(".gkhrepair")}}
 
 
 def _parser() -> argparse.ArgumentParser:
