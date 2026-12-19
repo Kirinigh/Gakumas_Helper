@@ -19,10 +19,11 @@ def fold_card_ocr_title(title: str) -> str:
     return title.translate(_CARD_OCR_GLYPHS)
 
 
-def normalize_upgrade_title(title: str) -> str:
-    """D-047: preserve the card name and collapse any upgrade suffix to one +."""
+def normalize_upgrade_title(title: str, *, exact_grade: bool = False) -> str:
+    """Normalize the visual upgrade suffix, retaining its count for native rules."""
     base = title.rstrip('+＋⁺')
-    return base + ('+' if len(base) != len(title) else '')
+    count = len(title) - len(base)
+    return base + '+' * (count if exact_grade else bool(count))
 
 
 LIVE_CARD_NAME_BOXES = (

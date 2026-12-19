@@ -61,12 +61,14 @@ def _maa_client_size(hwnd):
     import ctypes
     from ctypes import wintypes
 
+    from utils.maa_input import MaaInputGeometryUnavailable
+
     user32 = ctypes.WinDLL('user32', use_last_error=True)
     user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetClientRect.restype = wintypes.BOOL
     rect = wintypes.RECT()
     if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
-        raise ValueError('hif_product_game_window_unavailable')
+        raise MaaInputGeometryUnavailable('hif_product_game_window_unavailable')
     return rect.right - rect.left, rect.bottom - rect.top
 
 

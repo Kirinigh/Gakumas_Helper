@@ -36,6 +36,19 @@ class CustomizationBadgeDecision:
     reason: str
 
 
+@lru_cache(maxsize=32)
+def _duplicate_label_regions(height: int, width: int) -> tuple[tuple[slice, slice], ...]:
+    """Cache only the 21 window coordinates, never the pixels or observations."""
+    import numpy as np
+
+    return tuple(
+        (slice(int(height * top), int(height * (top + 0.28))),
+         slice(int(width * left), int(width * (left + 0.54))))
+        for left in (0.08, 0.25, 0.42)
+        for top in np.linspace(0.04, 0.62, 7)
+    )
+
+
 def duplicate_marker_visual_features(card_image: Any) -> dict[str, float]:
     """Shortlist grey cards or neutral labels, without interpreting their text."""
 
@@ -45,39 +58,39 @@ def duplicate_marker_visual_features(card_image: Any) -> dict[str, float]:
     if not isinstance(card_image, np.ndarray) or card_image.ndim != 3 or card_image.shape[2] < 3:
         raise ValueError("duplicate-marker card image must be a BGR array")
     height, width = card_image.shape[:2]
-    inner = card_image[
+    region = np.s_[
         max(1, int(height * 0.08)) : max(2, int(height * 0.72)),
         max(1, int(width * 0.08)) : max(2, int(width * 0.92)),
-        :3,
     ]
+    pixels = card_image[:, :, :3]
+    inner = pixels[region]
     if inner.size == 0:
         raise ValueError("duplicate-marker card image is too small")
     hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
     saturation = hsv[:, :, 1]
-    channel_range = inner.max(axis=2) - inner.min(axis=2)
+    # Compute each pixel's extrema once for both the inner and full-card views.
+    b, g, r = cv2.split(pixels)
+    value = np.maximum(np.maximum(b, g), r)
+    spread = value - np.minimum(np.minimum(b, g), r)
+    channel_range = spread[region]
     # A duplicate overlay dims the art without necessarily desaturating it.
     # In particular, blue cards can fail both whole-card chroma gates. Look
     # separately for a light-on-dark neutral label; only OCR can exclude a card.
     # Slide vertically as labels can occur below card-face counters as well.
-    value = card_image[:, :, :3].max(axis=2)
-    neutral = (value - card_image[:, :, :3].min(axis=2)) <= 25
+    neutral = spread <= 25
+    dark = neutral & (value < 170)
+    light = neutral & (value >= 195)
     label_score = 0.0
-    for left_fraction in (0.08, 0.25, 0.42):
-        for top_fraction in np.linspace(0.04, 0.62, 7):
-            label_region = np.s_[
-                int(height * top_fraction) : int(height * (top_fraction + 0.28)),
-                int(width * left_fraction) : int(width * (left_fraction + 0.54)),
-            ]
-            label_neutral = neutral[label_region]
-            if not label_neutral.size:
-                continue
-            label_value = value[label_region]
-            score = min(
-                float((label_neutral & (label_value < 170)).mean()) / 0.30,
-                float((label_neutral & (label_value >= 195)).mean()) / 0.06,
-                float(label_neutral.mean()) / 0.75,
-            )
-            label_score = max(label_score, score)
+    for window in _duplicate_label_regions(height, width):
+        size = neutral[window].size
+        if not size:
+            continue
+        score = min(
+            np.count_nonzero(dark[window]) / size / 0.30,
+            np.count_nonzero(light[window]) / size / 0.06,
+            np.count_nonzero(neutral[window]) / size / 0.75,
+        )
+        label_score = max(label_score, score)
     return {
         "mean_saturation": round(float(saturation.mean()), 6),
         "median_saturation": round(float(np.median(saturation)), 6),

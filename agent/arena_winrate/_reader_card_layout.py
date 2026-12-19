@@ -18,11 +18,34 @@ from arena_winrate import (
 )
 from card_selection.model import isolate_card_candidates
 from arena_winrate._reader_io import read_screen_ocr
-from arena_winrate._reader_visual import _text
+from arena_winrate._source_ocr import prepare_source_ocr
+from arena_winrate._reader_visual import _box, _text, _value
 from arena_winrate.badge_reference import CardIdentityCache
 from arena_winrate._card_detector_input import prepare_card_detector_input
+from arena_winrate._detail_capture_evidence import frame_evidence_state
 
-from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.live_decision.simd_ocr import warm_vulkan_ocr, prefetch_vulkan_sequence, without_vulkan_cold_wait
+
+
+def _has_duplicate_marker(text: str) -> bool:
+    return "重複" in text or "制限" in text
+
+
+# Maa expands these defaults when the installed OCR node is queried at runtime.
+_DUPLICATE_BATCH_OCR_DEFAULTS = {
+    "color_filter": "", "index": 0, "model": "", "only_rec": False,
+    "replace": [], "roi": [0, 0, 0, 0], "roi_offset": [0, 0, 0, 0], "threshold": 0.3,
+}
+
+
+def frozen_card_candidate_boxes(port: Any, image: Any) -> tuple[tuple[int, int, int, int], ...] | None:
+    """Reuse only a successful detection from the current accepted triplet."""
+    entry = getattr(port, "_frozen_card_detections", {}).get(id(image))
+    if entry is None or entry[0] is not image:
+        return None
+    if not any(image is frame for frames in port._card_count_frames.values() for frame in frames):
+        return None
+    return entry[1]
 
 
 class CardLayoutReaderPort(Protocol):
@@ -54,6 +77,7 @@ class CardLayoutReaderPort(Protocol):
 
     _card_count_frames: Any
     _card_detection_observation: Any
+    _frozen_card_detections: dict[int, tuple[Any, tuple[tuple[int, int, int, int], ...]]]
     _card_duplicate_marker_diagnostics: Any
     _card_empty_diagnostics: Any
     _card_empty_flags: Any
@@ -144,7 +168,10 @@ class CardLayoutReader:
                 self.port._secondary_fixed_slot_fallback_enabled = True
             return
         except ArenaReaderError as error:
-            if group_index != 1:
+            if group_index != 1 or error.code not in {
+                "skill_card_layout_incomplete", "skill_card_layout_unstable",
+                "skill_card_content_generation_unstable", "skill_card_geometry_unstable",
+            }:
                 raise
             first_error = error
 
@@ -160,7 +187,11 @@ class CardLayoutReader:
             image=image,
         )
         assert first_error is not None
-        if rows and rows[0][0][1] <= int(image.shape[0] * 0.205):
+        if not rows:
+            # No measured displacement. Let the existing member recovery
+            # identify the page and any overlay before another gesture.
+            raise first_error
+        if rows[0][0][1] <= int(image.shape[0] * 0.205):
             if first_error.code == "skill_card_layout_incomplete":
                 raise ArenaReaderError(
                     "skill_card_secondary_row_missing",
@@ -283,7 +314,11 @@ class CardLayoutReader:
             raise ValueError("maximum_timeout_seconds must be at least the positive base timeout")
         if confirmation_grace_seconds < 0:
             raise ValueError("confirmation_grace_seconds cannot be negative")
-        frames: list[Any] = []
+        detections: list[tuple[Any, tuple[tuple[int, int, int, int], ...] | None]] = []
+        # Never carry the previous generation's detections through a recapture,
+        # including when the new capture times out or is cancelled.
+        self.port._frozen_card_detections = {}
+        frame_evidence_state(self.port).source_batch = None
         rows_by_group: dict[int, list[tuple[tuple[int, int, int, int], ...]]] = {index: [] for index in groups}
         content_by_group: dict[int, list[tuple[tuple[str, Any], ...]]] = {index: [] for index in groups}
         identity_by_group: dict[int, list[tuple[dict[str, Any], ...]]] = {index: [] for index in groups}
@@ -291,11 +326,14 @@ class CardLayoutReader:
         monotonic_started = self.clock.monotonic()
         deadline = monotonic_started + timeout_seconds
         absolute_deadline = monotonic_started + maximum_timeout_seconds
-        next_capture_not_before = monotonic_started
         capture_times: list[float] = []
         started = self.clock.perf_counter()
+        # GetTickCount64 can advance in 15.625 ms steps on Windows. Use the
+        # high-resolution counter for capture spacing, not the timeout clock.
+        next_capture_not_before = started
         last_error = "no complete card frame"
         last_failure_code = "skill_card_layout_unstable"
+        replaced_capture = False
         instability: dict[tuple[int, int], dict[str, Any]] = {}
 
         def instability_summary() -> tuple[dict[str, Any], ...]:
@@ -317,26 +355,37 @@ class CardLayoutReader:
             )
 
         while self.clock.monotonic() < deadline:
-            remaining = next_capture_not_before - self.clock.monotonic()
+            remaining = next_capture_not_before - self.clock.perf_counter()
             while remaining > 0:
                 self.port._sleep(remaining)
-                remaining = next_capture_not_before - self.clock.monotonic()
+                remaining = next_capture_not_before - self.clock.perf_counter()
             if self.clock.monotonic() >= deadline:
                 break
-            capture_started = self.clock.monotonic()
+            capture_started = self.clock.perf_counter()
             next_capture_not_before = capture_started + interval_seconds
-            image = self.port._capture()
+            image = None
             try:
+                image = self.port._capture()
+                observation = [image, None]
                 observed = self.port._validated_card_group_rows(
                     image,
                     groups,
                     allow_fixed_secondary=allow_fixed_secondary,
+                    detection_observation=observation,
                 )
             except ArenaReaderError as error:
+                if image is None:
+                    # Allow one failed job to interrupt sampling, never to
+                    # supply a vote, renew a deadline or authorize a swipe.
+                    if (error.code != "maa_screencap_failed" or replaced_capture
+                            or max(next_capture_not_before, self.clock.monotonic()) + 2 * interval_seconds >= deadline):
+                        raise
+                    replaced_capture = True
+                    self.port._increment("card_layout_capture_replacements")
                 last_error = str(error)
-                last_failure_code = "skill_card_layout_incomplete"
+                last_failure_code = error.code if image is None else "skill_card_layout_incomplete"
                 identity_caches.clear()
-                frames.clear()
+                detections.clear()
                 capture_times.clear()
                 for values in rows_by_group.values():
                     values.clear()
@@ -355,7 +404,7 @@ class CardLayoutReader:
                     "card_content_stability_check",
                     self.clock.perf_counter() - content_started,
                 )
-                geometry_shifted = bool(frames) and any(
+                geometry_shifted = bool(detections) and any(
                     self.port._card_rows_shifted(observed[index], previous_row) for index in groups for previous_row in rows_by_group[index]
                 )
                 content_deltas = (
@@ -366,7 +415,7 @@ class CardLayoutReader:
                         )
                         for index in groups
                     }
-                    if frames
+                    if detections
                     else {}
                 )
                 content_shifted = any(bool(delta["shifted"]) for deltas in content_deltas.values() for delta in deltas)
@@ -374,7 +423,7 @@ class CardLayoutReader:
                     if geometry_shifted:
                         self.port._increment("skill_card_layout_geometry_drift_resets")
                     identity_caches.clear()
-                    frames.clear()
+                    detections.clear()
                     capture_times.clear()
                     for values in rows_by_group.values():
                         values.clear()
@@ -452,7 +501,7 @@ class CardLayoutReader:
                     if extension_deadline > deadline:
                         deadline = extension_deadline
                         self.port._increment("card_stability_deadline_extensions")
-                frames.append(image)
+                detections.append((image, observation[1]))
                 capture_times.append(capture_started)
                 for index in groups:
                     rows_by_group[index].append(observed[index])
@@ -460,8 +509,8 @@ class CardLayoutReader:
                     identity_by_group[index].append(identities[index])
                 required_span = interval_seconds * 2
                 stable_span = capture_times[-1] - capture_times[0]
-                if len(frames) == 3 and stable_span + 1e-6 >= required_span:
-                    stable_frames = tuple(frames)
+                if len(detections) == 3 and stable_span + 1e-6 >= required_span:
+                    stable_frames = tuple(frame for frame, _ in detections)
                     self.port._card_content_generation_diagnostics = instability_summary()
                     self.port._badge_local_results.clear()
                     for index in groups:
@@ -502,6 +551,12 @@ class CardLayoutReader:
                         # three accepted signatures remain valid baselines so
                         # harmless render jitter does not create a false stop.
                         self.port._card_restoration_signatures[index] = tuple(content_by_group[index])
+                    # Empty detector results and aliased frame objects are
+                    # ineligible for reuse outside the original observation.
+                    if len({id(frame) for frame in stable_frames}) == 3:
+                        self.port._frozen_card_detections = {
+                            id(frame): (frame, boxes) for frame, boxes in detections if boxes
+                        }
                     self.port._add_timing(
                         "card_layout_stable_wait",
                         self.clock.perf_counter() - started,
@@ -510,9 +565,11 @@ class CardLayoutReader:
                         "card_layout_accepted_stable_span",
                         stable_span,
                     )
+                    if groups == (0, 1) and allow_fixed_secondary:
+                        frame_evidence_state(self.port).source_batch = prepare_source_ocr(self.port, stable_frames)
                     return
-                if len(frames) == 3:
-                    frames.pop(0)
+                if len(detections) == 3:
+                    detections.pop(0)
                     capture_times.pop(0)
                     for values in rows_by_group.values():
                         values.pop(0)
@@ -520,7 +577,7 @@ class CardLayoutReader:
                         values.pop(0)
                     for values in identity_by_group.values():
                         values.pop(0)
-            remaining = max(0.0, next_capture_not_before - self.clock.monotonic())
+            remaining = max(0.0, next_capture_not_before - self.clock.perf_counter())
             self.port._add_timing(
                 "card_stability_processing_overlap",
                 max(0.0, interval_seconds - remaining),
@@ -557,14 +614,13 @@ class CardLayoutReader:
     ) -> tuple[tuple[tuple[bool, ...], ...], list[dict[str, Any]]]:
         import cv2
 
-        observations = []
-        diagnostics = []
-        targets = set(int(index) for index in target_slots)
+        targets = sorted({int(index) for index in target_slots})
+        prepared = []
         for frame_index, image in enumerate(frames):
             height, width = image.shape[:2]
-            flags = [False] * len(row)
-            frame_diagnostics = []
-            for index in sorted(targets):
+            crops = {}
+            features = {}
+            for index in targets:
                 card_x, card_y, card_width, card_height = row[index]
                 left = max(0, int(round(card_x - card_width * 0.10)))
                 top = max(0, int(round(card_y - card_height * 0.10)))
@@ -575,33 +631,65 @@ class CardLayoutReader:
                 # lower margin so that marker text cannot escape the OCR crop.
                 bottom = min(height, int(round(card_y + card_height * 1.10)))
                 crop = image[top:bottom, left:right]
-                card_crop = image[
-                    card_y : card_y + card_height,
-                    card_x : card_x + card_width,
-                    :3,
-                ]
-                visual_features = (
+                enlarged = cv2.resize(crop, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC) if crop.size else None
+                crops[index] = ((left, top, right - left, bottom - top), enlarged)
+                if enlarged is not None and hasattr(self.port, "_runtime_counts"):
+                    self.port._increment("skill_card_duplicate_marker_ocr_requests")
+                features[index] = (
                     visual_features_by_slot[index][frame_index]
                     if visual_features_by_slot is not None
-                    else self.duplicate_marker_visual_features(card_crop)
-                )
-                texts_by_variant: dict[str, list[str]] = {}
-                if crop.size:
-                    enlarged = cv2.resize(
-                        crop,
-                        None,
-                        fx=3.0,
-                        fy=3.0,
-                        interpolation=cv2.INTER_CUBIC,
+                    else self.duplicate_marker_visual_features(
+                        image[card_y : card_y + card_height, card_x : card_x + card_width, :3],
                     )
+                )
+            prepared.append((crops, features))
+
+        # A three-label strip can consume several slots in one read. Do not
+        # speculate on individual crops when the original batch may run.
+        sequence = ()
+        if phase == "targeted" and len(prepared) == 3 and not any(
+            sum(pixels is not None and features[i].get("neutral_label_score", 0) >= 1.0
+                for i, (_, pixels) in crops.items()) == 3 for crops, features in prepared
+        ):
+            sequence = tuple(pixels for crops, _ in prepared for _, pixels in crops.values() if pixels is not None)
+            for pixels in sequence:
+                pixels.setflags(write=False)
+        with prefetch_vulkan_sequence(sequence):
+            return self._read_marker_crops(prepared, row, targets, phase)
+
+    def _read_marker_crops(self, prepared, row, targets, phase):
+        observations = []
+        diagnostics = []
+        allow_batch = True
+        for crops, features in prepared:
+            flags = [False] * len(row)
+            frame_diagnostics = []
+            batch = None
+            if allow_batch:
+                batch = self._read_duplicate_marker_batch(
+                    {index: value for index, value in crops.items()
+                     if value[1] is not None and features[index].get("neutral_label_score", 0) >= 1.0}, row,
+                )
+                # A batch must replace at least two calls to save work. Keep
+                # the remaining independent frames on the original route if it did not.
+                if batch is not None and len(batch) < 2:
+                    allow_batch = False
+            batched = batch or {}
+            for index in targets:
+                crop_box, enlarged = crops[index]
+                texts_by_variant: dict[str, list[str]] = {}
+                if index in batched:
+                    texts_by_variant["3x"] = batched[index]
+                    flags[index] = True
+                    self.port._increment("skill_card_duplicate_marker_batch_slot_acceptances")
+                elif enlarged is not None:
                     if hasattr(self.port, "_runtime_counts"):
-                        self.port._increment("skill_card_duplicate_marker_ocr_requests")
                         self.port._increment("skill_card_duplicate_marker_ocr_backend_calls")
                     started = self.clock.perf_counter()
                     try:
                         items = read_screen_ocr(
                             getattr(self.port, "context", None), self.port._ocr, enlarged,
-                            lambda rows: any(marker in _text(row) for row in rows for marker in ("重複", "制限")),
+                            lambda rows: any(_has_duplicate_marker(_text(row)) for row in rows),
                         )
                         texts = [_text(item) for item in items]
                     finally:
@@ -611,14 +699,13 @@ class CardLayoutReader:
                                 self.clock.perf_counter() - started,
                             )
                     texts_by_variant["3x"] = texts
-                    if any(marker in text for text in texts for marker in ("重複", "制限")):
-                        flags[index] = True
+                    flags[index] = any(_has_duplicate_marker(text) for text in texts)
                 frame_diagnostic = {
                     "slot": index + 1,
-                    "crop_box": [left, top, right - left, bottom - top],
+                    "crop_box": list(crop_box),
                     "texts": texts_by_variant,
                     "flag": flags[index],
-                    "visual_features": visual_features,
+                    "visual_features": features[index],
                 }
                 frame_diagnostics.append(frame_diagnostic)
             observations.append(tuple(flags))
@@ -630,6 +717,101 @@ class CardLayoutReader:
                 }
             )
         return tuple(observations), diagnostics
+
+    def _read_duplicate_marker_batch(self, crops, row) -> dict[int, list[str]] | None:
+        # The live two-slot case still needed a per-slot fallback. Batch only
+        # three likely labels on an already warm GPU.
+        if len(crops) != 3 or (worker := warm_vulkan_ocr()) is None:
+            return None
+        get_node_data = getattr(getattr(self.port, "context", None), "get_node_data", None)
+        if not callable(get_node_data):
+            return None
+        recognition = (get_node_data("ArenaReaderOCR") or {}).get("recognition", {})
+        if not isinstance(recognition, dict) or recognition.get("type") != "OCR":
+            return None
+        params = recognition.get("param", {})
+        if not isinstance(params, dict) or any(
+            key not in {"expected", "order_by"}
+            and (key not in _DUPLICATE_BATCH_OCR_DEFAULTS or value != _DUPLICATE_BATCH_OCR_DEFAULTS[key])
+            for key, value in params.items()
+        ):
+            return None
+
+        import numpy as np
+
+        self.port._check_cancelled()
+        self.port._increment("skill_card_duplicate_marker_ocr_batches")
+        self.port._increment("skill_card_duplicate_marker_ocr_backend_calls")
+        started = self.clock.perf_counter()
+        try:
+            # Keep each slot's original 3× pixels in a strip from this frame.
+            margin = 24
+            widths = [image.shape[1] for _, image in crops.values()]
+            heights = [image.shape[0] for _, image in crops.values()]
+            width = max(widths) + 2 * margin
+            height = sum(heights) + (len(crops) + 1) * margin
+            batch = np.full((height, width, 3), 255, dtype=np.uint8)
+            cells = {}
+            left = top = margin
+            for index, (_, image) in crops.items():
+                bottom, right = top + image.shape[0], left + image.shape[1]
+                batch[top:bottom, left:right] = image
+                cells[index] = (left, top, right, bottom)
+                top = bottom + margin
+
+            # A blank batch cell provides no evidence. Let the original
+            # per-slot route, including Maa, handle every unresolved crop.
+            try:
+                items = worker.read(batch, expected=(), threshold=0, order_by="Vertical") or ()
+            except (OSError, RuntimeError, KeyError, TypeError, ValueError):
+                items = ()
+            self.port._check_cancelled()
+            return self._match_duplicate_marker_batch(items, cells, crops, row)
+        finally:
+            elapsed = self.clock.perf_counter() - started
+            self.port._add_timing("skill_card_duplicate_marker_batch_ocr", elapsed)
+            self.port._add_timing("skill_card_duplicate_marker_ocr", elapsed)
+
+    @staticmethod
+    def _match_duplicate_marker_batch(items, cells, crops, row) -> dict[int, list[str]]:
+        matches = {}
+        ambiguous = set()
+        for item in items:
+            text = _text(item)
+            score = _value(item, "score", 0)
+            if not _has_duplicate_marker(text) or not isinstance(score, (int, float)) or not 0.3 <= score <= 1.0:
+                continue
+            try:
+                x, y, width, height = _box(item)
+            except (ArenaReaderError, TypeError, ValueError, OverflowError):
+                return {}
+            if width <= 0 or height <= 0:
+                return {}
+            touched = [index for index, (left, top, right, bottom) in cells.items()
+                       if max(x, left) < min(x + width, right) and max(y, top) < min(y + height, bottom)]
+            if len(touched) != 1:
+                ambiguous.update(touched)
+                continue
+            index = touched[0]
+            left, top, right, bottom = cells[index]
+            if not (left < x and top < y and x + width < right and y + height < bottom):
+                ambiguous.add(index)
+                continue
+            # The old 10% crop apron can include a neighbor's pixels. Confirm
+            # that the detected marker still belongs to the accepted source card.
+            crop_x, crop_y, _, _ = crops[index][0]
+            source_left = crop_x * 3 + x - left
+            source_right = source_left + width
+            source_center_y = crop_y * 3 + y - top + height / 2
+            owners = [slot for slot, (card_x, _, card_width, _) in enumerate(row)
+                      if max(source_left, 3 * card_x) < min(source_right, 3 * (card_x + card_width))]
+            card_x, card_y, card_width, card_height = row[index]
+            if (owners != [index] or not 3 * card_x <= source_left < source_right <= 3 * (card_x + card_width)
+                    or not 3 * card_y <= source_center_y < 3 * (card_y + card_height)):
+                ambiguous.add(index)
+                continue
+            matches.setdefault(index, []).append(text)
+        return {index: texts for index, texts in matches.items() if index not in ambiguous}
 
     @without_vulkan_cold_wait()
     def read_skill_card_excluded_duplicate_flags(
@@ -753,10 +935,10 @@ class CardLayoutReader:
     def _detect_card_rows(self, image: Any) -> tuple[tuple[tuple[int, int, int, int], ...], ...]:
         return canonical_skill_card_rows(image.shape, self.port._raw_card_candidate_boxes(image), image=image)
 
-    def _validated_card_group_rows(self, image: Any, groups: Sequence[int], **kwargs):
+    def _validated_card_group_rows(self, image: Any, groups: Sequence[int], *, detection_observation=None, **kwargs):
         """Share detector output only during this synchronous frame observation."""
         previous = getattr(self.port, "_card_detection_observation", None)
-        self.port._card_detection_observation = [image, None]
+        self.port._card_detection_observation = [image, None] if detection_observation is None else detection_observation
         try:
             return {index: self.port._validated_card_group_row(image, index, **kwargs) for index in groups}
         finally:
@@ -937,14 +1119,23 @@ class CardLayoutReader:
     ) -> tuple[tuple[int, int, int, int], ...]:
         self.port._check_cancelled()
         observation = getattr(self.port, "_card_detection_observation", None)
-        if observation is not None and observation[0] is image and observation[1] is not None:
+        in_observation = observation is not None and observation[0] is image
+        if in_observation:
+            reused = observation[1]
+            if reused is None:
+                # A newly sampled observation of even the same object must
+                # re-run the model and retire any older result for that object.
+                getattr(self.port, "_frozen_card_detections", {}).pop(id(image), None)
+        else:
+            reused = frozen_card_candidate_boxes(self.port, image)
+        if reused is not None:
             self.port._increment("card_detection_reuse_hits")
-            return observation[1]
+            return reused
         boxes = self.port._reader_compute(
             "card_detection",
             lambda: self.port._detect_raw_card_candidate_boxes(image),
         )
-        if observation is not None and observation[0] is image:
+        if in_observation:
             observation[1] = boxes
         return boxes
 
@@ -986,6 +1177,7 @@ def _card_content_generation_shifted(
             actual,
             expected,
             maximum_mean_absolute_error=maximum_mean_absolute_error,
+            include_diagnostics=False,
         )
     )
 

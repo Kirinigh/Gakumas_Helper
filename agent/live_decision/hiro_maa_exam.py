@@ -14,8 +14,9 @@ from .exam_hand import hiro_hand_click_box
 from .exam_loop import ExamResult, ExamNoProgress, ExamReobserved, ExamSettlement, ExamCardConfirmation
 from .hiro_runtime import hiro_module, hiro_binding, hiro_ui_templates
 from .hif_card_retry import read_exam_select_markers
-from .hif_upstream_ui import upstream_drink_actions
+from .hif_upstream_ui import HIF_SKIP_RECOGNITION, upstream_drink_actions
 from .hiro_maa_device import held_swipe, hiro_maa_ocr, hiro_maa_vision, maa_guard_screen
+from .idol_road_status import VisibleStatus
 from .high_score.contracts import ActionKind, DecisionKind
 
 
@@ -72,14 +73,30 @@ def maa_tower_ranking():
     vision = hiro_module('vision.tower')
     original = vision.my_rank
 
-    def player(image):
-        rank, confidence = original(image)
+    def player(image, white_frame=False):
+        rank, confidence = original(image, white_frame=white_frame)
         if rank is None and (visible := read_idol_road_live_ranking(image, lambda *_: None)) is not None:
             rank = visible['rank']
         return rank, confidence
 
     with _perception(vision, my_rank=player):
         yield vision
+
+
+def maa_tower_exam_hud(image, vision, context):
+    """Confirm an obscured turn label inside an already known tower session."""
+    if context is None or getattr(image, 'shape', ()) != (1280, 720, 3):
+        return False
+    if (not hiro_module('vision.hajime').lesson_turns_shown(image)
+            or vision.my_rank(image, white_frame=True)[0] is None
+            or hiro_module('vision.pages').dialog_header(image) is not None):
+        return False
+    health = context.run_recognition('ProduceRecognitionHealthFlag', image)
+    if health is None or not health.hit:
+        return False
+    node = 'ProduceRecognitionSkipRound'
+    skip = context.run_recognition(node, image, pipeline_override={node: HIF_SKIP_RECOGNITION})
+    return skip is not None and skip.hit
 
 
 def _key(action):
@@ -160,7 +177,7 @@ def read_action_overlay(image, kind, ocr, *, slow=False, restoring=False):
 
 def communication_frame(host, image, *, retry_only=False):
     """Supply Hiro's interrupt handler with Maa's dialog and OCR coordinates."""
-    empty = SimpleNamespace(img=image, has_dialog=False, boxes=(), dialog=None)
+    empty = SimpleNamespace(img=image, has_dialog=False, boxes=(), texts=(), dialog=None)
     header = hiro_module('vision.pages').dialog_header(image) if getattr(image, 'size', 0) else None
     if header is None:
         return empty
@@ -190,7 +207,7 @@ def communication_frame(host, image, *, retry_only=False):
     current = comm.comm_error(boxes)
     if current is None or (retry_only and current['kind'] != 'retry'):
         return empty
-    return SimpleNamespace(img=image, has_dialog=True, boxes=boxes,
+    return SimpleNamespace(img=image, has_dialog=True, boxes=boxes, texts=texts,
                            dialog=dict(kind='comm_error', title='通信エラー', y=title_y))
 
 
@@ -233,8 +250,10 @@ class MaaExam:
         self.waiting_since = None
         self.action_applied = False
         self.executing = False
+        self.dispatch_taps = None
         self.drink_point = None
         self.last_job = None
+        self.end_turn_job = None
         self.reconciling = False
         self.stale_streak = 0
         self.card_dispatch = None
@@ -247,6 +266,10 @@ class MaaExam:
         self.dialog_tap_phase = None
         self.dialog_confirmation_sent = False
         self.drink_use_sent = False
+        self.stalled_scene = None
+        self.stalled_recovery = None
+        self.stalled_attempts = []
+        self.stalled_until = None
 
     def restore_panel(self, saved):
         self.resumed_panel = saved['pending']
@@ -255,6 +278,9 @@ class MaaExam:
         self.dialog_confirmation_sent = any(t['phase'] == 'dialog-confirm' for t in self.resumed_panel['taps'])
         self.drink_use_sent = any(t['phase'] == 'drink-use' for t in self.resumed_panel['taps'])
         action = self.box.pending_action
+        if action.kind is ActionKind.END_TURN:
+            self.end_turn_job = next((tap['job'] for tap in self.resumed_panel['taps']
+                                      if tap['phase'] == 'primary'), None)
         if action.kind is ActionKind.PLAY_CARD:
             target = self.resumed_panel.get('card_target')
             self.card_target = tuple(target if target is not None else saved['boxes'][action.source_slot])
@@ -383,7 +409,8 @@ class MaaExam:
         if button is None or expected is not None and button[1] != expected:
             return False
         target, phase = button
-        if phase == 'dialog-confirm' and self.dialog_confirmation_sent:
+        if (phase == 'dialog-confirm' and self.dialog_confirmation_sent
+                or phase == 'drink-use' and self.drink_use_sent):
             return True
         self.tap(*self.rect(target).center, phase=phase)
         return True
@@ -419,7 +446,7 @@ class MaaExam:
             use = upstream_drink_actions(self.host.context, image).get('use')
             if use is not None:
                 phases = {tap['phase'] for tap in self.resumed_panel['taps']}
-                if phases == {'drink-open'}:
+                if phases == {'drink-open'} and not self.drink_use_sent:
                     self.tap(*self.rect(use).center, phase='drink-use')
                     return True
                 return True  # The use tap was sent. Let the loop observe its result.
@@ -474,11 +501,14 @@ class MaaExam:
                 decision = replace(decision, action=f'play:{slot}')
         elif action.kind is ActionKind.USE_DRINK:
             self.drink_point = tuple(frame.drinks[decision.slot][1][:2])
+        taps = []
+        self.dispatch_taps = taps
         self.executing = True
         try:
-            taps = upstream(decision, frame)
+            upstream(decision, frame)
         finally:
             self.executing = False
+            self.dispatch_taps = None
             self.drink_point = None
         if action.kind is ActionKind.PLAY_CARD and self.exam.PLAY_RESULT.get('confirmed'):
             self.confirm(self.card_target)
@@ -497,16 +527,12 @@ class MaaExam:
         action = self.box.pending_action
         if action is None or action.kind is not ActionKind.PLAY_CARD or not self.action_taps:
             return upstream(marker)
-        confirmed = self.host.card_confirmation is not None
-        if self.resumed_panel is not None and (confirmed or
+        if self.host.card_confirmation is not None or (self.resumed_panel is not None and
                 any(tap['phase'] != 'card-open' for tap in self.resumed_panel['taps'])):
             return False
         point = marker.rect.center
         if abs(self.rect(self.card_target).center.x - point.x) > self.exam.SELECT_DX:
-            # Before confirmation, follow Hiro's play pre-check and deselect
-            # the other card. After confirmation, leave it for state reconciliation.
-            if confirmed:
-                return False
+            # Follow Hiro's pre-check and deselect the other card.
             time.sleep(self.exam.SELECT_RECHECK_S)
             if not any(abs(row.rect.center.x - point.x) <= 30 and abs(row.rect.center.y - point.y) <= 30
                        for row in self.exam._selects(self.screenshot().img)):
@@ -523,11 +549,15 @@ class MaaExam:
             self.retapping_card = False
         if handled and self.exam.UNPLAYABLE.get('hit'):
             self.no_effect = True
-        elif handled and not confirmed and self.last_job != job:
+        elif handled and self.last_job is not None and self.last_job != job:
             self.confirm(self.card_target)
         return handled
 
     def wait_change(self, upstream, signature):
+        if not self.action_taps:
+            # Hiro's executor lists its intended taps even when Maa's latest
+            # slot check skipped dispatch. A later screen change cannot settle them.
+            return False
         self.waiting_since = time.monotonic()
         changed = upstream(signature)
         self.no_effect |= not changed or bool(self.exam.UNPLAYABLE.get('hit'))
@@ -586,6 +616,7 @@ class MaaExam:
             if save is not None:
                 save(request, self.host.live_screen.observation)
             self.box.bind_host_action(request, skip, legal)
+            action = skip
         if getattr(self.host, 'position_path', None) is not None:
             action = self.box.pending_action if not deselect and (
                 self.executing or forced_skip or phase or self.retapping_card) else None
@@ -606,6 +637,10 @@ class MaaExam:
                     self.host.exam_tap_phase = 'primary'
         try:
             self.last_job = self.host.click(point, purpose='hiro-exam' if not forced_skip else 'hiro-forced-skip')
+            if skip_point and action is not None and action.kind is ActionKind.END_TURN and self.last_job is not None:
+                self.end_turn_job = self.last_job
+            if self.dispatch_taps is not None and not deselect:
+                self.dispatch_taps.append(list(point))
             if phase == 'dialog-confirm' and self.last_job is not None:
                 self.dialog_confirmation_sent = True
             if phase == 'drink-use' and self.last_job is not None:
@@ -624,7 +659,61 @@ class MaaExam:
             self.waiting_since = time.monotonic()
             self.feedback = self.host.action_feedback(self.box.request, self.box.pending_action, hiro_ui=True)
 
-    def observe(self, image, *, allow_miss=False):
+    def dispatched_effect_pending(self):
+        action = self.box.pending_action
+        if action is None or not self.action_taps:
+            return False
+        return (self.dialog_confirmation_sent or self.drink_use_sent or self.end_turn_job is not None
+                or self.host.card_confirmation is not None
+                or (self.resumed_panel is not None and bool(self.resumed_panel['confirmed']
+                    or self.resumed_panel.get('choices') or self.resumed_panel.get('choice_progress'))))
+
+    @staticmethod
+    def _recovery_scene(hud):
+        return (hud.turns, hud.attribute, hud.score, hud.stamina, hud.genki, hud.hand,
+                hud.drinks, hud.playable, hud.end_available)
+
+    @staticmethod
+    def _recovery_facts(hud):
+        visible = {('hud', key, value) for key, value in hud.statuses}
+        typed = {('slot', row.effect_type, row.card_id, row.value, row.unit, row.turns, row.debuff)
+                 for row in hud.status_slots if isinstance(row, VisibleStatus) and not row.faint
+                 and not row.alternatives and (row.effect_type or row.card_id)
+                 and (row.value is not None or row.turns is not None)}
+        grades = {('grade', slot, hud.hand[slot]) for slot in hud.explicit_upgrade_slots - hud.estimated_upgrade_slots
+                  if 0 <= slot < len(hud.hand)}
+        return visible | typed | grades
+
+    @staticmethod
+    def _recovery_interstitial(image):
+        return (battle_dialog_header(image) is not None or battle_choice_buttons(image) is not None
+                or skill_card_confirm_button(image) is not None)
+
+    def _stable_recovery_scene(self, frame, receipt):
+        if (frame.screen is None or self.host.live_screen is None
+                or self._recovery_interstitial(frame.img)):
+            self.stalled_scene = None
+            return None
+        hud = frame.screen.observation
+        scene = self._recovery_scene(hud)
+        previous = self.host.live_screen.observation
+        baseline = self._recovery_scene(previous)
+        facts = self._recovery_facts(hud)
+        old_facts = self._recovery_facts(previous)
+        if hud.frame_id == previous.frame_id or scene == baseline and not facts - old_facts:
+            self.stalled_scene = None
+            return None
+        signature = receipt, scene
+        prior = self.stalled_scene
+        self.stalled_scene = signature, hud.frame_id, facts
+        if prior is None or prior[0] != signature or prior[1] == hud.frame_id:
+            return None
+        corroborated = facts & prior[2]
+        if scene == baseline and not corroborated - old_facts:
+            return None
+        return scene, corroborated
+
+    def observe(self, image, *, allow_miss=False, recover_stalled=False, recovery_evidence=None):
         request, action = self.box.request, self.box.pending_action
         if action is None:
             return True
@@ -638,6 +727,24 @@ class MaaExam:
                 observed = self.feedback.read(image)
         elif fresh is not None:
             observed = self.host.reobserve_pending(image, request, action)
+        if observed is None and fresh is not None and recover_stalled:
+            recover = getattr(self.host, 'recover_stalled_exam_action', None)
+            receipt = request.snapshot_id, action
+            same_receipt = self.stalled_recovery is not None and self.stalled_recovery[0] == receipt
+            if not same_receipt:
+                self.stalled_attempts = []
+            new_evidence = recovery_evidence is not None and all(
+                scene != recovery_evidence[0] or recovery_evidence[1] - facts
+                for scene, facts in self.stalled_attempts)
+            if recover is not None and (not same_receipt or len(self.stalled_attempts) == 1 and new_evidence):
+                self.stalled_recovery = receipt, fresh.observation.frame_id
+                if recovery_evidence is None:
+                    hud = fresh.observation
+                    recovery_evidence = self._recovery_scene(hud), self._recovery_facts(hud)
+                self.stalled_attempts.append(recovery_evidence)
+                self.stalled_scene = None
+                observed = recover(request, action, fresh)
+                self.stalled_until = time.monotonic() + self.exam.CHANGE_TIMEOUT if observed is None else None
         if isinstance(observed, ExamResult):
             if observed.terminal_step is None:
                 self.box.finish_on_observed_result(request.state, action, observed.score)
@@ -652,10 +759,7 @@ class MaaExam:
             self.box.observe_transition(request.state, action, observed)
             self.action_applied = True
         elif fresh:
-            if self.dialog_confirmation_sent or self.drink_use_sent:
-                return False
-            if self.resumed_panel is not None and (self.resumed_panel['confirmed']
-                    or self.resumed_panel.get('choices') or self.resumed_panel.get('choice_progress')):
+            if self.dispatched_effect_pending():
                 return False
             # Hiro returns to its exam loop after a first tap without SELECT.
             # The fresh position can clear this intent without another effect wait.
@@ -684,7 +788,35 @@ class MaaExam:
         self.resumed_panel = None
         self.dialog_confirmation_sent = False
         self.drink_use_sent = False
+        self.end_turn_job = None
         return True
+
+    def recover_before_reentry(self, image):
+        if not self.dispatched_effect_pending():
+            return
+        if self.observe(image, recover_stalled=True):
+            return
+        action = self.box.pending_action
+        if (self.stalled_recovery is not None and self.stalled_recovery[0] == (self.box.request.snapshot_id, action)
+                and self.stalled_until is not None and time.monotonic() < self.stalled_until):
+            return
+        if self.recognize(image).screen is None:
+            # Another loop can finish a choice or confirmation on its recognized panel.
+            if battle_choice_buttons(image) is not None:
+                return
+            overlay = read_action_overlay(image, action.kind, self.host.ocr, restoring=True)
+            if overlay is not None and (overlay[0] == 'dialog-confirm' and not self.dialog_confirmation_sent
+                                        or overlay[0] == 'drink-use' and not self.drink_use_sent):
+                return
+            if (action.kind is ActionKind.PLAY_CARD and not self.dialog_confirmation_sent
+                    and skill_card_confirm_button(image) is not None):
+                return
+        self._stop_unreconciled()
+
+    def _stop_unreconciled(self):
+        self.host.log(dict(event='hiro_exam_dispatched_action_unreconciled', job=self.last_job,
+                           snapshot_id=self.box.request.snapshot_id, action=_key(self.box.pending_action)))
+        raise ExamNoProgress('hiro_exam_dispatched_action_unreconciled')
 
     def ended(self, image):
         if self.settlement is not None:
@@ -730,8 +862,31 @@ class MaaExam:
         self.stale_streak = 0
 
     def read(self, frame, memory):
-        idle = self.box.pending_action is None
-        self.reconciling = frame.screen is not None and not self.observe(frame.img, allow_miss=True)
+        action = self.box.pending_action
+        idle = action is None
+        prior_recovery = self.stalled_recovery
+        attempted, attempted_frame = prior_recovery or (None, None)
+        evidence = None
+        receipt = None
+        if (action is not None and action.kind is ActionKind.PLAY_CARD and self.dispatched_effect_pending()
+                and self.host.card_confirmation is not None and self.waiting_since is not None
+                and time.monotonic() - self.waiting_since >= self.exam.CHANGE_TIMEOUT
+                and getattr(self.host, 'recover_stalled_exam_action', None) is not None):
+            receipt = self.box.request.snapshot_id, action
+            if (frame.screen is not None and frame.screen.observation.frame_id != attempted_frame
+                    and (receipt != attempted or self.stalled_until is not None
+                         and time.monotonic() <= self.stalled_until and len(self.stalled_attempts) == 1)):
+                evidence = self._stable_recovery_scene(frame, receipt)
+        self.reconciling = frame.screen is not None and not self.observe(
+            frame.img, allow_miss=True, recover_stalled=evidence is not None, recovery_evidence=evidence)
+        if self.stalled_recovery != prior_recovery:
+            # Inspection can change the active panel and capture fresh frames.
+            # This frame predates it even if the pending action was reconciled.
+            self.reconciling = True
+        elif (self.reconciling and receipt is not None and receipt == attempted and self.stalled_until is not None
+               and time.monotonic() >= self.stalled_until and frame.screen.observation.frame_id != attempted_frame
+              and not self._recovery_interstitial(frame.img)):
+            self._stop_unreconciled()
         if frame.screen is None or self.reconciling or self.settlement is not None:
             return None, 'maa_observation_pending'
         request = self.box.request
@@ -804,24 +959,37 @@ class MaaExam:
         if decision.kind != 'drink':
             return upstream(frame, state, decision)
         target = next((drink.binding for drink in state.drinks if drink.slot == decision.slot), None)
-        return next((index for index, (drink, _) in enumerate(frame.drinks) if drink.id == target), None)
+        slot = next((index for index, (drink, _) in enumerate(frame.drinks) if drink.id == target), None)
+        if slot is None:
+            # Hiro blocks the unlocatable action for this turn. Release the
+            # Maa intent through the same hook as a rejected stale preflight.
+            self.exam._not_executed(self, decision.action, '局面与画面对不上：飲料槽未定位')
+        return slot
 
     def refresh_live(self, frame, *, idle):
         screen = frame.screen
-        if self.host.same_live(screen, self.host.live_screen):
-            self.host.live_screen = screen
-        elif idle:
-            # A game-driven change between actions must reach the policy before the next input.
-            observed = self.host.reobserve_visible(frame.img, self.box.request, screen)
+        request = self.box.request
+        same = self.host.same_live(screen, self.host.live_screen)
+        rebind = (same and getattr(self.host, 'native_session', None) is not None
+                  and screen.observation.frame_id != request.snapshot_id)
+        if rebind and self.box.pending_action is not None:
+            return None
+        if rebind or (idle and not same):
+            # A native receipt must identify the same frame as the policy's
+            # decision, even when an animation left its visible state intact.
+            observed = self.host.reobserve_visible(frame.img, request, screen)
             if observed is None:
                 return None
             current, corrected = observed
             self.box.reobserve_idle(current)
             self.host.accept_live_screen(corrected, current)
+        elif same:
+            self.host.live_screen = screen
         if self.host.live_screen != screen:
             # The same image can be reconciled using the known card forms.
             updated = self.recognized_frame(frame.img, self.host.live_screen)
             frame.screen, frame.cards, frame.drinks = updated.screen, updated.cards, updated.drinks
+        self.card_rejected = False
         return self.box.request
 
     def confidence(self):
@@ -830,6 +998,16 @@ class MaaExam:
     def animate(self, upstream, image):
         if self.card_rejected or (self.reconciling and self.recognize(image).screen is not None):
             return False
+        action = self.box.pending_action if self.action_taps and self.last_job is not None else None
+        if action is not None and self.stalled_recovery is not None and self.stalled_recovery[0] == (
+                self.box.request.snapshot_id, action):
+            return False
+        if action is not None and action.kind is ActionKind.END_TURN and (progress := self.signature(image)) is not None:
+            (turns, stamina, genki), positions = progress
+            # An identity or score can be unreadable after the next hand has
+            # landed. Let observation reconcile the receipt without stage taps.
+            if positions and None not in (turns, stamina, genki) and turns < self.box.request.state.turns_remaining:
+                return False
         return upstream(image)
 
     def previews(self, state):
@@ -842,6 +1020,17 @@ class MaaExam:
             self.host.log(dict(event='hiro_maa_action', action=action.legal_key(),
                                job_id=self.last_job, observed_change=result.ok,
                                card_confirmation_sent=self.host.card_confirmation is not None))
+
+    def not_executed(self, key, why):
+        """Release Hiro's rejected intent before its next observation."""
+        action = self.box.pending_action
+        if (action is None or _key(action) != key or self.action_taps or self.resumed_panel is not None
+                or self.dialog_confirmation_sent or self.drink_use_sent):
+            return
+        self.box.discard_unsubmitted(self.box.request, action)
+        self.card_dispatch = None
+        self.card_rejected = action.kind is ActionKind.PLAY_CARD
+        self.host.log(dict(event='hiro_maa_unsubmitted_action_discarded', action=key, reason=why))
 
     def end(self, result):
         pass
@@ -909,7 +1098,7 @@ def _settled_exam_frame(screenshot):
     return hiro_module('produce.ops').wait_stable(shoot=screenshot, timeout=settle).img
 
 
-def _run_with_scene_reread(run, screenshot, ended, in_exam, settled, log):
+def _run_with_scene_reread(run, screenshot, ended, in_exam, settled, log, *, before_reentry=None):
     run()
     if settled():
         return
@@ -919,6 +1108,10 @@ def _run_with_scene_reread(run, screenshot, ended, in_exam, settled, log):
     if not in_exam(image):
         image = _settled_exam_frame(screenshot)
         if ended(image) or not in_exam(image):
+            return
+    if before_reentry is not None:
+        before_reentry(image)
+        if settled():
             return
     log(dict(event='hiro_exam_reentered', reason='current_exam_still_visible'))
     run()
@@ -1024,7 +1217,8 @@ def run_maa_exam(host, box, legal, *, label, session=None, formation_max_stamina
                 exam.run_exam(brain, label, recorder, bridge.ended, session=session, source=bridge, advisor=bridge)
 
             _run_with_scene_reread(run, lambda: bridge.screenshot().img, bridge.ended, bridge.in_exam,
-                                   lambda: bridge.settlement is not None, host.log)
+                                    lambda: bridge.settlement is not None, host.log,
+                                    before_reentry=bridge.recover_before_reentry)
     if bridge.settlement is None:
         raise ExamNoProgress('hiro_exam_ended_without_game_result')
     return bridge.settlement
@@ -1039,17 +1233,34 @@ def run_maa_screen_exam(host, read_result, *, label, retry=False, session=None, 
     exam = hiro_module('exec.exam')
     screen_exam = hiro_module('defaults.exam_state')
     base_source = screen_exam.ScreenExamStateSource
+    drink_view = hiro_module('brain.cards').drink_view
+    drink_columns = {x: slot for slot, (x, _) in enumerate(hiro_module('vision.items').DRINK_CENTERS)}
+    screen_cache = getattr(host, '_screen_attempt_cache', None)
     brain, advisor, recommend = build_battle_policy(policy, backend='screen', host=host,
                                                    opening_drinks=opening_drinks)
 
+    def physical_drinks(frame):
+        # Hiro supplies one box per recognized bottle. Empty slots are absent
+        # from that list, and two bottles may have the same master ID.
+        return {slot: (index, drink) for index, (drink, (x, _, width, _)) in enumerate(frame.drinks)
+                if drink is not None and (slot := drink_columns.get(x + width // 2)) is not None}
+
     class ScreenSource(base_source):
+        exam_seen = False
+
         def read(self, frame, memory):
             raw = getattr(frame, 'raw', None) or screen_exam.read_screen(frame.img)
             frame.raw = host.fill_hiro_hand_slots(frame.img, raw, frame.cards)
             if frame.raw is not raw:
                 frame._hand = frame.raw['hand']
             state, cause = super().read(frame, memory)
-            if state is None or recommend is None:
+            if state is None:
+                return state, cause
+            if screen_cache is not None and not self.exam_seen:
+                screen_cache.screen_exam_opened()
+                self.exam_seen = True
+            state.drinks = [drink_view(slot, drink) for slot, (_, drink) in physical_drinks(frame).items()]
+            if recommend is None:
                 return state, cause
             choice = recommend(frame, state)
             if choice is None:
@@ -1081,9 +1292,10 @@ def run_maa_screen_exam(host, read_result, *, label, retry=False, session=None, 
     device.screenshot = screenshot
     recorder = SimpleNamespace(log=lambda event, **data: host.log(dict(event=event, **{
         key: value for key, value in data.items() if key != 'image'})))
-    with (hiro_maa_route(device, host.ocr, dialog_words=_exam_dialog_words(label)), maa_tower_ranking(),
+    with (hiro_maa_route(device, host.ocr, dialog_words=_exam_dialog_words(label)),
           maa_exam_session(host.log, session) as session,
           ExitStack() as providers):
+        tower_vision = providers.enter_context(maa_tower_ranking()) if label.startswith('tower-') else None
         if hasattr(exam, 'pick_advisor'):
             strategy = hiro_module('strategy')
             config = strategy.Strategy()
@@ -1091,12 +1303,31 @@ def run_maa_screen_exam(host, read_result, *, label, retry=False, session=None, 
         if retry:
             host.enter_same_formation_retry()
         source = ScreenSource()
+        upstream_slot = exam._screen_slot
+
+        def screen_slot(frame, state, decision):
+            if decision.kind != 'drink':
+                return upstream_slot(frame, state, decision)
+            visible = physical_drinks(frame).get(decision.slot)
+            intended = next((drink for drink in state.drinks if drink.slot == decision.slot), None)
+            if visible is not None and intended is not None and visible[1].id == intended.drink_id:
+                return visible[0]
+            return None
+
+        providers.enter_context(_perception(exam, _screen_slot=screen_slot))
 
         def run():
             exam.run_exam(brain, label, recorder, ended, session=session, source=source, advisor=advisor)
 
         def in_exam(image):
             classifier = classify or hiro_module('runtime.tower_play').tower_classify
+            if tower_vision is not None:
+                if tower_vision.is_tower_exam_in_run(image):
+                    return True
+                hit = classifier(image)
+                if hit is not None and hit.name != 'unknown':
+                    return hit.name in ('EXAM', 'HIF_EXAM', 'TOWER_EXAM')
+                return maa_tower_exam_hud(image, tower_vision, getattr(host, 'context', None))
             return (_is_hiro_exam_page(image, classifier, lesson=label.startswith('hajime-lesson'))
                     or label == 'cultivation-recommended' and _is_hiro_exam_page(image, classifier, lesson=True))
 

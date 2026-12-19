@@ -66,6 +66,24 @@ def test_normalized_capture_can_use_an_unlisted_but_stable_client_size(size):
         test_input_checks_observed_size_and_every_actual_process(size, None, actual, require_calibrated_size=False)
 
 
+def test_zero_size_during_endpoint_verification_has_a_geometry_specific_error():
+    with pytest.raises(maa_input.MaaInputGeometryUnavailable, match='size changed'):
+        test_input_checks_observed_size_and_every_actual_process((1082, 1923), None, (0, 0),
+                                                                 require_calibrated_size=False)
+
+
+def test_failed_win32_client_rect_has_a_geometry_specific_error():
+    from utils.maa_input import MaaInputGeometryUnavailable
+
+    from agent.route.bootstrap import _maa_client_size
+
+    user32 = Mock()
+    user32.GetClientRect.return_value = 0
+    with (patch.object(maa_input.ctypes, 'WinDLL', return_value=user32),
+          pytest.raises(MaaInputGeometryUnavailable, match='hif_product_game_window_unavailable')):
+        _maa_client_size(5)
+
+
 @pytest.mark.parametrize('size', [(480, 855), (478, 853), (719, 1280), (1280, 720),
                                  (540, 962), (543, 963), (480,), (480.0, 853), [480, 853], None])
 def test_unknown_client_geometry_never_reaches_windows(size):

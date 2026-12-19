@@ -42,7 +42,7 @@ from .high_score.contracts import (
 )
 from .high_score.state_copy import register_copy_record
 
-_MASTER_SHA256 = 'df07a2299138735d4847430bbb4db2f158408221da4fed0d24fbb1e4fb613395'
+_MASTER_SHA256 = '356d02de14a485b35c64c77d28610a018926f052b272e62f46ed6cf0e697a412'
 _FAMILIES = {
     172: ('p_card-02-men-3_004', 'produce'),
     516: ('p_card-02-act-1_037', 'produce'),
@@ -86,7 +86,8 @@ def _tower_catalog_rows(table, pattern):
     shared = shared_master_rows('tower-runtime', (table,), revision=_MASTER, pattern=pattern)
     if shared is not None:
         return tuple(shared[table])
-    path = hiro_runtime_root() / 'vendor/gakumas-player/data/master' / _MASTER / 'catalog.sqlite'
+    from .packed_master import master_directory
+    path = master_directory(hiro_runtime_root(), _MASTER) / _MASTER / 'catalog.sqlite'
     if not path.is_file():
         return ()
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:

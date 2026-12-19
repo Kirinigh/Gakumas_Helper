@@ -164,3 +164,44 @@ game accuracy and complete produce-flow acceptance remain unverified.
 上游目录在固定生产修订 `93f5d49a8b24667dfc4aacb335b6ea487930f801` 改用 CSV，构建及正常更新均使用同修订的官方转换器派生 JSON，并验证真实源码、转换器及派生结果。此格式兼容不替代卡牌身份和参考继承检查。正式910基底与922目录的兼容只接受完整922条内容、字段类型及数组顺序一致的转换结果。
 
 上述来源、旧数据继承和禁用状态须由本批离线发布检查复核；真实 DMM 独立样本、完整竞技场读取和节拍验收仍待完成，不将来源自查询或保存样本回放称为实机通过。既有来源和权利声明继续适用。
+
+### v1.0.1 新卡与偶像图库
+
+- 技能卡 936–939 和 P 道具 526–529 的身份和强化关系由固定的正式目录与原生主表复核。技能参考使用 PC 清单 `705100:0097` 的两份发行方原画及固定的社区普通／强化界面图，P 道具参考和正文使用 [gakumas-tools 固定部署 b5b62dde](https://github.com/gakumas-tools/gakumas-tools/tree/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84) 中的公开图标和详情。随包提供数值参考、强化标记及结构化数据。目录数据和项目代码各按原许可证发布，游戏图形权利仍归权利人。 [P 道具来源与逐项摘要](tools/p-item-embedding/evidence/p_item_production_source_published_ui_20261208.json)
+- 固定 Hiro 的偶像头像识别图库从 504 张补到 551 张。新增 47 张来自 [KAA 固定数据包](https://github.com/kotonebot/kaa-game-data/releases/tag/data-edc305aac3ac0204806c96164ce36fb795ba81e1)，源档 SHA-256 为 `46d66cbe64198443573c251587221cc35615e54b5c4a724846cfd0c19212bca7`，按运行清单逐张绑定。游戏图像随识别资料提供，其权利仍归原权利人。
+
+配套竞技场模拟组件固定 [gakumas-tools 生产修订 8827b07f](https://github.com/gakumas-tools/gakumas-tools/tree/8827b07f5aefa0b67c873723551ddf0e6b245873)。首次构建固定源树及依赖，技能、P 道具、费用参考与正文按随包清单校验。配套 MFA Core 源自 [MFAAvalonia v2.15.2](https://github.com/MaaXYZ/MFAAvalonia/tree/6065fe33798b72906c5079fa6f210646801d9a5c)，使用 [.NET SDK 10.0.400](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 的确定性构建。对应补丁与原有构建方式见 [MFA Core 补丁](tools/deployment/mfa/MFAAvalonia-v2.15.2-resource-update-github-fallback.patch)。Hiro、Rust 和 SIMD OCR 对应源码与 v1.0.0 的固定运行时相同。
+
+### Hiro runtime in v1.0.2
+
+The bundled Hiro runtime is fixed to [matto49/hiro-gakumas-hero](https://github.com/matto49/hiro-gakumas-hero/tree/204f5d8859d88cd3ad31ed817155c517cf32de16) and the [master-data snapshot](https://github.com/vertesan/gakumasu-diff/tree/928da0de728506cac1e90deeffd4e0f9aa56fa27) at `928da0de728506cac1e90deeffd4e0f9aa56fa27`. The pinned input manifest SHA-256 is `9fddd3f900f22f8f3a5846b417f214889f0bd0bb2f0597b5d308cdf7b539aa4e`. The bundled manifest SHA-256 is `efb8aa2f7108da7d9b9c0ca28e0fccfd448a85dde5408a92e41111fe3dda0266`. The paired SQLite catalog SHA-256 is `25166a6955374377475e89d8be3689e98867a4735c432fc9465c68fda782cc9a`.
+
+The runtime uses both the pinned recognition pack and the KAA game-image references loaded by Hiro. Its 551-image idol gallery already includes the 47 references shipped in the preceding release. The fixture and font notices retain the provenance and rights of the game assets. Hiro's source licenses apply to its software, and the GakumasHelper license applies to its adapter. Additional source and license details are in `THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md`.
+
+The build recompresses the PNG pixel streams in the two pinned skill-card directories (4,163 files). File names and non-pixel PNG chunks are retained, and Pillow and OpenCV both decode each transformed image to identical pixels. An additional 21 UI templates retain the same decoded pixels after removal of EXIF metadata.
+
+### v1.0.2 compact repack
+
+The compact repack derives all four recognition indexes from the pinned v1.0.2 galleries. The shipped Hiro Python files contain the indexed loaders and retain the detailed deck review and existing desktop integration. The project source revision and pinned Hiro and master revisions are preserved. See the runtime manifest for exact artifact bindings.
+
+The original runtime manifest is `efb8aa2f7108da7d9b9c0ca28e0fccfd448a85dde5408a92e41111fe3dda0266`. The compact runtime manifest is `fe1e53435c67bf5b305923b5099911ced03daca3497f73a0f1ff9851df8eabde`. It removes 4,206 stock card PNG paths after inventory verification. The corresponding-source archive contains the actual indexed reader source.
+
+### v1.0.3 updater proxy repair
+
+The MFA Core patch `E466B4437C7DCB8B9394ED9EA6F2ACC34DAF2CC9A773D425EBDE88527D71F44A` rebuilds the updater as `DA27DF68AFE2AE054E6FF4EFE7B7E7CC64ECF1E13164DC4A0A3463C5BBE6C7A7` from the pinned v2.15.2 source. The corresponding-source archive includes that source, the exact patch and build manifest. The compressed Hiro runtime and all recognition assets retain the compact v1.0.2 bytes.
+
+### v1.0.4 arena, recognition and cultivation
+
+The production snapshot for season 57 is [gakumas-tools/gakumas-tools at e186e903](https://github.com/gakumas-tools/gakumas-tools/tree/e186e9036362f913dc592f9628fcdb94b17bdb5f). The engine retains the historical project URL in its component manifest. Its 83-file source archive and the upstream BSD-3-Clause license accompany this release. Game data and artwork retain their respective rights. The engine code license does not grant rights to the game's content.
+
+The skill and arena galleries share the existing table of 3,445 upgrade markers. All 939 previously enabled skill IDs retain their recognition data. IDs 940 and 941 and P-item IDs 530 and 531 are catalog entries only. Their placeholder images are disabled for recognition. The 464 P-item references and the existing HIF masks are retained. Card 47 now has a typed stamina cost and is no longer in the generic cost set. The other 53 generic references are unchanged.
+
+The bundled text recognition helper is rebuilt from the SIMD OCR helper source under tools/task275/simd_ocr in this release. The pinned Hiro runtime, its corresponding source, and the v1.0.3 MFA Core patch are unchanged. The cultivation and arena changes reside in this project's host code.
+
+### v1.0.5 portable resources and updater
+
+The pinned Hiro revision and master commit are unchanged. `tools/deployment/compact_runtime.py` derives idol histograms, the two distinct support matrices, and per-reader item templates from the verified v1.0.4 stock inputs. Drinks use the existing source-file map. The additional nine item images remain available for formation matching. The original game assets and all of these derived representations retain the same attribution and rights boundaries. The original game images are not relicensed under the source code licenses.
+
+The bundled master tables use the original table codec and reconstruct the same SQLite database under the protected runtime data directory. The modified Hiro readers are supplied as `tools/deployment/hiro/portable-stock.patch` and as complete source in the corresponding source archive. The client-side cache builder follows the database schema of the pinned gakumas-player source included in that archive.
+
+The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF457321F9` produces `MFAAvalonia.Core.dll` with SHA-256 `16958A4829D03C1D89D687B8FF1634182A1195AA9C1EC2CB27FD4C7F5F954239`. The upstream source, compiler and offline dependency pins remain unchanged. The updated code handles selective file repair, rotated logs, verified staging cleanup and background file compression.

@@ -3,6 +3,8 @@
 The release packer accepts only a candidate already produced by
 ``build_derived_package.py`` for the project's own update repository.  It
 revalidates the candidate before writing immutable GitHub Release assets.
+After changing the bundled RIS catalog, rebuild the derived candidate with
+that catalog before sealing the release.
 """
 
 from __future__ import annotations
@@ -153,6 +155,20 @@ MFA_CORE_PATCH_SCOPE = [
     "diagnostic_log_export",
     "dynamic_option_cases",
     "startup_template_and_saved_layout",
+]
+MFA_CORE_PREPARATION_PATCH_SCOPE = [
+    *MFA_CORE_PATCH_SCOPE,
+    "task_stop_run_isolation",
+    "arena_daily_preparation_next_season",
+]
+MFA_CORE_WORKER_PROXY_PATCH_SCOPE = [
+    *MFA_CORE_PREPARATION_PATCH_SCOPE,
+    "file_update_worker_proxy_compatibility",
+]
+MFA_CORE_STORAGE_PATCH_SCOPE = [
+    *MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+    "verified_runtime_reuse",
+    "portable_storage_and_rotated_logs",
 ]
 FORBIDDEN_DERIVED_UPDATE_KEYS = frozenset(
     {"mirrorchyan_rid", "mirrorchyan_multiplatform"}
@@ -455,6 +471,11 @@ def _ris_csv_derived_file_count(manifest: Mapping[str, Any], files: Mapping[str,
         and relative.endswith(".json")
     }
     derived = data["files"]
+    # Upstream ships additions.json directly in its source tree. Its bytes are
+    # checked in the promoted payload, independent of the CSV projections.
+    additions = "node_modules/gakumas-data/json/additions.json"
+    if additions not in derived:
+        json_inventory.discard(additions)
     expected_csv = set()
     for relative, item in derived.items():
         match = re.fullmatch(r"node_modules/gakumas-data/json/([a-z_]+)\.json", relative) if isinstance(relative, str) else None
@@ -2239,7 +2260,12 @@ def _validate_mfa_core_build_binding(
     )
     if (
         patch.get("path") != MFA_CORE_PATCH_PATH
-        or patch.get("scope") != MFA_CORE_PATCH_SCOPE
+        or patch.get("scope") not in (
+            MFA_CORE_PATCH_SCOPE,
+            MFA_CORE_PREPARATION_PATCH_SCOPE,
+            MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+            MFA_CORE_STORAGE_PATCH_SCOPE,
+        )
         or not isinstance(patch.get("sha256"), str)
         or SHA256_PATTERN.fullmatch(patch["sha256"]) is None
     ):
@@ -2516,6 +2542,11 @@ def _validate_candidate(
         or re.fullmatch(r"[0-9a-f]{40}", source["revision"]) is None
     ):
         raise ReleaseBuildError("candidate public source provenance is invalid")
+
+    try:
+        derived_package._validate_arena_period_selector(candidate, interface)
+    except derived_package.BuildError as error:
+        raise ReleaseBuildError(str(error)) from error
 
     critical_files = build.get("critical_files")
     if not isinstance(critical_files, dict) or not critical_files:
@@ -3183,6 +3214,11 @@ def build_release_assets(
                 if (output_dir / delta["asset"]).exists():
                     raise ReleaseBuildError("delta output already exists")
                 final_paths[delta["asset"]] = output_dir / delta["asset"]
+                for part in delta.get("repairs", {}).values():
+                    destination = output_dir / part["name"]
+                    if destination.exists():
+                        raise ReleaseBuildError("runtime repair output already exists")
+                    final_paths[part["name"]] = destination
         manifest_path = temporary_root / manifest_name
         manifest_payload = (json.dumps(release_manifest, ensure_ascii=False, indent=2) + "\n").encode(
             "utf-8"
@@ -3195,14 +3231,15 @@ def build_release_assets(
         checksums_path.write_text(
             f"{package_sha256}  {package_name}\n{manifest_sha256}  {manifest_name}\n"
             + "".join(f"{file_update.digest(temporary_root / name)}  {name}\n"
-                      for name in final_paths if name.endswith(".gkhdelta")),
+                      for name in final_paths if name.endswith((".gkhdelta", ".gkhrepair"))),
             encoding="ascii",
         )
 
         for name, final_path in final_paths.items():
             os.replace(temporary_root / name, final_path)
     return {"package": final_paths[package_name], "manifest": final_paths[manifest_name], "checksums": final_paths[checksums_name],
-            **{"delta": path for name, path in final_paths.items() if name.endswith(".gkhdelta")}}
+            **{"delta": path for name, path in final_paths.items() if name.endswith(".gkhdelta")},
+            **{name: path for name, path in final_paths.items() if name.endswith(".gkhrepair")}}
 
 
 def _parser() -> argparse.ArgumentParser:

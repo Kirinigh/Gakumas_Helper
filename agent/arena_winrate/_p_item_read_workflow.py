@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 from typing import Any, Protocol
 from pathlib import Path
-from collections.abc import Mapping, Callable, Sequence
+from collections.abc import Mapping, Callable, Sequence, Collection
 
-from p_item_recognition import PItemReferenceError, PItemReferenceDecision
+from p_item_recognition import PItemReferenceError, PItemReferenceRuntime, PItemReferenceDecision
 from card_selection.model import frame_identifier
 
 from .reader import TeamTarget
@@ -21,6 +21,8 @@ from .catalog import ArenaEntityCatalog
 from .geometry import p_item_screen_slot_to_engine_slot, p_item_screen_order_to_engine_order
 from .task_log import arena_task_log
 from ._reader_errors import ArenaReaderError
+from ._p_item_detail_text import normalize
+from ._p_item_detail_session import PItemBodyUnconfirmed
 
 # Leave-family-out rendering exposed confident wrong matches up to 0.946.
 # This extra gate applies only while the current slot can contain missing art;
@@ -39,6 +41,42 @@ def _missing_reference_confident(decision: PItemReferenceDecision) -> bool:
         and decision.similarity >= MISSING_REFERENCE_IDENTITY_THRESHOLDS[0]
         and decision.margin >= MISSING_REFERENCE_IDENTITY_THRESHOLDS[1]
     )
+
+
+def _primary_image_risk(
+    decision: PItemReferenceDecision,
+    catalog: ArenaEntityCatalog,
+    domain: Collection[int],
+    runtime: PItemReferenceRuntime | None,
+) -> str | None:
+    """Use only a competing title family observed in the stable first slot."""
+    if decision.status == "EMPTY":
+        return None
+    rows = getattr(catalog, "_p_items_by_id", {})
+
+    def competing_titles(first: int, second: int) -> bool:
+        if first == second or first not in domain or second not in domain:
+            return False
+        names = tuple(normalize(str(rows[item_id].get("name") or "")).removesuffix("+")
+                      for item_id in (first, second) if item_id in rows)
+        return len(names) == 2 and all(names) and names[0] != names[1]
+
+    scale = decision.scale_fallback
+    if (scale and scale.get("outcome") == "accepted"
+            and competing_titles(scale["original_id"], scale["expanded_id"])):
+        return "scale_winner_changed"
+    if scale and scale.get("accepted_review") and decision.p_item_id != scale["original_id"]:
+        return "scale_review_winner_changed"
+    if runtime is None or len(decision.top_k) < 2 or decision.margin is None:
+        return None
+    first, second = decision.top_k[:2]
+    # Both identities clear the existing absolute score floor. A lead within
+    # twice the calibrated margin remains weak even if the gallery accepts it.
+    if (second.similarity >= runtime.identity_minimum_similarity
+            and decision.margin <= 2 * runtime.identity_minimum_margin
+            and competing_titles(first.p_item_id, second.p_item_id)):
+        return "close_distinct_title_families"
+    return None
 
 
 class PItemWorkflowClock(Protocol):
@@ -175,6 +213,15 @@ class PItemReadWorkflow:
         self.reference_root = reference_root
         self.reader_factory = reader_factory
 
+    def prepare_reference(self) -> None:
+        """Load only the immutable gallery, without consuming member evidence."""
+        if self.port.p_item_reader is None:
+            self.port.p_item_reader = self.port._load_static_resource(
+                "p_item_reference",
+                self.reference_root,
+                self.reader_factory,
+            )
+
     def assert_catalog_compatibility(self) -> None:
         """Record missing references; the current Plan and slot decide recovery."""
 
@@ -217,12 +264,7 @@ class PItemReadWorkflow:
         confirm_binding = getattr(self.port, "_p_item_binding_confirmation_key", None) == key
         self.port._p_item_binding_confirmation_key = None
         self.port._p_item_source_ocr_cache = {}
-        if self.port.p_item_reader is None:
-            self.port.p_item_reader = self.port._load_static_resource(
-                "p_item_reference",
-                self.reference_root,
-                self.reader_factory,
-            )
+        self.prepare_reference()
         plan = self.port.season.stages[stage_number - 1].plan
         self.port._assert_p_item_reference_catalog_compatibility()
         catalog = getattr(self.port, "catalog", None)
@@ -261,6 +303,14 @@ class PItemReadWorkflow:
         scale_history: list[dict[str, Any]] = []
         generation_attempt = 0
         matching_seconds = 0.0
+        runtime = getattr(getattr(self.port.p_item_reader, "gallery", None), "runtime", None)
+        if slot_domains is not None and runtime is not None:
+            def review_primary_scale(decision: PItemReferenceDecision) -> bool:
+                return _primary_image_risk(
+                    decision, catalog, slot_domains[0], runtime,
+                ) == "close_distinct_title_families"
+
+            read_scope["review_primary_scale"] = review_primary_scale
         content_generation_errors: tuple[float, ...] = ()
         content_generation_rejected_windows = 0
         while generation_attempt < 2:
@@ -319,7 +369,6 @@ class PItemReadWorkflow:
                     )
             if all(decision.accepted for decision in decisions):
                 break
-            runtime = getattr(getattr(self.port.p_item_reader, "gallery", None), "runtime", None)
             if runtime is not None and all(
                 decision.accepted or (
                     missing_by_slot[index]
@@ -384,12 +433,17 @@ class PItemReadWorkflow:
             else ()
         )
         detail_by_slot = dict(detail_eligible)
-        if confirm_primary and decisions[0].status != "EMPTY":
+        primary_risk = (
+            _primary_image_risk(decisions[0], catalog, slot_domains[0], runtime)
+            if not (confirm_binding or confirm_primary) and slot_domains is not None else None
+        )
+        verify_primary = confirm_binding or confirm_primary or primary_risk is not None
+        if verify_primary and decisions[0].status != "EMPTY":
             detail_by_slot[1] = decisions[0]
         global_detail_slots: set[int] = set()
-        if confirm_primary and 1 in detail_by_slot:
-            # Binding is evidence of conflicting identities, not a candidate
-            # label. Search the complete plan/slot domain, never the owner.
+        if verify_primary and 1 in detail_by_slot:
+            # Neither image risk nor binding supplies the answer. The detail
+            # transaction searches the complete plan/slot domain independently.
             global_detail_slots.add(1)
         if force_catalog_superset_detail:
             detail_by_slot.update((index, decision) for index, decision in enumerate(decisions, start=1) if decision.status != "EMPTY")
@@ -434,9 +488,9 @@ class PItemReadWorkflow:
         screen_diagnostics: list[dict[str, Any]] = []
         global_detail_candidates = self.port.catalog.arena_p_item_reference_required_ids(plan=plan) if global_detail_slots else ()
         resolve_detail_scope = getattr(catalog, "arena_p_item_detail_candidate_ids", None)
-        binding_candidates = (
+        independent_primary_candidates = (
             resolve_detail_scope(plan=plan, slot_index=0)
-            if (confirm_binding or confirm_primary) and 1 in detail_by_slot and callable(resolve_detail_scope) else None
+            if verify_primary and 1 in detail_by_slot and callable(resolve_detail_scope) else None
         )
         for screen_slot, (box, decision) in enumerate(
             zip(boxes, decisions, strict=True),
@@ -448,11 +502,30 @@ class PItemReadWorkflow:
                 detail_candidates = global_detail_candidates if use_global_detail else decision.candidates
                 if slot_domains is not None:
                     detail_candidates = tuple(item_id for item_id in detail_candidates if item_id in slot_domains[screen_slot - 1])
-                binding_detail = (confirm_binding or confirm_primary) and screen_slot == 1
-                if binding_detail and binding_candidates is not None:
-                    detail_candidates = tuple(sorted(binding_candidates))
+                independent_primary = verify_primary and screen_slot == 1
+                risk_detail = independent_primary and primary_risk is not None
+                if independent_primary and independent_primary_candidates is not None:
+                    detail_candidates = tuple(sorted(independent_primary_candidates))
                 decision_observed_ids = (decision.p_item_id,) if decision.accepted and decision.p_item_id is not None else decision.candidates
-                visual_tiebreak_ids = decision_observed_ids if decision.accepted and not binding_detail else ()
+                visual_tiebreak_ids = decision_observed_ids if decision.accepted and not independent_primary else ()
+                visual_id_if_body_missing = (
+                    decision.p_item_id if risk_detail and decision.status == "ACCEPTED"
+                    and screen_slot not in missing_detail_slots and not force_catalog_superset_detail
+                    and decision.p_item_id not in provisional_reference_ids else None
+                )
+                path = (
+                    "binding_conflict_detail_confirmation"
+                    if independent_primary and (confirm_binding or confirm_primary)
+                    else "primary_image_risk_detail_confirmation"
+                    if risk_detail
+                    else "catalog_drift_global_detail_confirmation"
+                    if screen_slot in missing_detail_slots
+                    else "catalog_superset_global_detail_confirmation"
+                    if force_catalog_superset_detail
+                    else "provisional_reference_global_detail_confirmation"
+                    if use_global_detail
+                    else "bounded_detail_confirmation"
+                )
                 self.port._begin_detail_diagnostics(
                     target=target,
                     stage_number=stage_number,
@@ -461,38 +534,34 @@ class PItemReadWorkflow:
                     screen_slot=screen_slot,
                     source=images[0],
                 )
-                resolved_id = self.port._confirm_p_item_detail(
-                    box,
-                    candidate_ids=detail_candidates,
-                    global_title_scope=use_global_detail,
-                    visual_tiebreak_ids=visual_tiebreak_ids,
-                    unrepresented_ids=detail_candidates if binding_detail else visual_tiebreak_blocked_ids,
-                    source_images=images,
-                    source_boxes=boxes,
-                    plan=plan,
-                    **({} if slot_domains is None else {"slot_index": screen_slot - 1}),
-                    **({"allow_placeholder_details": True} if binding_detail and binding_candidates is not None else {}),
-                )
-                screen_resolved_ids.append(resolved_id)
-                screen_diagnostics.append(
-                    self.port._p_item_decision_evidence(
-                        engine_slot,
-                        decision,
-                        path=(
-                            "binding_conflict_detail_confirmation"
-                            if binding_detail
-                            else "catalog_drift_global_detail_confirmation"
-                            if screen_slot in missing_detail_slots
-                            else "catalog_superset_global_detail_confirmation"
-                            if force_catalog_superset_detail
-                            else "provisional_reference_global_detail_confirmation"
-                            if use_global_detail
-                            else "bounded_detail_confirmation"
-                        ),
-                        resolved_id=resolved_id,
-                        screen_slot=screen_slot,
+                try:
+                    resolved_id = self.port._confirm_p_item_detail(
+                        box,
+                        candidate_ids=detail_candidates,
+                        global_title_scope=use_global_detail,
+                        visual_tiebreak_ids=visual_tiebreak_ids,
+                        unrepresented_ids=detail_candidates if independent_primary else visual_tiebreak_blocked_ids,
+                        source_images=images,
+                        source_boxes=boxes,
+                        plan=plan,
+                        **({} if slot_domains is None else {"slot_index": screen_slot - 1}),
+                        **({"allow_placeholder_details": True} if independent_primary and independent_primary_candidates is not None else {}),
+                        **({"require_body": True} if risk_detail else {}),
+                        **({"visual_id_if_body_missing": visual_id_if_body_missing} if visual_id_if_body_missing is not None else {}),
                     )
-                )
+                except PItemBodyUnconfirmed as error:
+                    if visual_id_if_body_missing is None or visual_id_if_body_missing not in error.compatible_ids:
+                        raise
+                    # The detail restored the source and observed a compatible
+                    # title, but could not add a body vote. Keep the original
+                    # image reading subject to the usual late ownership check.
+                    self.port._increment("p_item_primary_image_risk_body_deferred")
+                    resolved_id = visual_id_if_body_missing
+                    path = "primary_image_risk_body_deferred"
+                screen_resolved_ids.append(resolved_id)
+                screen_diagnostics.append(self.port._p_item_decision_evidence(
+                    engine_slot, decision, path=path, resolved_id=resolved_id, screen_slot=screen_slot,
+                ))
                 continue
             if decision.p_item_id is None:
                 raise ArenaReaderError(
@@ -518,7 +587,7 @@ class PItemReadWorkflow:
             )
         if eligible_ids is not None:
             for screen_slot, resolved_id in enumerate(screen_resolved_ids, start=1):
-                domain = binding_candidates if screen_slot == 1 and binding_candidates is not None else slot_domains[screen_slot - 1]
+                domain = independent_primary_candidates if screen_slot == 1 and independent_primary_candidates is not None else slot_domains[screen_slot - 1]
                 if resolved_id != 0 and resolved_id not in domain:
                     raise ArenaReaderError(
                         "p_item_unknown",
@@ -537,9 +606,11 @@ class PItemReadWorkflow:
             "content_generation_rejected_windows": (content_generation_rejected_windows),
             "eligible_candidate_count": None if eligible_ids is None else len(eligible_ids),
             "scale_fallbacks": scale_history,
+            "primary_image_risk": primary_risk,
             "eligible_candidate_counts_by_screen_slot": (None if slot_domains is None else [len(domain) for domain in slot_domains]),
             "reference_gallery_sha256": getattr(gallery, "gallery_sha256", None),
-            "background_workers": 2,
+            # Count the slot pool here, independently of per-slot candidate batches.
+            "background_workers": getattr(self.port.p_item_reader, "slot_worker_limit", 2),
             "ranking_routes": [decision.ranking_route for decision in decisions],
             "full_fallbacks": sum(int(decision.full_fallback_used) for decision in decisions),
             "screen_slot_to_engine_slot": [1, 4, 3, 2],
@@ -603,6 +674,8 @@ class PItemDetailWorkflow:
         plan: str | None = None,
         slot_index: int | None = None,
         allow_placeholder_details: bool = False,
+        require_body: bool = False,
+        visual_id_if_body_missing: int | None = None,
     ) -> int:
         started = self.clock.perf_counter()
         failed_before = len(getattr(self.port, "_runtime_duration_samples", {}).get("p_item_detail_failed_transaction", ()))
@@ -633,11 +706,17 @@ class PItemDetailWorkflow:
                 plan=plan,
                 **({} if slot_index is None else {"slot_index": slot_index}),
                 **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
+                **({"require_body": True} if require_body else {}),
             )
         except Exception as error:
             if len(getattr(self.port, "_runtime_duration_samples", {}).get("p_item_detail_failed_transaction", ())) == failed_before:
                 self.port._record_duration_sample("p_item_detail_failed_transaction", self.clock.perf_counter() - started)
-            self.port._persist_detail_failure(str(error))
+            if isinstance(error, PItemBodyUnconfirmed) and visual_id_if_body_missing in error.compatible_ids:
+                # This advisory read restored its source. A later member error
+                # still owns its own evidence, so do not mark it as persisted.
+                self.port._detail_failure_frames = None
+            else:
+                self.port._persist_detail_failure(str(error))
             raise
         self.port._save_recognition_probe(self.port._detail_failure_frames, "completed", None)
         self._log_ordinary_title_fallback(result)
@@ -676,6 +755,7 @@ class PItemDetailWorkflow:
         plan: str | None = None,
         slot_index: int | None = None,
         allow_placeholder_details: bool = False,
+        require_body: bool = False,
     ) -> int:
         return self.session_factory(
             self.port,
@@ -690,4 +770,5 @@ class PItemDetailWorkflow:
             unrepresented_ids=unrepresented_ids,
             visual_tiebreak_ids=visual_tiebreak_ids,
             **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
+            **({"require_body": True} if require_body else {}),
         ).run()

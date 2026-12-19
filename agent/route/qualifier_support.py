@@ -21,6 +21,11 @@ RENTAL_TILE = (483, 847)
 def _feature(art):
     pixels = cv2.resize(cv2.cvtColor(art, cv2.COLOR_BGR2GRAY), (64, 20),
         interpolation=cv2.INTER_AREA).astype(np.float32).ravel()
+    return _normalize_feature(pixels)
+
+
+def _normalize_feature(pixels):
+    pixels = pixels.astype(np.float32).ravel()
     pixels -= pixels.mean()
     return pixels / max(float(np.linalg.norm(pixels)), 1e-6)
 
@@ -33,6 +38,15 @@ class SupportGallery:
         if not (folder / 'index.json').is_file():
             folder = folder / 'support'
         index = json.loads((folder / 'index.json').read_bytes())
+        prepared = {}
+        bank = folder / 'support_features.npz'
+        if bank.is_file():
+            with np.load(bank, allow_pickle=False) as data:
+                keys, rows = data['keys'].tolist(), data['qualifier']
+                if (str(data['opencv']) != cv2.__version__ or rows.dtype != np.uint8
+                        or rows.shape != (len(keys), 20, 64) or len(keys) != len(set(keys))):
+                    raise ValueError('invalid support gallery')
+                prepared = dict(zip(keys, rows, strict=True))
         self.cards, features = [], []
         for stem, record in index.items():
             if re.fullmatch(r'[\w-]+', stem) is None:
@@ -43,8 +57,13 @@ class SupportGallery:
             file = folder / (stem + '.png')
             image = cv2.imdecode(np.frombuffer(file.read_bytes(), np.uint8), cv2.IMREAD_COLOR) if file.is_file() else None
             if image is not None and image.shape[0] >= 4:
-                self.cards.append(dict(id=record['id'], name=record.get('name'), attribute=attr))
-                features.append(_feature(image[:int(.55 * image.shape[0])]))
+                feature = _feature(image[:int(.55 * image.shape[0])])
+            elif stem in prepared:
+                feature = _normalize_feature(prepared[stem])
+            else:
+                continue
+            self.cards.append(dict(id=record['id'], name=record.get('name'), attribute=attr))
+            features.append(feature)
         if not features:
             raise ValueError('no usable support art in local gallery')
         self.matrix = np.stack(features)

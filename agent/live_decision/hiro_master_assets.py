@@ -65,7 +65,8 @@ class _MasterView(sqlite3.Connection):
 
 
 def _open_catalog(runtime, revision):
-    tables = runtime / 'vendor/gakumas-player/data/master'
+    from .packed_master import master_directory
+    tables = master_directory(runtime, revision)
     pointer = json.loads((tables / 'current.json').read_text(encoding='utf-8'))
     if (not isinstance(pointer, dict) or pointer.get('commit') != revision
             or pointer.get('database') != f'{revision}/catalog.sqlite'):

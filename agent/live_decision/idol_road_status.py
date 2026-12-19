@@ -21,6 +21,7 @@ PRIMARY_STATUS_FIELDS = {
 _SIZE = 42
 _GLYPH_RADIUS = 23
 _COLUMN = (15, 226, 59, 640)
+_LESSON_COLUMN = (12, 216, 72, 650)
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,45 @@ def white_glyph(image, x, y):
     return white
 
 
+def _blue_status_components(image, column):
+    x, y, width, height = column
+    hsv = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2HSV)
+    blue = cv2.inRange(hsv, (88, 95, 140), (118, 255, 255))
+    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(blue)
+    return [(int(x + left + w // 2), int(y + top + h // 2)) for left, top, w, h, area in boxes[1:]
+            if 44 <= w <= 57 and 44 <= h <= 57 and area >= 450 and 40 <= x + left + w // 2 <= 47]
+
+
+def read_hajime_lesson_concentration(image, read_value):
+    """Read the lesson rail when its shifted slots are missed by the exam layout."""
+    from .hiro_runtime import hiro_module, hiro_ui_templates
+
+    status = hiro_module('vision.status')
+    centers = []
+    with hiro_ui_templates():
+        for x, y in _blue_status_components(image, _LESSON_COLUMN):
+            if not any(abs(y - status._slot_y(slot)) <= 12 for slot in range(status.MAX_SLOTS)):
+                continue
+            # The blue pixels locate the icon. Hiro confirms its outline and distinguishes it
+            # from the similar concentration modifier icons before we read any digits.
+            edge, _ = status.diamond_score_at(image, x, y)
+            if edge < status.DIAMOND_MIN:
+                continue
+            half = status.SLOT_HALF
+            matches = status.match_status_icon(image[y - half:y + half, x - half:x + half])
+            if len(matches) < 2:
+                continue
+            (score, icon), (other, _) = matches[:2]
+            if icon == 'examlessonbuff' and score >= .82 and score - other >= .09:
+                centers.append((x, y))
+    if len(centers) != 1:
+        return None
+    x, y = centers[0]
+    # Keep the first digit beside the diamond and exclude the neighboring status mark.
+    return read_value(image, (x + 16, y - 6, 42, 45), percent=False)
+
+
 def read_tower_status_values(image, read_value):
     """Match blue diamond glyphs and read their adjacent live numbers.
 
@@ -111,16 +151,8 @@ def read_tower_status_values(image, read_value):
     The DMM references are glyphs isolated from this client's screenshots.
     An absent or unread slot contributes no update to the tracked value.
     """
-    x, y, width, height = _COLUMN
-    hsv = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2HSV)
-    blue = cv2.inRange(hsv, (88, 95, 140), (118, 255, 255))
-    blue = cv2.morphologyEx(blue, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    _, _, boxes, _ = cv2.connectedComponentsWithStats(blue)
     seen = {}
-    for left, top, w, h, area in boxes[1:]:
-        center_x, center_y = int(x + left + w // 2), int(y + top + h // 2)
-        if not (44 <= w <= 57 and 44 <= h <= 57 and area >= 450 and 40 <= center_x <= 47):
-            continue
+    for center_x, center_y in _blue_status_components(image, _COLUMN):
         patches = tuple(white_glyph(image, center_x + dx, center_y + dy)
                         for dx in (-1, 0, 1) for dy in (-1, 0, 1))
         matches = sorted(((max(cv2.minMaxLoc(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED))[1]

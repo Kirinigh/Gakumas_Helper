@@ -6,15 +6,17 @@ import time
 from copy import copy
 from uuid import uuid4
 from threading import Event
+from contextlib import nullcontext
 from dataclasses import replace
 from concurrent.futures import Future, TimeoutError, ThreadPoolExecutor
 
 from .config import DEFAULT_LOWER_THRESHOLD_PERCENT
 from .schema import validate_own_snapshot, validate_opponent_snapshot
-from .adapter import MATCH_RULE, PROTOCOL_VERSION, SCORE_AGGREGATION
+from .adapter import MATCH_RULE, PROTOCOL_VERSION, SCORE_AGGREGATION, SubprocessArenaAdapter
 from .service import DEFAULT_CALIBRATION_CACHE, ArenaEvaluation, ArenaProviderAttemptFailure
 from .decision import QUICK_THIRD_OPPONENT_RULE, select_first_qualified
 from .cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from ._reader_errors import ArenaSessionInvalid
 
 
 class _SimulationFailure(ArenaReadSuperseded):
@@ -27,7 +29,9 @@ class ProgressiveArenaService:
 
     def __init__(self, adapter, *, threshold, lower_threshold=DEFAULT_LOWER_THRESHOLD_PERCENT / 100, simulations=2000, seed=400,
                  confidence=0.95, cancel_check=lambda: None):
-        if not 0 <= lower_threshold <= threshold <= 1:
+        if (threshold is None) != (lower_threshold is None) or (
+            threshold is not None and not 0 <= lower_threshold <= threshold <= 1
+        ):
             raise ValueError("lower threshold must be between zero and the upper threshold")
         if type(simulations) is not int or simulations < 1000:
             raise ValueError("simulations must be an integer of at least 1000")
@@ -45,10 +49,23 @@ class ProgressiveArenaService:
 
     def evaluate(self, reader, own_snapshot, *, own_score_cache=None, allow_click=False):
         own = validate_own_snapshot(own_snapshot)
+        adapter = copy(self.adapter)
+        session = (
+            adapter.progressive_session()
+            if type(adapter) is SubprocessArenaAdapter and own_score_cache is not None
+            else nullcontext()
+        )
+        with session:
+            return self._evaluate(reader, own, adapter, own_score_cache, allow_click)
+
+    def _evaluate(self, reader, own, adapter, own_score_cache, allow_click):
         backend = reader.backend
+        policy = getattr(backend, "rating_strategy", None)
+        highest_pt = policy is not None and not policy.after_three
+        if not highest_pt and self.threshold is None:
+            raise ValueError("win-rate selection requires both thresholds")
         previous_hook = getattr(backend, "_progressive_read_check", None)
         stopped = Event()
-        adapter = copy(self.adapter)
 
         def worker_cancel():
             if stopped.is_set():
@@ -108,14 +125,18 @@ class ProgressiveArenaService:
             batches.append(batch)
             estimates.extend(batch.estimates)
             candidate = select_first_qualified(
-                estimates, threshold=self.threshold, confidence=self.confidence,
-                family_size=3, allow_fallback=len(estimates) == 3,
+                estimates, threshold=None if highest_pt else self.threshold, confidence=self.confidence,
+                family_size=3, allow_fallback=highest_pt or len(estimates) == 3,
             )
             if candidate.selected_position is not None:
                 decision = candidate
-            elif len(estimates) == 2 and all(row["qualification_lower"] <= self.lower_threshold for row in candidate.estimates):
+            elif not highest_pt and len(estimates) == 2 and all(
+                row["qualification_lower"] <= self.lower_threshold for row in candidate.estimates
+            ):
                 decision = replace(candidate, selected_position=2, selected_opponent_id="opponent-2",
                                    decision_rule=QUICK_THIRD_OPPONENT_RULE)
+            if decision is not None and policy is not None:
+                decision = policy.choose(decision)
             if decision is not None:
                 timeline["decision_ready"] = time.perf_counter() - started
 
@@ -145,7 +166,7 @@ class ProgressiveArenaService:
             return ArenaEvaluation(
                 status=status, attempts=attempts, safe_to_click=status == "selected" and allow_click, decision=decision,
                 error=None if error is None else str(error), provider_attempt_failures=tuple(failures),
-                distribution_summary={"mode": "progressive", "lower_threshold": self.lower_threshold,
+                distribution_summary={"mode": "progressive", "lower_threshold": None if highest_pt else self.lower_threshold,
                                       "simulated_positions": [item.position for item in estimates],
                                       "simulation_seconds": simulation_seconds,
                                       "batches": [{"stages": batch.stage_distributions, "parallelism": batch.parallelism}
@@ -221,9 +242,15 @@ class ProgressiveArenaService:
                                 str(getattr(error, "detail", error)), time.perf_counter() - attempt_started,
                                 getattr(error, "retry_whole_read", None),
                             ))
+                            # A selected earlier opponent cannot repair a lost session.
+                            if isinstance(error, ArenaSessionInvalid):
+                                self.cancel_check()
+                                return evaluation("observation_failure", f"snapshot provider failed: {error}")
                             # An already-running result can make this speculative
                             # read unnecessary; never turn its failure into a zero rate.
                             collect(wait=True)
+                            if decision is None and policy is not None:
+                                decision = policy.optional_failure("additional_read_failed")
                             if decision is not None:
                                 raise ArenaReadSuperseded("selected despite speculative read failure") from error
                             if retry_remaining == 0 or getattr(error, "retry_whole_read", True) is False:
@@ -245,7 +272,12 @@ class ProgressiveArenaService:
                 except Exception as recovery_error:
                     record_return_failure(recovery_error)
                     return evaluation("adapter_failure", f"{error.error}; recovery also failed: {recovery_error}")
-                return evaluation("adapter_failure", error.error)
+                decision = policy.optional_failure("additional_simulation_failed") if policy is not None else None
+                if decision is None:
+                    return evaluation("adapter_failure", error.error)
+                failures.append(ArenaProviderAttemptFailure(
+                    attempts, type(error.error).__name__, "additional_simulation_failed", str(error.error), None, False,
+                ))
             except ArenaReadSuperseded:
                 try:
                     return_to_arena()

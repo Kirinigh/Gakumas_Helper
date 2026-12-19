@@ -124,6 +124,7 @@ class ProduceRunHiroCultivation(CustomAction):
             maa_next_nodes,
             run_hiro_cultivation,
             selected_reward_policy,
+            selected_hajime_final_rank,
         )
         from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
         from agent.live_decision.hiro_maa_device import HiroMaaDevice
@@ -151,6 +152,7 @@ class ProduceRunHiroCultivation(CustomAction):
                 return False
             failure = 'ProduceNIAFailedFlag' if mode == 'nia' else 'ProduceFailedFlag'
             retry = 'ProduceFailedStop' not in maa_next_nodes(context, failure)
+            final_rank = selected_hajime_final_rank(context, mode)
             _cultivation_entries.pop(task)
             maa = _product_paths()[2]
             context = _PinnedContext(context)
@@ -173,7 +175,9 @@ class ProduceRunHiroCultivation(CustomAction):
                 mode=mode, difficulty=difficulty, skin=entry.idol,
                 play_exam=play_cultivation_exam(context, entry, algorithm, log=_report_cultivation),
                 log=_report_cultivation, fallback=nia_fallback(context, authorize) if mode == 'nia' else None,
-                save_frame=_capture_sink(_report_cultivation), retry=retry, reward_policy=selected_reward_policy(context))
+                review_hajime_deck=mode == 'hajime' and algorithm != 'recommended',
+                save_frame=_capture_sink(_report_cultivation), retry=retry, final_rank=final_rank,
+                reward_policy=selected_reward_policy(context))
             _report_cultivation(dict(event='hiro_cultivation_settled', produce=entry.produce))
             return False  # StopTask owns both settlement and interrupted routes.
         except (ImportError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:

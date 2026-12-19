@@ -53,12 +53,17 @@ def _native_node_rows(context, image, node, override, all_results):
 
 
 def read_ocr_node(context, image, node, *, override=None, accept=bool, all_results=False,
-                  prefer_gpu=False, order="simd", native_read=None, accept_fallback=None):
+                  prefer_gpu=False, order="simd", native_read=None, accept_fallback=None,
+                  finish_native_on_deadline=False):
     """Keep the original Maa parameters and return a single engine's rows for a frame."""
+    from agent.live_decision.simd_ocr import ocr_deadline_expired
+
     if native_read is None:
         def native_read():
             return _native_node_rows(context, image, node, override, all_results)
 
+    if ocr_deadline_expired():
+        return native_read() if finish_native_on_deadline else OcrRows(())
     if order == "native":
         return native_read()
     if order == "native-first":
@@ -74,4 +79,6 @@ def read_ocr_node(context, image, node, *, override=None, accept=bool, all_resul
                            all_results=all_results, prefer_gpu=prefer_gpu)
     if simd is not None:
         return simd
-    return native if order == "native-first" else native_read()
+    if order == "native-first":
+        return native
+    return OcrRows(()) if ocr_deadline_expired() and not finish_native_on_deadline else native_read()

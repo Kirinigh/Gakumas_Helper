@@ -21,6 +21,56 @@ CHALLENGE_LIFECYCLE_FINISHED = "FINISHED"
 CHALLENGE_LIFECYCLE_RECOVERED_FINISHED = "RECOVERED_FINISHED"
 
 
+def _settled_rating_points(pending: Mapping[str, Any], evidence: Mapping[str, Any]) -> dict[str, Any]:
+    before = pending.get("rating_before") or {}
+    after = evidence.get("rating_after") or {}
+    direct = pending.get("rating_reward")
+    before_total = before.get("total")
+    after_total = after.get("total")
+    before_attempts = before.get("attempts")
+    after_attempts = after.get("attempts")
+    balance_delta = None
+    if (
+        type(before_total) is int
+        and type(after_total) is int
+        and after_total > before_total >= 0
+        and type(before_attempts) is int
+        and type(after_attempts) is int
+        and 0 <= after_attempts < before_attempts <= 5
+        and before_attempts == after_attempts + 1
+        and before.get("season_end")
+        and before["season_end"] == after.get("season_end")
+        and pending.get("contest_day")
+        and pending.get("contest_day") == evidence.get("rating_contest_day")
+    ):
+        balance_delta = after_total - before_total
+
+    actual = None
+    source = "unknown"
+    reason = "missing_evidence"
+    direct_conflicts_with_before = (
+        direct is not None and type(before_total) is int
+        and direct["total"] - before_total != direct["delta"]
+    )
+    direct_conflicts_with_after = (
+        direct is not None and balance_delta is not None
+        and (balance_delta != direct["delta"] or after_total != direct["total"])
+    )
+    if pending.get("rating_reward_conflict") is True or direct_conflicts_with_before or direct_conflicts_with_after:
+        reason = "conflicting_evidence"
+    elif direct is not None:
+        actual, source, reason = direct["delta"], "reward_screen", None
+    elif balance_delta is not None:
+        actual, source, reason = balance_delta, "balance_delta", None
+    return {
+        "actual": actual,
+        "source": source,
+        "reason": reason,
+        "reward_screen": direct,
+        "balance_delta": balance_delta,
+    }
+
+
 def _score_tokens(text: str) -> tuple[int, ...]:
     """Extract every integer score token from one OCR row."""
 
@@ -1127,6 +1177,50 @@ class ArenaChallengeRecordStore:
         self.pending_path = self.root / "pending-challenge-v1.json"
         self.results_root = self.root / "challenge-results-v1"
 
+    def rating_history(self, contest_day: str, season: int, season_end: str) -> list[dict[str, Any]]:
+        """Read only settled challenges for this contest day, including after a restart."""
+        # IDs use UTC. Filter by the actual local game day in the record, not by file mtime.
+        day = datetime.fromisoformat(contest_day)
+        history = []
+        for offset in (-1, 0, 1):
+            stamp = (day + timedelta(days=offset)).strftime("%Y%m%d")
+            for path in self.results_root.glob(f"arena-{stamp}T*.json"):
+                try:
+                    record = self._load_result(path)
+                    self._require_result_capture_id(record, path.stem)
+                    intent = record["intent"]
+                    result = record["result"]
+                    verification = record["return_verification"]
+                    before = intent["rating_before"]
+                    if (
+                        intent["contest_day"] != contest_day or result["contest_day"] != contest_day
+                        or intent["season"] != season or before["season_end"] != season_end
+                        or record["lifecycle"]["state"] not in {
+                            CHALLENGE_LIFECYCLE_FINISHED, CHALLENGE_LIFECYCLE_RECOVERED_FINISHED,
+                        }
+                        or verification["status"] != "verified" or verification["evidence_origin"] != "product"
+                        or result["outcome"] not in ("WIN", "LOSS")
+                    ):
+                        continue
+                    points = record["rating_points"]
+                    actual = points["actual"]
+                    if type(actual) is not int or actual <= 0:
+                        continue
+                    settled = _settled_rating_points(
+                        dict(intent, rating_reward=points.get("reward_screen")), verification["evidence"],
+                    )
+                    if settled != points:
+                        continue
+                    total, attempts = before["total"], before["attempts"]
+                    if type(total) is int and total >= 0 and type(attempts) is int and 1 <= attempts <= 5:
+                        history.append({
+                            "total": total, "attempts": attempts, "actual": actual, "outcome": result["outcome"],
+                        })
+                except (ArenaChallengeFlowError, AttributeError, KeyError, TypeError, ValueError):
+                    # Legacy and incomplete entries cannot establish a balance chain.
+                    continue
+        return history
+
     def begin(self, intent: Mapping[str, Any]) -> dict[str, Any]:
         capture_id = str(intent.get("capture_id", "")).strip()
         if not capture_id or not re.fullmatch(r"[A-Za-z0-9._-]+", capture_id):
@@ -1232,6 +1326,39 @@ class ArenaChallengeRecordStore:
         pending["result_recorded_at"] = lifecycle["updated_at"]
         self._write_atomic(self.pending_path, pending)
         return destination
+
+    def note_rating_before(self, capture_id: str, observation: Mapping[str, Any]) -> None:
+        pending = self._pending_for_capture(capture_id)
+        if (
+            pending.get("lifecycle_state") == CHALLENGE_LIFECYCLE_INTENT
+            and not pending.get("battle_started")
+            and "rating_before" not in pending
+        ):
+            pending["rating_before"] = dict(observation)
+            self._write_atomic(self.pending_path, pending)
+
+    def note_rating_reward(self, capture_id: str, observation: Mapping[str, Any]) -> None:
+        total, delta = observation.get("total"), observation.get("delta")
+        if type(total) is not int or total < 0 or type(delta) is not int:
+            return
+        pending = self._pending_for_capture(capture_id)
+        if (
+            pending.get("lifecycle_state") not in {
+                CHALLENGE_LIFECYCLE_RESULT_RECORDED, CHALLENGE_LIFECYCLE_RETURN_UNVERIFIED,
+            }
+            or pending.get("contest_day") != contest_day_key()
+            or pending.get("rating_reward_conflict") is True
+        ):
+            return
+        rating_reward = {"total": total, "delta": delta}
+        previous = pending.get("rating_reward")
+        if previous == rating_reward:
+            return
+        if previous is None:
+            pending["rating_reward"] = rating_reward
+        else:
+            pending["rating_reward_conflict"] = True
+        self._write_atomic(self.pending_path, pending)
 
     def recorded_result_path(self, capture_id: str) -> Path | None:
         """Reuse known winners or an explicitly unresolved, observed post-battle result."""
@@ -1641,6 +1768,32 @@ class ArenaChallengeRecordStore:
         self._write_atomic(self.pending_path, pending)
         return pending
 
+    @staticmethod
+    def can_probe_battle_retry(pending: Mapping[str, Any]) -> bool:
+        """The skip loop may offer a retry before the TAP or result wait starts."""
+        started = pending.get("battle_started")
+        if (pending.get("lifecycle_state") != CHALLENGE_LIFECYCLE_INTENT
+                or not isinstance(started, Mapping) or started.get("ticket_consumption_verified") is not True):
+            return False
+        budget = ArenaChallengeRecordStore._recovery_budget(pending)
+        return not (
+            budget["communication_retries"] or budget["outcome_taps"] or budget["capture_attempts"]
+            or "page_wait" in budget or budget.get("battle_retry_deferred")
+        )
+
+    def defer_battle_retry(self, capture_id: str) -> None:
+        """Don't repeatedly restart the native wait on a flickering dialog.
+
+        The original timeout recovery keeps its single input allowance.
+        """
+        pending = self._pending_for_capture(capture_id)
+        if not self.can_probe_battle_retry(pending):
+            raise ArenaChallengeFlowError("battle retry observation is no longer current")
+        budget = self._recovery_budget(pending)
+        budget["battle_retry_deferred"] = True
+        pending["result_recovery"] = budget
+        self._write_atomic(self.pending_path, pending)
+
     def reserve_communication_retry(self, capture_id: str) -> bool:
         pending = self._pending_for_capture(capture_id)
         if not pending.get("battle_started"):
@@ -1660,6 +1813,23 @@ class ArenaChallengeRecordStore:
         pending["result_recovery"] = budget
         self._write_atomic(self.pending_path, pending)
         return True
+
+    _RETURN_RETRY_WAIT_SECONDS = 5.0
+
+    def note_return_communication_retry(self, capture_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+        """Allow one bounded observation window after a confirmed return retry."""
+        now = datetime.now(timezone.utc) if now is None else now
+        self.begin_return_recovery(capture_id, now=now)
+        pending = self._pending_for_capture(capture_id)
+        if self._recovery_budget(pending)["communication_retries"] != 1:
+            raise ArenaChallengeFlowError("return communication retry was not reserved")
+        budget = pending["return_recovery"]
+        if "communication_retry_deadline" not in budget:
+            window = timedelta(seconds=self._RETURN_RETRY_WAIT_SECONDS)
+            deadline = min(now, datetime.fromisoformat(budget["deadline"])) + window
+            budget["communication_retry_deadline"] = deadline.isoformat()
+            self._write_atomic(self.pending_path, pending)
+        return self.begin_return_recovery(capture_id, now=now)
 
     def begin_return_recovery(self, capture_id: str, *, now: datetime | None = None) -> dict[str, Any]:
         """Keep the existing 20-second/3-close/1-finish allowance across reentry."""
@@ -1687,10 +1857,21 @@ class ArenaChallengeRecordStore:
             self._write_atomic(self.pending_path, pending)
         self._validate_return_budget(budget)
         try:
-            remaining = (datetime.fromisoformat(budget["deadline"]) - now).total_seconds()
+            deadline = datetime.fromisoformat(budget["deadline"])
+            remaining = (deadline - now).total_seconds()
+            retry_remaining = 0.0
+            if "communication_retry_deadline" in budget:
+                retry_deadline = datetime.fromisoformat(budget["communication_retry_deadline"])
+                retry_remaining = (retry_deadline - now).total_seconds()
+                if (retry_deadline - deadline).total_seconds() > self._RETURN_RETRY_WAIT_SECONDS:
+                    raise ValueError("communication retry exceeds the return allowance")
         except (ValueError, TypeError) as error:
             raise ArenaChallengeFlowError("return recovery deadline is invalid") from error
-        return {**budget, "remaining_seconds": max(0.0, min(20.0, remaining))}
+        return {
+            **budget,
+            "remaining_seconds": max(0.0, min(20.0, remaining)),
+            "retry_remaining_seconds": max(0.0, min(self._RETURN_RETRY_WAIT_SECONDS, retry_remaining)),
+        }
 
     @staticmethod
     def _validate_return_budget(budget: Any) -> None:
@@ -1713,6 +1894,7 @@ class ArenaChallengeRecordStore:
             return False
         pending = self._pending_for_capture(capture_id)
         budget.pop("remaining_seconds")
+        budget.pop("retry_remaining_seconds")
         budget[kind] += 1
         pending["return_recovery"] = budget
         self._write_atomic(self.pending_path, pending)
@@ -1820,6 +2002,8 @@ class ArenaChallengeRecordStore:
             record["intent"]["result_recovery"] = self._recovery_budget(pending)
         if "return_recovery" in pending:
             record["intent"]["return_recovery"] = dict(pending["return_recovery"])
+        if pending.get("capture_rating_points") is True:
+            record["rating_points"] = _settled_rating_points(pending, evidence)
         record["lifecycle"] = {"state": terminal_state, "updated_at": now}
         record["return_verification"] = {
             "status": "verified",

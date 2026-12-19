@@ -8,11 +8,13 @@ has no operation capable of starting a contest match.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import unicodedata
 from typing import Any, Protocol, NamedTuple
 from pathlib import Path
+from datetime import datetime
 from threading import Lock
 from collections import defaultdict
 from collections.abc import Mapping, Callable, Sequence
@@ -239,6 +241,7 @@ class PItemReader(Protocol):
         eligible_p_item_ids_by_slot: Sequence[frozenset[int]] | None = None,
         scale_fallback_allowed_by_slot: Sequence[bool] | None = None,
         identity_thresholds_by_slot: Sequence[tuple[float, float] | None] | None = None,
+        review_primary_scale: Callable[[PItemReferenceDecision], bool] | None = None,
     ) -> Sequence[PItemReferenceDecision]: ...
 
 
@@ -247,6 +250,9 @@ class Task085PItemReader:
 
     def __init__(self, gallery: PItemRenderedReferenceGallery) -> None:
         self.gallery = gallery
+        cores = os.cpu_count() or 1
+        self.slot_worker_limit = 4 if cores >= 8 else 2
+        self._allow_candidate_split = cores >= 18
 
     @property
     def maximum_detail_fallbacks_per_member(self) -> int:
@@ -288,6 +294,7 @@ class Task085PItemReader:
         eligible_p_item_ids_by_slot: Sequence[frozenset[int]] | None = None,
         scale_fallback_allowed_by_slot: Sequence[bool] | None = None,
         identity_thresholds_by_slot: Sequence[tuple[float, float] | None] | None = None,
+        review_primary_scale: Callable[[PItemReferenceDecision], bool] | None = None,
     ) -> Sequence[PItemReferenceDecision]:
         if eligible_p_item_ids_by_slot is not None and len(eligible_p_item_ids_by_slot) != len(boxes):
             raise PItemReferenceError("P-item candidate domains must match the screen slots")
@@ -297,19 +304,31 @@ class Task085PItemReader:
         if identity_thresholds_by_slot is not None and len(identity_thresholds_by_slot) != len(boxes):
             raise PItemReferenceError("P-item identity thresholds must match the screen slots")
 
+        # A four-slot scoped read can run up to nine independent batches.
+        # Keep at least half of a large host available for Maa and simulation.
+        split = (
+            self._allow_candidate_split and len(boxes) == 4 and eligible_p_item_ids_by_slot is not None
+            and isinstance(self.gallery, PItemRenderedReferenceGallery)
+        )
+
         def classify(entry: tuple[int, tuple[int, int, int, int]]) -> PItemReferenceDecision:
             slot_index, box = entry
             return self.gallery.classify(
                 images,
                 box,
                 plan=plan,
+                **({"candidate_workers": 3 if slot_index == 0 else 2} if split else {}),
                 allow_scale_fallback=(True if scale_fallback_allowed_by_slot is None else scale_fallback_allowed_by_slot[slot_index]),
                 eligible_p_item_ids=(eligible_p_item_ids if eligible_p_item_ids_by_slot is None else eligible_p_item_ids_by_slot[slot_index]),
                 **({} if identity_thresholds_by_slot is None or identity_thresholds_by_slot[slot_index] is None
                    else {"identity_thresholds": identity_thresholds_by_slot[slot_index]}),
+                **({} if slot_index != 0 or review_primary_scale is None
+                   else {"review_accepted_scale": review_primary_scale}),
             )
 
-        with ThreadPoolExecutor(max_workers=min(2, len(boxes))) as executor:
+        # Slots share only fixed references. Keep the original two-worker
+        # ceiling on smaller hosts where arena simulation may run alongside.
+        with ThreadPoolExecutor(max_workers=min(self.slot_worker_limit, len(boxes))) as executor:
             return tuple(executor.map(classify, enumerate(boxes)))
 
 
@@ -533,6 +552,8 @@ class MaaArenaReaderBackend:
         p_item_reader: PItemReader | None = None,
         card_swipe_duration_ms: int = 100,
         known_grade: int | None = None,
+        standalone_own_score: bool = False,
+        resolve_own_preparation_season: Callable[[], ContestSeasonDefinition] | None = None,
     ) -> None:
         if card_swipe_duration_ms not in (50, 100, 150, 200):
             raise ValueError("card_swipe_duration_ms must be 50, 100, 150, or 200")
@@ -554,6 +575,10 @@ class MaaArenaReaderBackend:
         self.p_item_reader = p_item_reader
         self._card_swipe_duration_ms = card_swipe_duration_ms
         self._grade = known_grade
+        self._standalone_own_score = standalone_own_score
+        self._resolve_own_preparation_season = resolve_own_preparation_season
+        self._arena_bundle_dir = Path(bundle_dir)
+        self._own_preparation_start: datetime | None = None
         self._member_boxes: dict[tuple[str, int], dict[int, tuple[int, int, int, int]]] = {}
         self._member_slot_observations: dict[
             tuple[str, int],
@@ -1142,7 +1167,7 @@ class MaaArenaReaderBackend:
             stage_number=stage_number, image=image, box=box, slot_index=slot_index
         )
 
-    def ensure_arena_main(self, *, require_opponents: bool = True) -> None:
+    def ensure_arena_main(self, *, require_opponents: bool = True) -> ContestSeasonDefinition | None:
         return self._component_arena_navigation_reader().ensure_arena_main(require_opponents=require_opponents)
 
     def _dismiss_grade_reward_hint(self, image: Any, observations: Sequence[Any]) -> bool:
@@ -1151,8 +1176,12 @@ class MaaArenaReaderBackend:
     def enter_team(self, target: TeamTarget) -> None:
         return self._component_arena_navigation_reader().enter_team(target)
 
-    def select_opponent_for_challenge(self, position: int) -> dict[str, Any]:
-        return self._component_arena_navigation_reader().select_opponent_for_challenge(position)
+    def select_opponent_for_challenge(
+        self, position: int, *, before_click: Callable[[dict[str, Any] | None], int] | None = None,
+    ) -> dict[str, Any]:
+        return self._component_arena_navigation_reader().select_opponent_for_challenge(
+            position, before_click=before_click,
+        )
 
     def select_stage(self, target: TeamTarget, stage_number: int) -> None:
         return self._component_arena_navigation_reader().select_stage(target, stage_number)
@@ -1162,6 +1191,9 @@ class MaaArenaReaderBackend:
 
     def open_member(self, target: TeamTarget, stage_number: int, slot: int) -> None:
         return self._component_member_navigation_reader().open_member(target, stage_number, slot)
+
+    def prepare_p_item_reference(self) -> None:
+        self._component_p_item_read_workflow().prepare_reference()
 
     def read_support_bonus(self, target: TeamTarget) -> float:
         return self._component_member_navigation_reader().read_support_bonus(target)
@@ -1198,6 +1230,8 @@ class MaaArenaReaderBackend:
         plan: str | None = None,
         slot_index: int | None = None,
         allow_placeholder_details: bool = False,
+        require_body: bool = False,
+        visual_id_if_body_missing: int | None = None,
     ) -> int:
         return self._component_p_item_detail_workflow().confirm_detail(
             box,
@@ -1210,6 +1244,8 @@ class MaaArenaReaderBackend:
             plan=plan,
             slot_index=slot_index,
             **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
+            **({"require_body": True} if require_body else {}),
+            **({"visual_id_if_body_missing": visual_id_if_body_missing} if visual_id_if_body_missing is not None else {}),
         )
 
     def _confirm_p_item_detail_once(
@@ -1225,6 +1261,7 @@ class MaaArenaReaderBackend:
         plan: str | None = None,
         slot_index: int | None = None,
         allow_placeholder_details: bool = False,
+        require_body: bool = False,
     ) -> int:
         return self._component_p_item_detail_workflow().confirm_detail_once(
             box,
@@ -1237,6 +1274,7 @@ class MaaArenaReaderBackend:
             plan=plan,
             slot_index=slot_index,
             **({"allow_placeholder_details": True} if allow_placeholder_details else {}),
+            **({"require_body": True} if require_body else {}),
         )
 
     def _assert_p_item_reference_catalog_compatibility(self) -> None:
@@ -1474,8 +1512,11 @@ class MaaArenaReaderBackend:
 
     def _full_frame_ocr_evidence_for(
         self, image: Any, *, accept: Callable[[Sequence[Any]], bool] | None = None,
+        finish_native_on_deadline: bool = False,
     ) -> _FullFrameOcrEvidence:
-        return self._component_detail_capture_evidence()._full_frame_ocr_evidence_for(image, accept=accept)
+        return self._component_detail_capture_evidence()._full_frame_ocr_evidence_for(
+            image, accept=accept, finish_native_on_deadline=finish_native_on_deadline,
+        )
 
     _skill_card_title_row_has_neutral_ink = staticmethod(_reader_visual._skill_card_title_row_has_neutral_ink)
 
@@ -1841,8 +1882,13 @@ class MaaArenaReaderBackend:
             source_card_slot=source_card_slot,
         )
 
-    def _skill_card_detail_ocr_text(self, image: Any, *, phase: str, key: tuple[int, int] | None = None) -> str:
-        return self._component_detail_effect_ocr()._skill_card_detail_ocr_text(image, phase=phase, key=key)
+    def _skill_card_detail_ocr_text(
+        self, image: Any, *, phase: str, key: tuple[int, int] | None = None, cost_check=None,
+    ) -> str:
+        return self._component_detail_effect_ocr()._skill_card_detail_ocr_text(image, phase=phase, key=key, cost_check=cost_check)
+
+    def _read_positive_confirmation_crop(self, previous, image, expected: ClickedSkillCard):
+        return self._component_detail_effect_ocr()._read_positive_confirmation_crop(previous, image, expected)
 
     _title_anchored_effect_roi = staticmethod(_reader_visual._title_anchored_effect_roi)
 
@@ -1867,9 +1913,9 @@ class MaaArenaReaderBackend:
     def _skill_card_title_anchored_enhanced_effect_roi_text(self, image: Any, card_id: int) -> str:
         return self._component_detail_effect_ocr()._skill_card_title_anchored_enhanced_effect_roi_text(image, card_id)
 
-    def _recover_source_background_effect_roi(self, image, card_id, view, *, budget):
+    def _recover_source_background_effect_roi(self, image, card_id, view, *, budget, accept=None):
         return self._component_detail_effect_ocr()._recover_source_background_effect_roi(
-            image, card_id, view, budget=budget,
+            image, card_id, view, budget=budget, accept=accept,
         )
 
     def _merge_skill_card_effect_detail_views(self, card_id: int, detail_texts: Sequence[str]) -> str:
@@ -1923,6 +1969,7 @@ class MaaArenaReaderBackend:
         self._card_candidate_groups.clear()
         self._card_images.clear()
         self._card_count_frames.clear()
+        getattr(self, "_frozen_card_detections", {}).clear()
         self._card_page_source_frames.clear()
         self._card_identity_frames.clear()
         self._card_source_ocr_counts.clear()
@@ -2040,8 +2087,12 @@ class MaaArenaReaderBackend:
     def _full_ocr_text(
         self, image: Any, *, spatial_reading_order: bool = False,
         accept: Callable[[Sequence[Any]], bool] | None = None,
+        finish_native_on_deadline: bool = False,
     ) -> str:
-        return self._component_io_reader()._full_ocr_text(image, spatial_reading_order=spatial_reading_order, accept=accept)
+        return self._component_io_reader()._full_ocr_text(
+            image, spatial_reading_order=spatial_reading_order, accept=accept,
+            finish_native_on_deadline=finish_native_on_deadline,
+        )
 
     _p_item_detail_panel_rows = staticmethod(_reader_visual._p_item_detail_panel_rows)
 
@@ -2096,11 +2147,13 @@ class MaaArenaReaderBackend:
         timeout_seconds: float = 3.0,
         *,
         pre_start: bool = False,
+        preparation_start: datetime | None = None,
     ) -> None:
         return ArenaPageFlow(_ArenaPageFlowPort(self), time, logger).wait_for_stage_member_list(
             expected_total_counts,
             timeout_seconds=timeout_seconds,
             pre_start=pre_start,
+            expected_preparation_start=preparation_start,
         )
 
     def _stage_total_anchors(self, image: Any, *, own_team: bool | None = None) -> tuple[tuple[int, int, int, int], ...]:
@@ -2118,8 +2171,8 @@ class MaaArenaReaderBackend:
     def _read_grade(self, image: Any, *, observations: Sequence[Any] | None = None) -> int:
         return self._component_arena_navigation_reader()._read_grade(image, observations=observations)
 
-    def _assert_member_detail(self, timeout_seconds: float = 2.0) -> None:
-        return self._component_member_navigation_reader()._assert_member_detail(timeout_seconds)
+    def _assert_member_detail(self, timeout_seconds: float = 2.0, *, stage_number: int | None = None) -> None:
+        return self._component_member_navigation_reader()._assert_member_detail(timeout_seconds, stage_number=stage_number)
 
     def _assert_p_item_source_restored(
         self, source_images: Sequence[Any], boxes: Sequence[tuple[int, int, int, int]], timeout_seconds: float = 8.0

@@ -8,10 +8,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $base = Join-Path $repo '.local/task275-rust'
-$revision = '6e7bbd59a7ca2a66c1f1615cb9bd8e2e3b3ede93'
+if (-not $Python) { $Python = Join-Path $repo '.venv/Scripts/python.exe' }
+$pin = Select-String -Path (Join-Path $repo 'agent/live_decision/hiro_runtime.py') -Pattern "^HIRO_REVISION = '([0-9a-f]{40})'$"
+if (-not $pin) { throw 'The project Hiro revision is missing.' }
+$revision = $pin.Matches[0].Groups[1].Value
 if (-not $HiroSource) { $HiroSource = Join-Path $base "hiro-gakumas-hero-$revision" }
 if (-not $ToolchainRoot) { $ToolchainRoot = $base }
-if (-not $Python) { $Python = Join-Path $repo '.venv/Scripts/python.exe' }
 $sourceRevision = git -C $HiroSource rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $sourceRevision -ne $revision) {
     throw "Use the pinned Hiro source checkout $revision."

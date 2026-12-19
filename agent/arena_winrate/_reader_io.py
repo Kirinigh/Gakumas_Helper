@@ -8,9 +8,10 @@ from collections.abc import Callable, Sequence
 
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
+from ._screencap import ArenaCaptureError, checked_screencap
 from .cancellation import ArenaTaskCancelled, ArenaReadSuperseded, cancellation_for
 from ._reader_errors import ArenaReaderError
-from ._reader_visual import _text, _value
+from ._reader_visual import _text, _value, check_game_session
 from ._detail_capture_evidence import _FullFrameOcrEvidence
 
 
@@ -23,6 +24,17 @@ def read_screen_ocr(context, read, image, accept):
         return accept(tuple(row for row in rows if _value(row, "score", 0) >= 0.3))
 
     return read(image, r".+", accept=accept_filtered)
+
+
+def read_navigation_ocr(context, read, image, accept):
+    """Check both fast proposals and the actual returned rows, including native reads."""
+    def checked(rows):
+        check_game_session(rows)
+        return accept(rows)
+
+    rows = read_screen_ocr(context, read, image, checked)
+    check_game_session(rows)
+    return rows
 
 
 class OcrDetailRows(NamedTuple):
@@ -78,6 +90,7 @@ class IoReaderPort(Protocol):
     def _click(self, box: tuple[int, int, int, int], *, settle_seconds: float = ...) -> None: ...
     def _full_frame_ocr_evidence_for(
         self, image: Any, *, accept: Callable[[Sequence[Any]], bool] | None = ...,
+        finish_native_on_deadline: bool = ...,
     ) -> _FullFrameOcrEvidence: ...
     def _increment(self, name: str) -> None: ...
 
@@ -134,7 +147,11 @@ class IoReader:
         self.port._check_cancelled()
         started = self.clock.perf_counter()
         try:
-            image = self.port.context.tasker.controller.post_screencap().wait().get()
+            try:
+                image = checked_screencap(self.port.context.tasker.controller)
+            except ArenaCaptureError as error:
+                self.port._check_cancelled()
+                raise ArenaReaderError("maa_screencap_failed", str(error)) from error
             self.port._check_cancelled()
             for name in ("_detail_failure_frames", "_member_failure_frames"):
                 diagnostic = getattr(self.port, name, None)
@@ -227,8 +244,11 @@ class IoReader:
         *,
         spatial_reading_order: bool = False,
         accept: Callable[[Sequence[Any]], bool] | None = None,
+        finish_native_on_deadline: bool = False,
     ) -> str:
         options = {"accept": accept} if accept is not None else {}
+        if finish_native_on_deadline:
+            options["finish_native_on_deadline"] = True
         evidence = self.port._full_frame_ocr_evidence_for(image, **options)
         if not evidence.hit:
             raise ArenaReaderError("ocr_empty", "full-screen OCR returned no text")

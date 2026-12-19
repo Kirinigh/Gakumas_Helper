@@ -5,6 +5,7 @@ import json
 import math
 import time
 import logging
+import zipfile
 from functools import lru_cache
 from dataclasses import dataclass
 
@@ -23,10 +24,13 @@ class ArchivedLayout:
     left: int
     icon_size: int
     pitch: float
+    top: int = 244
 
 
 REGULAR = ArchivedLayout(4, 634, 66, 69.33)
 COMPACT = ArchivedLayout(5, 647, 52, 55.8)
+# The lesson HUD places the same item rail above the audition rail.
+HAJIME_LESSON_LAYOUTS = (ArchivedLayout(4, 634, 66, 69.33, 232), ArchivedLayout(5, 647, 52, 55.8, 232))
 
 
 class ItemHudCatalogCoverageError(ValueError):
@@ -102,19 +106,19 @@ def observe_frame(context, frame, layout, references, crosswalk):
     rows = []
     for ordinal in range(layout.slots):
         shift = round(layout.pitch * ordinal)
-        ranked = rank_icons(frame, references[layout.icon_size], layout.left, 244 + shift, layout.icon_size)
+        ranked = rank_icons(frame, references[layout.icon_size], layout.left, layout.top + shift, layout.icon_size)
         (score, asset, box), (second, _, _) = ranked
         anchor = score >= .50 and score - second >= .15
         ids = crosswalk.get(asset, ())
         item_id = ids[0] if anchor and len(ids) == 1 else None
-        badge = read_badge(context, frame, gray, 246 + shift)
+        badge = read_badge(context, frame, gray, layout.top + 2 + shift)
         rows.append(dict(slot=ordinal + 1, slot_evidence=anchor or badge["value"] is not None,
             icon_box=box, top_assets=ranked, candidates=ids, accepted_asset=asset if anchor else None,
             p_item_id=item_id, remaining_uses=badge["value"], badge=badge))
     return rows
 
 
-def read_bound_item_uses(context, frame, directory, limited):
+def read_bound_item_uses(context, frame, directory, limited, *, layouts=(REGULAR, COMPACT)):
     """Read numeric badges only on artwork already bound to the loadout."""
     if not limited or getattr(frame, 'shape', ()) != (1280, 720, 3):
         return {}
@@ -122,17 +126,17 @@ def read_bound_item_uses(context, frame, directory, limited):
     assets = {asset: keys for asset, ids in crosswalk.items() if len(keys := limited.intersection(ids)) == 1}
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     counts = {}
-    for layout in (REGULAR, COMPACT):
+    for layout in layouts:
         templates = [row for row in references[layout.icon_size] if row[0] in assets]
         if not templates:
             continue
         for ordinal in range(layout.slots):
             shift = round(layout.pitch * ordinal)
-            ranked = rank_icons(frame, templates, layout.left, 244 + shift, layout.icon_size)
+            ranked = rank_icons(frame, templates, layout.left, layout.top + shift, layout.icon_size)
             score, asset, _ = ranked[0]
             if score < .50 or (len(ranked) > 1 and score - ranked[1][0] < .15):
                 continue
-            value = read_badge(context, frame, gray, 246 + shift)['value']
+            value = read_badge(context, frame, gray, layout.top + 2 + shift)['value']
             if value is not None:
                 item, = assets[asset]
                 counts.setdefault(item, set()).add(value)
@@ -170,6 +174,26 @@ def load_hud_references(directory, required_ids, sizes=(REGULAR.icon_size, COMPA
             mask = cv2.erode((resized[:, :, 3] > 180).astype(np.uint8), np.ones((3, 3), np.uint8))
             if mask.sum() >= 20:
                 templates.append((path.stem, highpass(resized[:, :, :3]), mask))
+    bank = directory / "hud.library"
+    if bank.is_file():
+        with zipfile.ZipFile(bank) as archive:
+            order = json.loads(archive.read("order.json"))
+            if not order or len(set(order)) != len(order):
+                raise ValueError("Invalid item template index")
+            for size, templates in references.items():
+                raw = {row[0] for row in templates}
+                for key in order:
+                    if key in raw:
+                        continue
+                    encoded = archive.read(f"{size}/{key}")
+                    image = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_UNCHANGED)
+                    if image is None or image.shape != (size, size, 4):
+                        raise ValueError("Invalid item template")
+                    # These masks already include the HUD erosion.
+                    mask = image[:, :, 3] // 255
+                    if mask.sum() >= 20:
+                        templates.append((key, highpass(image[:, :, :3]), mask))
+                templates.sort(key=lambda row: (row[0] + ".webp").casefold())
     if any(len(templates) < 2 or not crosswalk.keys() <= {row[0] for row in templates}
            for templates in references.values()):
         raise ValueError("Live item icon source is incomplete")

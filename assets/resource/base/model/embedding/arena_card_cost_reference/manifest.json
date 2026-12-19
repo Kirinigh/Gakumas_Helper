@@ -6,7 +6,7 @@
   "component": "task410_arena_card_face_cost_reference",
   "evaluation": {
     "path": "production_handoff_evaluation.json",
-    "sha256": "699108372CB3A5D921D74C49B9B6DB34DA9EFB56748998CC667F0DAB5DC84325",
+    "sha256": "5FF8B671CB747E1BC67B49C0A444AE513A166781459620194280CE2984FD653D",
     "status": "PASS",
     "tool_contract": "task095-static-reference-production-promotion-v1"
   },
@@ -15,7 +15,7 @@
       24,
       24
     ],
-    "generic_card_count": 54,
+    "generic_card_count": 53,
     "normalization_size": [
       96,
       96
@@ -27,7 +27,7 @@
       32,
       34
     ],
-    "sha256": "D99A1BF02BA6DB222B170E9F50F7A44D0321AABD450AFBF92DF23AC4366F9B2F",
+    "sha256": "22EE183022097AC90EFEAFAE93E967AEEB0EA7BC362C523515C47EE6532451ED",
     "symbol_shape": [
       2,
       24,
@@ -53,17 +53,20 @@
   },
   "schema_version": 1,
   "source": {
-    "catalog_file_set_sha256": "0F9F2309335901A1CF3D032733A1B7F60DA0306E14F2AC1958F1BE5232E16280",
+    "catalog_file_set_sha256": "E1E0B003322C9A6A24F655E1A4D47A3D79A7702566E4DA3B7BF333919D2F9F50",
     "license": "BSD-3-Clause",
     "repository": "https://github.com/surisuririsu/gakumas-tools",
-    "revision": "2c575a4610b9628e7944032f1e50fedb726b0dcd",
-    "source_set_sha256": "F212CD1B2DCC19F39964238299C7E9175C83253589225D2767A467997E15B92B",
+    "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
+    "source_set_sha256": "91923732DE1C0C1852EC0225A2611D9B560C921946DCE688EA193917EE6BABF7",
     "template_derivation": {
       "base_files": {
         "card_cost_reference.npz": "5DC6BB337A2379567FC49C85B1DBD0469F7499006F8AF8BE8004817152636DA5",
         "manifest.json": "3574F3C013EEED5F887EB18D1742BF0715E51120C3CB7404BD337CD5CFD14825",
         "production_handoff_evaluation.json": "D73220AB0034ED7FF566C60830CF64879A3C724906817B9413307FFFC4C1545D"
       },
+      "removed_generic_ids": [
+        47
+      ],
       "rows": [
         {
           "business_id": 880,

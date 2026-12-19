@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task410-p-item-text-v12",
+  "revision": "task410-p-item-text-v14",
   "source": {
     "repository": "https://github.com/vertesan/gakumasu-diff",
     "revision": "5b8969e363ae60cd1d9bf64560783b4b445f7da6",
@@ -153,8 +153,8 @@
       }
     ],
     "compilation": {
-      "source_revision": "vertesan/gakumasu-diff@edc305aac3ac0204806c96164ce36fb795ba81e1",
-      "catalog_revision": "fc4f18a3f0c391cc69c0048e91537facba1f1f0c",
+      "source_revision": "876cb03a5de653c8366655511592bcf2775513c1",
+      "catalog_revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
       "generator_revision": "task410-p-item-text-compiler-v1"
     },
     "binding_updates": [
@@ -9166,6 +9166,98 @@
         "pIdolId": 168,
         "welfare": false,
         "effects": "at:afterCardUsed { if:fullPowerTimes>=1 & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(preservation2); setStrengthEffectBuff(0.3); genki+=14; limit:2 } } }"
+      }
+    },
+    {
+      "id": 526,
+      "source_id": "pitem_01-3-396-0",
+      "name": "飛翔の標",
+      "paragraphs": [
+        "残り2ターン以内のターン開始後、",
+        "スコア+9",
+        "固定体力消費1",
+        "（試験・ステージ内2回）"
+      ],
+      "active": {
+        "id": 526,
+        "name": "飛翔の標",
+        "rarity": "SSR",
+        "upgraded": false,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 169,
+        "welfare": false,
+        "effects": "at:afterStartOfTurn { if:turnsRemaining<=2 { score+=9; fixedStamina-=1 }; limit:2 }"
+      }
+    },
+    {
+      "id": 527,
+      "source_id": "pitem_01-3-396-1",
+      "name": "飛翔の標+",
+      "paragraphs": [
+        "残り3ターン以内のターン開始後、",
+        "スコア+9",
+        "固定体力消費1",
+        "（試験・ステージ内3回）"
+      ],
+      "active": {
+        "id": 527,
+        "name": "飛翔の標+",
+        "rarity": "SSR",
+        "upgraded": true,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 169,
+        "welfare": false,
+        "effects": "at:afterStartOfTurn { if:turnsRemaining<=3 { score+=9; fixedStamina-=1 }; limit:3 }"
+      }
+    },
+    {
+      "id": 528,
+      "source_id": "pitem_01-3-397-0",
+      "name": "幸せの標",
+      "paragraphs": [
+        "ターン開始時、集中が8以上の場合、",
+        "集中+7",
+        "固定体力消費1",
+        "（試験・ステージ内1回）"
+      ],
+      "active": {
+        "id": 528,
+        "name": "幸せの標",
+        "rarity": "SSR",
+        "upgraded": false,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 170,
+        "welfare": false,
+        "effects": "at:startOfTurn { if:concentration>=8 { concentration+=7; fixedStamina-=1 }; limit:1 }"
+      }
+    },
+    {
+      "id": 529,
+      "source_id": "pitem_01-3-397-1",
+      "name": "幸せの標+",
+      "paragraphs": [
+        "ターン開始時、集中が8以上の場合、",
+        "集中+9",
+        "固定体力消費1",
+        "（試験・ステージ内1回）"
+      ],
+      "active": {
+        "id": 529,
+        "name": "幸せの標+",
+        "rarity": "SSR",
+        "upgraded": true,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 170,
+        "welfare": false,
+        "effects": "at:startOfTurn { if:concentration>=8 { concentration+=9; fixedStamina-=1 }; limit:1 }"
       }
     }
   ]

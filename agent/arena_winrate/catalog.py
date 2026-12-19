@@ -29,6 +29,14 @@ class ArenaCatalogError(ValueError):
     """Raised when clicked detail text cannot resolve one exact engine ID."""
 
 
+class ConflictingEffectTiers(ArenaCatalogError):
+    """The observed text assigns different visible levels to the same effect."""
+
+    def __init__(self, message: str, *, customization_id: int | None = None):
+        super().__init__(message)
+        self.customization_id = customization_id
+
+
 class StructuralOmissionFieldConflict(ArenaCatalogError):
     """A rendered field contradicts a proposed UI omission."""
 
@@ -108,6 +116,7 @@ _TEXT_NORMALIZATION_REPLACEMENTS = {
     "？": "?",
     "～": "~",
 }
+_TEXT_TRANSLATION = str.maketrans(_TEXT_NORMALIZATION_REPLACEMENTS)
 # The fixed RIS catalog and the authoritative in-game/API titles differ for a
 # small, already-frozen set of skill-card names.  The card-gallery training
 # pipeline has to apply the same four mappings before joining its official
@@ -120,13 +129,19 @@ _SKILL_CARD_RENDERED_TITLE_REPLACEMENTS = {
     "月明りに包まれて": "月明かりに包まれて",
     "夢と現境界線": "夢と現の境界線",
 }
+# Title OCR uses either middle dot. RIS 8827b07f and 83184797 also
+# disagree on ampersand width. Keep the index, queries and raw anchors
+# aligned without changing the alphabet of effects or P-item names.
+_TITLE_REPLACEMENTS = {**_TEXT_NORMALIZATION_REPLACEMENTS, "·": "・", "＆": "&"}
+_TITLE_TRANSLATION = str.maketrans(_TITLE_REPLACEMENTS)
 _anchor_variant_sources: defaultdict[str, list[str]] = defaultdict(list)
-for _source_character, _normalized_character in _TEXT_NORMALIZATION_REPLACEMENTS.items():
+for _source_character, _normalized_character in _TITLE_REPLACEMENTS.items():
     _anchor_variant_sources[_normalized_character].append(_source_character)
-_TEXT_ANCHOR_CHARACTER_VARIANTS = {
-    normalized: tuple(dict.fromkeys((normalized, *sources)))
+_TITLE_ANCHOR_PARTS = {
+    normalized: rf"(?:{'|'.join(re.escape(char) for char in (normalized, *sources))})"
     for normalized, sources in _anchor_variant_sources.items()
 }
+_TITLE_ANCHOR_PARTS[" "] = "(?: |　)?"
 _OCR_NUMERIC_TOKEN_BOUNDARY = "\u2063"
 # Keep separately reconstructed OCR views lexically isolated.  A plain newline
 # is removed by ``_normalise_effect_text`` and could otherwise manufacture a
@@ -165,6 +180,17 @@ _NUMERIC_EFFECT_LABEL_GUARDS = {
            for longer in _NUMERIC_EFFECT_LABELS)
 }
 _ADDED_NUMERIC_INTEGER = re.compile(r"-?[0-9]+(?!\d|[.,．，。]\d)")
+_DIRECT_GROWTH_FIELDS = {
+    label: (field, suffix) for field, (label, suffix) in _ADDED_NUMERIC_EFFECT_LABELS.items()
+    if field != "turnsRemaining"
+}
+_DIRECT_GROWTH_ATOM = re.compile(
+    "(" + "|".join(map(re.escape, _DIRECT_GROWTH_FIELDS)) + r")([1-9][0-9]*)(ターン)?"
+)
+_PROPORTIONAL_SCORE_LABELS = ("好印象の", "元気の", "やる気の")
+_PROPORTIONAL_SCORE_ATOM = re.compile(
+    "(" + "|".join(map(re.escape, _PROPORTIONAL_SCORE_LABELS)) + r")([1-9][0-9]*)%分スコア"
+)
 _OCR_LINE_BREAK = r"[^\S\r\n]*(?:(?:\r\n|\r|\n)[^\S\r\n]*)+"
 _TARGET_GROWTH_VALUE_ATOM_END = re.compile(
     r"(?P<value>(?:コ\s*ア|パ\s*ラ\s*メ\s*ー\s*タ)\s*値\s*増\s*加\s*[+−-]*\s*[0-9]+)"
@@ -226,16 +252,15 @@ def _normalise_text(value: object) -> str:
     if not isinstance(value, str):
         return ""
     compact = "".join(value.split())
-    return compact.translate(str.maketrans(_TEXT_NORMALIZATION_REPLACEMENTS))
+    return compact.translate(_TEXT_TRANSLATION)
 
 
 def _normalise_skill_card_title_text(value: object) -> str:
     """Normalize only fixed catalog-to-rendered skill-card title aliases."""
 
-    # The same rendered middle dot is returned as U+00B7 by title OCR and
-    # stored as U+30FB in the catalog. Apply the equivalence to both indexed
-    # titles and queries here, without changing effect text or P-item titles.
-    compact = _normalise_text(value).replace("·", "・")
+    if not isinstance(value, str):
+        return ""
+    compact = "".join(value.split()).translate(_TITLE_TRANSLATION)
     for source, rendered in _SKILL_CARD_RENDERED_TITLE_REPLACEMENTS.items():
         compact = compact.replace(source, rendered)
     return compact
@@ -246,7 +271,7 @@ def _normalise_effect_text(value: object) -> str:
 
     if not isinstance(value, str):
         return ""
-    translated = value.translate(str.maketrans(_TEXT_NORMALIZATION_REPLACEMENTS))
+    translated = value.translate(_TEXT_TRANSLATION)
     # OCR lines are independent lexical tokens.  Joining every whitespace
     # boundary can turn a valid value followed by an unrelated numeric line
     # (for example ``集中消費1\n2848``) into the false token ``12848``.
@@ -290,20 +315,7 @@ def _contains_exact_integer_token(
 
 
 def _exact_title_anchor_branch(value: str) -> str:
-    # Title queries already equate these middle dots. Match either raw OCR
-    # glyph here too, without changing shared effect or P-item normalization.
-    return "".join(
-        (
-            re.escape(character)
-            if len(variants := (
-                ("・", "·") if character in ("・", "·")
-                else _TEXT_ANCHOR_CHARACTER_VARIANTS.get(character, (character,))
-            ))
-            == 1
-            else rf"(?:{'|'.join(re.escape(variant) for variant in variants)})"
-        )
-        for character in value
-    )
+    return "".join(_TITLE_ANCHOR_PARTS.get(char) or re.escape(char) for char in value)
 
 
 def _selected_level_patch(value: object, level: int) -> str:
@@ -623,6 +635,7 @@ class ArenaEntityCatalog:
             title: tuple(owners) for title, owners in by_display_title.items()
         }
         self._skill_card_title_aliases = self._build_skill_card_title_aliases()
+        self._skill_card_title_patterns: dict[int, str] = {}
         self._skill_card_terminal_note_titles = {
             "".join(note.groups()): card_id
             for card_id, card in self._cards_by_id.items()
@@ -726,8 +739,163 @@ class ArenaEntityCatalog:
         self._added_numeric_effect_domain_cache[card_id] = result
         return result
 
+    def conflicting_growth_tiers(self, card_id: int, detail_text: str) -> tuple[str, ...]:
+        """Two full, different levels of one initial action cannot coexist.
+
+        Never infer a second level from bare digits, a wrapped suffix, an
+        unrelated action, or two different recognition views.
+        """
+        if not isinstance(detail_text, str) or (
+            detail_text.count("+") + detail_text.count("＋") < 2 and detail_text.count("ターン") < 2
+        ):
+            return ()
+        conflicts = []
+        for view in detail_text.split(_OCR_EFFECT_VIEW_BOUNDARY):
+            view = view.replace("＋", "+")
+            if not any(view.find(match[1], match.end()) >= 0 for match in _DIRECT_GROWTH_ATOM.finditer(view)):
+                continue
+            seen: dict[str, set[str]] = {}
+            for line in view.splitlines():
+                if "+" not in line and "ターン" not in line:
+                    continue
+                atom = line.strip().lstrip("★☆✦◆◇・").lstrip()
+                fields = tuple(_DIRECT_GROWTH_ATOM.finditer(atom))
+                if (not fields or sum(len(match[0]) for match in fields) != len(atom)
+                        or any((match[3] or "") != _DIRECT_GROWTH_FIELDS[match[1]][1] for match in fields)):
+                    continue
+                for match in fields:
+                    seen.setdefault(match[1], set()).add(match[2])
+            for label, values in seen.items():
+                if len(values) < 2:
+                    continue
+                field, suffix = _DIRECT_GROWTH_FIELDS[label]
+                card = self._cards_by_id.get(card_id)
+                if card is None:
+                    return ()
+                actions = _normalise_text(card.get("actions"))
+                base = _all_literal_integer_increments(actions, field)
+                if (len(base) != 1 or actions.count(field) != 1
+                        or any(field in str(card.get(key) or "") for key in ("conditions", "cost", "effects"))):
+                    continue
+                # A single immediate conditional assignment is still one
+                # initial effect. Do not apply this to a registered trigger.
+                if "{" in actions.partition(field)[0] and not re.fullmatch(
+                    rf"(?:[^{{}}]+;)?if:[A-Za-z]\w*(?:[<>]=?|==)\d+\{{{field}\+=\d+;?\}};?", actions,
+                ):
+                    continue
+                definitions = [self._customizations[key] for key in self.available_customization_ids(card_id)]
+                # A separately rendered growth of hand/held cards is not
+                # another assignment to this card's own initial score.
+                carriers = [definition for definition in definitions if any(
+                    field in str(definition.get(key) or "") for key in ("conditions", "cost", "actions", "effects")
+                ) and not (field == "score" and _added_target_growth_contract(definition) is not None)]
+                if len(carriers) != 1:
+                    continue
+                definition = carriers[0]
+                levels = {str(base[0])}
+                limit = min(int(definition["max"]), self.maximum_customization_count(card_id))
+                for tier in range(1, limit + 1):
+                    delta = _direct_prestage_target_this_increment(definition.get("effects"), field, tier)
+                    if delta is not None:
+                        levels.add(str(base[0] + delta))
+                common = levels & values
+                if len(common) > 1:
+                    conflicts.extend(label + number + suffix for number in sorted(common))
+        return tuple(conflicts)
+
+    def competing_effect_atoms(self, card_id: int, detail_text: str) -> tuple[str, ...]:
+        """Name a pair of whole, mutually exclusive boxes for positional rereads."""
+        direct = self.conflicting_growth_tiers(card_id, detail_text)
+        if direct:
+            return direct
+        # A compound action may have a second, legitimate row. Require a
+        # proven catalog conflict AND a distinct visible level per whole box.
+        rows: dict[str, list[str]] = defaultdict(list)
+        initial_lines = len(_card_used_detail_section(detail_text).splitlines())
+        for index, line in enumerate(detail_text.splitlines()):
+            atom = line.strip().replace("＋", "+")
+            scalar = _DIRECT_GROWTH_ATOM.fullmatch(atom)
+            if scalar and (scalar[3] or "") == _DIRECT_GROWTH_FIELDS[scalar[1]][1]:
+                if index >= initial_lines and self._card_used_growth(card_id, scalar[1]) is not None:
+                    continue
+                rows[scalar[1]].append(atom)
+            elif formula := _PROPORTIONAL_SCORE_ATOM.fullmatch(atom):
+                rows[formula[1]].append(atom)
+        pairs = [(label, atoms) for label, atoms in rows.items() if len(set(atoms)) > 1]
+        if len(pairs) != 1 or len(pairs[0][1]) != 2:
+            return ()
+        label, atoms = pairs[0]
+        try:
+            self._matching_effect_groups(card_id, detail_text)
+        except ConflictingEffectTiers as conflict:
+            cid = conflict.customization_id
+        except ArenaCatalogError:
+            return ()
+        else:
+            return ()
+        if cid is None:
+            return ()
+        card = self._cards_by_id[card_id]
+        if label in _DIRECT_GROWTH_FIELDS:
+            field, suffix = _DIRECT_GROWTH_FIELDS[label]
+            original = _all_literal_integer_increments(card.get("actions"), field)
+            if len(set(original)) > 1 and any(f"{label}{v}{suffix}" in atoms for v in original[1:]):
+                return ()
+        matcher = self._cached_effective_detail_matcher(card, cid)
+        try:
+            a, b = (self._visible_effect_levels(card, cid, matcher, atom) for atom in atoms)
+        except ArenaCatalogError:
+            return ()
+        return tuple(atoms) if a and b and a != b else ()
+
+    def _card_used_growth(self, card_id: int, label: str) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+        if label not in _DIRECT_GROWTH_FIELDS:
+            return None
+        field, _ = _DIRECT_GROWTH_FIELDS[label]
+        return _card_used_scalar_sections(self._cards_by_id[card_id].get("actions"), field)
+
+    def repeated_score_count(self, card_id: int) -> int | None:
+        """Count consecutive identical literal score actions before any trigger."""
+        program = _normalise_text(self._cards_by_id[card_id].get("actions"))
+        head = program.partition("{")[0]
+        hits = tuple(re.finditer(r"(?:^|;)score\+=([1-9]\d*)(?=;|$)", head))
+        if (len(hits) < 2 or program.count("score") != len(hits)
+                or len({hit[1] for hit in hits}) != 1
+                or any(a.end() != b.start() for a, b in zip(hits, hits[1:], strict=False))):
+            return None
+        return len(hits)
+
+    def end_turn_growth_clause(self, card_id: int) -> str | None:
+        """Render the independent, conditional end-turn effect of a scalar card."""
+        actions = _normalise_text(self._cards_by_id[card_id].get("actions"))
+        match = re.fullmatch(
+            r"([A-Za-z]+)\+=\d+;at:endOfTurn\{if:\1>=(\d+)\{\1\+=(\d+);?\};?\};?", actions,
+        )
+        if match:
+            for label, (field, suffix) in _DIRECT_GROWTH_FIELDS.items():
+                if field == match[1] and not suffix and label.endswith("+"):
+                    return f"以降、ターン終了時、{label[:-1]}が{match[2]}以上の場合、{label}{match[3]}"
+        return None
+
+    def has_separate_trigger_value(self, card_id: int, label: str, text: str) -> bool:
+        """Allow a later-use row only past its marker and with its own exact amount."""
+        sections = self._card_used_growth(card_id, label)
+        if not sections or len(sections[1]) != 1:
+            return False
+        _, suffix = _DIRECT_GROWTH_FIELDS[label]
+        compact = _normalise_effect_text(text)
+        triggered = _card_used_detail_section(compact, triggered=True, require_boundary=True)
+        return (compact.count(label) == 2 and triggered.count(label) == 1
+                and _contains_exact_integer_token(triggered, label, sections[1][0], suffix))
+
     def _validate_added_numeric_effects(self, card_id: int, detail_text: str) -> None:
         """Reject corrupt present optional rows without redefining absent rows."""
+        conflicts = self.conflicting_growth_tiers(card_id, detail_text)
+        if conflicts:
+            raise ConflictingEffectTiers(
+                f"card {card_id} has conflicting levels of one initial effect: "
+                f"{', '.join(conflicts)} are mutually exclusive in one OCR view"
+            )
         self._validate_fixed_enthusiasm_effect(card_id, detail_text)
         self._validate_good_impression_buff_effect(card_id, detail_text)
         domains, _ = self._added_numeric_effect_domains(card_id)
@@ -773,7 +941,6 @@ class ArenaEntityCatalog:
             return
         views = tuple(dict.fromkeys(view.strip() for view in detail_text.split(_OCR_EFFECT_VIEW_BOUNDARY) if view.strip()))
         compact_views = tuple(_normalise_effect_text(view) for view in views)
-        translation = str.maketrans(_TEXT_NORMALIZATION_REPLACEMENTS)
         for field, values in signed_domains.items():
             marker, suffix = _ADDED_NUMERIC_EFFECT_LABELS[field]
             label = _numeric_effect_label_pattern(marker[:-1])
@@ -785,7 +952,7 @@ class ArenaEntityCatalog:
             unsigned = re.compile(rf"{label}([−-]?[0-9]+(?:[.,][0-9]+)?)")
             for index, (view, compact) in enumerate(zip(views, compact_views, strict=True)):
                 recognized_numbers = set(unsigned.findall(compact))
-                if not recognized_numbers and not bare.search(view.translate(translation)):
+                if not recognized_numbers and not bare.search(view.translate(_TEXT_TRANSLATION)):
                     continue
                 complete = {
                     str(value)
@@ -802,6 +969,7 @@ class ArenaEntityCatalog:
 
     def _check_independent_optional_effects(
         self, card_id: int, matchers: Mapping[int, Any], compact: str,
+        *, matched_levels: Mapping[int, tuple[int, ...]] | None = None,
     ) -> frozenset[int]:
         """Validate partial rows and identify wholly unseen independent additions."""
         card = self._cards_by_id[card_id]
@@ -818,7 +986,8 @@ class ArenaEntityCatalog:
                 target = _added_target_growth_contract(definition)
                 if target is not None:
                     target_growth[customization_id] = (*target, matcher)
-            if not matcher(compact, 0):
+            zero_matches = 0 in matched_levels[customization_id] if matched_levels is not None else matcher(compact, 0)
+            if not zero_matches:
                 continue
             if addition is not None and addition[2] == "literal_addition" and addition[1] > 0:
                 if addition[0] in domains or (addition[0] == "cardUsesRemaining" and "cardUsesRemaining" not in base_program):
@@ -1615,7 +1784,18 @@ class ArenaEntityCatalog:
     def skill_card_title_anchor_pattern(self, card_id: int) -> str:
         """Return one exact OCR anchor pattern with shared upgrade-mark aliases."""
 
+        # Only the catalog defines the aliases. Match each observed row anew.
+        cached = self._skill_card_title_patterns.get(card_id)
+        if cached is not None:
+            return cached
         aliases = self.skill_card_title_aliases(card_id)
+        # A raw box can retain a catalog word boundary which exact lookup
+        # compacts away. Only the complete title owns that boundary.
+        raw = self.skill_card_title(card_id)
+        if " " in raw or "　" in raw:
+            words = tuple(_normalise_skill_card_title_text(word) for word in raw.split())
+            if "".join(words) == aliases[0]:
+                aliases = (" ".join(words), *aliases[1:])
         branches = []
         for alias in aliases:
             if alias.endswith("+"):
@@ -1624,7 +1804,9 @@ class ArenaEntityCatalog:
                 )
             else:
                 branches.append(_exact_title_anchor_branch(alias))
-        return rf"^(?:{'|'.join(branches)})$"
+        pattern = rf"^(?:{'|'.join(branches)})$"
+        self._skill_card_title_patterns[card_id] = pattern
+        return pattern
 
     def skill_card_title_aliases(self, card_id: int) -> tuple[str, ...]:
         """Return the exact title and globally unique bounded OCR aliases."""
@@ -2282,7 +2464,10 @@ class ArenaEntityCatalog:
         card_id: int,
     ) -> tuple[int, int] | None:
         """Return the only two card-face costs allowed by the fixed DSL."""
+        definition = self._generic_cost_definition(card_id)
+        return definition[1] if definition is not None else None
 
+    def _generic_cost_definition(self, card_id: int) -> tuple[int, tuple[int, int]] | None:
         card = self._cards_by_id.get(card_id)
         if card is None:
             raise ArenaCatalogError(
@@ -2300,7 +2485,7 @@ class ArenaEntityCatalog:
                 f"card {card_id} has multiple generic-cost customizations "
                 f"{tuple(customization_id for customization_id, _delta in generic)!r}"
             )
-        _, delta = generic[0]
+        customization_id, delta = generic[0]
         base_match = re.fullmatch(
             r"(?:cost|stamina)-=([0-9]+)",
             str(card.get("cost", "")),
@@ -2315,7 +2500,7 @@ class ArenaEntityCatalog:
             raise ArenaCatalogError(
                 f"card {card_id} generic-cost hypotheses are not distinguishable"
             )
-        return base_value, customized_value
+        return customization_id, (base_value, customized_value)
 
     def validate_generic_cost_fallback_pair(
         self,
@@ -2433,6 +2618,23 @@ class ArenaEntityCatalog:
             if self.generic_cost_hypotheses(card_id) is not None
         )
 
+    def _observed_generic_cost(
+        self, card_id: int, frame_values: Sequence[int | None],
+    ) -> tuple[str, tuple[int, int], int]:
+        definition = self._generic_cost_definition(card_id)
+        if definition is None:
+            raise ArenaCatalogError(
+                f"card {card_id} has no generic-cost customization to certify"
+            )
+        customization_id, hypotheses = definition
+        if any(value is not None and value not in hypotheses for value in frame_values):
+            raise ArenaCatalogError("generic-cost evidence contains a value outside the card's hypotheses")
+        try:
+            observed_cost = majority_generic_cost_value(frame_values)
+        except GenericCostReferenceError as error:
+            raise ArenaCatalogError(str(error)) from error
+        return str(customization_id), hypotheses, observed_cost
+
     def certify_card_face_generic_cost(
         self,
         card_id: int,
@@ -2442,23 +2644,8 @@ class ArenaEntityCatalog:
     ) -> str:
         """Require a majority of stable card-face reads to match the legal group."""
 
-        hypotheses = self.generic_cost_hypotheses(card_id)
-        if hypotheses is None:
-            raise ArenaCatalogError(
-                f"card {card_id} has no generic-cost customization to certify"
-            )
-        if any(value is not None and value not in hypotheses for value in frame_values):
-            raise ArenaCatalogError("generic-cost evidence contains a value outside the card's hypotheses")
-        try:
-            observed_cost = majority_generic_cost_value(frame_values)
-        except GenericCostReferenceError as error:
-            raise ArenaCatalogError(str(error)) from error
-        generic_ids = tuple(
-            customization_id
-            for customization_id in self.available_customization_ids(card_id)
-            if self._pure_generic_cost_delta(customization_id) is not None
-        )
-        selected_level = int(resolved.get(str(generic_ids[0]), 0))
+        key, hypotheses, observed_cost = self._observed_generic_cost(card_id, frame_values)
+        selected_level = int(resolved.get(key, 0))
         if selected_level not in (0, 1):
             raise ArenaCatalogError(
                 f"card {card_id} generic-cost level is invalid: {selected_level}"
@@ -3138,13 +3325,16 @@ class ArenaEntityCatalog:
         score = re.fullmatch(r"スコア\+([0-9]+)", anchor)
         if score is None:
             return False
+        expected_value = int(score.group(1))
+        # Both counted spellings below require the literal amount and 回.
+        if "回" not in compact or f"+{expected_value}" not in compact:
+            return False
         actions = str(card.get("actions", ""))
         selected_delta = self._selected_direct_growth_increment(resolved, "score")
         effective_scores = tuple(
             value + selected_delta
             for value in _all_literal_integer_increments(actions, "score")
         )
-        expected_value = int(score.group(1))
         base_repetitions = effective_scores.count(expected_value)
 
         # The active engine seeds ``scoreTimes`` on the card, applies its extra
@@ -4255,66 +4445,30 @@ class ArenaEntityCatalog:
         and requires exactly one combination to agree with the final text.
         Unsupported or non-unique cards fail closed.
         """
-        self._validate_added_numeric_effects(card_id, detail_text)
-        self._validate_partial_optional_effects(card_id, detail_text)
-
         if isinstance(expected_count, bool) or not isinstance(expected_count, int) or expected_count < 0:
             raise ArenaCatalogError("expected customization count must be a non-negative integer")
-        card = self._cards_by_id.get(card_id)
-        if card is None:
-            raise ArenaCatalogError(f"skill-card ID is absent from the bundled catalog: {card_id}")
-        available = tuple(
-            int(value)
-            for value in str(card.get("availableCustomizations", "")).split(",")
-            if value
-        )
-        if not available:
-            if expected_count:
-                raise ArenaCatalogError(
-                    f"card {card_id} cannot have {expected_count} customizations in the bundled catalog"
-                )
-            return {}
-        matchers = {
-            customization_id: self._cached_effective_detail_matcher(card, customization_id)
-            for customization_id in available
-        }
-        unsupported = [customization_id for customization_id, matcher in matchers.items() if matcher is None]
-        if unsupported:
-            raise ArenaCatalogError(
-                f"card {card_id} has unsupported final-effect signatures for customizations {unsupported}"
-            )
+        groups = self._matching_effect_groups(card_id, detail_text)
+        return self._group_at_count(card_id, groups, expected_count)
 
-        compact = _normalise_effect_text(detail_text)
-        self._check_independent_optional_effects(card_id, matchers, compact)
+    def _group_at_count(
+        self, card_id: int, groups: Sequence[dict[str, int]], expected_count: int,
+    ) -> dict[str, int]:
+        candidates = [group for group in groups if sum(group.values()) == expected_count]
+        if len(candidates) == 1:
+            return candidates[0]
         if expected_count == 0:
-            if all(matchers[customization_id](compact, 0) for customization_id in available):
-                return {}
             raise ArenaCatalogError(
                 f"final skill-card effects do not match the uncustomized form of card {card_id}"
             )
-
-        legal_groups = self.legal_customization_groups(
-            card_id,
-            expected_count=expected_count,
-        )
-        strict_candidates = [
-            group
-            for group in legal_groups
-            if all(
-                matchers[customization_id](
-                    compact,
-                    group.get(str(customization_id), 0),
-                )
-                for customization_id in available
+        if not self.available_customization_ids(card_id):
+            raise ArenaCatalogError(
+                f"card {card_id} cannot have {expected_count} customizations in the bundled catalog"
             )
-        ]
-
-        if len(strict_candidates) == 1:
-            return strict_candidates[0]
         raise ArenaCatalogError(
             f"final skill-card effects must resolve exactly once for card {card_id} "
-            f"and badge count {expected_count}; strict_candidates={strict_candidates!r}"
+            f"and badge count {expected_count}; strict_candidates={candidates!r}"
         )
+
 
     def merge_compatible_effect_detail_views(
         self,
@@ -4334,12 +4488,16 @@ class ArenaEntityCatalog:
         if isinstance(detail_texts, (str, bytes)):
             raise ArenaCatalogError("effect detail views must be a sequence of strings")
         views: list[str] = []
+        validated: list[str] = []
         for view_index, value in enumerate(detail_texts):
             if not isinstance(value, str):
                 raise ArenaCatalogError(
                     f"effect detail OCR view {view_index} is not a string"
                 )
+            if value in validated:
+                continue
             self._validate_added_numeric_effects(card_id, value)
+            validated.append(value)
             # A title-bound ROI may already contain independently certified
             # native and enlarged observations.  Flatten nested merges so the
             # outer full-detail/ROI gate still reasons over every source view.
@@ -4360,18 +4518,22 @@ class ArenaEntityCatalog:
             for value in str(card.get("availableCustomizations", "")).split(",")
             if value
         )
+        compact_views: tuple[str, ...] = ()
+        checked = []
         for customization_id in available:
             matcher = self._cached_effective_detail_matcher(card, customization_id)
             if matcher is None:
                 continue
+            if not compact_views:
+                compact_views = tuple(_normalise_effect_text(view) for view in views)
             maximum = int(self._customizations[customization_id]["max"])
             evidence_by_view: list[tuple[int, frozenset[int]]] = []
-            for view_index, view in enumerate(views):
-                visible_levels = self._visible_effect_levels(
-                    card,
-                    customization_id,
-                    matcher,
-                    view,
+            positive_matches = []
+            for view_index, compact in enumerate(compact_views):
+                matched = frozenset(level for level in range(1, maximum + 1) if matcher(compact, level))
+                positive_matches.append(matched)
+                visible_levels = self._visible_matched_effect_levels(
+                    card, customization_id, compact, matched,
                 )
                 if visible_levels:
                     evidence_by_view.append((view_index, visible_levels))
@@ -4384,25 +4546,18 @@ class ArenaEntityCatalog:
                     f"card {card_id} customization {customization_id}: "
                     f"{evidence_by_view!r}"
                 )
+            checked.append((customization_id, matcher, maximum, positive_matches))
 
         merged = f"\n{_OCR_EFFECT_VIEW_BOUNDARY}\n".join(views)
-        compact_views: tuple[str, ...] | None = None
-        merged_compact = ""
-        for customization_id in available:
-            matcher = self._cached_effective_detail_matcher(card, customization_id)
-            if matcher is None:
-                continue
-            if compact_views is None:
-                compact_views = tuple(_normalise_effect_text(view) for view in views)
-                merged_compact = _normalise_effect_text(merged)
-            maximum = int(self._customizations[customization_id]["max"])
+        if len(views) == 1 or not checked:
+            return merged
+        # The merged view can only manufacture evidence across a boundary.
+        # Reuse raw positive matches, never the filtered visible levels above.
+        merged_compact = _normalise_effect_text(merged)
+        for customization_id, matcher, maximum, positive_matches in checked:
             source_levels = tuple(
-                frozenset(
-                    level
-                    for level in range(maximum + 1)
-                    if matcher(compact_view, level)
-                )
-                for compact_view in compact_views
+                matched.union((0,)) if matcher(compact, 0) else matched
+                for compact, matched in zip(compact_views, positive_matches, strict=True)
             )
             merged_levels = frozenset(
                 level
@@ -4430,6 +4585,12 @@ class ArenaEntityCatalog:
 
         compact = _normalise_effect_text(detail_text)
         maximum = int(self._customizations[customization_id]["max"])
+        matched = frozenset(level for level in range(1, maximum + 1) if matcher(compact, level))
+        return self._visible_matched_effect_levels(card, customization_id, compact, matched)
+
+    def _visible_matched_effect_levels(
+        self, card: Mapping[str, Any], customization_id: int, compact: str, matched: frozenset[int],
+    ) -> frozenset[int]:
         # Zero evidence is recognized from its own rendered signature, not
         # from matcher(..., 0).  Several legacy matchers express zero as
         # ``base present AND positive absent``; using them here would erase an
@@ -4442,9 +4603,8 @@ class ArenaEntityCatalog:
         )
         positive_visible = frozenset(
             level
-            for level in range(1, maximum + 1)
-            if matcher(compact, level)
-            and self._view_merge_positive_signature_is_visible(
+            for level in matched
+            if self._view_merge_positive_signature_is_visible(
                 card,
                 customization_id,
                 compact,
@@ -4453,63 +4613,68 @@ class ArenaEntityCatalog:
         )
         levels = frozenset(((0,) if zero_visible else ())) | positive_visible
         if len(levels) > 1:
-            raise ArenaCatalogError(
+            raise ConflictingEffectTiers(
                 "one effect detail OCR view contains mutually exclusive levels for "
-                f"card {card['id']} customization {customization_id}: {sorted(levels)!r}"
+                f"card {card['id']} customization {customization_id}: {sorted(levels)!r}",
+                customization_id=customization_id,
             )
         return levels
+
+    def _matching_effect_groups(
+        self, card_id: int, detail_text: str,
+    ) -> tuple[dict[str, int], ...]:
+        """Match every legal group against this observation, before selecting a total.
+
+        A total with several matches is not an impossible total. Dropping it
+        can turn the only remaining singleton into a false positive, even zero.
+        Only the static matchers are shared between observations.
+        """
+        self._validate_added_numeric_effects(card_id, detail_text)
+        self._validate_partial_optional_effects(card_id, detail_text)
+        available = self.available_customization_ids(card_id)
+        if not available:
+            return ({},)
+        card = self._cards_by_id[card_id]
+        matchers = {cid: self._cached_effective_detail_matcher(card, cid) for cid in available}
+        unsupported = [cid for cid, matcher in matchers.items() if matcher is None]
+        if unsupported:
+            raise ArenaCatalogError(
+                f"card {card_id} has unsupported final-effect signatures for customizations {unsupported}"
+            )
+        compact = _normalise_effect_text(detail_text)
+        maximum_total = self.maximum_customization_count(card_id)
+        levels: dict[int, tuple[int, ...]] = {}
+        for cid, matcher in matchers.items():
+            limit = min(int(self._customizations[cid]["max"]), maximum_total)
+            levels[cid] = tuple(level for level in range(limit + 1) if matcher(compact, level))
+        # Validate present fragments even when no level matched. Otherwise the
+        # reader loses the specific unreadable-field diagnostic on a partial row.
+        self._check_independent_optional_effects(card_id, matchers, compact, matched_levels=levels)
+        groups = tuple(
+            {str(cid): count for cid, count in zip(available, counts, strict=True) if count}
+            for counts in itertools.product(*levels.values())
+            if sum(counts) <= maximum_total
+        )
+        if len({sum(group.values()) for group in groups}) != len(groups):
+            # Neither a badge nor a fee can arbitrate contradictory visible
+            # tiers. A genuinely unrendered choice remains badge-eligible.
+            for cid, matches in levels.items():
+                if len(matches) > 1 and self._pure_generic_cost_delta(cid) is None:
+                    self._visible_effect_levels(card, cid, matchers[cid], detail_text)
+        return groups
 
     def _resolve_failed_detail_unique_customizations(
         self,
         card_id: int,
         detail_text: str,
     ) -> dict[str, int]:
-        """Strict error-only solve, evaluating each visible level exactly once.
-
-        Unlike badge-assisted positive completion, every available effect must
-        match the same text. There must be one positive group across all
-        totals, including groups that share a total. Observed text and resolved
-        groups are not cached; a failed solve never starts a badge-count search.
-        """
-        self._validate_added_numeric_effects(card_id, detail_text)
-        self._validate_partial_optional_effects(card_id, detail_text)
-        available = self.available_customization_ids(card_id)
-        if not available:
-            raise ArenaCatalogError(f"card {card_id} has no positive detail group")
-        card = self._cards_by_id[card_id]
-        compact = _normalise_effect_text(detail_text)
-        levels = []
-        matchers = {}
-        for customization_id in available:
-            matcher = self._cached_effective_detail_matcher(card, customization_id)
-            if matcher is None:
-                raise ArenaCatalogError(
-                    f"card {card_id} has unsupported final-effect signature {customization_id}"
-                )
-            matched = tuple(
-                count for count in range(int(self._customizations[customization_id]["max"]) + 1)
-                if matcher(compact, count)
-            )
-            if not matched:
-                raise ArenaCatalogError(f"card {card_id} has an unresolved visible effect")
-            levels.append(matched)
-            matchers[customization_id] = matcher
-        self._check_independent_optional_effects(card_id, matchers, compact)
-        resolved = None
-        maximum_total = self.maximum_customization_count(card_id)
-        for counts in itertools.product(*levels):
-            if not 0 < sum(counts) <= maximum_total:
-                continue
-            if resolved is not None:
-                raise ArenaCatalogError(f"card {card_id} has multiple strict positive detail groups")
-            resolved = {
-                str(customization_id): count
-                for customization_id, count in zip(available, counts, strict=True)
-                if count
-            }
-        if resolved is None:
+        """Error-only solve. Never start a new badge search."""
+        positive = [group for group in self._matching_effect_groups(card_id, detail_text) if group]
+        if not positive:
             raise ArenaCatalogError(f"card {card_id} has no strict positive detail group")
-        return resolved
+        if len(positive) > 1:
+            raise ArenaCatalogError(f"card {card_id} has multiple strict positive detail groups")
+        return positive[0]
 
     def resolve_effective_customizations_without_badge_count(
         self,
@@ -4517,32 +4682,12 @@ class ArenaEntityCatalog:
         detail_text: str,
     ) -> dict[str, int]:
         """Infer one positive combination and its total from final-effect text."""
-        self._validate_added_numeric_effects(card_id, detail_text)
-
-        available = self.available_customization_ids(card_id)
-        if not available:
-            raise ArenaCatalogError(
-                f"card {card_id} cannot infer a positive customization count"
-            )
-        maximum_total = self.maximum_customization_count(card_id)
-        matches: list[dict[str, int]] = []
-        for expected_count in range(1, maximum_total + 1):
-            try:
-                resolved = self.resolve_effective_customizations(
-                    card_id,
-                    detail_text,
-                    expected_count=expected_count,
-                )
-            except ArenaCatalogError:
-                continue
-            if sum(resolved.values()) == expected_count:
-                matches.append(resolved)
-        unique = {tuple(sorted(item.items())): item for item in matches}
-        if len(unique) != 1:
+        positive = [group for group in self._matching_effect_groups(card_id, detail_text) if group]
+        if len(positive) != 1:
             raise ArenaCatalogError(
                 f"clicked card {card_id} must resolve exactly one positive customization count"
             )
-        return next(iter(unique.values()))
+        return positive[0]
 
     def resolve_effective_customizations_with_generic_cost_evidence(
         self,
@@ -4551,44 +4696,23 @@ class ArenaEntityCatalog:
         *,
         generic_cost_frame_values: Sequence[int | None],
     ) -> dict[str, int]:
-        """Resolve one positive group from detail plus the same card's face cost.
+        """Resolve one positive group from detail plus the same card's face cost."""
+        groups = self._matching_effect_groups(card_id, detail_text)
+        return self._group_at_cost(card_id, groups, generic_cost_frame_values)
 
-        The face badge does not supply the count.  Generic-cost effects are
-        rendered only on the source card face, so detail text alone can leave
-        two otherwise identical groups.  A majority of the three stable source-frame reads closes
-        that degree of freedom without adding another UI action.
-        """
-        self._validate_added_numeric_effects(card_id, detail_text)
-
-        if self.generic_cost_hypotheses(card_id) is None:
-            raise ArenaCatalogError(
-                f"card {card_id} has no generic-cost customization evidence"
-            )
-        maximum_total = self.maximum_customization_count(card_id)
-        matches: list[dict[str, int]] = []
-        for expected_count in range(1, maximum_total + 1):
-            try:
-                resolved = self.resolve_effective_customizations(
-                    card_id,
-                    detail_text,
-                    expected_count=expected_count,
-                )
-                self.certify_card_face_generic_cost(
-                    card_id,
-                    resolved=resolved,
-                    frame_values=generic_cost_frame_values,
-                )
-            except ArenaCatalogError:
-                continue
-            if sum(resolved.values()) == expected_count:
-                matches.append(resolved)
-        unique = {tuple(sorted(item.items())): item for item in matches}
-        if len(unique) != 1:
+    def _group_at_cost(
+        self, card_id: int, groups: Sequence[dict[str, int]], frame_values: Sequence[int | None],
+    ) -> dict[str, int]:
+        key, hypotheses, observed = self._observed_generic_cost(card_id, frame_values)
+        level = hypotheses.index(observed)
+        matches = [group for group in groups if group and group.get(key, 0) == level]
+        if len(matches) != 1:
             raise ArenaCatalogError(
                 f"clicked card {card_id} detail and card-face cost must resolve "
                 "exactly one positive customization state"
             )
-        return next(iter(unique.values()))
+        return matches[0]
+
 
     def resolve_clicked_customizations(
         self,
@@ -4606,8 +4730,6 @@ class ArenaEntityCatalog:
         effects that are not visibly rendered while preventing a wrong face
         digit from discarding a unique detail result.
         """
-        self._validate_added_numeric_effects(card_id, detail_text)
-
         if (
             isinstance(observed_badge_count, bool)
             or not isinstance(observed_badge_count, int)
@@ -4616,33 +4738,21 @@ class ArenaEntityCatalog:
             raise ArenaCatalogError(
                 "clicked customization resolution requires a positive observed badge count"
             )
+        groups = self._matching_effect_groups(card_id, detail_text)
         customizations = None
-        source = ""
         if generic_cost_frame_values is not None:
             try:
-                customizations = (
-                    self.resolve_effective_customizations_with_generic_cost_evidence(
-                        card_id,
-                        detail_text,
-                        generic_cost_frame_values=generic_cost_frame_values,
-                    )
-                )
+                customizations = self._group_at_cost(card_id, groups, generic_cost_frame_values)
                 source = "detail_card_face_unique"
             except ArenaCatalogError:
                 pass
         if customizations is None:
-            try:
-                customizations = self.resolve_effective_customizations_without_badge_count(
-                    card_id,
-                    detail_text,
-                )
+            positive = [group for group in groups if group]
+            if len(positive) == 1:
+                customizations = positive[0]
                 source = "detail_unique"
-            except ArenaCatalogError:
-                customizations = self.resolve_effective_customizations(
-                    card_id,
-                    detail_text,
-                    expected_count=observed_badge_count,
-                )
+            else:
+                customizations = self._group_at_count(card_id, groups, observed_badge_count)
                 source = "badge_constrained"
         resolved_count = sum(int(value) for value in customizations.values())
         if resolved_count < 1:
@@ -4706,33 +4816,16 @@ class ArenaEntityCatalog:
         detail_text: str,
     ) -> dict[str, int]:
         """Resolve zero or one unique positive combination without badge input."""
-        self._validate_added_numeric_effects(card_id, detail_text)
-
-        available = self.available_customization_ids(card_id)
-        if not available:
-            return {}
-        maximum_total = self.maximum_customization_count(card_id)
-        matches: list[dict[str, int]] = []
-        for expected_count in range(0, maximum_total + 1):
-            try:
-                resolved = self.resolve_effective_customizations(
-                    card_id,
-                    detail_text,
-                    expected_count=expected_count,
-                )
-            except ArenaCatalogError:
-                continue
-            if sum(resolved.values()) == expected_count:
-                matches.append(resolved)
-        unique = {tuple(sorted(item.items())): item for item in matches}
-        if len(unique) != 1:
+        groups = self._matching_effect_groups(card_id, detail_text)
+        if len(groups) != 1:
             raise ArenaCatalogError(
                 f"clicked card {card_id} must resolve exactly one zero-or-positive customization state"
             )
-        return next(iter(unique.values()))
+        return groups[0]
+
 
     def has_complete_skill_card_effect_view(self, card_id: int, body: str) -> bool:
-        """Check that one legal effect group and its baseline action rows are visible."""
+        """Require one legal group and the visible rows at the selected levels."""
         try:
             resolved = self.resolve_effective_customizations_unconstrained(card_id, body)
         except ArenaCatalogError:
@@ -4740,9 +4833,204 @@ class ArenaEntityCatalog:
         card = self._cards_by_id[card_id]
         anchors = self._detail_coverage_anchors(card, resolved)
         compact = _normalise_effect_text(body)
-        return bool(anchors) and all(
-            self._detail_coverage_anchor_present(card, resolved, anchor, compact) for anchor in anchors
+        missing = tuple(
+            anchor for anchor in anchors
+            if not self._detail_coverage_anchor_present(card, resolved, anchor, compact)
         )
+        if not missing:
+            return bool(anchors)
+        if len(missing) != 1 or len(resolved) != 1 or not missing[0].startswith("元気の"):
+            return False
+        # A selected coefficient replaces the printed base row. It cannot
+        # substitute for other action rows, or for an independent capture.
+        key, level = next(iter(resolved.items()))
+        try:
+            return self._selected_genki_score_visible(
+                card, self._customizations[int(key)], level, compact,
+            ) and self.effective_customization_evidence_mode(
+                card_id, body, expected_count=level, resolved=resolved,
+            ) == "positive_unique"
+        except ArenaCatalogError:
+            return False
+
+    def _selected_genki_score_visible(
+        self, card: Mapping[str, Any], definition: Mapping[str, Any], level: int, compact: str,
+    ) -> bool:
+        """Cover only a pure self increment or the same timed action at a new level."""
+        if (any(definition.get(k) for k in ("conditions", "cost", "limit", "forceInitialHand"))
+                or card.get("effects") or _OCR_EFFECT_VIEW_BOUNDARY in compact
+                or compact.count("元気の") != 1 or compact.count("%分スコア") != 1):
+            return False
+        cost = self._typed_cost_descriptor(card)
+        if not cost or compact.count(cost[0]) != 1 or not _contains_exact_integer_token(compact, cost[0], cost[1]):
+            return False
+        self._assert_typed_detail_cost_atoms(card["id"], (compact,), expected_cost=cost[1])
+        condition = _normalise_text(card.get("conditions"))
+        if condition:
+            threshold = re.fullmatch(r"(?:@usable)?if:genki>=([0-9]+)", condition)
+            if (not threshold or compact.count("元気が") != 1
+                    or not _contains_exact_integer_token(compact, "元気が", int(threshold[1]), "以上の場合、使用可")):
+                return False
+        actions = _normalise_text(card.get("actions"))
+        coefficient = r"([0-9]+)(?:\.([0-9]{1,2}))?"
+        formula = rf"score\+=genki\*{coefficient}"
+        selected = _normalise_text(_selected_level_patch(definition.get("actions"), level))
+        growth = _normalise_text(_selected_level_patch(definition.get("effects"), level))
+
+        def percent(match: re.Match[str]) -> int:
+            return 100 * int(match[1]) + int(((match[2] or "") + "00")[:2])
+
+        if growth and not selected:
+            base = re.fullmatch(formula + r";(?:genki=0|at:turn\{drawCard\(([1-9][0-9]*)\);limit:1\})", actions)
+            change = re.fullmatch(r"at:prestage\{target:this\{g\.scoreByGenki\+=" + coefficient + r"\}\}", growth)
+            if not base or not change or not percent(change):
+                return False
+            if base[3] is None:
+                if compact.count("元気を") != 1 or "元気を0にする" not in compact:
+                    return False
+            elif (compact.count("枚引く") != 1
+                  or not re.search(rf"次のターン、スキルカードを{_OCR_NUMERIC_TOKEN_BOUNDARY}?{base[3]}枚引く", compact)):
+                return False
+            expected = percent(base) + percent(change)
+        elif selected and not growth:
+            timed = r"@triggerat:startOfTurn\{" + formula + r";limit:([1-9][0-9]*)\}"
+            base = re.fullmatch(r"genki\+=[0-9]+;" + timed, actions)
+            change = re.fullmatch(timed, selected)
+            if not base or not change or base[3] != change[3]:
+                return False
+            # Word wrapping must not turn a different scalar or duration
+            # into the required one. Keep numeric boundaries intact.
+            value, = _all_integer_increments(actions, "genki")
+            if compact.count("元気+") != 1 or not _contains_exact_integer_token(compact, "元気+", value):
+                return False
+            prefix = rf"以降の{base[3]}ターンの間、ターン開{_OCR_NUMERIC_TOKEN_BOUNDARY}?始時、"
+            if compact.count("以降の") != 1 or not re.search(prefix + rf"{_OCR_NUMERIC_TOKEN_BOUNDARY}?元気の", compact):
+                return False
+            expected = percent(change)
+        else:
+            return False
+        return (
+            expected > 0 and _added_score_formula_is_visible(compact, "元気", expected)
+            and re.search(rf"元気の{expected}%分スコア上{_OCR_NUMERIC_TOKEN_BOUNDARY}?昇", compact) is not None
+        )
+
+    def delayed_genki_score_rows(self, card_id: int, body: str, full: str) -> tuple[str, ...]:
+        """Require positive independent resolutions before checking a wrapped score row."""
+        titles = [line for line in full.splitlines() if _normalise_skill_card_title_text(line) in self._cards_by_display_title]
+        if len(titles) != 1 or self.confirm_clicked_skill_card_by_exact_title(titles[0]) != card_id:
+            return ()
+        card = self._cards_by_id[card_id]
+        if (card.get("conditions") or card.get("effects") or card.get("forceInitialHand")
+                or card.get("limit") != 1 or card.get("unique") is not True):
+            return ()
+        action = re.fullmatch(
+            r"at:startOfTurn\{genki\+=([1-9][0-9]*);limit:([1-9][0-9]*)\};"
+            r"at:turn\{score\+=genki\*([0-9]+)(?:\.([0-9]{1,2}))?;delay:([1-9][0-9]*);limit:1\}",
+            _normalise_text(card.get("actions")),
+        )
+        cost = re.fullmatch(r"stamina-=([1-9][0-9]*)", _normalise_text(card.get("cost")))
+        if not action or not cost or action[2] != action[5]:
+            return ()
+        percent = int(action[3]) * 100 + int(((action[4] or "") + "00")[:2])
+        if not percent or _OCR_EFFECT_VIEW_BOUNDARY in body or _OCR_EFFECT_VIEW_BOUNDARY in full:
+            return ()
+        resolved = self.resolve_effective_customizations_unconstrained(card_id, body)
+        if len(resolved) != 1 or self.resolve_effective_customizations_unconstrained(card_id, full) != resolved:
+            return ()
+        key, level = next(iter(resolved.items()))
+        definition = self._customizations[int(key)]
+        if any(definition.get(k) for k in ("conditions", "cost", "effects", "limit", "forceInitialHand")):
+            return ()
+        extra = re.fullmatch(
+            r"genki\+=([1-9][0-9]*)", _normalise_text(_selected_level_patch(definition.get("actions"), level)),
+        )
+        if not extra or extra[1] == action[1] or any(
+            self.effective_customization_evidence_mode(
+                card_id, text, expected_count=level, resolved=resolved,
+            ) != "positive_unique" for text in (body, full)
+        ):
+            return ()
+        # Neither the resolver's input nor any general numeric boundary changes.
+        return (
+            f"体力消費{cost[1]}", f"以降の{action[2]}ターンの間、ターン開", f"始時、元気+{action[1]}",
+            f"{int(action[5]) + 1}ターン後、元気の", f"{percent}%分スコア上昇", f"元気+{extra[1]}",
+            "重複不可試験・ステージ中1回",
+        )
+
+    def _direct_exchange_rows(self, card, expected):
+        """Only the literal exchange sequence and a single, direct scalar increase."""
+        if (len(expected) != 1 or card.get("conditions") or card.get("effects")
+                or card.get("limit") != 1 or card.get("unique") is not True):
+            return None
+        action = re.fullmatch(
+            r"([A-Za-z]+)\+=([1-9][0-9]*);exchangeHand;(drawCard;)?cardUsesRemaining\+=1;?",
+            _normalise_text(card.get("actions")),
+        )
+        if not action or action[1] not in _ADDED_NUMERIC_EFFECT_LABELS:
+            return None
+        key, level = next(iter(expected.items()))
+        definition = self._customizations.get(int(key))
+        if not definition or any(definition.get(k) for k in ("conditions", "cost", "actions", "limit", "forceInitialHand")):
+            return None
+        delta = _direct_prestage_target_this_increment(definition.get("effects"), action[1], level)
+        if not delta:
+            return None
+        prefix, suffix = _ADDED_NUMERIC_EFFECT_LABELS[action[1]]
+        scalar = f"{prefix}{int(action[2]) + delta}{suffix}"
+        return (prefix, scalar, bool(action[3]))
+
+    @staticmethod
+    def _complete_exchange_view(compact, rows):
+        prefix, scalar, draw = rows
+        # An extra scalar outside the catalog domain can survive a unique
+        # match. Count *all* markers and operands, including the wrapped +1.
+        if (_ADDED_NUMERIC_EFFECT_MARKERS.findall(compact) != [prefix]
+                or compact.count("スキルカード使用数") != 1 or compact.count("スキルカードを") != int(draw)
+                or compact.count("手札を") != 1 or compact.count("試験・ステージ中") != 1
+                or compact.count("重複不可") != 1 or "消費" in compact
+                or len(re.findall(r"\+(?=\d)", compact)) != 1 + int(prefix.endswith("+"))):
+            return False
+        # The two icons beside these rows produced standalone glyphs in
+        # both orders. Never skip a digit, a unit or an unknown character.
+        gap = rf"{_OCR_NUMERIC_TOKEN_BOUNDARY}?(?:[★十令又中]{_OCR_NUMERIC_TOKEN_BOUNDARY}?)?"
+        sequence = [re.escape(scalar) + r"(?!\d|[.,．，。]\d)", "手札をすべて入れ替える"]
+        if draw:
+            sequence.append("スキルカードを引く")
+        sequence.extend(("スキルカード使用数追加", r"\+1(?!\d|[.,．，。]\d)", "重複不可試験・ステージ中1回"))
+        return re.search(gap.join(sequence), compact) is not None
+
+    def has_complete_cost_bound_view(
+        self, card_id: int, body: str, full: str, values: tuple[int, ...], expected: Mapping[str, int],
+    ) -> bool:
+        """Admit a fresh positive view only when one measured cost is the sole ambiguity."""
+        if len(values) != 3 or not all(type(v) is int and v == values[0] for v in values):
+            return False
+        try:
+            self.certify_card_face_generic_cost(card_id, resolved=expected, frame_values=values)
+            card = self._cards_by_id[card_id]
+            rows = self._direct_exchange_rows(card, expected)
+            if rows is None:
+                return False
+            titles = [line for line in full.splitlines() if _normalise_skill_card_title_text(line) in self._cards_by_display_title]
+            if len(titles) != 1 or self.confirm_clicked_skill_card_by_exact_title(titles[0]) != card_id:
+                return False
+            for text in (body, full):
+                if not self._complete_exchange_view(_normalise_effect_text(text), rows):
+                    return False
+                pair = self.resolve_generic_cost_ambiguity(card_id, text, observed_badge_count=None)
+                if (pair.uses_independent_optional_absence or not pair.unenhanced_customizations
+                        or expected not in (pair.unenhanced_customizations, pair.enhanced_customizations)):
+                    return False
+                resolved = self.resolve_effective_customizations_with_generic_cost_evidence(
+                    card_id, text, generic_cost_frame_values=values,
+                )
+                if resolved != expected or self.effective_customization_evidence_mode(
+                    card_id, text, expected_count=sum(resolved.values()), resolved=resolved,
+                ) != "positive_unique":
+                    return False
+        except ArenaCatalogError:
+            return False
+        return True
 
     def resolve_generic_cost_ambiguity(
         self,

@@ -88,6 +88,19 @@
                   "type": "string",
                   "pattern": "^v(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)$"
                 },
+                "repairs": {
+                  "type": "object",
+                  "propertyNames": { "enum": ["pip-yaml", "cv", "numpy", "faiss", "pillow", "ort", "small"] },
+                  "additionalProperties": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["name", "sha256", "bytes"],
+                    "properties": {
+                      "name": { "type": "string", "pattern": "^GakumasHelper-repair-v[0-9.]+-[a-z-]+\\.gkhrepair$" },
+                      "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+                      "bytes": { "type": "integer", "minimum": 1 }
+                    }
+                  }
+                },
                 "base_state_sha256": {
                   "type": "string",
                   "pattern": "^[a-fA-F0-9]{64}$"
@@ -184,6 +197,7 @@
           "type": "object",
           "required": ["numpy", "onnxruntime", "opencv-python-headless", "pillow", "pyyaml"],
           "properties": {
+            "faiss-cpu": { "type": "string", "minLength": 1 },
             "numpy": { "type": "string", "minLength": 1 },
             "onnxruntime": { "type": "string", "minLength": 1 },
             "opencv-python-headless": { "type": "string", "minLength": 1 },
@@ -292,6 +306,7 @@
             "ASSET_PROVENANCE.md": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/gakumas-tools-LICENSE": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/GAME-CONTENT-NOTICE.md": { "$ref": "#/$defs/sha256" },
+            "THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/MFAAvalonia-LICENSE": { "$ref": "#/$defs/sha256" },
             "assets/arena-winrate/THIRD_PARTY_NOTICES/gakumas-tools-LICENSE": { "$ref": "#/$defs/sha256" },
             "assets/arena-winrate/THIRD_PARTY_NOTICES/Node.js-LICENSE": { "$ref": "#/$defs/sha256" }
@@ -477,10 +492,20 @@
                 { "const": "deterministic_build_path" },
                 { "const": "diagnostic_log_export" },
                 { "const": "dynamic_option_cases" },
-                { "const": "startup_template_and_saved_layout" }
+                { "const": "startup_template_and_saved_layout" },
+                { "const": "task_stop_run_isolation" },
+                { "const": "arena_daily_preparation_next_season" },
+                { "const": "file_update_worker_proxy_compatibility" },
+                { "const": "verified_runtime_reuse" },
+                { "const": "portable_storage_and_rotated_logs" }
               ],
               "minItems": 6,
-              "maxItems": 6
+              "maxItems": 11,
+              "oneOf": [
+                { "maxItems": 6 },
+                { "minItems": 8, "maxItems": 9 },
+                { "minItems": 11 }
+              ]
             }
           },
           "additionalProperties": false

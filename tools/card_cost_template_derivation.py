@@ -15,6 +15,9 @@ BASE_FILES = {
     "production_handoff_evaluation.json": "D73220AB0034ED7FF566C60830CF64879A3C724906817B9413307FFFC4C1545D",
 }
 BASE_ARRAYS = "171062A2A7A1A7093D601AF62357EC9468BC400C96A63543CAE37F27BD0DBD8F"
+# Card 47 moved from generic cost to typed stamina cost in the new catalog.
+# This is the same frozen pool with only its five per-card fields filtered.
+BASE_WITHOUT_47 = "1D6BE0DADD5CA60DEE3AABA330DD58D6526A959645A373CBCD27F2296E0C06AB"
 ROW_KEYS = {"generic_card_ids", "base_values", "cost_kinds", "base_masks", "base_symbols"}
 
 
@@ -43,12 +46,18 @@ def validate_derivation(manifest, arrays):
         return
     if not isinstance(provenance, dict) or provenance.get("base_files") != BASE_FILES:
         raise ValueError("untrusted frozen cost source")
-    old = {k: v[:53] if k in ROW_KEYS else v for k, v in arrays.items()}
-    if arrays_digest(old) != BASE_ARRAYS:
+    removed = provenance.get("removed_generic_ids", [])
+    if removed not in ([], [47]):
+        raise ValueError("unverified cost row removal")
+    count = 53 - len(removed)
+    old = {k: v[:count] if k in ROW_KEYS else v for k, v in arrays.items()}
+    if arrays_digest(old) != (BASE_WITHOUT_47 if removed else BASE_ARRAYS):
         raise ValueError("frozen cost rows or templates changed")
+    if removed and 47 in arrays["generic_card_ids"]:
+        raise ValueError("typed stamina card reintroduced as generic")
     pairs = list(zip(arrays["template_kinds"].tolist(), arrays["template_values"].tolist()))
     expected = []
-    for index in range(53, len(arrays["generic_card_ids"])):
+    for index in range(count, len(arrays["generic_card_ids"])):
         kind, value = str(arrays["cost_kinds"][index]), int(arrays["base_values"][index])
         if (kind, value) not in pairs or (kind, max(0, value - 2)) not in pairs:
             raise ValueError("derived cost requires both nonzero frozen templates")
@@ -62,6 +71,8 @@ def validate_derivation(manifest, arrays):
         raise ValueError("template derivation mapping mismatch")
     binding = {"base_files": BASE_FILES, "catalog_file_set_sha256": manifest["source"]["catalog_file_set_sha256"],
                "rows": expected}
+    if removed:
+        binding["removed_generic_ids"] = removed
     if manifest["source"]["source_set_sha256"] != hashlib.sha256(canonical(binding)).hexdigest().upper():
         raise ValueError("template derivation source binding mismatch")
 
@@ -84,6 +95,16 @@ def build(base_root, catalog_dir, output, revision):
         arrays = {k: payload[k] for k in payload.files}
     ids = arrays["generic_card_ids"].tolist()
     wanted = list(catalog.generic_cost_card_ids())
+    removed = sorted(set(ids) - set(wanted))
+    if removed:
+        if (removed != [47] or catalog.card_face_cost_descriptor(47) != ("stamina", 3)
+                or 30 not in catalog.available_customization_ids(47)
+                or catalog.generic_cost_hypotheses(47) is not None):
+            raise ValueError("unexpected change to frozen generic cost coverage")
+        keep = arrays["generic_card_ids"] != 47
+        for key in ROW_KEYS:
+            arrays[key] = arrays[key][keep]
+        ids = arrays["generic_card_ids"].tolist()
     if not set(ids) < set(wanted):
         raise ValueError("derivation must strictly extend frozen cost IDs")
     for index, card_id in enumerate(ids):
@@ -110,8 +131,12 @@ def build(base_root, catalog_dir, output, revision):
     manifest.pop("evaluation", None)
     manifest["source"].update(revision=revision, catalog_file_set_sha256=digest.hexdigest().upper())
     binding = {"base_files": BASE_FILES, "catalog_file_set_sha256": digest.hexdigest().upper(), "rows": rows}
+    if removed:
+        binding["removed_generic_ids"] = removed
     manifest["source"]["source_set_sha256"] = hashlib.sha256(canonical(binding)).hexdigest().upper()
     manifest["source"]["template_derivation"] = {"base_files": BASE_FILES, "rows": rows}
+    if removed:
+        manifest["source"]["template_derivation"]["removed_generic_ids"] = removed
     manifest["build"] = {"tool_contract": CONTRACT, "deterministic_output": "NPZ_AND_CANONICAL_LF_JSON"}
     manifest["production_handoff"] = {"status": "PENDING_VALIDATION", "reason": "fixed card-cost reference candidate requires container and offline behavior evaluation before promotion"}
     validate_derivation(manifest, arrays)

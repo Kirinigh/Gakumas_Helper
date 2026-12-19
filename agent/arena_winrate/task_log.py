@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import time
 from uuid import uuid4
+from typing import TYPE_CHECKING
 from functools import wraps
 from threading import RLock
 from dataclasses import field, dataclass
 
 from .decision import QUICK_THIRD_OPPONENT_RULE, HIGHEST_WIN_RATE_FALLBACK_RULE
 from .badge_glyph_pool import badge_glyph_task_pools
+
+if TYPE_CHECKING:
+    from .upstream_component import ArenaComponentResolution
 
 
 def diagnostic_logger(logger):
@@ -29,7 +33,9 @@ class RunDisplay:
     enabled: bool = False
     background_shown: bool = False
     season_shown: bool = False
+    daily_formal_component: ArenaComponentResolution | None = None
     gallery_fallback_kinds: set[str] = field(default_factory=set)
+    reserved_starts: set[str] = field(default_factory=set)
     starts: set[str] = field(default_factory=set)
     battle_numbers: dict[str, int] = field(default_factory=dict)
     results: dict[str, str] = field(default_factory=dict)
@@ -81,7 +87,7 @@ class ArenaTaskLog:
                 state.background_shown = True
                 logger.info(message)
 
-    def season_selected(self, context, season, selection, logger, *, standalone=False):
+    def season_selected(self, context, season, selection, logger, *, standalone=False, preparation=False):
         """Show the resolved RIS season before reading, once in the daily task."""
         with self._lock:
             state = self.current(context)
@@ -93,7 +99,12 @@ class ArenaTaskLog:
             else:
                 state.season_shown = True
             status = "RIS预览" if season.preview else "RIS正式"
-            source = "latest" if selection == "latest" else "手动选择"
+            if preparation:
+                logger.info(f"已确认下一期准备页，本次重算自动使用第{season.season}期（{status}）。")
+                return
+            source = "手动选择" if selection == season.season else "自动切期"
+            if selection == "latest":
+                source = "latest"
             message = (
                 f"本次使用第{season.season}期（{status}，{source}）。"
                 "请核对游戏当期；不一致时停止任务，并在“竞技场期数”中手动选择。"
@@ -121,6 +132,14 @@ class ArenaTaskLog:
                 "仅对可能涉及缺图、且图像确认不足的槽位补读详情。"
                 "本次读取可能较慢，图库补齐后自动恢复原节拍。"
             )
+
+    def start_reserved(self, pending):
+        """Expose an unverified Start separately without counting a consumed attempt."""
+        with self._lock:
+            state = self._runs.get(pending.get("origin_task_id"))
+            if state is not None and state.run_id == pending.get("origin_run_id"):
+                state.enabled = True
+                state.reserved_starts.add(pending["capture_id"])
 
     def battle_started(self, context, capture_id):
         with self._lock:
@@ -187,13 +206,17 @@ class ArenaTaskLog:
             unknown = outcomes.count("UNKNOWN") + missing
             unreturned = len((state.starts | state.results.keys()) - state.returned)
             recovered = len(state.results.keys() - state.starts)
-            completed = succeeded and not state.failure and not missing and not unreturned and bool(state.terminal)
+            unverified = len(state.reserved_starts - state.starts)
+            completed = (succeeded and not state.failure and not missing and not unreturned
+                         and not unverified and bool(state.terminal))
             ending = "完成" if completed else "中断"
             elapsed = max(0, int(time.monotonic() - state.started_at))
             message = f"竞技场任务{ending}：本轮挑战 {len(state.starts)} 场，{wins} 胜 {losses} 负"
             if ties:
                 message += f" {ties} 平"
             message += f"，{unknown} 场结果不确定"
+            if unverified:
+                message += f"；另有 {unverified} 次开战请求未确认是否消耗次数"
             if recovered:
                 message += f"；另恢复此前对局 {recovered} 场"
             if unreturned:

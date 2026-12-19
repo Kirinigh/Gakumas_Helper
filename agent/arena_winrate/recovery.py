@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+ARENA_LOADING_TEXT = r"(?i)^\s*NOW\s*LOADING[.\s…]*$"
+
 
 def _control_box(row) -> tuple[int, int, int, int] | None:
     try:

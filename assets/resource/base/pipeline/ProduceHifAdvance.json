@@ -5,6 +5,18 @@
       "mode": "new"
     }
   },
+  "ProduceHiroLiveSettings": {
+    "enabled": false,
+    "attach": {
+      "mode": "default"
+    }
+  },
+  "ProduceHajimeFinalRankSettings": {
+    "enabled": false,
+    "attach": {
+      "rank": null
+    }
+  },
   "ProduceHifAdvanceEntry": {
     "recognition": "DirectHit",
     "action": "Custom",

@@ -59,7 +59,18 @@ def test_conflicting_source_rejected():
 def test_complete_artifact_and_partitions():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     cards = {c["business_id"]: c for c in index["cards"]}
-    assert list(cards) == list(range(1, 936))
+    assert list(cards) == list(range(1, 942))
+    for normal, family, owner, native_owner in (
+        (936, 295, 169, "i_card-ttmr-3-019"),
+        (938, 296, 170, "i_card-hrnm-3-019"),
+    ):
+        for bid in (normal, normal + 1):
+            card = cards[bid]
+            assert card["internal_id"] == f"p_card-01-ido-3_{family}"
+            assert card["asset_id"] == f"img_general_skillcard_ido-3_{family}"
+            assert card["upgraded"] is (bid != normal)
+            assert card["source"]["catalog_p_idol_id"] == owner
+            assert card["source"]["originIdolCardId"] == native_owner
     for facet, groups in index["indexes"].items():
         assert sorted(i for ids in groups.values() for i in ids) == list(cards)
         for value, ids in groups.items():
@@ -70,10 +81,144 @@ def test_complete_artifact_and_partitions():
     assert cards[875]["kind"] == cards[876]["kind"] == "other"
     assert cards[23]["rarity"] == "N" and cards[23]["source"]["catalog_rarity"] == "T"
     assert cards[757]["kind"] == cards[832]["kind"] == "p_idol"
+    for bid in range(881, 887):
+        assert cards[bid]["kind"] == ("p_idol" if bid < 885 else "support")
+        assert cards[bid]["source"]["official_plan"] is None
+        assert cards[bid]["source"]["official_rarity"] is None
+        assert cards[bid]["source"]["joint_identity"]["business_id"] == bid
     pairs = {}
     for card in cards.values():
         labels = tuple(card[f] for f in BUILDER.FACETS)
         assert pairs.setdefault(card["internal_id"], labels) == labels
+    for bid in (887, 888):
+        card = cards[bid]
+        assert "temporary_placeholder" not in card["source"]
+        assert (card["plan"], card["kind"], card["rarity"]) == ("logic", "p_idol", "SSR")
+        assert card["internal_id"] == "p_card-02-ido-3_248"
+        assert card["asset_id"] == "img_general_skillcard_ido-3_248"
+        assert card["upgraded"] is (bid == 888)
+        assert card["source"]["official_plan"] == "ProducePlanType_Plan2"
+        assert card["source"]["official_rarity"] == "ProduceCardRarity_Ssr"
+        assert card["source"]["originIdolCardId"] == "i_card-hski-3-022"
+    released_families = (
+        (889, "sense", "R", "01-men-1_026"),
+        (891, "sense", "R", "01-men-1_091"),
+        (893, "sense", "SR", "01-act-2_108"),
+        (895, "sense", "SR", "01-act-2_113"),
+        (897, "logic", "R", "02-men-1_093"),
+        (899, "logic", "R", "02-men-1_094"),
+        (901, "logic", "SR", "02-act-2_044"),
+        (903, "logic", "SR", "02-act-2_116"),
+        (905, "anomaly", "SR", "03-act-2_118"),
+        (907, "anomaly", "SR", "03-act-2_120"),
+    )
+    for normal_id, plan, rarity, family in released_families:
+        for bid in (normal_id, normal_id + 1):
+            card = cards[bid]
+            source = card["source"]
+            assert "temporary_placeholder" not in source
+            assert (card["plan"], card["kind"], card["rarity"]) == (plan, "other", rarity)
+            assert card["internal_id"] == f"p_card-{family}"
+            assert card["asset_id"] == f"img_general_skillcard_{family[3:]}"
+            assert card["upgraded"] is (bid == normal_id + 1)
+            assert source["official_plan"] == f"ProducePlanType_Plan{family[:2].lstrip('0')}"
+            assert source["official_rarity"] == {"R": "ProduceCardRarity_R", "SR": "ProduceCardRarity_Sr"}[rarity]
+            assert source["catalog_source_type"] == "produce"
+            assert source["kind_basis"] == "remaining_card"
+    for bid in (909, 910):
+        card = cards[bid]
+        assert (card["plan"], card["kind"], card["rarity"]) == ("sense", "p_idol", "SSR")
+        assert card["internal_id"] == "p_card-01-ido-3_249"
+        assert card["asset_id"] == "img_general_skillcard_ido-3_249"
+        assert card["upgraded"] is (bid == 910)
+        assert card["source"]["official_plan"] == "ProducePlanType_Plan1"
+        assert card["source"]["originIdolCardId"] == "i_card-jsna-3-021"
+    for normal_id, asset in ((911, 209), (913, 222)):
+        assert cards[normal_id]["name"].rstrip("+＋") == cards[normal_id + 1]["name"].rstrip("+＋")
+        for bid in (normal_id, normal_id + 1):
+            card = cards[bid]
+            source = card["source"]
+            assert "temporary_placeholder" not in source
+            assert (card["plan"], card["kind"], card["rarity"]) == ("anomaly", "p_idol", "SSR")
+            assert card["internal_id"] == f"p_card-03-ido-3_{asset}"
+            assert card["asset_id"] == f"img_general_skillcard_ido-3_{asset}"
+            assert card["upgraded"] is (bid == normal_id + 1)
+            assert source["official_plan"] == "ProducePlanType_Plan3"
+            assert source["official_rarity"] == "ProduceCardRarity_Ssr"
+            assert source["catalog_source_type"] == "pIdol"
+            assert source["catalog_p_idol_id"] == 161
+            assert source["originIdolCardId"] == "i_card-atbm-3-015"
+    released_idol_families = (
+        (915, "anomaly", 162, "03-ido-3_206", "kcna-3-019"),
+        (917, "anomaly", 162, "03-ido-3_219", "kcna-3-019"),
+        (919, "logic", 163, "02-ido-3_208", "hmsz-3-018"),
+        (921, "logic", 163, "02-ido-3_221", "hmsz-3-018"),
+    )
+    for normal_id, plan, owner, family, native_owner in released_idol_families:
+        assert cards[normal_id]["name"].rstrip("+＋") == cards[normal_id + 1]["name"].rstrip("+＋")
+        for bid in (normal_id, normal_id + 1):
+            card, source = cards[bid], cards[bid]["source"]
+            assert (card["plan"], card["kind"], card["rarity"]) == (plan, "p_idol", "SSR")
+            assert card["upgraded"] is (bid == normal_id + 1)
+            assert card["internal_id"] == "p_card-" + family
+            assert card["asset_id"] == "img_general_skillcard_" + family[3:]
+            assert source["catalog_source_type"] == "pIdol"
+            assert source["catalog_p_idol_id"] == owner
+            assert source["official_plan"] == "ProducePlanType_Plan" + family[:2].lstrip("0")
+            assert source["official_rarity"] == "ProduceCardRarity_Ssr"
+            assert source["originIdolCardId"] == "i_card-" + native_owner
+            assert "temporary_placeholder" not in source
+    for normal, rarity, owner, family, native_owner in (
+        (923, "SSR", 164, "01-ido-3_292", "hkne-3-000"),
+        (925, "SR", 165, "01-ido-2_170", "hkne-2-000"),
+        (927, "R", 166, "01-ido-1_138", "hkne-1-000"),
+    ):
+        for bid in (normal, normal + 1):
+            card, source = cards[bid], cards[bid]["source"]
+            assert (card["plan"], card["kind"], card["rarity"]) == ("sense", "p_idol", rarity)
+            assert card["internal_id"] == "p_card-" + family
+            assert card["asset_id"] == "img_general_skillcard_" + family[3:]
+            assert card["upgraded"] is (bid == normal + 1)
+            assert source["catalog_p_idol_id"] == owner
+            assert source["originIdolCardId"] == "i_card-" + native_owner
+            assert "temporary_placeholder" not in source
+    assert cards[923]["name"] == "柔らかな光の中で"
+    assert cards[923]["rarity"] != "L"  # The historical alternate label now has formal ID 935.
+    assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == [940, 941]
+    assert index["status"] == "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
+    for bid in (940, 941):
+        card = cards[bid]
+        source = card["source"]
+        assert card["name"] == "海底のゆりかご" + ("+" if bid == 941 else "")
+        assert card["upgraded"] is (bid == 941)
+        assert card["internal_id"] == "p_card-02-ido-3_297"
+        assert card["asset_id"] == "img_general_skillcard_ido-3_297"
+        assert source["catalog_p_idol_id"] == 171
+        assert source["originIdolCardId"] == "i_card-hmsz-3-022"
+        assert source["temporary_placeholder"]["reference_enabled"] is False
+        assert source["temporary_placeholder"]["catalog"] == index["sources"]["temporary_placeholder_catalog"]
+    for normal, name, plan, cards_in_family, source_type, owner, kind, card_type, native, origin_field, origin in (
+        (929, "噛み合わない理屈", "sense", 2, "pIdol", 167, "p_idol", "mental", "01-ido-3_293",
+         "originIdolCardId", "i_card-atbm-3-020"),
+        (931, "噛み合わないプライド", "anomaly", 2, "pIdol", 168, "p_idol", "active", "03-ido-3_294",
+         "originIdolCardId", "i_card-amao-3-023"),
+        (933, "勝たしてもらうで！", "sense", 2, "support", None, "support", "mental", "01-sup-3_254",
+         "originSupportCardId", "s_card-3-0117"),
+        (935, "恩に報いる一番星", "anomaly", 1, "pIdol", 147, "other", "mental", "03-ido-100_049",
+         "originPrimaStellaIdolCardId", "i_card-atbm-3-018"),
+    ):
+        for bid in range(normal, normal + cards_in_family):
+            card, source = cards[bid], cards[bid]["source"]
+            upgraded = bid != normal
+            assert card["name"] == name + ("+" if upgraded else "")
+            assert card["upgraded"] is upgraded
+            assert (card["plan"], card["kind"], card["rarity"]) == (plan, kind, "L" if bid == 935 else "SSR")
+            assert card["internal_id"] == "p_card-" + native
+            assert card["asset_id"] == "img_general_skillcard_" + native[3:]
+            assert source["official_plan"] == "ProducePlanType_Plan" + native[1]
+            assert source["official_rarity"] == ("ProduceCardRarity_Legend" if bid == 935 else "ProduceCardRarity_Ssr")
+            assert source[origin_field] == origin
+            assert (source["catalog_source_type"], source["catalog_p_idol_id"], source["card_type"]) == (source_type, owner, card_type)
     assert not index["runtime_filtering_enabled"]
 
 
@@ -81,7 +226,7 @@ def test_filters_union_intersection_and_invalid_values():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     expected = [c["business_id"] for c in index["cards"] if c["plan"] in {"free", "sense"} and c["rarity"] == "L"]
     assert BUILDER.select_ids(index, plan=["free", "sense"], rarity="L") == expected
-    assert BUILDER.select_ids(index) == list(range(1, 936))
+    assert BUILDER.select_ids(index) == list(range(1, 942))
     assert BUILDER.select_ids(index, plan=[]) == []
     for filters in [dict(plan="unknown"), dict(unknown="sense")]:
         with pytest.raises(ValueError):

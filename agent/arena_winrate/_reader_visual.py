@@ -10,6 +10,7 @@ from typing import Any
 from collections.abc import Sequence
 
 from .reader import ArenaReaderError
+from ._reader_errors import ArenaSessionInvalid
 from ._detail_operand_structure import has_unfinished_operands
 
 CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR = 0.75
@@ -37,6 +38,17 @@ def _box(item: Any) -> tuple[int, int, int, int]:
 
 def _text(item: Any) -> str:
     return str(_value(item, "text", ""))
+
+
+def check_game_session(items: Sequence[Any] | str) -> None:
+    """A return-to-title error can leave all the background anchors visible."""
+    # The native recognizer splits the notice at 有効. The quick reader
+    # sometimes renders the return button's hiragana へ as katakana ヘ.
+    text = items if isinstance(items, str) else "".join(_text(item) for item in items)
+    body = "".join(text.split())
+    if "別の端末でログイン" in body or ("アクセストークン" in body and "期限が切れ" in body):
+        if "通信エラ" in body or re.search(r"タイトル[へヘ]", body):
+            raise ArenaSessionInvalid()
 
 
 def _has_support_bonus_heading(text: str) -> bool:
@@ -141,6 +153,7 @@ def _card_content_generation_deltas(
     maximum_mean_absolute_error: float = (
         CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR
     ),
+    include_diagnostics: bool = True,
 ) -> tuple[dict[str, Any], ...]:
     """Measure why a rendered-card generation differs after geometry settles."""
 
@@ -177,6 +190,7 @@ def _card_content_generation_deltas(
             motion = float(
                 np.mean(np.abs(difference))
             )
+        if not shape_changed and include_diagnostics:
             channel_shift = np.mean(difference, axis=(0, 1), keepdims=True)
             mean_color_shift = float(np.mean(np.abs(channel_shift)))
             zero_mean_motion = float(
@@ -967,6 +981,7 @@ def _spatial_ocr_rows(
         return (ordered[middle - 1] + ordered[middle]) / 2.0
 
     rows: list[list[tuple[int, int, int, int, str]]] = []
+    row_geometry: list[tuple[float, float]] = []
     for entry in sorted(
         entries,
         key=lambda value: (value[1] + value[3] / 2.0, value[0]),
@@ -974,11 +989,7 @@ def _spatial_ocr_rows(
         _, y, _, height, _ = entry
         centre = y + height / 2.0
         candidates: list[tuple[float, int]] = []
-        for row_index, row in enumerate(rows):
-            row_centres = [item[1] + item[3] / 2.0 for item in row]
-            row_heights = [float(item[3]) for item in row]
-            row_centre = median(row_centres)
-            row_height = median(row_heights)
+        for row_index, (row_centre, row_height) in enumerate(row_geometry):
             height_ratio = max(height, row_height) / min(height, row_height)
             overlap = min(
                 y + height,
@@ -997,9 +1008,16 @@ def _spatial_ocr_rows(
                 candidates.append((centre_gap, row_index))
         if candidates:
             _, row_index = min(candidates)
-            rows[row_index].append(entry)
+            row = rows[row_index]
+            row.append(entry)
+            # Other rows did not change; their medians are still valid.
+            row_geometry[row_index] = (
+                median([item[1] + item[3] / 2.0 for item in row]),
+                median([float(item[3]) for item in row]),
+            )
         else:
             rows.append([entry])
+            row_geometry.append((centre, float(height)))
 
     rows.sort(
         key=lambda row: (
@@ -1387,7 +1405,8 @@ def _skill_card_empty_observation(
     gray_p95 = float(np.percentile(gray, 95))
     dark_pixel_ratio = float(np.mean(gray <= 24))
     edge_density = float(np.mean(edges > 0))
-    channel_range = np.max(inner, axis=2) - np.min(inner, axis=2)
+    b, g, r = cv2.split(inner)
+    channel_range = np.maximum(np.maximum(b, g), r) - np.minimum(np.minimum(b, g), r)
     mean_channel_range = float(np.mean(channel_range))
     uniform_neutral_placeholder = bool(
         mean_channel_range <= 8.0

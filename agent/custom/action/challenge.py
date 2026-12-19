@@ -20,10 +20,12 @@ from arena_winrate import (
     OwnScoreCacheError,
     OwnScoreCacheStore,
     ArenaComponentError,
+    ContestStageCatalog,
     ArenaOwnScoreService,
     SubprocessArenaAdapter,
     ArenaChallengeFlowError,
     ContestSeasonDefinition,
+    ArenaComponentResolution,
     ArenaChallengeRecordStore,
     contest_day_key,
     new_challenge_id,
@@ -33,13 +35,14 @@ from arena_winrate import (
     own_score_cache_prepared_for_current_task,
 )
 from maa.custom_action import CustomAction
-from arena_winrate.config import resolve_cached_arena_grade
+from arena_winrate.config import DEFAULT_RATING_STRATEGY, resolve_cached_arena_grade
 from arena_winrate.reader import ArenaPageState
 from arena_winrate.catalog import ArenaEntityCatalog
 from arena_winrate.decision import HIGHEST_WIN_RATE_FALLBACK_RULE
 from arena_winrate.task_log import arena_task_log, diagnostic_logger, opponent_rates_message
 from maa.agent.agent_server import AgentServer
 from arena_winrate._reader_io import read_screen_ocr
+from arena_winrate._screencap import ArenaCaptureError, capture_challenge_frame
 from arena_winrate.progressive import ProgressiveArenaService
 from arena_winrate.action_probe import ActionProbe
 from arena_winrate.cancellation import (
@@ -54,6 +57,7 @@ from arena_winrate.user_messages import (
     win_rate_stop_user_status,
 )
 from arena_winrate.challenge_flow import DEFAULT_CHALLENGE_RECORD_ROOT
+from arena_winrate.rating_strategy import RatingStrategy
 from arena_winrate._arena_page_flow import recovery_ocr_visible
 from arena_winrate._reader_resources import manifest_identity, reader_resource_pools
 from arena_winrate.upstream_component import reset_failed_arena_component_checks
@@ -79,6 +83,7 @@ logger = diagnostic_logger(user_logger)
 
 _CHALLENGE_CONFIG_CARRIERS = (
     "ChallengeStrategyConfig",
+    "ChallengeRatingStrategyConfig",
     "ChallengeSeasonConfig",
     "ChallengeGradeConfig",
     "ChallengeAutoRecalculateConfig",
@@ -193,6 +198,9 @@ def _resolved_challenge_params(context: Context) -> dict[str, object]:
     carrier_by_key: dict[str, str] = {}
     for carrier_name in _CHALLENGE_CONFIG_CARRIERS:
         carrier = context.get_node_data(carrier_name)
+        if carrier_name == "ChallengeRatingStrategyConfig" and carrier is None:
+            # Older resources have no Pt option. Keep their win-rate choice.
+            continue
         if not isinstance(carrier, Mapping):
             raise ValueError(f"{carrier_name} node data is unavailable")
         attached = carrier.get("attach")
@@ -269,21 +277,29 @@ class ArenaOwnScoreRecalculate(CustomAction):
             logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
             component = resolve_arena_component(config.bundle_dir, config.season)
             season = component.season
-            arena_task_log.season_selected(context, season, config.season, user_logger, standalone=True)
             for warning in component.warnings:
                 logger.warning(warning)
             logger.info(
                 "竞技场己方独立重算组件就绪: "
-                f"状态={component.status}, RIS={component.commit[:12]}, 赛季={season.season}"
+                f"状态={component.status}, RIS={component.commit[:12]}, 配置赛季={season.season}"
             )
-            if config.season == "latest":
-                logger.warning(
-                    f"竞技场赛季使用 latest，当前 RIS 组件解析为第 {season.season} 期；"
-                    "若与游戏当期不一致请在 UI 手动选择期数"
-                )
-            if season.preview:
-                logger.warning(
-                    "RIS 目录将所选赛季标为预览；将继续运行并保留警告，用户可在 UI 手动选择其他期数"
+
+            def resolve_preparation_season():
+                # The default resolver reuses this Agent's first check here.
+                latest = resolve_arena_component(config.bundle_dir, "latest")
+                if latest.bundle_dir != component.bundle_dir or latest.commit != component.commit:
+                    raise ArenaComponentError("the RIS component changed during the own-score task")
+                return latest.season
+
+            reported_season = False
+
+            def report_season(effective_season, preparation):
+                nonlocal reported_season
+                if reported_season:
+                    return
+                reported_season = True
+                arena_task_log.season_selected(
+                    context, effective_season, config.season, user_logger, standalone=True, preparation=preparation,
                 )
             adapter = SubprocessArenaAdapter.from_bundle(
                 component.bundle_dir,
@@ -293,8 +309,11 @@ class ArenaOwnScoreRecalculate(CustomAction):
             )
             cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE)
             reset_prepared_own_score_cache(cache_store)
-            backend = MaaArenaReaderBackend(context, season, component.bundle_dir)
-            reader = ArenaLineupReader(backend, season)
+            backend = MaaArenaReaderBackend(
+                context, season, component.bundle_dir, standalone_own_score=True,
+                resolve_own_preparation_season=resolve_preparation_season,
+            )
+            reader = ArenaLineupReader(backend, season, report_own_season=report_season)
             evaluation = ArenaOwnScoreService(
                 adapter,
                 simulations=config.simulations,
@@ -678,7 +697,7 @@ class _ArenaEntryRecoveryBackend(MaaArenaReaderBackend):
                 result_page = bool(
                     matches(r"^(?:WIN|LOSE|LOSS|VICTORY|DEFEAT|勝利|敗北)$")
                     or self._recognize("ChallengeNext", image)
-                    or self._recognize("ChallengeFinish", image)
+                    or self._recognize("ChallengeFinishButton", image)
                 )
                 if time.monotonic() >= deadline:
                     break
@@ -866,6 +885,105 @@ class ArenaChallengeRecoverEntry(CustomAction):
             return False
 
 
+def _save_daily_challenge_season(context: Context, from_season: str | int, next_season: int) -> None:
+    cancellation_for(context).check()
+    result = context.run_action(
+        "ChallengeSaveNextSeason",
+        pipeline_override={
+            "ChallengeSaveNextSeason": {
+                "action": {
+                    "type": "Custom",
+                    "param": {
+                        "custom_action": "ArenaSaveNextSeason",
+                        "custom_action_param": {"from_season": from_season, "next_season": next_season},
+                    },
+                },
+            },
+        },
+    )
+    if result is None or not result.success:
+        raise ArenaComponentError("客户端未确认保存期数")
+
+
+def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeConfig) -> ArenaComponentResolution:
+    """Use one verified formal season for all reads and battles in this daily task."""
+    state = arena_task_log.current(context)
+    if state is not None and state.daily_formal_component is not None:
+        return state.daily_formal_component
+
+    component = resolve_arena_component(config.bundle_dir, config.season)
+    if (
+        state is None
+        or not isinstance(config.season, int)
+        or component.status not in {"current", "updated", "text_updated"}
+        or not component.remote_commit
+        or component.remote_commit != component.commit
+        or component.remote_latest_season is None
+        or component.remote_latest_season <= config.season
+    ):
+        return component
+
+    node = context.get_node_data("Challenge")
+    settings = node.get("attach") if isinstance(node, Mapping) else None
+    if isinstance(settings, str):
+        settings = json.loads(settings)
+    if not isinstance(settings, Mapping) or settings.get("advance_formal_season") is not True:
+        return component
+
+    # The second selection shares the first production check and activated bundle.
+    latest = resolve_arena_component(config.bundle_dir, "latest")
+    if (
+        latest.bundle_dir != component.bundle_dir
+        or latest.commit != component.commit
+        or latest.season.season != component.remote_latest_season
+        or latest.season.preview
+    ):
+        return component
+
+    try:
+        _save_daily_challenge_season(context, config.season, latest.season.season)
+    except ArenaTaskCancelled:
+        raise
+    except Exception as error:
+        cancellation_for(context).check()
+        logger.warning(f"每日挑战正式期保存失败：{error}")
+        user_logger.warning(f"本次每日挑战使用第 {latest.season.season} 期，客户端未确认保存期数。")
+    else:
+        user_logger.info(f"RIS 最新正式期为第 {latest.season.season} 期，每日挑战已从第 {config.season} 期切换。")
+    cancellation_for(context).check()
+    state.daily_formal_component = latest
+    return latest
+
+
+@AgentServer.custom_action("ChallengeAdvancePreparationSeason")
+class ChallengeAdvancePreparationSeason(CustomAction):
+    """Request a saved season change after the daily preparation screen matched."""
+
+    @_report_unexpected_errors
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        del argv
+        try:
+            params = _resolved_challenge_params(context)
+            if params.get("mode", "win_rate") != "win_rate":
+                return True
+            config = ArenaRuntimeConfig.from_mapping(params)
+            cancellation_for(context).check()
+            component = resolve_arena_component(config.bundle_dir, "latest")
+            if component.remote_commit != component.commit:
+                raise ArenaComponentError("本次未确认 RIS 生产版本已启用")
+            upcoming = ContestStageCatalog.from_bundle(component.bundle_dir).resolve_upcoming_preview()
+            if upcoming != component.season:
+                raise ArenaComponentError("当前 RIS 组件的预览期不一致")
+            if isinstance(config.season, int) and config.season >= upcoming.season:
+                return True
+            _save_daily_challenge_season(context, config.season, upcoming.season)
+            user_logger.info(f"竞技场准备期：每日挑战的期数已更新到第 {upcoming.season} 期。")
+        except Exception as error:
+            logger.warning(f"竞技场准备期未更新期数: {error}")
+            user_logger.warning("竞技场准备期：本次未能确认保存下一期期数。")
+        return True
+
+
 @AgentServer.custom_action("ChallengePrepareOwnScore")
 class ChallengePrepareOwnScore(CustomAction):
     """Optionally refresh the own-score cache once, before the challenge loop."""
@@ -896,7 +1014,7 @@ class ChallengePrepareOwnScore(CustomAction):
             return _stop_with_error(context, "每日挑战自动重算参数无效，已安全停止", error)
         try:
             logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
-            component = resolve_arena_component(config.bundle_dir, config.season)
+            component = _resolve_daily_challenge_component(context, config)
             season = component.season
             arena_task_log.season_selected(context, season, config.season, user_logger)
             for warning in component.warnings:
@@ -1017,9 +1135,10 @@ class ChallengeAuto(CustomAction):
             )
 
         if mode in {"auto", "max", "min"}:
-            cancellation_for(context).check()
-            image = context.tasker.controller.post_screencap().wait().get()
-            cancellation_for(context).check()
+            try:
+                image = capture_challenge_frame(context)
+            except ArenaCaptureError as error:
+                return _stop_with_error(context, "竞技场对手页截图失败，未选择对手", error)
             detail = _challenge_rating_rows(context, image, [54, 634, 233, 447], expected_count=3)
             cancellation_for(context).check()
             if not detail.rows:
@@ -1080,14 +1199,18 @@ class ChallengeAuto(CustomAction):
                         context,
                         "每日挑战的自动重算己方数据参数必须为布尔值，已安全停止",
                     )
+            selection_summary = "最高期望" if config.threshold_percent is None else f"胜率门槛 {config.threshold_percent}%"
             logger.info(
                 "竞技场胜率模式参数: "
-                f"赛季={config.season}, 门槛={config.threshold_percent}%, 模拟次数={config.simulations}, "
+                f"赛季={config.season}, {selection_summary}, 模拟次数={config.simulations}, "
                 f"超时={config.timeout_seconds}s, Grade覆盖={config.grade_override}"
             )
             try:
                 logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
-                component = resolve_arena_component(config.bundle_dir, config.season)
+                component = (
+                    _resolve_daily_challenge_component(context, config) if mode == "win_rate"
+                    else resolve_arena_component(config.bundle_dir, config.season)
+                )
                 season = component.season
                 arena_task_log.season_selected(
                     context, season, config.season, user_logger,
@@ -1270,10 +1393,12 @@ class ChallengeAuto(CustomAction):
                     f"有效值={effective_grade}, 来源={grade_state.source}, "
                     f"识别值={grade_state.recognized_grade}, 覆盖值={grade_state.grade_override}"
                 )
+                if config.threshold_percent is not None:
+                    selection_summary += f"，快速选择下限 {config.lower_threshold_percent}%"
                 arena_task_log.background(
                     context,
                     f"竞技场日常：Grade {effective_grade}；"
-                    f"胜率门槛 {config.threshold_percent}%，快速选择下限 {config.lower_threshold_percent}%；"
+                    f"{selection_summary}；"
                     f"模拟 {config.simulations} 次，累计超时 {config.timeout_seconds} 秒；"
                     + ("本次任务已刷新己方数据" if prepared_own_score else "使用已保存的己方数据"),
                     user_logger,
@@ -1286,6 +1411,14 @@ class ChallengeAuto(CustomAction):
                     component.bundle_dir,
                     known_grade=effective_grade,
                 )
+                record_store = ArenaChallengeRecordStore()
+                policy = None
+                if config.rating_strategy != DEFAULT_RATING_STRATEGY:
+                    policy = RatingStrategy(
+                        config.rating_strategy, contest_day=contest_day, season=season.season, store=record_store,
+                    )
+                    if not policy.after_three:
+                        backend.rating_strategy = policy
                 reader = ArenaLineupReader(backend, season)
                 provider = ProgressiveArenaService(
                     adapter,
@@ -1339,6 +1472,7 @@ class ChallengeAuto(CustomAction):
                 json.dumps(
                     {
                         "event": "arena_win_rate_evaluation",
+                        **({"rating_strategy": policy.summary} if policy is not None and policy.summary else {}),
                         "executed": False,
                         "source_capture_id": (
                             None
@@ -1365,7 +1499,17 @@ class ChallengeAuto(CustomAction):
                     win_rate_stop_user_status(evaluation, location=_failure_location(backend, evaluation.error)),
                     log_detail=evaluation.error,
                 )
-            user_logger.info(opponent_rates_message(evaluation.decision))
+            if policy is not None and policy.after_three:
+                # Leave the progressive reader, early exits and quick third untouched.
+                # Only a full set of estimates needs Pt from the two normal page checks.
+                if policy.should_compare_three(evaluation.decision):
+                    backend.rating_strategy = policy
+                else:
+                    policy = None
+            if policy is None or not policy.needs_preclick:
+                if policy is not None:
+                    user_logger.info(policy.message())
+                user_logger.info(opponent_rates_message(evaluation.decision))
             if contest_day_key() != contest_day:
                 return _stop_with_error(
                     context,
@@ -1379,28 +1523,38 @@ class ChallengeAuto(CustomAction):
 
             source_capture_id = str(provider.snapshot["capture_id"])
             selected_position = evaluation.decision.selected_position
-            challenge_id = new_challenge_id(selected_position)
-            selected_row = next((
-                row
-                for row in evaluation.decision.estimates
-                if row["position"] == selected_position
-            ), None)
-            if evaluation.decision.decision_rule == HIGHEST_WIN_RATE_FALLBACK_RULE:
+            if (evaluation.decision.decision_rule == HIGHEST_WIN_RATE_FALLBACK_RULE
+                    and (policy is None or not policy.after_three)):
+                selected_row = next(row for row in evaluation.decision.estimates if row["position"] == selected_position)
                 logger.info(
                     "竞技场未有对手达到 "
                     f"{evaluation.decision.threshold * 100:.0f}% 门槛，"
                     f"按最高预测胜率选择第 {selected_position + 1} 位对手"
                     f"（胜率 {float(selected_row['win_rate']) * 100:.2f}%）"
                 )
-            record_store = ArenaChallengeRecordStore()
             display_run = arena_task_log.current(context)
             begun = False
-            try:
+            challenge_id = None
+
+            def reserve_selection(before=None):
+                nonlocal begun, challenge_id
                 cancellation_for(context).check()
+                decision = evaluation.decision
+                if policy is not None and policy.needs_preclick:
+                    # Keep the original win-rate choice if the two boards disagree.
+                    decision = policy.confirm(decision, before)
+                    user_logger.info(policy.message())
+                    user_logger.info(opponent_rates_message(decision))
+                    if contest_day_key() != contest_day:
+                        raise ArenaChallengeFlowError("contest day changed before opponent selection")
+                position = decision.selected_position
+                row = next((item for item in decision.estimates if item["position"] == position), None)
+                challenge_id = new_challenge_id(position)
                 record_store.begin(
                     {
                         "capture_id": challenge_id,
                         "source_capture_id": source_capture_id,
+                        "capture_rating_points": True,
                         "start_reservation_required": True,
                         "origin_task_id": None if display_run is None else display_run.task_id,
                         "origin_run_id": None if display_run is None else display_run.run_id,
@@ -1408,16 +1562,15 @@ class ChallengeAuto(CustomAction):
                         "contest_day": contest_day,
                         "season": season.season,
                         "stageIds": list(season.stage_ids),
-                        "selected_position": selected_position,
-                        "selected_opponent_id": evaluation.decision.selected_opponent_id,
-                        "decision_rule": evaluation.decision.decision_rule,
-                        "threshold": evaluation.decision.threshold,
+                        "selected_position": position,
+                        "selected_opponent_id": decision.selected_opponent_id,
+                        "decision_rule": decision.decision_rule,
+                        **({"rating_strategy": policy.summary} if policy is not None else {}),
+                        "threshold": decision.threshold,
                         "lower_threshold": config.lower_threshold,
-                        "selected_win_rate_known": selected_row is not None,
-                        "estimate": selected_row,
-                        "estimates": [
-                            dict(row) for row in evaluation.decision.estimates
-                        ],
+                        "selected_win_rate_known": row is not None,
+                        "estimate": row,
+                        "estimates": [dict(item) for item in decision.estimates],
                         "provider_attempts": evaluation.attempts,
                         "opponent_read_summary": opponent_read_summary,
                         "cost_customization_fallbacks": list(opponent_cost_fallbacks),
@@ -1425,12 +1578,25 @@ class ChallengeAuto(CustomAction):
                 )
                 begun = True
                 cancellation_for(context).check()
-                guard = backend.select_opponent_for_challenge(selected_position)
+                return position
+
+            try:
+                if policy is not None and policy.needs_preclick:
+                    guard = backend.select_opponent_for_challenge(selected_position, before_click=reserve_selection)
+                else:
+                    reserve_selection()
+                    guard = backend.select_opponent_for_challenge(selected_position)
                 cancellation_for(context).check()
                 if contest_day_key() != contest_day:
                     raise ArenaChallengeFlowError(
                         "contest day changed after opponent selection and before start"
                     )
+                rating_before = guard.get("rating_before")
+                if isinstance(rating_before, Mapping):
+                    try:
+                        record_store.note_rating_before(challenge_id, rating_before)
+                    except (ArenaChallengeFlowError, OSError) as error:
+                        logger.warning(f"竞技场赛前 Pt 未记录: {error}")
             except ArenaTaskCancelled:
                 if begun:
                     try:
@@ -1515,11 +1681,31 @@ class ArenaChallengeStartOnce(CustomAction):
             return False
         store = ArenaChallengeRecordStore()
         pending = store.load_pending()
-        if pending is not None:
+        cancellation_for(context).check()
+        if pending is None:
+            # Only the original direct selectors run without a stored decision.
+            # A lost win-rate record must not turn Start into an untracked click.
+            mode = _resolved_challenge_params(context).get("mode", "win_rate")
+            if mode not in {"fixed", "random", "auto", "max", "min"}:
+                return _stop_with_error(context, "竞技场未找到本轮选敌记录，未发送开始")
+        else:
+            if pending.get("start_reservation_required") is not True:
+                return _stop_with_error(context, "竞技场选敌记录不属于当前开战流程，未发送开始")
+            owner = pending.get("origin_run_id")
+            if owner is not None:
+                current = arena_task_log.current(context)
+                if current is None or current.run_id != owner:
+                    return _stop_with_error(context, "竞技场选敌记录与当前任务不符，未发送开始")
+            if pending.get("contest_day") != contest_day_key():
+                return _stop_with_error(context, "竞技场选敌后游戏日已变化或无法核对，未发送开始")
             try:
                 # Persist before sending: a lost response cannot rearm Start.
                 cancellation_for(context).check()
                 store.mark_battle_started(str(pending.get("capture_id", "")))
+                if pending["contest_day"] != contest_day_key():
+                    # Do not rearm a persisted reservation at the day boundary.
+                    return _stop_with_error(context, "竞技场登记开战时游戏日已变化，未发送开始")
+                arena_task_log.start_reserved(pending)
             except (ArenaChallengeFlowError, OSError) as error:
                 return _stop_with_error(context, "当前对局已发送开始或无法登记，未重复挑战", error)
         return _challenge_recognized_click(context, argv)
@@ -1573,4 +1759,14 @@ class ArenaChallengeLeaveResult(CustomAction):
                 return _stop_with_error(context, "竞技场结果尚未保存，保留当前页面继续结果恢复")
             if on_error_page:
                 return finish_current_challenge_return(context, store)
+            if getattr(argv, "node_name", "") == "ChallengeFinish":
+                best = getattr(getattr(argv, "reco_detail", None), "best_result", None)
+                detail = getattr(best, "detail", None)
+                if isinstance(detail, Mapping) and detail.get("capture_id") == pending.get("capture_id"):
+                    rating_reward = detail.get("rating_reward")
+                    if isinstance(rating_reward, Mapping):
+                        try:
+                            store.note_rating_reward(pending["capture_id"], rating_reward)
+                        except (ArenaChallengeFlowError, OSError) as error:
+                            logger.warning(f"竞技场结算 Pt 未记录: {error}")
         return _challenge_recognized_click(context, argv)

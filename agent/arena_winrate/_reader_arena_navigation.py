@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from typing import Any, Protocol
+from pathlib import Path
+from datetime import datetime
 from collections.abc import Callable, Sequence
 
 from arena_winrate import (
@@ -14,12 +16,20 @@ from arena_winrate import (
     team_stage_total_anchors,
     arena_page_allows_team_entry,
 )
+from arena_winrate.grade import MemberSlotState, classify_member_slot, stage_member_slot_boxes
+from arena_winrate.stages import StageCatalogError, ContestStageCatalog, ContestSeasonDefinition
 from arena_winrate.recovery import error_retry_box
-from arena_winrate._reader_io import read_screen_ocr, read_validated_ocr_detail
-from arena_winrate._reader_visual import _box, _text, _support_bonus_dialog_headings, _support_bonus_overlay_visible
+from arena_winrate._reader_io import read_navigation_ocr, read_validated_ocr_detail
+from arena_winrate._reader_visual import _box, _text, check_game_session, _support_bonus_dialog_headings, _support_bonus_overlay_visible
 from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, RecoveryPageObservation, recovery_ocr_visible
+from arena_winrate._preparation_page import JAPAN_TIME, preparation_start, preparation_visible
+from arena_winrate.upstream_component import ArenaComponentError
 
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+
+from .rating_points import read_arena_rating
+from .rating_strategy import RatingStrategy
+from ._detail_capture_evidence import _FullFrameOcrEvidence
 
 
 class ArenaNavigationReaderPort(Protocol):
@@ -33,8 +43,10 @@ class ArenaNavigationReaderPort(Protocol):
     _box_center_point: Any
 
     def _capture(self) -> Any: ...
+    def _cached_full_frame_ocr_evidence(self, image: Any) -> _FullFrameOcrEvidence | None: ...
 
     _challenge_selection_committed: Any
+    rating_strategy: RatingStrategy | None
 
     def _check_cancelled(self) -> None: ...
     def _click(self, box: tuple[int, int, int, int], *, settle_seconds: float = ...) -> None: ...
@@ -47,6 +59,11 @@ class ArenaNavigationReaderPort(Protocol):
     def _increment(self, name: str) -> None: ...
 
     _matching_ocr_items: Any
+    _standalone_own_score: bool
+    _arena_bundle_dir: Path
+    season: ContestSeasonDefinition
+    _own_preparation_start: datetime | None
+    _resolve_own_preparation_season: Callable[[], ContestSeasonDefinition] | None
 
     def _ocr(self, image: Any, expected: str, *, roi: tuple[int, int, int, int] | None = ..., only_rec: bool = ..., accept: Callable[[Sequence[Any]], bool] | None = ...) -> list[Any]: ...
     def _ocr_detail(self, image: Any, expected: str, *, roi: tuple[int, int, int, int] | None = ..., only_rec: bool = ...) -> Any: ...
@@ -65,7 +82,7 @@ class ArenaNavigationReaderPort(Protocol):
     def _wait_for_stage_member_list(
         self, expected_total_counts: tuple[int, ...], timeout_seconds: float = ..., *, pre_start: bool = ...,
     ) -> None: ...
-    def ensure_arena_main(self, *, require_opponents: bool = ...) -> None: ...
+    def ensure_arena_main(self, *, require_opponents: bool = ...) -> ContestSeasonDefinition | None: ...
     def recover_to_arena_main(self, *, require_opponents: bool = ...,
                              initial_observation: RecoveryPageObservation | None = None) -> None: ...
 
@@ -80,7 +97,7 @@ class ArenaNavigationReader:
         self.logger = logger
         self.clock = clock
 
-    def ensure_arena_main(self, *, require_opponents: bool = True) -> None:
+    def ensure_arena_main(self, *, require_opponents: bool = True) -> ContestSeasonDefinition | None:
         state = ArenaPageState.AMBIGUOUS
         counts = (0, 0, 0, 0, 0)
         grade_observations: tuple[Any, ...] = ()
@@ -102,14 +119,27 @@ class ArenaNavigationReader:
             # capture.  When Grade is unknown, keep the broad OCR first so the
             # shared OCR entry cannot be polluted by narrower page filters.
             if grade is None or expired_close:
-                grade_observations = tuple(read_screen_ocr(
+                grade_observations = tuple(read_navigation_ocr(
                     getattr(self.port, "context", None), self.port._ocr, image,
-                    recovery_ocr_visible if expired_close else self._grade_label_visible,
+                    recovery_ocr_visible if expired_close else self._entry_ocr_visible,
                 ))
-            if expired_close:
+            preparation_rows = getattr(self.port, "_standalone_own_score", False) and preparation_visible(grade_observations)
+            if expired_close or preparation_rows:
                 state, counts = self.port._arena_page_state(image, observations=grade_observations)
             else:
                 state, counts = self.port._arena_page_state(image)
+            if state is ArenaPageState.PREPARATION:
+                if require_opponents:
+                    raise ArenaReaderError("arena_own_preparation_only", "preparation allows only standalone own-score reads",
+                                           retry_whole_read=False)
+                self._confirm_preparation(image, grade_observations if preparation_rows else ())
+                return self.port.season
+            if getattr(self.port, "_own_preparation_start", None) is not None and arena_page_allows_team_entry(
+                state, require_opponents=False,
+            ):
+                raise ArenaReaderError("arena_own_preparation_layout_unconfirmed",
+                                       "the preparation overview changed to the regular arena",
+                                       retry_whole_read=False)
             if arena_page_allows_team_entry(
                 state,
                 require_opponents=require_opponents,
@@ -213,6 +243,68 @@ class ArenaNavigationReader:
                 f"contest Grade changed during one read: {self.port._grade} -> {grade}",
             )
         self.port._grade = grade
+        return None
+
+    def _entry_ocr_visible(self, rows: Sequence[Any]) -> bool:
+        return self._grade_label_visible(rows) or (
+            getattr(self.port, "_standalone_own_score", False)
+            and preparation_start(rows) is not None
+            and len(self._preparation_anchors(rows)) == 3
+        )
+
+    def _read_preparation(self, image: Any) -> tuple[Any, ...]:
+        return tuple(read_navigation_ocr(
+            getattr(self.port, "context", None), self.port._ocr, image,
+            lambda rows: preparation_start(rows) is not None and len(self._preparation_anchors(rows)) == 3,
+        ))
+
+    def _preparation_anchors(self, items: Sequence[Any]) -> tuple[tuple[int, int, int, int], ...]:
+        return tuple(sorted(
+            map(_box, self.port._matching_ocr_items(items, r"^総合力$")),
+            key=lambda box: box[1],
+        ))
+
+    def _confirm_preparation(self, image: Any, observations: Sequence[Any]) -> None:
+        items = observations
+        if not items or preparation_start(items) is None or len(self._preparation_anchors(items)) != 3:
+            items = self._read_preparation(image)
+        start = preparation_start(items)
+        previous_start = getattr(self.port, "_own_preparation_start", None)
+        if start is None or start <= datetime.now(JAPAN_TIME) or (previous_start is not None and start != previous_start):
+            raise ArenaReaderError("arena_own_preparation_start_unconfirmed",
+                                   "the next season's displayed start time is missing, elapsed, or changed",
+                                   retry_whole_read=False)
+        if previous_start is not None:
+            return
+        resolve_upcoming = getattr(self.port, "_resolve_own_preparation_season", None)
+        try:
+            upcoming = ContestStageCatalog.from_bundle(self.port._arena_bundle_dir).resolve_upcoming_preview()
+            if resolve_upcoming is not None and resolve_upcoming() != upcoming:
+                raise StageCatalogError("the checked RIS season differs from the local preview")
+        except (StageCatalogError, ArenaComponentError) as error:
+            raise ArenaReaderError("arena_own_preparation_season_unconfirmed", str(error),
+                                   retry_whole_read=False) from error
+        anchors = self._preparation_anchors(items)
+        if len(anchors) != 3:
+            raise ArenaReaderError("arena_own_preparation_layout_unconfirmed", "expected three own-stage totals",
+                                   retry_whole_read=False)
+        if self.port._grade is None and self._grade_label_visible(items):
+            self.port._grade = self.port._read_grade(image, observations=items)
+        if self.port._grade is None:
+            # Only Grade 7 can show a filled third slot. Empty slots cannot
+            # distinguish the grades with the same caps.
+            for anchor in anchors:
+                x, y, width, height = stage_member_slot_boxes(image.shape, anchor, own_team=True)[2]
+                crop = image[y:y + height, x:x + width]
+                if crop.shape[:2] == (height, width) and classify_member_slot(crop)[0] is MemberSlotState.OCCUPIED:
+                    self.port._grade = 7
+                    break
+        if self.port._grade is None:
+            raise ArenaReaderError("arena_own_preparation_grade_unconfirmed",
+                                   "no Grade emblem or occupied third slot on the preparation overview",
+                                   retry_whole_read=False)
+        self.port.season = upcoming
+        self.port._own_preparation_start = start
 
     def _dismiss_grade_reward_hint(self, image: Any, observations: Sequence[Any]) -> bool:
         """Dismiss one proven reward hint, only after arena-main confirmation.
@@ -292,6 +384,8 @@ class ArenaNavigationReader:
 
     def enter_team(self, target: TeamTarget) -> None:
         self.port._badge_candidate_detail_checks.clear()
+        if target.is_own_team and getattr(self.port, "_own_preparation_start", None) is not None:
+            return
         image = self.port._capture()
         if target.is_own_team:
             matches = self.port._ocr(image, r"^リハーサル$")
@@ -306,7 +400,21 @@ class ArenaNavigationReader:
             self.port._click(_box(ordered[target.opponent_position]))
         self.port._wait_for_stage_member_list((3,) if target.is_own_team else (6,))
 
-    def select_opponent_for_challenge(self, position: int) -> dict[str, Any]:
+    def _complete_rating_attempts(self, image: Any, rating: dict[str, Any]) -> None:
+        if rating.get("attempts") is not None or rating.get("total") is None or not rating.get("season_end"):
+            return
+        # The full-frame OCR sometimes returns only "/5". Use the same frame,
+        # and never borrow a ticket count from a different observation.
+        height, width = image.shape[:2]
+        attempts_roi = tuple(round(coord * width / 720) for coord in (550, 10, 113, 60))
+        detail = self.port._ocr_detail(image, r".+", roi=attempts_roi)
+        if detail and detail.hit:
+            rows = detail.filtered_results or detail.all_results or ()
+            rating["attempts"] = read_arena_rating(rows, width=width, height=height)["attempts"]
+
+    def select_opponent_for_challenge(
+        self, position: int, *, before_click: Callable[[dict[str, Any] | None], int] | None = None,
+    ) -> dict[str, Any]:
         """Perform one lightweight same-session guard, then open the target.
 
         The configured selection rule has already chosen this opponent. This
@@ -339,8 +447,26 @@ class ArenaNavigationReader:
                 "arena_challenge_preclick_guard_failed",
                 f"expected three opponent cards immediately before selection, got {len(opponents)}",
             )
-        ordered = sorted(opponents, key=lambda item: (_box(item)[1], _box(item)[0]))
-        target_box = _box(ordered[position])
+        opponent_boxes = tuple(sorted((_box(item) for item in opponents), key=lambda box: (box[1], box[0])))
+        rating_before = None
+        try:
+            # The page guard already recognized this exact frame. A cache miss is optional.
+            evidence = self.port._cached_full_frame_ocr_evidence(image)
+            if evidence is not None and evidence.hit:
+                height, width = image.shape[:2]
+                rating_before = read_arena_rating(
+                    evidence.filtered_items, width=width, height=height, opponent_boxes=opponent_boxes,
+                )
+                self._complete_rating_attempts(image, rating_before)
+        except Exception as error:
+            self.logger.debug(f"竞技场战前 Pt 证据读取失败：{type(error).__name__}")
+        # A Pt override is optional. Reserve exactly the final position before
+        # the first click, using this same verified frame for either decision.
+        if before_click is not None:
+            position = before_click(rating_before)
+            if type(position) is not int or position not in (0, 1, 2):
+                raise ArenaReaderError("arena_challenge_position_invalid", "invalid reserved challenge position")
+        target_box = opponent_boxes[position]
         self.port._click(target_box)
         self.port._wait_for_stage_member_list((6,), pre_start=True)
         deadline = self.clock.monotonic() + 3.0
@@ -350,13 +476,16 @@ class ArenaNavigationReader:
             if len(starts) == 1:
                 self.port._challenge_selection_committed = True
                 self.port._increment("arena_challenge_selection_clicks")
-                return {
+                guard = {
                     "position": position,
                     "opponent_count": 3,
                     "target_box": list(target_box),
                     "challenge_start_count": 1,
                     "full_lineup_reread": False,
                 }
+                if rating_before is not None:
+                    guard["rating_before"] = rating_before
+                return guard
             if len(starts) > 1:
                 break
             self.port._sleep(0.2)
@@ -376,6 +505,8 @@ class ArenaNavigationReader:
         self.port._pending_stage_preview = (target, stage_number, image, totals)
 
     def leave_team(self, target: TeamTarget) -> None:
+        if target.is_own_team and getattr(self.port, "_own_preparation_start", None) is not None:
+            return
         self.port._recover_arena_main(
             maximum_steps=3,
             error_code="team_return_failed",
@@ -393,7 +524,7 @@ class ArenaNavigationReader:
             if pending_support is not None and pending_support.recovery_deadline is None:
                 pending_support.recovery_deadline = self.clock.monotonic() + 8.0
             image = self.port._capture()
-            items = read_screen_ocr(getattr(self.port, "context", None), self.port._ocr, image, recovery_ocr_visible)
+            items = read_navigation_ocr(getattr(self.port, "context", None), self.port._ocr, image, recovery_ocr_visible)
             support = self.port._matching_ocr_items(items, r"^\s*サポートボーナス\s*$")
             closes = self.port._matching_ocr_items(items, r"^閉じる$")
             support_overlay = _support_bonus_overlay_visible(image, items)
@@ -456,6 +587,15 @@ class ArenaNavigationReader:
         target: TeamTarget,
         image: Any,
     ) -> tuple[tuple[int, int, int, int], ...]:
+        start = getattr(self.port, "_own_preparation_start", None)
+        if target.is_own_team and start is not None:
+            items = self._read_preparation(image)
+            totals = self._preparation_anchors(items)
+            if preparation_start(items) != start or len(totals) != 3 or datetime.now(JAPAN_TIME) >= start:
+                raise ArenaReaderError("arena_own_preparation_layout_unconfirmed",
+                                       "the verified preparation overview was not found before opening a member",
+                                       retry_whole_read=False)
+            return totals
         totals = self.port._stage_total_anchors(image, own_team=target.is_own_team)
         try:
             return team_stage_total_anchors(totals, own_team=target.is_own_team)
@@ -476,9 +616,11 @@ class ArenaNavigationReader:
         *,
         observations: Sequence[Any] | None = None,
     ) -> tuple[ArenaPageState, tuple[int, int, int, int, int]]:
-        opponent_count = len(self.port._recognize("ArenaReaderOpponentCards", image))
+        opponents = self.port._recognize("ArenaReaderOpponentCards", image)
+        opponent_count = len(opponents)
 
         def classify(items):
+            check_game_session(items)
             rehearsal_count = len(self.port._matching_ocr_items(items, r"^リハーサル$"))
             stage_label_count = len(self.port._matching_ocr_items(items, r"^ステージ\s*[123]$"))
             stage_total_count = len(self.port._matching_ocr_items(items, r"^総合力$"))
@@ -486,13 +628,21 @@ class ArenaNavigationReader:
             counts = (rehearsal_count, opponent_count, stage_label_count, stage_total_count, exhausted_notice_count)
             if _support_bonus_dialog_headings(image, items):
                 return ArenaPageState.AMBIGUOUS, counts
-            return classify_arena_page(
+            state = classify_arena_page(
                 rehearsal_count=rehearsal_count,
                 opponent_count=opponent_count,
                 stage_label_count=stage_label_count,
                 stage_total_count=stage_total_count,
                 exhausted_notice_count=exhausted_notice_count,
-            ), counts
+            )
+            if (
+                getattr(self.port, "_standalone_own_score", False)
+                and state in (ArenaPageState.AMBIGUOUS, ArenaPageState.TEAM_PREVIEW)
+                and opponent_count == 0
+                and preparation_visible(items)
+            ):
+                state = ArenaPageState.PREPARATION
+            return state, counts
 
         if observations is None:
             if callable(getattr(getattr(self.port, "context", None), "get_node_data", None)):
@@ -503,7 +653,21 @@ class ArenaNavigationReader:
                 observations = self.port._ocr(image, r".+", accept=accept)
             else:
                 observations = self.port._ocr(image, r".+")
-        return classify(observations)
+        state, counts = classify(observations)
+        policy = getattr(self.port, "rating_strategy", None)
+        if state is ArenaPageState.READY and policy is not None and policy.board is None:
+            # Use only the accepted OCR pass, never an intermediate acceptance probe.
+            board = {}
+            try:
+                height, width = image.shape[:2]
+                boxes = sorted((_box(item) for item in opponents), key=lambda box: (box[1], box[0]))
+                board = read_arena_rating(observations, width=width, height=height, opponent_boxes=boxes)
+                if all(board["win_previews"]):
+                    self._complete_rating_attempts(image, board)
+            except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as error:
+                self.logger.debug(f"竞技场选敌 Pt 证据读取失败：{type(error).__name__}")
+            policy.observe(board)
+        return state, counts
 
     def _grade_label_visible(self, rows: Sequence[Any]) -> bool:
         return sum(self.normalize_latin_anchor(_text(item)) == "GRADE" for item in rows) == 1
@@ -516,7 +680,7 @@ class ArenaNavigationReader:
     ) -> int:
         height, width = image.shape[:2]
         if observations is None:
-            observations = read_screen_ocr(
+            observations = read_navigation_ocr(
                 getattr(self.port, "context", None), self.port._ocr, image, self._grade_label_visible,
             )
         observations = tuple(observations)

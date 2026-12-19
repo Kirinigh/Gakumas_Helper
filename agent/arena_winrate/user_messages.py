@@ -18,6 +18,7 @@ _SKILL_CARD_LAYOUT_ERRORS = {
 }
 
 _ERROR_LABELS = (
+    ("arena_session_invalid", "游戏会话已失效，请先在游戏内确认登录状态"),
     ("unsupported_capture_resolution", "截图分辨率不受支持"),
     ("permissionerror", "访问被拒绝，请检查安装目录的写入权限"),
     ("access is denied", "访问被拒绝，请检查安装目录的写入权限"),
@@ -50,6 +51,10 @@ _ERROR_LABELS = (
     ("p_item_", "P 道具识别不完整或结果不唯一"),
     ("skill_card_", "技能卡识别不完整或结果不唯一"),
     ("arena_grade", "竞技场 Grade 读取失败"),
+    ("arena_own_preparation_season_unconfirmed", "无法确认可用的下一期 RIS 预览"),
+    ("arena_own_preparation_start_unconfirmed", "无法确认准备页的下一期开赛时间"),
+    ("arena_own_preparation_grade_unconfirmed", "无法确认准备期己方阵容的 Grade"),
+    ("arena_own_preparation_", "无法确认下一赛季的己方准备页"),
     ("arena_main_ambiguous", "无法确认竞技场主界面"),
     ("rehearsal", "无法确认己方演习页面"),
     ("opponent_", "对手列表或对手编成读取失败"),

@@ -82,7 +82,15 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaInterface.cs b/MFAAvalonia/Extensio
 diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
 --- a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
 +++ b/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
-@@ -1693,9 +1693,7 @@
+@@ -23,6 +23,7 @@
+ using System.Diagnostics;
+ using System.IO;
+ using System.Linq;
++using System.Runtime.CompilerServices;
+ using System.Runtime.Versioning;
+ using System.Threading;
+ using System.Threading.Tasks;
+@@ -1693,9 +1694,7 @@
                  if (Directory.Exists(tempMaaDir))
                      Directory.Delete(tempMaaDir, true);
  
@@ -93,7 +101,7 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
              }
              catch (Exception e)
              {
-@@ -1961,7 +1959,7 @@
+@@ -1961,7 +1960,7 @@
                  {
                      // 先尝试通过 reco_id 获取识别结果图片
                      var recoIdToken = jObject["reco_id"];
@@ -102,7 +110,64 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
                      {
                          var recoId = Convert.ToInt64(recoIdToken.ToString());
                          if (recoId > 0)
-@@ -3806,7 +3804,13 @@
+@@ -3211,8 +3210,12 @@
+ 
+     private bool TryBeginTaskRun()
+     {
+-        if (Interlocked.CompareExchange(ref _isTaskRunActive, 1, 0) != 0)
+-            return false;
++        lock (_stopRunLock)
++        {
++            if (Interlocked.CompareExchange(ref _isTaskRunActive, 1, 0) != 0)
++                return false;
++            Interlocked.Increment(ref _stopRunId);
++        }
+ 
+         DispatcherHelper.PostOnMainThread(() =>
+         {
+@@ -3234,6 +3237,7 @@
+ 
+     private async Task RunTaskChainAsync(List<DragItemViewModel> tasks, bool onlyStart, bool checkUpdate)
+     {
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         try
+         {
+             await StartTask(tasks, onlyStart, checkUpdate);
+@@ -3246,7 +3250,7 @@
+         {
+             Status = MFATask.MFATaskStatus.FAILED;
+             LoggerHelper.Error($"任务链执行异常：reason={ex.Message}", ex);
+-            Stop(Status, true, onlyStart);
++            QueueStop(stopRunId, "MaaProcessor.RunTaskChainAsync", Status, true, onlyStart, null);
+         }
+         finally
+         {
+@@ -3291,6 +3295,7 @@
+     public async Task StartTask(List<DragItemViewModel>? tasks, bool onlyStart = false, bool checkUpdate = false)
+     {
+         using var logScope = BeginInstanceLogScope("ExecuteTaskQueue", "Worker");
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         ResetActionFailedCount();
+         Interlocked.Exchange(ref _stopCompletionMessageHandled, 0);
+         Status = MFATask.MFATaskStatus.NOT_STARTED;
+@@ -3341,7 +3346,7 @@
+             await TaskManager.RunTaskAsync(async () =>
+             {
+                 await ExecuteTasks(token);
+-                Stop(Status, true, onlyStart);
++                QueueStop(stopRunId, "MaaProcessor.ExecuteTaskQueue", Status, true, onlyStart, null);
+             }, token: token, name: "启动任务");
+         }
+         finally
+@@ -3798,6 +3803,7 @@
+ 
+     async private Task HandleDeviceConnectionAsync(CancellationToken token, bool showMessage = true)
+     {
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         await _connectionGate.WaitAsync(token);
+         Interlocked.Exchange(ref _isConnecting, 1);
+ 
+@@ -3806,7 +3812,13 @@
  
          try
          {
@@ -117,7 +182,7 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
              {
                  return;
              }
-@@ -3842,7 +3846,7 @@
+@@ -3842,7 +3854,7 @@
                  await EnsureAdbTargetReadyAsync(token, showMessage, delayFingerprintMatching);
              }
  
@@ -126,7 +191,7 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
                  ViewModel?.TryReadAdbDeviceFromConfig(false, true, true, false, strictRecoveryTarget);
  
              var tuple = await TryConnectAsync(token);
-@@ -3855,7 +3859,7 @@
+@@ -3855,7 +3867,7 @@
              }
              else if (!connected && controllerType == MaaControllerTypes.Win32 && !tuple.Item2 && shouldRetry)
              {
@@ -135,7 +200,33 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
                      InstanceConfiguration.GetValue(ConfigurationKeys.RetryOnDisconnectedWin32, false),
                      () =>
                      {
-@@ -4009,9 +4013,41 @@
+@@ -3868,7 +3880,7 @@
+             {
+                 _suppressConnectionAttemptErrorToast = previousSuppressConnectionAttemptErrorToast;
+                 if (!tuple.Item2 && shouldRetry)
+-                    HandleConnectionFailureAsync(controllerType, token);
++                    HandleConnectionFailureAsync(controllerType, token, stopRunId);
+                 var connectionException = new InvalidOperationException(ConnectionFailedAfterAllRetriesMessage);
+                 connectionException.Data["controller.type"] = controllerType.ToString();
+                 TelemetryService.RecordTaskFailure(InstanceId, "connection_failed", "connection", connectionException);
+@@ -3984,6 +3996,7 @@
+ 
+     async private Task<bool> RetryConnectionAsync(CancellationToken token, bool showMessage, Func<Task> action, string logKey, bool enable = true, Action? other = null)
+     {
++        var stopRunId = Volatile.Read(ref _stopRunId);
+         if (!enable) return false;
+         token.ThrowIfCancellationRequested();
+         if (showMessage)
+@@ -3993,7 +4006,7 @@
+         await action();
+         if (token.IsCancellationRequested)
+         {
+-            Stop(MFATask.MFATaskStatus.STOPPED);
++            QueueStop(stopRunId, "MaaProcessor.RetryConnectionAsync", MFATask.MFATaskStatus.STOPPED, false, false, null);
+             return false;
+         }
+         other?.Invoke();
+@@ -4009,11 +4022,43 @@
      async private Task<(bool, bool, bool)> TryConnectAsync(CancellationToken token)
      {
          token.ThrowIfCancellationRequested();
@@ -153,7 +244,8 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
          var tuple = await GetTaskerAndBoolAsync(token);
          return (tuple.Item1 is { IsInitialized: true }, tuple.Item2, tuple.Item3);
      }
-+
+ 
+-    private void HandleConnectionFailureAsync(MaaControllerTypes controllerType, CancellationToken token)
 +    private static bool CanReadRecognitionResult(string message) => message is
 +        "Node.Recognition.Succeeded" or "Node.Recognition.Failed" or
 +        "Node.Action.Starting" or "Node.Action.Succeeded" or "Node.Action.Failed";
@@ -174,9 +266,275 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs b/MFAAvalonia/Extensio
 +    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "IsWindow")]
 +    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
 +    private static extern bool IsWindowForConnection(nint handle);
- 
-     private void HandleConnectionFailureAsync(MaaControllerTypes controllerType, CancellationToken token)
++
++    private void HandleConnectionFailureAsync(MaaControllerTypes controllerType, CancellationToken token, long stopRunId)
      {
+         // 如果 token 已取消，不需要再调用 Stop，因为已经在其他地方处理了
+         if (token.IsCancellationRequested)
+@@ -4031,7 +4076,7 @@
+             _ => LangKeys.Window
+         };
+         ToastHelper.Warn(LangKeys.Warning_CannotConnect.ToLocalizationFormatted(true, targetKey));
+-        Stop(MFATask.MFATaskStatus.STOPPED);
++        QueueStop(stopRunId, "MaaProcessor.HandleConnectionFailureAsync", MFATask.MFATaskStatus.STOPPED, false, false, null);
+     }
+ 
+ 
+@@ -4144,29 +4189,50 @@
+     #region 停止任务
+ 
+     private readonly Lock _stopLock = new();
+-
+-    public void Stop(MFATask.MFATaskStatus status, bool finished = false, bool onlyStart = false, Action? action = null)
+-    {
+-        EnqueueCommand(() => StopInternal(status, finished, onlyStart, action));
+-    }
+-
+-    private Task StopInternal(MFATask.MFATaskStatus status, bool finished, bool onlyStart, Action? action)
++    private readonly Lock _stopRunLock = new();
++    private long _stopRunId;
++    private long _stopRequestId;
++
++    public void Stop(MFATask.MFATaskStatus status, bool finished = false, bool onlyStart = false, Action? action = null,
++        [CallerMemberName] string caller = "", [CallerFilePath] string callerFile = "")
++    {
++        QueueStop(Volatile.Read(ref _stopRunId), $"{Path.GetFileNameWithoutExtension(callerFile)}.{caller}",
++            status, finished, onlyStart, action);
++    }
++
++    private void QueueStop(long runId, string source, MFATask.MFATaskStatus status, bool finished, bool onlyStart, Action? action)
++    {
++        var requestId = Interlocked.Increment(ref _stopRequestId);
++        using var logScope = BeginInstanceLogScope("QueueStop", "Runtime");
++        LoggerHelper.Info($"停止入队：request={requestId}, run={runId}, source={source}, requested={status}, "
++            + $"finished={finished}, task={ViewModel?.CurrentTaskName}");
++        EnqueueCommand(() => StopInternal(runId, requestId, status, finished, onlyStart, action));
++    }
++
++    private bool IsCurrentStopRun(long runId) => runId == Volatile.Read(ref _stopRunId);
++
++    private Task StopInternal(long runId, long requestId, MFATask.MFATaskStatus status, bool finished, bool onlyStart, Action? action)
+     {
+         using var logScope = BeginInstanceLogScope("StopTask", "Worker");
+-        ResetActionFailedCount();
+-        ClearTaskbarProgress();
+-        _taskQueueTotal = 0;
+-
+         lock (_stopLock)
+         {
+-            LoggerHelper.Info("停止前状态：" + Status);
++            if (!IsCurrentStopRun(runId))
++            {
++                LoggerHelper.Info($"已忽略上一轮的停止：request={requestId}, run={runId}, active_run={_stopRunId}");
++                return Task.CompletedTask;
++            }
++
++            ResetActionFailedCount();
++            ClearTaskbarProgress();
++            _taskQueueTotal = 0;
++            LoggerHelper.Info($"停止前状态：{Status}, request={requestId}, run={runId}");
+             if (Status == MFATask.MFATaskStatus.STOPPING)
+                 return Task.CompletedTask;
+             Status = MFATask.MFATaskStatus.STOPPING;
+             ViewModel?.SetAdbRecoverySelectionLock(false);
+             DispatcherHelper.PostOnMainThread(() =>
+             {
+-                if (ViewModel != null) ViewModel.ToggleEnable = false;
++                if (IsCurrentStopRun(runId) && ViewModel != null) ViewModel.ToggleEnable = false;
+             });
+             try
+             {
+@@ -4184,11 +4250,11 @@
+ 
+                 TaskQueue.Clear();
+ 
+-                ExecuteStopCore(finished, async () =>
++                ExecuteStopCore(runId, finished, async () =>
+                 {
+                     var stopResult = MaaJobStatus.Succeeded;
+ 
+-                    if (MaaTasker is { IsRunning: true, IsStopping: false } && status != MFATask.MFATaskStatus.FAILED && status != MFATask.MFATaskStatus.SUCCEEDED)
++                    if (status != MFATask.MFATaskStatus.FAILED && status != MFATask.MFATaskStatus.SUCCEEDED)
+                     {
+ 
+                         // 持续尝试停止直到返回 Succeeded
+@@ -4197,9 +4263,12 @@
+ 
+                         for (int i = 0; i < maxRetries; i++)
+                         {
+-                            LoggerHelper.Info($"正在尝试停止任务执行器，第 {i + 1} 次。");
+-                            stopResult = AbortCurrentTasker();
+-                            LoggerHelper.Info($"第 {i + 1} 次停止任务执行器返回：{stopResult}，准备重试。");
++                            var waitForStop = PostStopForRun(runId, initialAttempt: i == 0);
++                            if (waitForStop == null)
++                                break;
++                            LoggerHelper.Info($"正在尝试停止任务执行器，第 {i + 1} 次，request={requestId}。");
++                            stopResult = waitForStop();
++                            LoggerHelper.Info($"第 {i + 1} 次停止任务执行器返回：{stopResult}，request={requestId}。");
+ 
+                             if (stopResult == MaaJobStatus.Succeeded)
+                                 break;
+@@ -4208,10 +4277,12 @@
+                         }
+ 
+                     }
+-                    HandleStopResult(status, stopResult, onlyStart, action, isUpdateRelated);
++                    if (!IsCurrentStopRun(runId))
++                        return;
++                    HandleStopResult(runId, status, stopResult, onlyStart, action, isUpdateRelated);
+                     DispatcherHelper.PostOnMainThread(() =>
+                     {
+-                        if (ViewModel != null) ViewModel.ToggleEnable = true;
++                        if (IsCurrentStopRun(runId) && ViewModel != null) ViewModel.ToggleEnable = true;
+                     });
+                 });
+             }
+@@ -4219,7 +4290,7 @@
+             {
+                 DispatcherHelper.PostOnMainThread(() =>
+                 {
+-                    if (ViewModel != null) ViewModel.ToggleEnable = true;
++                    if (IsCurrentStopRun(runId) && ViewModel != null) ViewModel.ToggleEnable = true;
+                 });
+                 HandleStopException(ex);
+             }
+@@ -4247,32 +4318,45 @@
+             || finished;
+     }
+ 
+-    private void ExecuteStopCore(bool finished, Action stopAction)
++    private void ExecuteStopCore(long runId, bool finished, Action stopAction)
+     {
+         TaskManager.RunTaskAsync(() =>
+         {
+-            if (!finished) DispatcherHelper.PostOnMainThread(() => AddLogByKey(LangKeys.Stopping, (IBrush?)null));
++            if (!IsCurrentStopRun(runId))
++                return;
++            if (!finished) DispatcherHelper.PostOnMainThread(() =>
++            {
++                if (IsCurrentStopRun(runId)) AddLogByKey(LangKeys.Stopping, (IBrush?)null);
++            });
+ 
+             stopAction.Invoke();
+ 
+-            DispatcherHelper.PostOnMainThread(() => Instances.RootViewModel.Idle = true);
++            DispatcherHelper.PostOnMainThread(() =>
++            {
++                if (IsCurrentStopRun(runId)) Instances.RootViewModel.Idle = true;
++            });
+         }, null, "停止maafw任务");
+     }
+ 
+-    private MaaJobStatus AbortCurrentTasker()
+-    {
+-        if (MaaTasker == null)
+-            return MaaJobStatus.Succeeded;
+-        var status = MaaTasker.Stop().Wait();
+-
+-        return status;
+-    }
+-
+-    private void HandleStopResult(MFATask.MFATaskStatus status, MaaJobStatus success, bool onlyStart, Action? action = null, bool isUpdateRelated = false)
+-    {
++    private Func<MaaJobStatus>? PostStopForRun(long runId, bool initialAttempt)
++    {
++        // Posting and starting a new run share the short lock. Waiting for Maa does not.
++        lock (_stopRunLock)
++        {
++            if (!IsCurrentStopRun(runId) || MaaTasker is not { IsRunning: true } tasker || (initialAttempt && tasker.IsStopping))
++                return null;
++            var job = tasker.Stop();
++            return () => job.Wait();
++        }
++    }
++
++    private void HandleStopResult(long runId, MFATask.MFATaskStatus status, MaaJobStatus success, bool onlyStart, Action? action = null, bool isUpdateRelated = false)
++    {
++        if (!IsCurrentStopRun(runId))
++            return;
+         if (success == MaaJobStatus.Succeeded)
+         {
+-            DisplayTaskCompletionMessage(status, onlyStart, action);
++            DisplayTaskCompletionMessage(runId, status, onlyStart, action);
+         }
+         else if (success == MaaJobStatus.Invalid)
+         {
+@@ -4286,10 +4370,10 @@
+         {
+             VersionChecker.Check();
+         }
+-        _tempTasks = [];
+-    }
+-
+-    private void DisplayTaskCompletionMessage(MFATask.MFATaskStatus status, bool onlyStart = false, Action? action = null)
++        if (IsCurrentStopRun(runId)) _tempTasks = [];
++    }
++
++    private void DisplayTaskCompletionMessage(long runId, MFATask.MFATaskStatus status, bool onlyStart = false, Action? action = null)
+     {
+         if (Interlocked.Exchange(ref _stopCompletionMessageHandled, 1) == 1)
+         {
+@@ -4312,7 +4396,8 @@
+             {
+                 Task.Delay(400).ContinueWith(_ =>
+                 {
+-
++                    if (!IsCurrentStopRun(runId))
++                        return;
+                     ToastHelper.Info(LangKeys.TaskStopped.ToLocalization());
+                     AddLogByKey(LangKeys.TaskAbandoned, (IBrush?)null);
+                 });
+@@ -4723,6 +4808,42 @@
+ 
+     #region 自定义识别和动作注册
+ 
++    private bool SaveArenaNextSeason(string sourceCase, string targetCase)
++    {
++        return DispatcherHelper.RunOnMainThread(() =>
++        {
++            if (ViewModel == null || CancellationTokenSource?.IsCancellationRequested != false)
++                return false;
++
++            var tasks = ViewModel.TaskItemViewModels.Where(item => !item.IsResourceOptionItem).ToList();
++            var running = tasks.Where(item => item.RunState == TaskRunState.Running
++                && item.InterfaceItem is { Name: "每日挑战", Entry: "Challenge" }).Take(2).ToArray();
++            if (running.Length != 1 || running[0].InterfaceItem.Option is not { } options)
++                return false;
++
++            var change = DynamicOptionCases.FindArenaPreparationSelection(
++                options, Interface?.Option, AppPaths.InterfaceJsonPath, sourceCase, targetCase);
++            if (change is not { } next) return false;
++            var previousIndex = next.Selection.Index;
++            next.Selection.Index = next.Index;
++            try
++            {
++                InstanceConfiguration.SaveArenaTaskItems(tasks.Select(item => item.InterfaceItem).ToList());
++            }
++            catch
++            {
++                next.Selection.Index = previousIndex;
++                throw;
++            }
++            if (running[0].EnableSetting)
++            {
++                running[0].EnableSetting = false;
++                running[0].EnableSetting = true;
++            }
++            return true;
++        });
++    }
++
+     /// <summary>
+     /// 注册自定义识别器和动作
+     /// </summary>
+@@ -4741,6 +4862,7 @@
+             tasker.Resource.Register(new Custom.KillProcessAction());
+             tasker.Resource.Register(new Custom.ComputerOperationAction());
+             tasker.Resource.Register(new Custom.WebhookAction());
++            tasker.Resource.Register(new Custom.ArenaSaveNextSeasonAction(SaveArenaNextSeason));
+             // tasker.Resource.Register(new Custom.HeiLiuAction((content, color) => AddLog(content, color)));
+             LoggerHelper.Info("已注册内置特殊任务动作。");
+ 
 diff --git a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs b/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
 --- a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
 +++ b/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
@@ -191,18 +549,107 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs b/MFAAvalonia/Extensions
 diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogExporter.cs
 --- a/MFAAvalonia/Helper/FileLogExporter.cs
 +++ b/MFAAvalonia/Helper/FileLogExporter.cs
-@@ -14,8 +14,6 @@
+@@ -14,8 +14,95 @@
  public static class FileLogExporter
  {
      public const int MAX_LINES = 42000;
 -    private const long MaxArchiveVolumeBytes = 24_500_000;
 -    private const long ZipEntryOverheadBytes = 128;
++    private static readonly System.Text.RegularExpressions.Regex RotatedLog = new(
++        @"^maafw\.bak\.\d{4}\.\d{1,2}\.\d{1,2}-\d{1,2}\.\d{1,2}\.\d{1,2}\.\d{1,7}\.log\z",
++        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
++
++    private static bool Archived(string path) => path.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
++        && RotatedLog.IsMatch(Path.GetFileNameWithoutExtension(path));
++
++    private static string LogName(string path) => Archived(path) && !File.Exists(path[..^3])
++        ? Path.GetFileNameWithoutExtension(path) : Path.GetFileName(path);
++
++    private static Stream OpenLog(string path)
++    {
++        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
++        if (!Archived(path) || File.Exists(path[..^3])) return stream;
++        try { return new GZipStream(stream, CompressionMode.Decompress); }
++        catch { stream.Dispose(); throw; }
++    }
++
++    internal static void ArchiveRotated(string root)
++    {
++        var directory = Path.Combine(root, "debug");
++        if (!Directory.Exists(directory) || File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint)) return;
++        foreach (var file in Directory.EnumerateFiles(directory, "maafw.bak.*.log", SearchOption.TopDirectoryOnly))
++        {
++            if (!RotatedLog.IsMatch(Path.GetFileName(file)) || !ExportSemaphore.Wait(0)) continue;
++            try { ArchiveOne(file); }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
++            {
++                // Busy, no free space or a different archive already present. Preserve the log for a later pass.
++            }
++            finally { ExportSemaphore.Release(); }
++        }
++    }
++
++    private static void ArchiveOne(string file)
++    {
++        var source = new FileInfo(file);
++        if ((source.Attributes & (FileAttributes.ReparsePoint | FileAttributes.ReadOnly)) != 0 || source.Length < 65536) return;
++        var stamp = source.LastWriteTimeUtc;
++        var target = file + ".gz";
++        var temporary = target + "." + Guid.NewGuid().ToString("N") + ".partial";
++        var created = false;
++        using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
++        try
++        {
++            if (!File.Exists(target))
++            {
++                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
++                {
++                    created = true;
++                    using (var gzip = new GZipStream(output, CompressionLevel.Optimal, leaveOpen: true))
++                        input.CopyTo(gzip);
++                    output.Flush(true);
++                    if (output.Length >= input.Length) return;
++                }
++                File.SetLastWriteTimeUtc(temporary, stamp);
++                if (!RoundTrips(input, temporary)) return;
++                File.Move(temporary, target);
++                created = false;
++            }
++            else if (File.GetAttributes(target).HasFlag(FileAttributes.ReparsePoint)
++                     || File.GetLastWriteTimeUtc(target) != stamp || !RoundTrips(input, target)) return;
++
++            var current = new FileInfo(file);
++            if (current.Length == input.Length && current.LastWriteTimeUtc == stamp && File.Exists(target))
++                File.Delete(file);
++        }
++        finally
++        {
++            if (created) File.Delete(temporary);
++        }
++    }
++
++    private static bool RoundTrips(Stream input, string path)
++    {
++        input.Position = 0;
++        using var saved = File.OpenRead(path);
++        using var gzip = new GZipStream(saved, CompressionMode.Decompress);
++        var left = new byte[65536];
++        var right = new byte[left.Length];
++        while (input.Position < input.Length)
++        {
++            var length = input.Read(left, 0, left.Length);
++            if (length == 0 || gzip.ReadAtLeast(right.AsSpan(0, length), length, throwOnEndOfStream: false) != length
++                || !left.AsSpan(0, length).SequenceEqual(right.AsSpan(0, length))) return false;
++        }
++        return gzip.ReadByte() == -1;
++    }
++
      private static readonly SemaphoreSlim ExportSemaphore = new(1, 1);
      // 定义需要处理的图片文件扩展名
      private static readonly string[] ImageExtensions =
-@@ -86,12 +84,20 @@
+@@ -86,12 +173,20 @@
                  string baseDirectory = AppPaths.DataRoot;
- 
+
                  // 获取符合条件的日志文件和图片文件
 +                var issues = new List<string>();
                  var eligibleFiles = await Task.Run(() => options == null
@@ -210,7 +657,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 -                    : GetEligibleFiles(baseDirectory, options));
 +                    ? GetEligibleFiles(baseDirectory, issues)
 +                    : GetEligibleFiles(baseDirectory, options, issues));
- 
+
                  if (!eligibleFiles.Any())
                  {
 +                    if (issues.Count > 0)
@@ -223,16 +670,16 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
                      LoggerHelper.Warning("未找到符合条件的日志文件或图片。");
                      ToastHelper.Warn(LangKeys.ExportLog.ToLocalization(), LangKeys.ExportLogNoEligibleFiles.ToLocalization());
                      return ExportLogResult.NoEligibleFiles;
-@@ -104,7 +110,7 @@
+@@ -104,7 +199,7 @@
                  try
                  {
                      var copiedCount = 0;
 -                    var skippedCount = 0;
 +                    var copiedPaths = new List<string>();
- 
+
                      await Task.Run(() =>
                      {
-@@ -113,7 +119,7 @@
+@@ -113,7 +208,7 @@
                          {
                              if (string.IsNullOrWhiteSpace(file.FullName))
                              {
@@ -240,12 +687,17 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +                                issues.Add("无有效源路径的文件未导出。");
                                  continue;
                              }
- 
-@@ -125,11 +131,11 @@
- 
+
+@@ -121,15 +216,15 @@
+                             {
+                                 var destDir = Path.Combine(tempDir, file.RelativePath ?? string.Empty);
+                                 Directory.CreateDirectory(destDir);
+-                                var destPath = Path.Combine(destDir, Path.GetFileName(file.FullName));
++                                var destPath = Path.Combine(destDir, LogName(file.FullName));
+
                                  CopyFileSnapshot(file.FullName, destPath);
                                  copiedCount++;
-+                                copiedPaths.Add(Path.GetRelativePath(baseDirectory, file.FullName));
++                                copiedPaths.Add(Path.GetRelativePath(tempDir, destPath));
                              }
                              catch (Exception ex)
                              {
@@ -255,10 +707,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
                              }
                          }
                      });
-@@ -141,16 +147,18 @@
+@@ -141,16 +236,18 @@
                          return ExportLogResult.Failed;
                      }
- 
+
 -                    var archiveFiles = await Task.Run(() => CreateArchiveVolumes(tempDir));
 -                    await PublishArchiveVolumesAsync(saveFile, archiveFiles);
 -
@@ -282,10 +734,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
                      ToastHelper.Success(LangKeys.ExportLog.ToLocalization(), LangKeys.ExportLogSuccess.ToLocalization());
                      return ExportLogResult.Success;
                  }
-@@ -183,149 +191,198 @@
+@@ -183,149 +280,198 @@
          }
      }
- 
+
 -    // 获取符合条件的文件（日志+图片）
 -    private static List<FileInfoEx> GetEligibleFiles(string baseDirectory)
 -    {
@@ -375,7 +827,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
          var debugDir = Path.Combine(baseDirectory, "debug");
          var logsDir = Path.Combine(baseDirectory, "logs");
 +        var failuresDir = Path.Combine(baseDirectory, ".local", "arena-win-rate", "reader-failures");
- 
+
          if (options.IncludeMaaLog)
          {
 -            foreach (var file in GetMaaLogFiles(debugDir))
@@ -393,7 +845,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +            var namedMaaLogs = debugFiles.Where(file =>
 +                Path.GetFileName(file).StartsWith("maa.log", StringComparison.OrdinalIgnoreCase)).ToArray();
 +            var maaLogs = !legacy && namedMaaLogs.Length > 0 ? namedMaaLogs : debugFiles.Where(file =>
-+                Path.GetExtension(file).Equals(".log", StringComparison.OrdinalIgnoreCase)
++                (Path.GetExtension(file).Equals(".log", StringComparison.OrdinalIgnoreCase) || Archived(file))
 +                && (legacy || !Path.GetFileName(file).StartsWith("custom.log", StringComparison.OrdinalIgnoreCase))
 +                && !IsPathUnderFolder(file, ExcludedFolder));
 +            candidateFiles.UnionWith(maaLogs);
@@ -480,7 +932,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +        }
          return eligibleFiles;
      }
- 
+
 -    private static IEnumerable<string> GetMaaLogFiles(string debugDir)
 -    {
 -        if (!Directory.Exists(debugDir))
@@ -607,26 +1059,26 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +    {
          var fileInfo = new FileInfo(file);
          var now = DateTime.Now;
- 
-@@ -382,7 +439,7 @@
+
+@@ -382,7 +528,7 @@
              .Any(segment => segment.Equals(folderName, StringComparison.OrdinalIgnoreCase));
      }
- 
+
 -    private static void TryAddEligibleFile(List<FileInfoEx> eligibleFiles, string baseDirectory, string file)
 +    private static void TryAddEligibleFile(List<FileInfoEx> eligibleFiles, string baseDirectory, string file, List<string>? issues)
      {
          try
          {
-@@ -391,7 +448,7 @@
+@@ -391,7 +537,7 @@
                  .Replace(baseDirectory, "")
                  .TrimStart(Path.DirectorySeparatorChar);
              var isImage = IsImageFile(file);
 -            var lineCount = isImage ? 0 : CountLines(file);
-+            var lineCount = Path.GetExtension(file).Equals(".log", StringComparison.OrdinalIgnoreCase) ? CountLines(file) : 0;
- 
++            var lineCount = Path.GetExtension(LogName(file)).Equals(".log", StringComparison.OrdinalIgnoreCase) ? CountLines(file) : 0;
+
              eligibleFiles.Add(new FileInfoEx
              {
-@@ -403,7 +460,7 @@
+@@ -403,7 +549,7 @@
          }
          catch (Exception ex)
          {
@@ -634,18 +1086,49 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +            RecordExportIssue(issues, baseDirectory, file, ex);
          }
      }
- 
-@@ -452,7 +509,7 @@
-         source.CopyTo(destination);
-     }
- 
+
+@@ -412,11 +558,7 @@
+     {
+         try
+         {
+-            using var stream = new FileStream(
+-                filePath,
+-                FileMode.Open,
+-                FileAccess.Read,
+-                FileShare.ReadWrite | FileShare.Delete);
++            using var stream = OpenLog(filePath);
+
+             using var reader = new StreamReader(stream);
+             int count = 0;
+@@ -447,12 +589,20 @@
+     // 尝试以共享方式读取文件快照，降低“文件占用导致复制失败”的概率
+     private static void CopyFileSnapshot(string sourcePath, string destPath)
+     {
+-        using var source = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+-        using var destination = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+-        source.CopyTo(destination);
+-    }
+-
 -    private static List<string> CreateArchiveVolumes(string sourceDirectory)
++        using var source = OpenLog(sourcePath);
++        try
++        {
++            using var destination = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
++            source.CopyTo(destination);
++        }
++        catch
++        {
++            if (File.Exists(destPath)) File.Delete(destPath);
++            throw;
++        }
++    }
++
 +    private static string CreateArchive(string sourceDirectory)
      {
          var files = Directory.GetFiles(sourceDirectory, "*", SearchOption.AllDirectories)
              .OrderBy(file => Path.GetRelativePath(sourceDirectory, file), StringComparer.Ordinal)
-@@ -462,26 +519,9 @@
- 
+@@ -462,26 +612,9 @@
+
          try
          {
 -            var singleArchive = Path.Combine(archiveDirectory, "archive.zip");
@@ -674,10 +1157,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
          }
          catch
          {
-@@ -491,47 +531,6 @@
+@@ -491,47 +624,6 @@
          }
      }
- 
+
 -    private static List<List<string>> GroupFilesIntoVolumes(string sourceDirectory, IEnumerable<string> files)
 -    {
 -        var groups = new List<List<string>>();
@@ -722,10 +1205,10 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
      private static void CreateArchive(string archivePath, string sourceDirectory, IEnumerable<string> files)
      {
          using var stream = new FileStream(archivePath, FileMode.Create, FileAccess.Write, FileShare.None);
-@@ -543,51 +542,15 @@
+@@ -543,51 +635,15 @@
          }
      }
- 
+
 -    private static async Task PublishArchiveVolumesAsync(IStorageFile saveFile, IReadOnlyList<string> archiveFiles)
 -    {
 -        var archiveDirectory = Path.GetDirectoryName(archiveFiles[0]);
@@ -781,7 +1264,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
          }
          finally
          {
-@@ -597,34 +560,6 @@
+@@ -597,34 +653,6 @@
                  catch { /* ignore cleanup errors */ }
              }
          }
@@ -815,8 +1298,8 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 -        public override void Write(ReadOnlySpan<byte> buffer) => BytesWritten += buffer.Length;
      }
  }
- 
-@@ -656,7 +591,8 @@
+
+@@ -656,7 +684,8 @@
      NoEligibleFiles,
      Failed,
      Blocked,
@@ -824,7 +1307,7 @@ diff --git a/MFAAvalonia/Helper/FileLogExporter.cs b/MFAAvalonia/Helper/FileLogE
 +    InProgress,
 +    Partial
  }
- 
+
  public enum ExportImageCategory
 diff --git a/MFAAvalonia/Helper/TaskOptionGenerator.cs b/MFAAvalonia/Helper/TaskOptionGenerator.cs
 --- a/MFAAvalonia/Helper/TaskOptionGenerator.cs
@@ -980,7 +1463,7 @@ diff --git a/MFAAvalonia/Helper/VersionChecker.cs b/MFAAvalonia/Helper/VersionCh
 +        {
 +            var work = Path.Combine(AppPaths.InstallRoot, ".local", "updates", Guid.NewGuid().ToString("N"));
 +            Directory.CreateDirectory(work);
-+            using var client = CreateHttpClientWithProxy();
++            using var client = CreateHttpClientWithProxy(out var updateProxy);
 +            client.DefaultRequestHeaders.UserAgent.ParseAdd("GakumasHelperUpdater/1");
 +            var token = Instances.VersionUpdateSettingsUserControlModel.GitHubToken;
 +            if (!string.IsNullOrWhiteSpace(token)) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -1004,7 +1487,7 @@ diff --git a/MFAAvalonia/Helper/VersionChecker.cs b/MFAAvalonia/Helper/VersionCh
 +            LoggerHelper.Info($"更新方案：{plan.Reason}；包数={plan.Steps.Count}");
 +            if (dryRun) { Instances.RootViewModel.SetUpdating(false); return; }
 +            await StopTaskersAndAgentsForUpdateAsync();
-+            await DerivedFileUpdate.LaunchWorker(plan, token, Instances.VersionUpdateSettingsUserControlModel.ProxyAddress);
++            await DerivedFileUpdate.LaunchWorker(plan, token, DerivedFileUpdate.ProxyForWorker(updateProxy));
 +            SetStatusText(textBlock, downloadSpeedTextBlock, "更新包已全部校验，正在退出并应用更新。");
 +            Interlocked.Exchange(ref _restartPending, 1);
 +            DispatcherHelper.PostOnMainThread(() => { Instances.RootView.BeforeClosed(true, true); Instances.RootView.SaveWindowSizeAndPositionImmediately(); Environment.Exit(0); });
@@ -1428,10 +1911,72 @@ diff --git a/MFAAvalonia/Helper/VersionChecker.cs b/MFAAvalonia/Helper/VersionCh
          }
      }
  
+@@ -3957,8 +4099,11 @@
+     }
+ 
+ 
+-    public static HttpClient CreateHttpClientWithProxy()
+-    {
++    public static HttpClient CreateHttpClientWithProxy() => CreateHttpClientWithProxy(out _);
++
++    private static HttpClient CreateHttpClientWithProxy(out WebProxy? configuredProxy)
++    {
++        configuredProxy = null;
+         bool disableSSL = File.Exists(Path.Combine(AppContext.BaseDirectory, "NO_SSL"));
+ 
+         var _proxyAddress = Instances.VersionUpdateSettingsUserControlModel.ProxyAddress;
+@@ -4043,28 +4188,20 @@
+             if (hostParts.Length != 2)
+                 throw new FormatException("主机部分格式错误，应为 '<host>:<port>'");
+ 
+-            switch (Instances.VersionUpdateSettingsUserControlModel.ProxyType)
+-            {
+-                case VersionUpdateSettingsUserControlModel.UpdateProxyType.Socks5:
+-                    handler.Proxy = new WebProxy($"socks5://{_proxyAddress}", false, null, credentials);
+-                    handler.UseProxy = true;
+-                    return new HttpClient(handler)
+-                    {
+-                        Timeout = TimeSpan.FromSeconds(60),
+-                        DefaultRequestVersion = HttpVersion.Version11
+-                    };
+-                default:
+-                    handler.Proxy = new WebProxy($"http://{_proxyAddress}", false, null, credentials);
+-                    handler.UseProxy = true;
+-                    return new HttpClient(handler)
+-                    {
+-                        Timeout = TimeSpan.FromSeconds(60),
+-                        DefaultRequestVersion = HttpVersion.Version11
+-                    };
+-            }
++            var scheme = Instances.VersionUpdateSettingsUserControlModel.ProxyType
++                == VersionUpdateSettingsUserControlModel.UpdateProxyType.Socks5 ? "socks5" : "http";
++            configuredProxy = new WebProxy($"{scheme}://{_proxyAddress}", false, null, credentials);
++            handler.Proxy = configuredProxy;
++            handler.UseProxy = true;
++            return new HttpClient(handler)
++            {
++                Timeout = TimeSpan.FromSeconds(60),
++                DefaultRequestVersion = HttpVersion.Version11
++            };
+         }
+         catch (Exception ex)
+         {
++            configuredProxy = null;
+             LoggerHelper.Error($"初始化网络代理失败：原因={ex.Message}", ex);
+             return new HttpClient(handler)
+             {
 diff --git a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs b/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
 --- a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
 +++ b/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
-@@ -665,6 +665,8 @@
+@@ -22,6 +22,7 @@
+ using Newtonsoft.Json.Linq;
+ using SukiUI.Dialogs;
+ using System;
++using System.Runtime.CompilerServices;
+ using System.Buffers;
+ using System.Collections.Generic;
+ using System.Collections.ObjectModel;
+@@ -665,6 +666,8 @@
              return;
          }
  
@@ -1440,7 +1985,7 @@ diff --git a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs b/MFAAvalonia/Vi
          // 验证所有已勾选任务的 input 选项
          var failedTasks = new List<string>();
          foreach (var task in TaskItemViewModels)
-@@ -693,6 +695,16 @@
+@@ -693,6 +696,16 @@
          }
  
          Processor.Start();
@@ -1457,6 +2002,19 @@ diff --git a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs b/MFAAvalonia/Vi
      }
  
      private bool HasApplicablePreTask()
+@@ -706,9 +719,9 @@
+                 || preTask.Resource.Any(name => string.Equals(name, resourceName, StringComparison.OrdinalIgnoreCase)))) == true;
+     }
+ 
+-    public void StopTask(Action? action = null)
+-    {
+-        Processor.Stop(MFATask.MFATaskStatus.STOPPED, action: action);
++    public void StopTask(Action? action = null, [CallerMemberName] string caller = "", [CallerFilePath] string callerFile = "")
++    {
++        Processor.Stop(MFATask.MFATaskStatus.STOPPED, action: action, caller: caller, callerFile: callerFile);
+     }
+ 
+     private static string? ValidateOptionsRecursive(IEnumerable<MaaInterface.MaaInterfaceSelectOption> options)
 diff --git a/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs b/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs
 --- a/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs
 +++ b/MFAAvalonia/ViewModels/UsersControls/ExportLogDialogViewModel.cs
@@ -1473,7 +2031,7 @@ diff --git a/MFAAvalonia/Helper/DynamicOptionCases.cs b/MFAAvalonia/Helper/Dynam
 new file mode 100644
 --- /dev/null
 +++ b/MFAAvalonia/Helper/DynamicOptionCases.cs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,173 @@
 +using MFAAvalonia.Extensions.MaaFW;
 +using Newtonsoft.Json;
 +using Newtonsoft.Json.Linq;
@@ -1585,6 +2143,38 @@ new file mode 100644
 +        if (selection.Index == index) return false;
 +        selection.Index = index;
 +        return true;
++    }
++
++    internal static (MaaInterface.MaaInterfaceSelectOption Selection, int Index)? FindArenaPreparationSelection(
++        IEnumerable<MaaInterface.MaaInterfaceSelectOption> options,
++        Dictionary<string, MaaInterface.MaaInterfaceOption>? definitions,
++        string path, string sourceCase, string targetCase)
++    {
++        const string name = "竞技场期数";
++        if (definitions == null || !definitions.TryGetValue(name, out var definition)
++            || !definition.DynamicCases || !definition.IsSelect)
++            return null;
++
++        static IEnumerable<MaaInterface.MaaInterfaceSelectOption> Find(
++            IEnumerable<MaaInterface.MaaInterfaceSelectOption> options)
++        {
++            foreach (var option in options)
++            {
++                if (option.Name == name) yield return option;
++                if (option.SubOptions != null)
++                    foreach (var nested in Find(option.SubOptions)) yield return nested;
++            }
++        }
++        var selections = Find(options).Take(2).ToArray();
++        if (selections.Length != 1) return null;
++
++        TryRefresh(name, definition, path);
++        if (definition.Cases is not { Count: > 0 } cases) return null;
++        var selection = selections[0];
++        var current = selection.Index ?? cases.FindIndex(c => c.Name == definition.DefaultCase);
++        if (current < 0 || current >= cases.Count || cases[current].Name != sourceCase) return null;
++        var target = cases.FindIndex(c => c.Name == targetCase && c.ReplacementCase == null);
++        return target >= 0 && target != current ? (selection, target) : null;
 +    }
 +
 +    internal static bool RefreshSelections(IEnumerable<MaaInterface.MaaInterfaceSelectOption> selections,
@@ -2029,7 +2619,7 @@ diff --git a/MFAAvalonia/AppRuntime.cs b/MFAAvalonia/AppRuntime.cs
 --- a/MFAAvalonia/AppRuntime.cs
 +++ b/MFAAvalonia/AppRuntime.cs
 @@ -163,6 +163,8 @@
- 
+
      public static void Initialize(string[] args, string instanceKey)
      {
 +        if (args.Length == 3 && args[0] == "--gkh-update-worker")
@@ -2037,11 +2627,19 @@ diff --git a/MFAAvalonia/AppRuntime.cs b/MFAAvalonia/AppRuntime.cs
          Args = ParseArguments(args);
          _instanceKey = instanceKey;
          _executablePath = Environment.ProcessPath;
+@@ -182,6 +184,7 @@
+         if (isNewInstance)
+         {
+             WriteInstanceRecord();
++            if (OperatingSystem.IsWindows()) _ = Task.Run(() => PortableStorage.Run(AppPaths.InstallRoot));
+             _pipeCancellation = new CancellationTokenSource();
+             _ = RunCommandPipeServerAsync(_pipeCancellation.Token);
+         }
 diff --git a/MFAAvalonia/Helper/DerivedFileUpdate.cs b/MFAAvalonia/Helper/DerivedFileUpdate.cs
 new file mode 100644
 --- /dev/null
 +++ b/MFAAvalonia/Helper/DerivedFileUpdate.cs
-@@ -0,0 +1,510 @@
+@@ -0,0 +1,622 @@
 +using System;
 +using System.IO;
 +using System.IO.Compression;
@@ -2089,6 +2687,7 @@ new file mode 100644
 +        public string to { get; set; } = "";
 +        public string base_state_sha256 { get; set; } = "";
 +        public State @base { get; set; } = new();
++        public Dictionary<string, Asset>? repairs { get; set; }
 +        public string asset { get; set; } = "";
 +        public long bytes { get; set; }
 +        public string sha256 { get; set; } = "";
@@ -2273,6 +2872,68 @@ new file mode 100644
 +            }
 +        }
 +    }
++    // Legacy deltas carry all runtime files. Selective deltas carry only changes.
++    // In both cases remove obsolete pip files and empty distribution records.
++    private static bool ManagedRuntime(State target) => target.runtime_refresh
++        || target.compatibility["runtime_refresh"]?.ToString() == "1";
++
++    private static string RepairGroup(string path)
++    {
++        path = path.ToLowerInvariant();
++        if (path == "interface.json" || path.StartsWith("python/scripts/")) return "pip-yaml";
++        var name = path.Split('/')[3];
++        if (name.StartsWith("pip") || name.StartsWith("yaml") || name.StartsWith("pyyaml")) return "pip-yaml";
++        if (name.StartsWith("cv2") || name.StartsWith("opencv")) return "cv";
++        if (name.StartsWith("onnxruntime")) return "ort";
++        if (name.StartsWith("pil")) return "pillow";
++        if (name.StartsWith("faiss")) return "faiss";
++        return name.StartsWith("numpy") ? "numpy" : "small";
++    }
++
++    private static async Task RepairUnchanged(Plan plan, Step step, JsonObject release, HttpClient client,
++        Action<string, long, long>? progress)
++    {
++        var target = step.Metadata.target;
++        if (target.runtime_refresh || !ManagedRuntime(target)) return;
++        var delta = step.Metadata.delta!;
++        var groups = target.files.Where(p => RuntimeRefreshPath(p.Key)
++                && delta.@base.files.TryGetValue(p.Key, out var old) && old == p.Value)
++            .GroupBy(p => RepairGroup(p.Key));
++        long total = plan.Steps.Sum(s => s.Asset.bytes);
++        foreach (var group in groups)
++        {
++            var needed = group.Where(p =>
++            {
++                var path = PathIn(plan.Root, p.Key);
++                return !File.Exists(path) || !Hash(path).Equals(p.Value, StringComparison.OrdinalIgnoreCase);
++            }).Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
++            if (needed.Count == 0) continue;
++            var name = $"GakumasHelper-repair-{target.version}-{group.Key}.gkhrepair";
++            if (delta.repairs == null || !delta.repairs.TryGetValue(group.Key, out var part) || part.name != name)
++                throw new InvalidDataException("当前版本未提供必要的依赖补件。");
++            var asset = ResolveAsset(release, name);
++            if (asset.bytes <= 0 || asset.bytes != part.bytes || !asset.sha256.Equals(part.sha256, StringComparison.OrdinalIgnoreCase)
++                || (total += asset.bytes) >= plan.Full.bytes * 0.8)
++                throw new InvalidDataException("依赖补件不匹配或超过增量预算。");
++            var local = Path.Combine(plan.Work, name);
++            await Download(client, asset, local, plan.Budget, progress);
++            var expected = group.Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
++            using var zip = ZipFile.OpenRead(local);
++            foreach (var entry in zip.Entries)
++            {
++                if (!expected.Remove(entry.FullName) || (entry.ExternalAttributes >> 16 & 0xF000) == 0xA000)
++                    throw new InvalidDataException("依赖补件含重复、链接或清单外文件。");
++                if (!needed.Remove(entry.FullName)) continue;
++                var path = PathIn(step.Directory, entry.FullName);
++                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
++                entry.ExtractToFile(path);
++                if (!Hash(path).Equals(target.files[entry.FullName], StringComparison.OrdinalIgnoreCase))
++                    throw new InvalidDataException("依赖补件校验失败。");
++            }
++            if (expected.Count != 0 || needed.Count != 0) throw new InvalidDataException("依赖补件不完整。");
++        }
++    }
++
 +    internal static async Task<Plan> Prepare(string root, string work, string localVersion, string targetVersion,
 +        List<JsonObject> catalog, HttpClient client, Action<string, long, long>? progress = null)
 +    {
@@ -2320,7 +2981,7 @@ new file mode 100644
 +            }
 +            if (plan.Steps.Count == 0 || plan.Steps.Sum(s => s.Asset.bytes) >= plan.Full.bytes * 0.8)
 +                throw new InvalidDataException("增量总量未节省至少20%，采用完整更新。");
-+            VerifyTree(root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, plan.Steps[0].Metadata.target.runtime_refresh);
++            VerifyTree(root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, ManagedRuntime(plan.Steps[0].Metadata.target));
 +            downloadingDelta = true;
 +            foreach (var step in plan.Steps)
 +            {
@@ -2329,6 +2990,8 @@ new file mode 100644
 +                step.Directory = Path.Combine(work, "step-" + step.Metadata.target.version);
 +                progress?.Invoke("正在解压并校验增量更新 " + step.Metadata.target.version, 0, 0);
 +                Extract(step, archive, false);
++                // Subsequent steps start from a freshly verified target, so only step one can need repair.
++                if (step == plan.Steps[0]) await RepairUnchanged(plan, step, releases[step.Metadata.target.version], client, progress);
 +            }
 +            plan.IsDelta = true;
 +            plan.Reason = "相邻增量链已完整校验";
@@ -2346,11 +3009,15 @@ new file mode 100644
 +        progress?.Invoke("更新包已校验，准备应用更新", 0, 0);
 +        return plan;
 +    }
-+    internal static async Task PrepareFull(Plan plan, HttpClient client, Action<string, long, long>? progress = null)
++    internal static Task PrepareFull(Plan plan, HttpClient client, Action<string, long, long>? progress = null)
++        => PrepareFullWithDownload(plan, archive => Download(client, plan.Full, archive, plan.Budget, progress), progress);
++
++    private static async Task PrepareFullWithDownload(Plan plan, Func<string, Task> download,
++        Action<string, long, long>? progress = null)
 +    {
 +        if (plan.Budget.Remaining < 0) throw new IOException("更新恢复预算已用完。");
 +        var archive = Path.Combine(plan.Work, "full.zip");
-+        if (!File.Exists(archive)) await Download(client, plan.Full, archive, plan.Budget, progress);
++        if (!File.Exists(archive)) await download(archive);
 +        var step = new Step { Metadata = plan.Target, Asset = plan.Full, Directory = Path.Combine(plan.Work, "full") };
 +        progress?.Invoke("正在解压并校验完整更新", 0, 0);
 +        Extract(step, archive, true);
@@ -2413,18 +3080,18 @@ new file mode 100644
 +        {
 +            foreach (var step in plan.Steps)
 +            {
-+                if (plan.IsDelta) VerifyTree(plan.Root, step.Metadata.delta!.@base, step.Metadata.delta!.base_state_sha256, step.Metadata.target.runtime_refresh);
++                if (plan.IsDelta) VerifyTree(plan.Root, step.Metadata.delta!.@base, step.Metadata.delta!.base_state_sha256, ManagedRuntime(step.Metadata.target));
 +                var target = step.Metadata.target;
 +                var deleted = plan.IsDelta ? step.Metadata.delta!.@base.files.Keys.Except(target.files.Keys)
 +                    : ManagedFiles(plan.Root).Where(p => p != StateName && !target.files.ContainsKey(p));
-+                if (target.runtime_refresh)
++                if (ManagedRuntime(target))
 +                    deleted = deleted.Concat(ManagedFiles(plan.Root).Where(p => RuntimeRefreshPath(p) && !target.files.ContainsKey(p))).Distinct();
 +                foreach (var relative in deleted.ToArray())
 +                {
 +                    beforeMutation?.Invoke(relative);
 +                    transaction.DeleteFile(PathIn(plan.Root, relative));
 +                }
-+                if (target.runtime_refresh) PruneObsoleteDistributionMetadata(plan.Root, target, transaction);
++                if (ManagedRuntime(target)) PruneObsoleteDistributionMetadata(plan.Root, target, transaction);
 +                foreach (var source in Directory.EnumerateFiles(step.Directory, "*", SearchOption.AllDirectories))
 +                {
 +                    var relative = Path.GetRelativePath(step.Directory, source).Replace('\\', '/');
@@ -2445,16 +3112,32 @@ new file mode 100644
 +        }
 +    }
 +    internal sealed class RollbackIncompleteException(string message) : IOException(message);
-+    internal static async Task Execute(Plan plan, HttpClient client, Action<string>? beforeMutation = null)
++    internal static Task Execute(Plan plan, HttpClient client, Action<string>? beforeMutation = null)
++        => ExecuteWithFallback(plan, () => PrepareFull(plan, client), beforeMutation);
++
++    private static async Task ExecuteWithFallback(Plan plan, Func<Task> prepareFull, Action<string>? beforeMutation = null)
 +    {
 +        try { Apply(plan, beforeMutation); }
 +        catch (RollbackIncompleteException) { throw; }
 +        catch (Exception error) when (plan.IsDelta && error is IOException or InvalidDataException)
 +        {
 +            if (plan.Budget.Remaining-- <= 0) throw;
-+            await PrepareFull(plan, client);
++            await prepareFull();
 +            Apply(plan);
 +        }
++    }
++
++    internal static string ProxyForWorker(WebProxy? proxy)
++    {
++        if (proxy?.Address is not Uri address) return "";
++        // Carry the effective URI and exact credentials over the same-user pipe.
++        var builder = new UriBuilder(address) { UserName = "", Password = "" };
++        if (proxy.Credentials is NetworkCredential credentials)
++        {
++            builder.UserName = Uri.EscapeDataString(credentials.UserName);
++            builder.Password = Uri.EscapeDataString(credentials.Password);
++        }
++        return builder.Uri.AbsoluteUri;
 +    }
 +
 +    internal static async Task LaunchWorker(Plan plan, string token, string proxy)
@@ -2463,7 +3146,7 @@ new file mode 100644
 +        Directory.CreateDirectory(shadow);
 +        // A locally modified base must not supply the worker for a full repair.
 +        var workerSource = plan.IsDelta ? plan.Root : plan.Steps.Single().Directory;
-+        if (plan.IsDelta) VerifyTree(plan.Root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, plan.Steps[0].Metadata.target.runtime_refresh);
++        if (plan.IsDelta) VerifyTree(plan.Root, plan.Steps[0].Metadata.delta!.@base, plan.Steps[0].Metadata.delta!.base_state_sha256, ManagedRuntime(plan.Steps[0].Metadata.target));
 +        // Run an unchanged copy outside the install tree, including its own Core/runtime.
 +        foreach (var relative in ManagedFiles(workerSource))
 +        {
@@ -2505,23 +3188,6 @@ new file mode 100644
 +            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.In, PipeOptions.CurrentUserOnly);
 +            pipe.Connect(30000);
 +            var secrets = JsonSerializer.Deserialize<Secrets>(pipe) ?? new Secrets();
-+            using var handler = new HttpClientHandler();
-+            if (!string.IsNullOrWhiteSpace(secrets.Proxy))
-+            {
-+                var proxy = new Uri(secrets.Proxy);
-+                var address = new UriBuilder(proxy) { UserName = "", Password = "" };
-+                var configuredProxy = new WebProxy(address.Uri);
-+                if (!string.IsNullOrEmpty(proxy.UserInfo))
-+                {
-+                    var credentials = proxy.UserInfo.Split(':', 2);
-+                    configuredProxy.Credentials = new NetworkCredential(Uri.UnescapeDataString(credentials[0]),
-+                        credentials.Length > 1 ? Uri.UnescapeDataString(credentials[1]) : "");
-+                }
-+                handler.Proxy = configuredProxy;
-+            }
-+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
-+            client.DefaultRequestHeaders.UserAgent.ParseAdd("GakumasHelperUpdater/1");
-+            if (!string.IsNullOrWhiteSpace(secrets.Token)) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secrets.Token);
 +            GitHubApiRequests.SharedRoot = plan.Root;
 +            try
 +            {
@@ -2530,9 +3196,26 @@ new file mode 100644
 +                    throw new IOException("程序尚未退出，已取消更新。");
 +            }
 +            catch (ArgumentException) { /* Parent already exited. */ }
-+            Execute(plan, client).GetAwaiter().GetResult();
++            // The downloaded package can be applied with an older launcher's
++            // scheme-less pipe input. Only a network fallback needs the proxy.
++            ExecuteWithFallback(plan, () => PrepareWorkerFull(plan, secrets)).GetAwaiter().GetResult();
 +            WriteResult(plan, "success", "更新完成，已核对全部目标文件。");
-+            Process.Start(new ProcessStartInfo(PathIn(plan.Root, plan.Executable)) { UseShellExecute = true, WorkingDirectory = plan.Root });
++            using var restarted = Process.Start(new ProcessStartInfo(PathIn(plan.Root, plan.Executable))
++                { UseShellExecute = true, WorkingDirectory = plan.Root });
++            if (restarted != null)
++            {
++                try
++                {
++                    var id = Path.GetFileName(plan.Work);
++                    var expected = Path.Combine(plan.Root, ".local", "updates", id);
++                    if (Guid.TryParseExact(id, "N", out _) && Path.GetFullPath(plan.Work).Equals(expected, StringComparison.OrdinalIgnoreCase))
++                    {
++                        using var mark = new StreamWriter(new FileStream(Path.Combine(plan.Work, "committed"), FileMode.CreateNew));
++                        mark.Write(id + " " + plan.Target.state_sha256);
++                    }
++                }
++                catch (Exception) { /* Success does not depend on future staging cleanup. */ }
++            }
 +            return 0;
 +        }
 +        catch (Exception error)
@@ -2543,6 +3226,33 @@ new file mode 100644
 +            return 1; // Do not launch a client from a potentially incomplete rollback.
 +        }
 +    }
++    private static Task PrepareWorkerFull(Plan plan, Secrets secrets)
++        => PrepareFullWithDownload(plan, async archive =>
++        {
++            using var handler = new HttpClientHandler();
++            if (!string.IsNullOrWhiteSpace(secrets.Proxy))
++            {
++                if (!Uri.TryCreate(secrets.Proxy, UriKind.Absolute, out var proxy)
++                    || proxy.Scheme is not ("http" or "https" or "socks5")
++                    || string.IsNullOrEmpty(proxy.Host))
++                    throw new InvalidDataException("旧更新进程未提供可用的代理协议，请使用完整安装包更新。");
++                var address = new UriBuilder(proxy) { UserName = "", Password = "" };
++                var configuredProxy = new WebProxy(address.Uri);
++                if (!string.IsNullOrEmpty(proxy.UserInfo))
++                {
++                    var credentials = proxy.UserInfo.Split(':', 2);
++                    configuredProxy.Credentials = new NetworkCredential(Uri.UnescapeDataString(credentials[0]),
++                        credentials.Length > 1 ? Uri.UnescapeDataString(credentials[1]) : "");
++                }
++                handler.Proxy = configuredProxy;
++            }
++            using var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(10) };
++            client.DefaultRequestHeaders.UserAgent.ParseAdd("GakumasHelperUpdater/1");
++            if (!string.IsNullOrWhiteSpace(secrets.Token))
++                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secrets.Token);
++            await Download(client, plan.Full, archive, plan.Budget, null);
++        });
++
 +    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
 +    private static extern int ShowFailure(IntPtr window, string text, string caption, uint type);
 +    private static void WriteResult(Plan plan, string status, string message)
@@ -2579,3 +3289,301 @@ diff --git a/MFAAvalonia/Extensions/MaaFW/AgentHelper.cs b/MFAAvalonia/Extension
      private static void ApplyPiEnvironmentVariables(ProcessStartInfo startInfo, MaaProcessor processor)
      {
          SetEnvironmentVariable(startInfo, "PI_INTERFACE_VERSION", PiInterfaceVersion);
+diff --git a/MFAAvalonia/Configuration/InstanceConfiguration.cs b/MFAAvalonia/Configuration/InstanceConfiguration.cs
+--- a/MFAAvalonia/Configuration/InstanceConfiguration.cs
++++ b/MFAAvalonia/Configuration/InstanceConfiguration.cs
+@@ -97,6 +97,15 @@
+         SaveInstanceConfig();
+     }
+ 
++    internal void SaveArenaTaskItems(object tasks)
++    {
++        if (_isDeleted) throw new InvalidOperationException("The task instance has been deleted.");
++        var updated = new Dictionary<string, object>(_config) { [ConfigurationKeys.TaskItems] = tasks };
++        JsonHelper.SaveJsonAtomically(GetConfigFilePath(), updated,
++            new MaaInterfaceSelectAdvancedConverter(false), new MaaInterfaceSelectOptionConverter(false));
++        _config[ConfigurationKeys.TaskItems] = tasks;
++    }
++
+     public void RemoveValue(string key)
+     {
+         if (_isDeleted) return;
+diff --git a/MFAAvalonia/Extensions/MaaFW/Custom/ArenaSaveNextSeasonAction.cs b/MFAAvalonia/Extensions/MaaFW/Custom/ArenaSaveNextSeasonAction.cs
+new file mode 100644
+--- /dev/null
++++ b/MFAAvalonia/Extensions/MaaFW/Custom/ArenaSaveNextSeasonAction.cs
+@@ -0,0 +1,44 @@
++using MaaFramework.Binding;
++using MaaFramework.Binding.Custom;
++using MFAAvalonia.Helper;
++using Newtonsoft.Json.Linq;
++using System;
++
++namespace MFAAvalonia.Extensions.MaaFW.Custom;
++
++internal sealed class ArenaSaveNextSeasonAction(Func<string, string, bool> save) : IMaaCustomAction
++{
++    public string Name { get; set; } = "ArenaSaveNextSeason";
++
++    public bool Run<T>(T context, in RunArgs args, in RunResults results) where T : IMaaContext
++    {
++        try
++        {
++            ActionParamHelper.ThrowIfStopping(context);
++            var parameters = ActionParamHelper.Parse(args.ActionParam);
++            if (parameters["next_season"] is not { Type: JTokenType.Integer } next)
++                return false;
++            var season = next.Value<int>();
++            if (season <= 0) return false;
++            var targetCase = FormattableString.Invariant($"season-{season}");
++            var source = parameters["from_season"];
++            if (source is { Type: JTokenType.Integer })
++            {
++                var previous = source.Value<int>();
++                return previous > 0 && previous < season
++                    && save(FormattableString.Invariant($"season-{previous}"), targetCase);
++            }
++            return source?.Type == JTokenType.String && source.Value<string>() == "latest"
++                && save("latest", targetCase);
++        }
++        catch (MaaStopException)
++        {
++            return false;
++        }
++        catch (Exception ex)
++        {
++            LoggerHelper.Warning($"每日挑战下一期期数保存失败：{ex.Message}");
++            return false;
++        }
++    }
++}
+diff --git a/MFAAvalonia/Helper/JsonHelper.cs b/MFAAvalonia/Helper/JsonHelper.cs
+--- a/MFAAvalonia/Helper/JsonHelper.cs
++++ b/MFAAvalonia/Helper/JsonHelper.cs
+@@ -56,8 +56,27 @@
+         }
+         catch (Exception ex)
+         {
+             LoggerHelper.Error($"配置保存失败：{Path.GetFileName(filePath)}", ex);
++        }
++    }
++
++    internal static void SaveJsonAtomically<T>(string filePath, T config, params JsonConverter[] converters)
++    {
++        EnsureDirectory(filePath);
++        var temporary = $"{filePath}.{Guid.NewGuid():N}.tmp";
++        try
++        {
++            File.WriteAllText(temporary, TrySerialize(config, converters));
++            File.Move(temporary, filePath, overwrite: true);
++        }
++        finally
++        {
++            try { File.Delete(temporary); }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
++            {
++                LoggerHelper.Warning($"未能清理临时期数配置：{ex.Message}");
++            }
+         }
+     }
+ 
+     // 加载配置（基于LoadJson）
+diff --git a/MFAAvalonia/Helper/PortableStorage.cs b/MFAAvalonia/Helper/PortableStorage.cs
+new file mode 100644
+--- /dev/null
++++ b/MFAAvalonia/Helper/PortableStorage.cs
+@@ -0,0 +1,194 @@
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.IO;
++using System.Linq;
++using System.Runtime.InteropServices;
++using System.Text.Json;
++using System.Threading.Tasks;
++using Microsoft.Win32.SafeHandles;
++
++namespace MFAAvalonia.Helper;
++
++// Best-effort housekeeping. No changes to settings, recordings or active logs.
++internal static class PortableStorage
++{
++    private static readonly HashSet<string> Compressible = new(StringComparer.OrdinalIgnoreCase)
++        { ".dll", ".exe", ".pyd", ".node", ".so", ".json", ".otf" };
++
++    [StructLayout(LayoutKind.Sequential)]
++    private struct HandleInfo
++    {
++        public uint Attributes, CreatedLow, CreatedHigh, ReadLow, ReadHigh, WrittenLow, WrittenHigh;
++        public uint Volume, LengthHigh, LengthLow, Links, IndexHigh, IndexLow;
++    }
++
++    [DllImport("kernel32.dll", ExactSpelling = true)]
++    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out HandleInfo info);
++
++    [DllImport("wofutil.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
++    private static extern int WofIsExternalFile(string path, out int external, out uint provider, IntPtr data, ref uint length);
++
++    internal static async Task Run(string root)
++    {
++        await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
++        if (!OperatingSystem.IsWindows() || !File.Exists(Path.Combine(root, DerivedFileUpdate.StateName))) return;
++        try { CleanCommitted(root); } catch (Exception) { /* Preserve ambiguous or locked directories. */ }
++        try { await CompactProgram(root).ConfigureAwait(false); } catch (Exception) { /* Optional NTFS support. */ }
++        while (true)
++        {
++            try { FileLogExporter.ArchiveRotated(root); } catch (Exception) { /* Never interrupt an active task. */ }
++            await Task.Delay(TimeSpan.FromMinutes(30)).ConfigureAwait(false);
++        }
++    }
++
++    private static bool Candidate(string file, string digest)
++    {
++        var info = new FileInfo(file);
++        if (!info.Exists || info.Length < 512000 || (info.Attributes & (FileAttributes.Compressed | FileAttributes.Encrypted
++            | FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0) return false;
++        uint length = 0;
++        if (WofIsExternalFile(file, out var external, out _, IntPtr.Zero, ref length) != 0 || external != 0) return false;
++        using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
++        return GetFileInformationByHandle(handle, out var details) && details.Links == 1
++            && DerivedFileUpdate.Hash(file).Equals(digest, StringComparison.OrdinalIgnoreCase);
++    }
++
++    internal static async Task<int> CompactProgram(string root)
++    {
++        var program = Path.Combine(Environment.SystemDirectory, "compact.exe");
++        var volume = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(root))!);
++        if (!File.Exists(program) || volume.DriveType != DriveType.Fixed || volume.DriveFormat != "NTFS") return 0;
++        var manifest = DerivedFileUpdate.PathIn(root, DerivedFileUpdate.StateName);
++        var state = JsonSerializer.Deserialize<DerivedFileUpdate.State>(File.ReadAllText(manifest));
++        if (state == null || state.schema_version != 1 || !state.files.ContainsKey("GAKUMAS_HELPER_BUILD.json")) return 0;
++        var files = new List<string>();
++        foreach (var pair in state.files)
++        {
++            if (!Compressible.Contains(Path.GetExtension(pair.Key)) || pair.Key.IndexOfAny(Path.GetInvalidPathChars()) >= 0
++                || pair.Key.Contains('*') || pair.Key.Contains('?') || DerivedFileUpdate.Protected(pair.Key)) continue;
++            try
++            {
++                var file = DerivedFileUpdate.PathIn(root, pair.Key);
++                if (Candidate(file, pair.Value)) files.Add(file);
++            }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
++        }
++        var applied = 0;
++        foreach (var batch in files.Chunk(12))
++        {
++            var args = new ProcessStartInfo(program)
++            {
++                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.SystemDirectory,
++                RedirectStandardOutput = true, RedirectStandardError = true,
++            };
++            args.ArgumentList.Add("/C");
++            args.ArgumentList.Add("/I");
++            args.ArgumentList.Add("/EXE:LZX");
++            foreach (var file in batch) args.ArgumentList.Add(file);
++            using var process = Process.Start(args);
++            if (process == null) break;
++            await Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null),
++                process.StandardError.BaseStream.CopyToAsync(Stream.Null), process.WaitForExitAsync()).ConfigureAwait(false);
++            if (process.ExitCode != 0) break;
++            foreach (var file in batch)
++            {
++                uint length = 0;
++                WofIsExternalFile(file, out var backed, out _, IntPtr.Zero, ref length);
++                if (backed != 0) applied++;
++            }
++            if (applied == 0) break;
++        }
++        return applied;
++    }
++
++    private static bool Plain(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
++
++    internal static void CleanCommitted(string root)
++    {
++        var data = Path.Combine(root, ".local");
++        var updates = Path.Combine(data, "updates");
++        if (!Directory.Exists(updates) || !Plain(data) || !Plain(updates)) return;
++        foreach (var directory in Directory.EnumerateDirectories(updates))
++        {
++            try { CleanOne(root, directory); }
++            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
++            { /* A running worker or interrupted cleanup can be retried on a later launch. */ }
++        }
++    }
++
++    private static void CleanOne(string root, string directory)
++    {
++        var id = Path.GetFileName(directory);
++        if (!Guid.TryParseExact(id, "N", out _) || !Plain(directory)) return;
++        var marker = Path.Combine(directory, "committed");
++        var file = Path.Combine(directory, "plan.json");
++        if (!File.Exists(marker) || !Plain(marker) || !File.Exists(file) || !Plain(file)) return;
++        var plan = JsonSerializer.Deserialize<DerivedFileUpdate.Plan>(File.ReadAllText(file));
++        if (plan == null || plan.Steps.Count == 0 || plan.Target.state_sha256.Length != 64
++            || !plan.Target.state_sha256.All(Uri.IsHexDigit) || !Path.GetFullPath(plan.Root).Equals(Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase)
++            || !Path.GetFullPath(plan.Work).Equals(directory, StringComparison.OrdinalIgnoreCase)
++            || File.ReadAllText(marker) != id + " " + plan.Target.state_sha256) return;
++        var names = new HashSet<string>(StringComparer.Ordinal) { "full.zip", "worker", "full" };
++        var trees = new Dictionary<string, DerivedFileUpdate.State> { ["full"] = plan.Target.target };
++        var worker = plan.IsDelta ? plan.Steps[0].Metadata.delta?.@base : plan.Target.target;
++        if (worker == null) return;
++        trees["worker"] = worker;
++        foreach (var step in plan.Steps)
++        {
++            var version = step.Metadata.target.version;
++            names.Add(version + ".json");
++            names.Add("step-" + version);
++            trees["step-" + version] = step.Metadata.target;
++            var delta = step.Metadata.delta;
++            if (delta == null) continue;
++            var deltaName = $"GakumasHelper-delta-{delta.from}-to-{version}.gkhdelta";
++            if (delta.to != version || delta.asset != deltaName) return;
++            names.Add(deltaName);
++            if (delta.repairs != null)
++                foreach (var group in delta.repairs.Keys) names.Add($"GakumasHelper-repair-{version}-{group}.gkhrepair");
++        }
++        var files = new List<string>();
++        var folders = new List<string>();
++        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
++        {
++            if (entry == file || entry == marker) continue;
++            var name = Path.GetFileName(entry);
++            if (!Plain(entry) || !names.Contains(name)) return;
++            if (trees.TryGetValue(name, out var state))
++            {
++                if (!Directory.Exists(entry) || !Collect(entry, entry, state, files, folders)) return;
++            }
++            else if (File.Exists(entry)) files.Add(entry);
++            else return;
++        }
++        // No recursive deletion: a rollback folder, user files or a link abort the entire pass.
++        foreach (var path in files) File.Delete(path);
++        foreach (var path in folders) Directory.Delete(path);
++        File.Delete(file);
++        File.Delete(marker);
++        Directory.Delete(directory);
++    }
++
++    private static bool Collect(string root, string directory, DerivedFileUpdate.State state, List<string> files, List<string> folders)
++    {
++        foreach (var child in Directory.EnumerateFileSystemEntries(directory))
++        {
++            if (!Plain(child)) return false;
++            var key = Path.GetRelativePath(root, child).Replace('\\', '/');
++            if (DerivedFileUpdate.Protected(key)) return false;
++            if (Directory.Exists(child))
++            {
++                if (!state.files.Keys.Any(p => p.StartsWith(key + "/", StringComparison.Ordinal))
++                    || !Collect(root, child, state, files, folders)) return false;
++            }
++            else
++            {
++                if (key is not ("changes.json" or DerivedFileUpdate.StateName) && !state.files.ContainsKey(key)) return false;
++                files.Add(child);
++            }
++        }
++        folders.Add(directory);
++        return true;
++    }
++}

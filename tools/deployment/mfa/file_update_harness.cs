@@ -13,6 +13,8 @@ using Newtonsoft.Json.Linq;
 
 namespace MFAAvalonia.Helper
 {
+    // The real archival path runs separately in the export harness.
+    static class FileLogExporter { public static void ArchiveRotated(string root) { } }
     static class LoggerHelper
     {
         public static void Info(string value) { }
@@ -87,6 +89,58 @@ static class Program
     }
     static async Task Run(string[] args)
     {
+        if (args[0] == "--committed-storage")
+        {
+            static void VerifyFolders(string folder)
+            {
+            var root = Path.GetFullPath(folder);
+            var area = Path.Combine(root, ".local", "updates");
+            var digest = new string('a', 64);
+            foreach (var mode in new[] { "success", "pending", "failed", "wrong-root", "rollback", "unknown", "extra" })
+            {
+                var id = Guid.NewGuid().ToString("N");
+                var work = Path.Combine(area, id);
+                var plan = new DerivedFileUpdate.Plan { Root = root, Work = work };
+                plan.Target.state_sha256 = digest;
+                plan.Target.target.version = "v1.0.1";
+                plan.Target.target.files.Add("libs/core.dll", digest);
+                plan.Steps.Add(new DerivedFileUpdate.Step { Metadata = plan.Target });
+                if (mode == "wrong-root") plan.Root = area;
+                Directory.CreateDirectory(Path.Combine(work, "worker", "libs"));
+                File.WriteAllText(Path.Combine(work, "worker", "libs", "core.dll"), "worker");
+                File.WriteAllText(Path.Combine(work, "plan.json"), JsonSerializer.Serialize(plan));
+                File.WriteAllText(Path.Combine(work, "full.zip"), "verified archive");
+                if (mode != "pending") File.WriteAllText(Path.Combine(work, "committed"), id + " " + (mode == "failed" ? "failed" : digest));
+                if (mode == "rollback") Directory.CreateDirectory(Path.Combine(work, "update_rollback_old"));
+                if (mode == "unknown") File.WriteAllText(Path.Combine(work, "unexpected.log"), "protected");
+                if (mode == "extra") File.WriteAllText(Path.Combine(work, "worker", "user.txt"), "protected");
+                PortableStorage.CleanCommitted(root);
+                if (mode == "success" ? Directory.Exists(work) : !File.Exists(Path.Combine(work, "full.zip")))
+                    throw new InvalidOperationException("Incorrect cleanup of " + mode);
+            }
+            if (Directory.GetDirectories(area).Length != 6) throw new InvalidOperationException("Cleanup affected unrelated work");
+            }
+            VerifyFolders(args[1]);
+            return;
+        }
+        if (args[0] == "--worker-proxy")
+        {
+            if (DerivedFileUpdate.ProxyForWorker(null) != "")
+                throw new Exception("No explicit proxy must remain empty");
+            foreach (var scheme in new[] { "http", "socks5" })
+            {
+                var credentials = new NetworkCredential("proxy-test", "fixture%40+");
+                var configured = new WebProxy($"{scheme}://127.0.0.1:7899", false, null, credentials);
+                var normalized = new Uri(DerivedFileUpdate.ProxyForWorker(configured));
+                var userInfo = normalized.UserInfo.Split(':', 2);
+                if (normalized.Scheme != scheme || normalized.Host != "127.0.0.1" || normalized.Port != 7899
+                    || userInfo.Length != 2 || Uri.UnescapeDataString(userInfo[0]) != credentials.UserName
+                    || Uri.UnescapeDataString(userInfo[1]) != credentials.Password)
+                    throw new Exception("Worker proxy lost its scheme, endpoint or credentials");
+            }
+            Console.WriteLine("worker HTTP and SOCKS5 proxy handoff PASS");
+            return;
+        }
         if (args[0] == "--directory-safety")
         {
             var fixtureRoot = args[1];
@@ -136,7 +190,8 @@ static class Program
         if (args.Length == 2 && args[0] == "--launch-plan")
         {
             var prepared = JsonSerializer.Deserialize<DerivedFileUpdate.Plan>(File.ReadAllText(args[1]))!;
-            await DerivedFileUpdate.LaunchWorker(prepared, "", "");
+            // Simulate the value an old launcher sends to the full package's worker.
+            await DerivedFileUpdate.LaunchWorker(prepared, "", "127.0.0.1:7899");
             return;
         }
         var input = JsonNode.Parse(File.ReadAllText(args[0]))!;

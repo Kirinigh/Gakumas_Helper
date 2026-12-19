@@ -1,7 +1,7 @@
 {
   "interface_version": 2,
   "name": "MaaGakumasu",
-  "version": "v1.0.0",
+  "version": "v1.0.5",
   "contact": "QQ群: 799823681",
   "icon": "./logo.ico",
   "license": "./LICENSE",
@@ -142,14 +142,29 @@
       "default_check": true,
       "doc": "$每日挑战说明",
       "description": ".local/arena-win-rate/own-score-cache-summary.md",
-      "label": "$每日挑战"
+      "label": "$每日挑战",
+      "pipeline_override": {
+        "Challenge": {
+          "attach": {
+            "advance_formal_season": true
+          }
+        },
+        "ChallengeReadyPeriod": {
+          "action": {
+            "type": "Custom",
+            "param": {
+              "custom_action": "ChallengeAdvancePreparationSeason"
+            }
+          }
+        }
+      }
     },
     {
       "name": "arena_win_rate_manual_challenge",
       "entry": "Challenge",
       "option": [
         "竞技场期数",
-        "竞技场胜率参数",
+        "竞技场选敌策略",
         "每日挑战自动重算己方数据"
       ],
       "pipeline_override": {
@@ -227,13 +242,13 @@
       "dynamic_cases": true,
       "label": "$竞技场赛季",
       "description": "$竞技场期数选择说明",
-      "default_case": "season-56",
+      "default_case": "season-57",
       "cases": [
         {
           "name": "latest",
           "label": "$竞技场最新期格式",
           "label_args": {
-            "season": "56"
+            "season": "57"
           },
           "pipeline_override": {
             "ChallengeSeasonConfig": {
@@ -242,7 +257,7 @@
               }
             }
           },
-          "replacement_case": "season-56"
+          "replacement_case": "season-57"
         },
         {
           "name": "season-50",
@@ -1027,6 +1042,20 @@
               }
             }
           }
+        },
+        {
+          "name": "season-57",
+          "label": "$竞技场固定期格式",
+          "label_args": {
+            "season": "57"
+          },
+          "pipeline_override": {
+            "ChallengeSeasonConfig": {
+              "attach": {
+                "season": 57
+              }
+            }
+          }
         }
       ]
     },
@@ -1098,7 +1127,7 @@
           "option": [
             "竞技场期数",
             "竞技场 Grade",
-            "竞技场胜率参数",
+            "竞技场选敌策略",
             "每日挑战自动重算己方数据"
           ],
           "pipeline_override": {
@@ -2561,6 +2590,102 @@
           }
         }
       ]
+    },
+    "竞技场选敌策略": {
+      "type": "select",
+      "label": "$竞技场选敌策略",
+      "description": "$竞技场选敌策略说明",
+      "default_case": "first_qualified",
+      "cases": [
+        {
+          "name": "first_qualified",
+          "label": "$竞技场首个达标",
+          "option": [
+            "竞技场胜率参数"
+          ],
+          "pipeline_override": {
+            "ChallengeRatingStrategyConfig": {
+              "attach": {
+                "rating_strategy": "first_qualified"
+              }
+            }
+          }
+        },
+        {
+          "name": "pt_after_three",
+          "label": "$竞技场算满三人比积分",
+          "option": [
+            "竞技场胜率参数"
+          ],
+          "pipeline_override": {
+            "ChallengeRatingStrategyConfig": {
+              "attach": {
+                "rating_strategy": "pt_after_three"
+              }
+            }
+          }
+        },
+        {
+          "name": "expected_pt",
+          "label": "$竞技场最高期望积分",
+          "option": [
+            "竞技场期望模拟参数"
+          ],
+          "pipeline_override": {
+            "ChallengeRatingStrategyConfig": {
+              "attach": {
+                "rating_strategy": "expected_pt"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "竞技场期望模拟参数": {
+      "type": "input",
+      "label": "$竞技场期望模拟参数",
+      "description": "$竞技场期望模拟参数说明",
+      "inputs": [
+        {
+          "name": "arena_win_rate_simulations",
+          "label": "$模拟次数",
+          "description": "$模拟次数说明",
+          "default": "2000",
+          "pipeline_type": "int",
+          "verify": "^[1-9]\\d{3,}$",
+          "pattern_msg": "$模拟次数输入说明"
+        },
+        {
+          "name": "arena_win_rate_timeout_seconds",
+          "label": "$模拟超时（秒）",
+          "description": "$模拟超时说明",
+          "default": "300",
+          "pipeline_type": "int",
+          "verify": "^[1-9]\\d*$",
+          "pattern_msg": "$模拟超时输入说明"
+        }
+      ],
+      "pipeline_override": {
+        "ChallengeChoose": {
+          "on_error": [
+            "ChallengeWinRateStop"
+          ]
+        },
+        "ChallengeStrategyConfig": {
+          "attach": {
+            "mode": "win_rate",
+            "simulations": "{arena_win_rate_simulations}",
+            "timeout_seconds": "{arena_win_rate_timeout_seconds}"
+          }
+        },
+        "ChallengeSkip": {
+          "next": [
+            "ChallengeResultRecord",
+            "ChallengeSkip",
+            "ChallengeOutcomeContinue"
+          ]
+        }
+      }
     }
   },
   "github": "https://github.com/Kirinigh/Gakumas_Helper"

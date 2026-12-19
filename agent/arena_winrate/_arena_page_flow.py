@@ -9,16 +9,26 @@ from __future__ import annotations
 
 import json
 from typing import Any, Protocol
+from datetime import datetime
 from dataclasses import dataclass
 from collections.abc import Sequence
 
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 
-from .grade import team_stage_total_anchors
+from .grade import MemberSlotState, classify_member_slot, stage_member_slot_boxes, team_stage_total_anchors
 from .reader import ArenaPageState, ArenaReaderError, arena_page_allows_team_entry
-from .recovery import error_retry_box
-from ._reader_io import read_screen_ocr
-from ._reader_visual import _box, _text, _matching_ocr_items, _support_bonus_dialog_headings, _support_bonus_overlay_visible
+from .recovery import ARENA_LOADING_TEXT, error_retry_box
+from ._reader_io import read_navigation_ocr
+from ._reader_visual import (
+    _box,
+    _text,
+    _value,
+    check_game_session,
+    _matching_ocr_items,
+    _support_bonus_dialog_headings,
+    _support_bonus_overlay_visible,
+)
+from ._preparation_page import preparation_start
 
 
 @dataclass
@@ -154,7 +164,72 @@ def _has_first_opponent_stage_total(
     return True
 
 
-_LOADING_TEXT = r"(?i)^\s*NOW\s*LOADING[.\s…]*$"
+def _own_rehearsal_rows_ready(image, rows, stages, totals) -> bool:
+    """Verify both the tabs and the corresponding rehearsal rows on this frame."""
+    import numpy as np
+
+    if (
+        len(stages) != 6 or len(totals) != 3
+        or not isinstance(image, np.ndarray) or image.dtype != np.uint8
+        or image.shape not in ((1279, 720, 3), (1280, 720, 3), (1281, 720, 3))
+        or _matching_ocr_items(rows, (
+            r"通信|エラ[ー一]?|失敗|リトライ|再試行|再接続|閉じる|キャンセル|挑戦開始|挑戦権回復|購入|"
+            r"コンテスト\s*詳細|開催準備期間|次シーズン情報|タイトルへ|^\s*(?:OK|はい|いいえ|確認|体力)\s*$"
+        ))
+        or len(_matching_ocr_items(rows, r"^\s*ステージ")) != 6
+        or len(_matching_ocr_items(rows, r"^\s*総合力")) != 4
+    ):
+        return False
+    summary = _matching_ocr_items(rows, r"^総合力合計$")
+    header = _matching_ocr_items(rows, r"^\s*リハーサル\s*$")
+    support = _matching_ocr_items(rows, r"^\s*サポートボーナス\s*$")
+    if len(summary) != 1 or len(header) != 1 or len(support) != 1:
+        return False
+
+    def within(row, center_x, center_y, width, height):
+        x, y, w, h = _box(row)
+        return (
+            0.90 <= _value(row, "score", 0) <= 1
+            and 0 <= x < x + w <= 720 and 0 <= y < y + h <= image.shape[0]
+            and abs(x + w / 2 - center_x) <= 12 and abs(y + h / 2 - center_y) <= 12
+            and width * 0.75 <= w <= width * 1.25 and height * 0.70 <= h <= height * 1.30
+        )
+
+    try:
+        if (
+            _support_bonus_dialog_headings(image, rows)
+            or not within(header[0], 172, 153, 239, 52)
+            or not within(summary[0], 450, 265, 108, 28)
+            or not within(support[0], 119, 1065, 162, 23)
+        ):
+            return False
+        # On this layout each number appears exactly once above the list and
+        # once beside its own total. Two hits in the same region are ambiguous.
+        numbers = _matching_ocr_items(rows, r"^\s*[0-9]{1,7}\s*$")
+        for i in range(3):
+            labels = _matching_ocr_items(stages, rf"^ステージ\s*{i + 1}$")
+            if len(labels) != 2:
+                return False
+            tab, side = sorted(labels, key=lambda row: _box(row)[1])
+            top = 520 + i * 173
+            if not within(tab, 123 + i * 206, 453, 100, 30) or not within(side, 202, top + 55, 200, 84):
+                return False
+            if sum(within(row, 374, top + 14, 68, 29) for row in totals) != 1:
+                return False
+            aligned = [row for row in numbers if 410 <= _box(row)[0] <= 540 and abs(_box(row)[1] - top) <= 20]
+            if len(aligned) != 1 or not within(aligned[0], 485, top + 17, 105, 35):
+                return False
+        anchors = team_stage_total_anchors(tuple(map(_box, totals)), own_team=True)
+    except (ArenaReaderError, TypeError, ValueError, OverflowError):
+        return False
+    for anchor in anchors:
+        for x, y, w, h in stage_member_slot_boxes(image.shape, anchor, own_team=True):
+            crop = image[y:y + h, x:x + w]
+            if crop.shape[:2] != (h, w) or classify_member_slot(crop)[0] is not MemberSlotState.OCCUPIED:
+                return False
+    return True
+
+
 _DIALOG_HEADING = r"^(?:コンテスト\s*詳細|サポートボーナス)$"
 
 
@@ -164,7 +239,7 @@ def member_detail_ocr_visible(items: Sequence[Any]) -> bool:
 
 def recovery_ocr_visible(items: Sequence[Any]) -> bool:
     return bool(
-        _matching_ocr_items(items, _LOADING_TEXT)
+        _matching_ocr_items(items, ARENA_LOADING_TEXT)
         or error_retry_box(items) is not None
         or (len(_matching_ocr_items(items, _DIALOG_HEADING)) == 1
             and len(_matching_ocr_items(items, r"^閉じる$")) == 1)
@@ -185,20 +260,35 @@ class ArenaPageFlow:
         self.logger = logger
 
     def _read_recovery_screen(self, image: Any) -> Sequence[Any]:
-        return read_screen_ocr(getattr(self.port, "context", None), self.port.ocr, image, recovery_ocr_visible)
+        return read_navigation_ocr(getattr(self.port, "context", None), self.port.ocr, image, recovery_ocr_visible)
 
     @without_vulkan_cold_wait()
     def read_member_recovery_page(self, image: Any = None) -> tuple[Any, Sequence[Any]]:
         deadline = self.clock.monotonic() + 2.0
-        for observation in range(3):
+        dialog_reads = loading_reads = 0
+        while True:
             if image is None:
                 image = self.port.capture()
             items = self._read_recovery_screen(image)
             communication = self.port.retry_transient_communication_items(items)
+            # The full old member and Back button can remain visible behind
+            # NOW LOADING. Never use them or a stale Close as a recovery cue.
+            if not communication and self.port.matching_ocr_items(items, ARENA_LOADING_TEXT):
+                loading_reads += 1
+                self.port.increment("arena_recovery_loading_frames")
+                if loading_reads >= 8 or self.clock.monotonic() + 0.25 >= deadline:
+                    raise ArenaReaderError(
+                        "arena_recovery_loading_timeout",
+                        "member return still loading within the existing recovery window; no back sent",
+                    )
+                self._wait_while_loading()
+                image = None
+                continue
             contest_details = not communication and self.port.dismiss_contest_details_items(image, items)
             if not communication and not contest_details:
                 return image, items
-            if observation == 2 or self.clock.monotonic() >= deadline:
+            dialog_reads += 1
+            if dialog_reads == 3 or self.clock.monotonic() + 0.1 >= deadline:
                 break
             self.port.sleep(0.1)
             image = None
@@ -264,13 +354,13 @@ class ArenaPageFlow:
             if arena_page_allows_team_entry(
                 state,
                 require_opponents=require_opponents,
-            ):
+            ) or (state is ArenaPageState.PREPARATION and not require_opponents):
                 return
             if items is None:
                 items = self._read_recovery_screen(image) if observation is None else observation.items
             if toggle is None and self._finish_support_bonus_toggle(image, items, state):
                 continue
-            if self.port.matching_ocr_items(items, _LOADING_TEXT):
+            if self.port.matching_ocr_items(items, ARENA_LOADING_TEXT):
                 loading_reads += 1
                 self.port.increment("arena_recovery_loading_frames")
                 if loading_deadline is None:
@@ -280,11 +370,7 @@ class ArenaPageFlow:
                         "arena_recovery_loading_timeout",
                         "arena recovery stayed in NOW LOADING within its 12-frame/5-second budget; no back sent",
                     )
-                started = self.clock.perf_counter()
-                try:
-                    self.port.sleep(0.25)
-                finally:
-                    self.port.add_timing("arena_recovery_loading_wait", self.clock.perf_counter() - started)
+                self._wait_while_loading()
                 continue
             steps += 1
             if state is ArenaPageState.OPPONENTS_UNAVAILABLE:
@@ -321,6 +407,13 @@ class ArenaPageFlow:
             error_code,
             f"back navigation did not reach an arena main page {required_state}",
         )
+
+    def _wait_while_loading(self) -> None:
+        started = self.clock.perf_counter()
+        try:
+            self.port.sleep(0.25)
+        finally:
+            self.port.add_timing("arena_recovery_loading_wait", self.clock.perf_counter() - started)
 
     def _finish_support_bonus_toggle(self, image: Any, items: Sequence[Any], state: ArenaPageState) -> bool:
         """Use the existing three-frame/eight-second support confirmation limit.
@@ -471,6 +564,7 @@ class ArenaPageFlow:
     def retry_transient_communication_items(self, items: Sequence[Any]) -> bool:
         """Return whether a proven dialog occupies this already-read frame."""
         self.port.check_cancelled()
+        check_game_session(items)
         retry_box = error_retry_box(items)
         self.port.state.last_retry_dialog_seen = retry_box is not None
         if retry_box is None:
@@ -529,13 +623,21 @@ class ArenaPageFlow:
         timeout_seconds: float = 3.0,
         *,
         pre_start: bool = False,
+        expected_preparation_start: datetime | None = None,
     ) -> None:
         deadline = self.clock.monotonic() + timeout_seconds
         last_stage_count = 0
         last_total_count = 0
+        last_was_loading = False
 
         def is_ready(image, items, stages, totals):
-            return not self.port.matching_ocr_items(items, _LOADING_TEXT) and len(stages) >= 3 and (
+            if expected_preparation_start is not None:
+                return (
+                    not self.port.matching_ocr_items(items, ARENA_LOADING_TEXT)
+                    and len(totals) == 3
+                    and preparation_start(items) == expected_preparation_start
+                )
+            return not self.port.matching_ocr_items(items, ARENA_LOADING_TEXT) and len(stages) >= 3 and (
                 len(totals) in expected_total_counts
                 or (
                     pre_start and expected_total_counts == (6,) and len(stages) == 3 and len(totals) == 5
@@ -550,9 +652,16 @@ class ArenaPageFlow:
             )
 
         def accept_simd(image, rows):
-            if error_retry_box(rows) is not None or self.port.matching_ocr_items(rows, _LOADING_TEXT):
+            if error_retry_box(rows) is not None or self.port.matching_ocr_items(rows, ARENA_LOADING_TEXT):
                 return True
             stages, totals = anchors(rows)
+            if expected_preparation_start is not None:
+                return is_ready(image, rows, stages, totals)
+            if (
+                last_was_loading and not pre_start and expected_total_counts == (1, 2, 3)
+                and len(stages) == 6 and _own_rehearsal_rows_ready(image, rows, stages, totals)
+            ):
+                return is_ready(image, rows, stages, totals)
             if len(stages) != 3 or {_text(stage).strip()[-1:] for stage in stages} != {"1", "2", "3"}:
                 return False
             if len(totals) == 6 and expected_total_counts == (6,):
@@ -564,7 +673,7 @@ class ArenaPageFlow:
 
         while self.clock.monotonic() < deadline:
             image = self.port.capture()
-            items = read_screen_ocr(
+            items = read_navigation_ocr(
                 getattr(self.port, "context", None), self.port.ocr, image,
                 lambda rows: accept_simd(image, rows),
             )
@@ -573,6 +682,7 @@ class ArenaPageFlow:
             communication_dialog = self.port.retry_transient_communication_items(items)
             if not communication_dialog and is_ready(image, items, stages, totals):
                 return
+            last_was_loading = not communication_dialog and bool(self.port.matching_ocr_items(items, ARENA_LOADING_TEXT))
             self.port.sleep(0.25)
         raise ArenaReaderError(
             "stage_member_list_timeout",

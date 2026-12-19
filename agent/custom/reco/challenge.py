@@ -2,13 +2,45 @@
 
 import json
 
+from arena_winrate.task_log import arena_task_log
 from maa.agent.agent_server import AgentServer
 from maa.custom_recognition import CustomRecognition
 from arena_winrate.cancellation import ArenaTaskCancelled
-from arena_winrate.maa_challenge_actions import recognize_pending_outcome, recognize_result_communication
+from arena_winrate.challenge_flow import ArenaChallengeFlowError, ArenaChallengeRecordStore
+from arena_winrate.maa_challenge_actions import (
+    observe_finish_rating,
+    recognize_pending_outcome,
+    recognize_result_communication,
+)
 
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 from agent.live_decision.ocr_nodes import read_ocr_node
+
+
+@AgentServer.custom_recognition("ArenaChallengeFinishRating")
+class ArenaChallengeFinishRating(CustomRecognition):
+    def analyze(self, context, argv):
+        finish = context.run_recognition("ChallengeFinishButton", argv.image)
+        if not finish or not finish.hit or finish.box is None:
+            return None
+        detail = {}
+        state = arena_task_log.current(context)
+        if state is not None and state.enabled:
+            try:
+                pending = ArenaChallengeRecordStore().load_pending()
+                if (
+                    pending and pending.get("capture_rating_points") is True
+                    and pending.get("origin_run_id") == state.run_id
+                ):
+                    reward = observe_finish_rating(context, argv.image)
+                    if reward is not None:
+                        detail = {"capture_id": pending["capture_id"], "rating_reward": reward}
+            except ArenaTaskCancelled:
+                return None
+            except (ArenaChallengeFlowError, AttributeError, OSError, RuntimeError, ValueError, TypeError):
+                # Optional OCR cannot change the independently matched Finish button.
+                pass
+        return self.AnalyzeResult(box=list(finish.box), detail=detail)
 
 
 @AgentServer.custom_recognition("ArenaChallengeOutcomePage")
@@ -20,9 +52,10 @@ class ArenaChallengeOutcomePage(CustomRecognition):
             return None
         if evidence is None:
             return None
-        return CustomRecognition.AnalyzeResult(
-            box=evidence["box"], detail={"capture_id": evidence["capture_id"]},
-        )
+        detail = {"capture_id": evidence["capture_id"]}
+        if "retry_box" in evidence:
+            detail["retry_box"] = list(evidence["retry_box"])
+        return CustomRecognition.AnalyzeResult(box=evidence["box"], detail=detail)
 
 
 @AgentServer.custom_recognition("ArenaPipelineText")

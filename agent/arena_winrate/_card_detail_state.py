@@ -51,6 +51,9 @@ class CardDetailState:
     contact_released_at: dict[CardKey, float] = field(default_factory=dict)
     capture_started_at: dict[CardKey, float] = field(default_factory=dict)
     identity_proofs: dict[CardKey, _DetailIdentityProof] = field(default_factory=dict)
+    # Only used to pace independent captures. Identity and settle times stay
+    # on the same monotonic clock as the original contact.
+    capture_counter: dict[CardKey, float] = field(default_factory=dict)
 
     def prepare_open(self, key: CardKey, now: float, counts: Mapping[str, int]) -> CardDetailOpening:
         started = self.started.get(key, now)
@@ -69,12 +72,16 @@ class CardDetailState:
     def accept_open(
         self, key: CardKey, opening: CardDetailOpening, *, image: Any,
         contact_released_at: float, capture_started_at: float,
-        source_box: CardBox, interaction_box: CardBox,
+        source_box: CardBox, interaction_box: CardBox, capture_counter: float | None = None,
     ) -> None:
         # Text and confirmed-name diagnostics are recorded by the caller first.
         self.images[key] = image
         self.contact_released_at[key] = contact_released_at
         self.capture_started_at[key] = capture_started_at
+        if capture_counter is None:
+            self.capture_counter.pop(key, None)
+        else:
+            self.capture_counter[key] = capture_counter
         self.started[key] = opening.started
         self.tokens[key] = opening.token
         self.source_boxes[key] = tuple(source_box)
@@ -95,6 +102,7 @@ class CardDetailState:
         self.interaction_boxes.pop(key, None)
         self.contact_released_at.pop(key, None)
         self.capture_started_at.pop(key, None)
+        self.capture_counter.pop(key, None)
         ocr_started = self.ocr_started.pop(key, None)
         kind = self.kinds.pop(key, DEFAULT_DETAIL_KIND)
         return ClosedCardDetail(started, kind, ocr_started)
@@ -109,6 +117,7 @@ class CardDetailState:
         self.domain_sources.clear()
         self.contact_released_at.clear()
         self.capture_started_at.clear()
+        self.capture_counter.clear()
 
     def clear_transaction_metadata(self) -> None:
         """Run after active transactions have been accounted for by the caller."""

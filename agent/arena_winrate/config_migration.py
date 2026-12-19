@@ -11,10 +11,13 @@ from dataclasses import field, dataclass
 from collections.abc import Mapping, MutableMapping, MutableSequence
 
 PERIOD_OPTION_NAME = "竞技场期数"
+STRATEGY_OPTION = "竞技场选敌策略"
+WIN_RATE_INPUTS = "竞技场胜率参数"
+EXPECTED_PT_INPUTS = "竞技场期望模拟参数"
 PERIOD_CONFIG_NODE = "ChallengeSeasonConfig"
 LEGACY_SEASON_FIELDS = ("arena_win_rate_season", "arena_own_score_season")
 TIMEOUT_OPTIONS = {
-    "arena_win_rate_timeout_seconds": "竞技场胜率参数",
+    "arena_win_rate_timeout_seconds": WIN_RATE_INPUTS,
     "arena_own_score_timeout_seconds": "arena_recalculate_own_score_parameters",
 }
 
@@ -50,6 +53,8 @@ class ArenaPeriodSelectionCatalog:
     value_by_index: tuple[str | int, ...]
     default_index: int
     timeout_defaults: Mapping[str, str] = field(default_factory=dict)
+    strategy_names: tuple[str, ...] = ()
+    nested_pt_fields: tuple[str, ...] = ()
 
     @classmethod
     def from_interface(cls, value: Mapping[str, Any]) -> "ArenaPeriodSelectionCatalog":
@@ -115,8 +120,15 @@ class ArenaPeriodSelectionCatalog:
             ]
             if len(defaults) == 1 and type(defaults[0]) in (str, int):
                 timeout_defaults[timeout_field] = str(defaults[0])
+        selector = options.get(STRATEGY_OPTION, {})
+        cases = selector.get("cases", []) if isinstance(selector, Mapping) else []
+        names = tuple(case["name"] for case in cases if isinstance(case, Mapping) and isinstance(case.get("name"), str))
+        pt_inputs = options.get(EXPECTED_PT_INPUTS, {})
+        fields = pt_inputs.get("inputs", []) if isinstance(pt_inputs, Mapping) else []
         return cls(
             index_by_value=index_by_value,
+            strategy_names=names,
+            nested_pt_fields=tuple(f["name"] for f in fields if isinstance(f, Mapping) and "name" in f),
             value_by_index=value_by_index,
             default_index=default_index,
             timeout_defaults=timeout_defaults,
@@ -146,6 +158,58 @@ class ArenaPeriodMigrationResult:
 def _property(value: Mapping[str, Any], name: str) -> str | None:
     folded = name.casefold()
     return next((key for key in value if isinstance(key, str) and key.casefold() == folded), None)
+
+
+def _nest_strategy_inputs(
+    options: MutableSequence[Any],
+    *,
+    catalog: ArenaPeriodSelectionCatalog,
+    previous_catalog: ArenaPeriodSelectionCatalog | None,
+    has_period: bool,
+) -> bool:
+    """Move old sibling inputs into the strategy's saved sub-options once."""
+    if not catalog.nested_pt_fields or "first_qualified" not in catalog.strategy_names:
+        return False
+
+    def find(items, name):
+        return next(
+            (item for item in items if isinstance(item, MutableMapping) and item.get(_property(item, "name")) == name),
+            None,
+        )
+
+    old = find(options, WIN_RATE_INPUTS)
+    if old is None:
+        return False
+    selector = find(options, STRATEGY_OPTION)
+    if selector is None:
+        if not has_period:
+            return False
+        selector = {"name": STRATEGY_OPTION, "index": catalog.strategy_names.index("first_qualified")}
+        options.insert(options.index(old), selector)
+    key = _property(selector, "sub_options") or "sub_options"
+    children = selector.get(key)
+    if children is None:
+        children = selector[key] = []
+    if not isinstance(children, MutableSequence):
+        return False
+    # Older UI versions saved numeric case indices, including the retired shadow case.
+    index_key = _property(selector, "index") or "index"
+    index = selector.get(index_key)
+    if previous_catalog and type(index) is int and 0 <= index < len(previous_catalog.strategy_names):
+        name = previous_catalog.strategy_names[index]
+        if name == "shadow":
+            name = "first_qualified"
+        if name in catalog.strategy_names:
+            selector[index_key] = catalog.strategy_names.index(name)
+    if find(children, WIN_RATE_INPUTS) is None:
+        children.append(old)
+    data = old.get(_property(old, "data"))
+    if find(children, EXPECTED_PT_INPUTS) is None and isinstance(data, Mapping):
+        common = {field: data[field] for field in catalog.nested_pt_fields if field in data}
+        if common:
+            children.append({"name": EXPECTED_PT_INPUTS, "data": common})
+    options.remove(old)
+    return True
 
 
 def _migrate_option_list(
@@ -198,6 +262,12 @@ def _migrate_option_list(
                 previous_catalog=previous_catalog,
                 result=result,
             )
+
+    if _nest_strategy_inputs(
+        options, catalog=catalog, previous_catalog=previous_catalog,
+        has_period=existing_selector is not None or bool(legacy_values),
+    ):
+        result.changed = True
 
     if existing_selector is None and not legacy_values:
         return

@@ -9,15 +9,24 @@ from typing import Any
 from collections.abc import Sequence
 
 from .reader import ArenaReaderError
+from ._reader_errors import ArenaSessionInvalid
 from ._reader_visual import p_item_detail_ocr_atoms
 from ._reader_evidence import _NormalizedPItemRow, _PItemOcrObservation
 from ._p_item_detail_text import retain_native_detail_vetoes
 
 
-def resolve_p_item_ocr_body(resolve_text, atoms, *, image, source_images, title_index, **options):
+def p_item_body_support(result):
+    """A title match alone is not positive evidence from the detail body."""
+    if result.status != "unique":
+        return False
+    support = result.diagnostics.get("positive_support", {}).get(result.ids[0], ())
+    return "reference_difference" in support or "complete_reference_positive" in support
+
+
+def resolve_p_item_ocr_body(resolve_text, atoms, *, image, source_images, title_index, require_body=False, **options):
     """Retry unresolved text with proved panel ownership on the same frame."""
     result = resolve_text(atoms, title_index=title_index, **options)
-    if result.status == "unique" or not atoms or not source_images:
+    if (result.status == "unique" and (not require_body or p_item_body_support(result))) or not atoms or not source_images:
         return result, False
 
     from ._detail_title_region import isolated_p_item_body_region
@@ -99,6 +108,8 @@ class PItemDetailEvidence:
                         self.source_images,
                         self.source_boxes,
                     )
+                except ArenaSessionInvalid:
+                    raise
                 except Exception as error:
                     raise ArenaReaderError(
                         "p_item_source_title_evidence_invalid",

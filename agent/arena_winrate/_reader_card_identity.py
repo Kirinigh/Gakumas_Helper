@@ -22,6 +22,7 @@ from card_selection import EmbeddingCardRecognizer
 from card_selection.model import ModelIntegrityError, frame_identifier, frame_identifiers
 from arena_winrate.task_log import arena_task_log
 from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from arena_winrate._reader_errors import ArenaSessionInvalid
 
 
 def _strong_gallery_risk_reference_identity(
@@ -510,7 +511,7 @@ class CardIdentityReader:
             cancelled = isinstance(error, (ArenaTaskCancelled, ArenaReadSuperseded))
             record.update(fallback_status="cancelled" if cancelled else "failed", error=str(error))
             self.port._increment("skill_card_gallery_fallback_cancellations" if cancelled else "skill_card_gallery_fallback_failures")
-            if isinstance(error, ArenaReaderError):
+            if isinstance(error, ArenaReaderError) and not isinstance(error, ArenaSessionInvalid):
                 annotated = ArenaReaderError(
                     error.code,
                     f"{error.detail}; gallery_fallback_status=failed; missing_catalog_reference_ids={missing_ids!r}",

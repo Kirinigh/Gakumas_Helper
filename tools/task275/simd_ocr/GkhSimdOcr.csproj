@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SimdPaddleOcrProject Condition="'$(SimdPaddleOcrProject)' == ''">$(MSBuildThisFileDirectory)..\..\..\.local\task275-ocr\SimdPaddleOCR-102ef0644799ffda509febf61299c8e7cb9c6f4e\src\Sdcb.SimdPaddleOCR\Sdcb.SimdPaddleOCR.csproj</SimdPaddleOcrProject>
+    <DefineConstants Condition="'$(IncludeMediumModel)' == 'true'">$(DefineConstants);GKH_OCR_MEDIUM</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(SimdPaddleOcrProject)" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Small" Version="1.0.0" />
+    <PackageReference Include="Sdcb.SimdPaddleOCR.Models.ChineseV6Medium" Version="1.0.0"
+                      Condition="'$(IncludeMediumModel)' == 'true'" />
+  </ItemGroup>
+</Project>

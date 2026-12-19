@@ -16,7 +16,7 @@ MUTABLE_FILES = frozenset({"config.json", "appsettings.json", "maa.log", "gui.lo
 
 
 def runtime_refresh_path(relative: str) -> bool:
-    """These payloads are replaced in full, even when release bytes did not change."""
+    """Managed paths which may drift during normal execution."""
     return relative.casefold() == "interface.json" or relative.casefold().startswith(
         ("python/lib/site-packages/", "python/scripts/")
     )
@@ -68,12 +68,12 @@ def version(value: str) -> tuple[int, int, int]:
     return tuple(map(int, match.groups()))
 
 
-def write_state(root: Path, release_version: str) -> dict:
+def write_state(root: Path, release_version: str, *, legacy_refresh: bool = False) -> dict:
     version(release_version)
     build = json.loads((root / "GAKUMAS_HELPER_BUILD.json").read_text(encoding="utf-8-sig"))
     # Runtime/framework/layout changes require a full package; the GUI/Core may change in a delta.
     files = inventory(root)
-    state = {"schema_version": PROTOCOL, "version": release_version, "runtime_refresh": True,
+    state = {"schema_version": PROTOCOL, "version": release_version, "runtime_refresh": legacy_refresh,
              "compatibility": {"layout": "gkh-portable-v1", "platform": "win-x86_64",
                                "framework": build.get("framework"),
                                "runtime_refresh": 1,
@@ -92,6 +92,45 @@ def load_state(root: Path) -> dict:
         raise ValueError("Release inventory does not match actual package bytes")
     version(state["version"])
     return state
+
+
+def repair_group(relative: str) -> str:
+    """Match the desktop client's fixed, independently repairable Python groups."""
+    if not runtime_refresh_path(relative):
+        raise ValueError("Repair can only replace managed Python or interface files")
+    path = relative.lower()
+    if path == "interface.json" or path.startswith("python/scripts/"):
+        return "pip-yaml"
+    name = path.split("/")[3]
+    for group, prefixes in (
+        ("pip-yaml", ("pip", "yaml", "pyyaml")),
+        ("cv", ("cv2", "opencv")),
+        ("ort", ("onnxruntime",)),
+        ("pillow", ("pillow", "pil")),
+        ("faiss", ("faiss",)),
+        ("numpy", ("numpy",)),
+    ):
+        if name.startswith(prefixes):
+            return group
+    return "small"
+
+
+def _repair_packs(candidate, output, base, target):
+    groups = {}
+    for path, sha in target["files"].items():
+        if runtime_refresh_path(path) and base["files"].get(path) == sha:
+            groups.setdefault(repair_group(path), []).append(path)
+    repairs = {}
+    for group, paths in sorted(groups.items()):
+        name = f"GakumasHelper-repair-{target['version']}-{group}.gkhrepair"
+        destination = output / name
+        with zipfile.ZipFile(destination, "x") as archive:
+            for relative in sorted(paths):
+                member = zipfile.ZipInfo(relative, (2024, 1, 1, 0, 0, 0))
+                member.external_attr = 0o100644 << 16
+                archive.writestr(member, (candidate / relative).read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        repairs[group] = {"name": name, "bytes": destination.stat().st_size, "sha256": digest(destination)}
+    return repairs
 
 
 def build_adjacent(candidate: Path, previous: Path | None, output: Path, *, require_full: bool = False) -> dict:
@@ -130,4 +169,8 @@ def build_adjacent(candidate: Path, previous: Path | None, output: Path, *, requ
                        "base_state_sha256": digest(previous / STATE),
                        "base": base, "asset": name, "bytes": destination.stat().st_size,
                        "sha256": digest(destination)}
+    # A pre-selective launcher verifies the entire base or fetches the full ZIP.
+    # Its full update runs the new worker. No unused repair assets on this hop.
+    if base.get("runtime_refresh") is False and target.get("runtime_refresh") is False:
+        result["delta"]["repairs"] = _repair_packs(candidate, output, base, target)
     return result

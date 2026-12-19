@@ -6,7 +6,7 @@ from .contracts import ActionKind, GameAction, DecisionKind, DeckKnowledge, Batt
 
 def open_native_decision_box(algorithm, rules, opening, loadout, observed_types, *, item_uses,
                              statuses, status_slots=(), exam=None, unknown_deck=0, model=None, rust_stage=None,
-                             resumed=None):
+                             resumed=None, observed_opening=None):
     """Share the native receipt and policy factory across cultivation and Tower."""
     policy = policy_factory.build_battle_policy(algorithm, backend='native', model=model, exam=exam)
     observed = {'statuses': statuses}
@@ -23,6 +23,13 @@ def open_native_decision_box(algorithm, rules, opening, loadout, observed_types,
     session.unread_formation_cards = unknown_deck
     if exam is not None:
         session.exam = exam
+    if observed_opening is not None:
+        frame, grades = observed_opening
+        effective = session.observed_grades(opening, frame, grades)
+        if effective is None:
+            raise ValueError('cultivation_hajime_opening_support_upgrade_unverified')
+        session.reobserve(effective)
+        opening = effective
     if policy.open_search is not None:
         session.search = policy.open_search(rules, loadout, opening.state, rust_stage)
     if policy.open_strategy is None:

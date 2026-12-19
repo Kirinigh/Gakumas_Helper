@@ -7,7 +7,7 @@ import threading
 from typing import Any
 from pathlib import Path
 from dataclasses import replace, dataclass
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Callable, Sequence
 
 import numpy as np
 
@@ -538,8 +538,37 @@ class PItemRenderedReferenceGallery:
         canonical_slot_size: tuple[int, int] | None = None,
         resize_candidates_only: bool = False,
         score_cache: _PItemScoreCache | None = None,
+        candidate_workers: int = 1,
     ) -> tuple[PItemReferenceHit, ...]:
         import cv2
+
+        # Partition only independent ID sets, never the ordered scales of a
+        # candidate. All batches must finish before applying either cutoff.
+        if (candidate_workers > 1 and len(candidate_indexes) > 1
+                and len(candidate_indexes) * len(deltas) >= 64 and not resize_candidates_only):
+            from concurrent.futures import ThreadPoolExecutor
+
+            count = min(candidate_workers, 3, len(candidate_indexes))
+
+            def rank_batch(indexes):
+                cache = {} if score_cache is None else {
+                    (i, d): score_cache[i, d] for i in indexes for d in deltas if (i, d) in score_cache
+                }
+                hits = self._rank_candidates(
+                    image, box, candidate_indexes=indexes, deltas=deltas,
+                    canonical_slot_size=canonical_slot_size, score_cache=cache,
+                )
+                return hits, cache
+
+            with ThreadPoolExecutor(max_workers=count - 1) as pool:
+                pending = [pool.submit(rank_batch, candidate_indexes[i::count]) for i in range(1, count)]
+                batches = [rank_batch(candidate_indexes[::count]), *(job.result() for job in pending)]
+            combined = []
+            for hits, scores in batches:
+                combined.extend(hits)
+                if score_cache is not None:
+                    score_cache.update(scores)
+            return tuple(sorted(combined, key=lambda hit: (-hit.similarity, hit.p_item_id)))
 
         array = np.asarray(image)
         x, y, width, height = box
@@ -631,6 +660,7 @@ class PItemRenderedReferenceGallery:
         profile: PItemReferenceAccelerationProfile | None = None,
         candidate_indexes: tuple[int, ...] | None = None,
         score_cache: _PItemScoreCache | None = None,
+        candidate_workers: int = 1,
     ) -> tuple[PItemReferenceHit, ...]:
         return self._rank_candidates(
             image,
@@ -643,6 +673,7 @@ class PItemRenderedReferenceGallery:
                 else (profile.canonical_slot_width, profile.canonical_slot_height)
             ),
             score_cache=score_cache,
+            candidate_workers=candidate_workers,
         )
 
     def _rank_coarse_fine(
@@ -653,6 +684,7 @@ class PItemRenderedReferenceGallery:
         profile: PItemReferenceAccelerationProfile,
         candidate_indexes: tuple[int, ...] | None = None,
         score_cache: _PItemScoreCache | None = None,
+        candidate_workers: int = 1,
     ) -> _PItemCoarseFineResult:
         if score_cache is None:
             score_cache = {}
@@ -668,6 +700,7 @@ class PItemRenderedReferenceGallery:
                 profile.canonical_slot_height,
             ),
             score_cache=score_cache,
+            candidate_workers=candidate_workers,
         )
         candidate_ids = {
             hit.p_item_id for hit in coarse[: profile.candidate_limit]
@@ -689,6 +722,7 @@ class PItemRenderedReferenceGallery:
                 profile.canonical_slot_height,
             ),
             score_cache=score_cache,
+            candidate_workers=candidate_workers,
         )
         coarse_ranks = {
             hit.p_item_id: index
@@ -742,9 +776,11 @@ class PItemRenderedReferenceGallery:
         box: tuple[int, int, int, int],
         *,
         plan: str,
+        candidate_workers: int = 1,
         eligible_p_item_ids: frozenset[int] | None = None,
         allow_scale_fallback: bool = True,
         identity_thresholds: tuple[float, float] | None = None,
+        review_accepted_scale: Callable[[PItemReferenceDecision], bool] | None = None,
     ) -> PItemReferenceDecision:
         minimum_similarity = self.runtime.identity_minimum_similarity
         minimum_margin = self.runtime.identity_minimum_margin
@@ -826,6 +862,8 @@ class PItemRenderedReferenceGallery:
                 ranking_route="not_ranked",
             )
         ranking_scope = {}
+        if candidate_workers > 1:
+            ranking_scope["candidate_workers"] = candidate_workers
         if eligible_p_item_ids is not None:
             eligible_p_item_ids = frozenset(eligible_p_item_ids)
             indexes = self._candidate_index_cache.get(eligible_p_item_ids)
@@ -968,27 +1006,51 @@ class PItemRenderedReferenceGallery:
         # Reuse only identical candidate/scale scores within this classification;
         # the three-frame stability/completeness checks above remain independent.
         score_cache: _PItemScoreCache = {}
+        reference_size = (box[2], box[3]) if profile is None else (
+            profile.canonical_slot_width, profile.canonical_slot_height,
+        )
+        lower_edge = tuple(size - 6 for size in reference_size)
+        threshold_reasons = {
+            "reference_similarity_below_threshold", "reference_margin_below_threshold",
+        }
+
+        def can_expand(decision: PItemReferenceDecision) -> bool:
+            return (
+                allow_scale_fallback
+                and bool(decision.top_k)
+                and decision.top_k[0].size == lower_edge
+                and min(reference_size) - 12 >= 8
+            )
+
+        def needs_accepted_review(decision: PItemReferenceDecision) -> bool:
+            return (
+                decision.status == "ACCEPTED"
+                and review_accepted_scale is not None
+                and can_expand(decision)
+                and review_accepted_scale(decision)
+            )
+
         def finish_full(
             ranking: tuple[PItemReferenceHit, ...], *, ranking_route: str, full_fallback_used: bool,
+            accepted_before_full: PItemReferenceDecision | None = None,
         ) -> PItemReferenceDecision:
             original = decide(ranking, ranking_route=ranking_route, full_fallback_used=full_fallback_used)
-            if (not allow_scale_fallback or original.reason not in {
-                    "reference_similarity_below_threshold", "reference_margin_below_threshold",
-                } or not original.top_k):
-                return original
-            reference_size = (box[2], box[3]) if profile is None else (
-                profile.canonical_slot_width, profile.canonical_slot_height,
-            )
-            # Only the researched lower scale boundary gets one extra batch.
-            # Existing successful reads and upper-boundary failures keep their path.
-            if (original.top_k[0].size != tuple(size - 6 for size in reference_size)
-                    or min(reference_size) - 12 < 8):
-                return original
+            accepted_review = accepted_before_full is not None or needs_accepted_review(original)
+            previous_decision = original if accepted_before_full is None else accepted_before_full
+            if not can_expand(original) or (
+                original.reason not in threshold_reasons and not accepted_review
+            ):
+                return previous_decision
             import cv2
 
             started = time.perf_counter()
             diagnostics = {"deltas": [-12, -10, -8], "original_id": original.top_k[0].p_item_id,
                            "original_similarity": original.similarity, "original_margin": original.margin}
+            if accepted_review:
+                diagnostics.update(
+                    accepted_review=True, original_id=previous_decision.p_item_id,
+                    original_similarity=previous_decision.similarity, original_margin=previous_decision.margin,
+                )
             try:
                 indexes = ranking_scope.get("candidate_indexes", tuple(range(len(self.p_item_ids))))
                 diagnostics["candidate_count"] = len(indexes)
@@ -1014,12 +1076,19 @@ class PItemRenderedReferenceGallery:
                 )
                 if at_boundary:
                     diagnostics["outcome"] = "boundary_unresolved"
-                    result = original
+                    result = previous_decision
                 else:
                     diagnostics["outcome"] = "accepted" if result.accepted else "threshold_unresolved"
+                    if accepted_review and (
+                        not result.accepted or result.p_item_id == previous_decision.p_item_id
+                        or min(result.top_k[0].size) >= min(lower_edge)
+                    ):
+                        if result.accepted:
+                            diagnostics["outcome"] = "review_kept_original"
+                        result = previous_decision
             except (PItemReferenceError, OSError, ValueError, KeyError, IndexError, cv2.error) as error:
                 diagnostics.update(outcome="error", error=f"{type(error).__name__}: {error}")
-                result = original
+                result = previous_decision
             diagnostics["duration_seconds"] = time.perf_counter() - started
             return replace(result, scale_fallback=diagnostics)
 
@@ -1041,13 +1110,12 @@ class PItemRenderedReferenceGallery:
             ranking_route="fixed_coarse_fine",
             full_fallback_used=False,
         )
-        if decision.reason not in {
-            "reference_margin_below_threshold",
-            "reference_similarity_below_threshold",
-        }:
+        accepted_review = needs_accepted_review(decision)
+        if decision.reason not in threshold_reasons and not accepted_review:
             return decision
         return finish_full(
             self._rank_full(images[0], box, profile=profile, score_cache=score_cache, **ranking_scope),
             ranking_route="fixed_coarse_fine_then_full_fallback",
             full_fallback_used=True,
+            accepted_before_full=decision if accepted_review else None,
         )

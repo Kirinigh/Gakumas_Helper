@@ -64,11 +64,18 @@ def _report_cultivation(row, *, show_result=True):
 
 _CULTIVATION_STOP_REASONS = {
     'cultivation_exam_scenario_unknown': '无法确认当前培育模式。',
+    'cultivation_legend_idol_unsupported': '初 LEGEND 的首个支持组合为花海咲季「ガラクタロード」。',
+    'cultivation_legend_resume_unverified': '无法验证初 LEGEND 存档的身份，请从大厅开始新一局。',
     'cultivation_exam_launch_not_observed': '缺少本次培育的开局读数。',
     'cultivation_exam_launch_idol_unread': '无法确认当前培育的偶像。',
     'cultivation_exam_max_stamina_unread': '无法读取体力上限。',
     'cultivation_exam_audition_binding_ambiguous': '无法确认当前试镜场次。',
     'cultivation_exam_audition_configuration_unread': '无法读取当前试镜配置。',
+    'cultivation_hajime_opening_deck_unverified': '初试镜开局牌组未能完整确认，已停止出牌。',
+    'cultivation_hajime_opening_changed_after_deck_review': '确认牌组后开局画面已变化，已停止出牌。',
+    'cultivation_hajime_resume_opening_unverified': '无法确认当前画面仍是原试镜首回合，已停止出牌。',
+    'cultivation_hajime_deck_control_changed': '牌组按钮状态已变化，已停止操作。',
+    'cultivation_hajime_deck_panel_changed': '牌组页面已变化，已停止操作。',
     'cultivation_exam_lesson_master_ambiguous': '无法确认当前练习课程。',
     'idol_road_displayed_result_unread': '无法读取游戏结算。',
     'idol_road_no_progress:tower-ranking-update-confirm': '无法确认排名积分弹窗已关闭并返回结算页。',
@@ -1502,14 +1509,16 @@ def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=F
 
 
 def _tower_step(context, argv, battle, action):
+    from agent.live_decision.hiro_runtime import hiro_module
     from agent.live_decision.idol_road_maa import TowerDateChanged
     from agent.live_decision.idol_road_navigation import tower_game_day
 
     day = tower_game_day()
     battle.tower_date_watch = True
+    battle.tower_navigation = True
     try:
         action()
-    except TowerDateChanged:
+    except (TowerDateChanged, hiro_module('loop.comm_error').CommErrorToTitle):
         return _resume_idol_road_after_date(context, argv.node_name, battle, day)
     return True
 
@@ -1577,8 +1586,31 @@ class IdolRoadChooseFloor(CustomAction):
 class IdolRoadTap(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         try:
-            battle, _ = _open_idol_road_maa(context, _report_idol_road)
-            return _tower_step(context, argv, battle, lambda: battle.tap_visible_control(argv.node_name))
+            battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
+
+            def start_screen(formation):
+                from route.bootstrap import _process_instance
+
+                from agent.live_decision.idol_road_navigation import TowerLoadoutCache
+
+                cache = TowerLoadoutCache(_tower_attempts(context).directory,
+                                          _process_instance(endpoint['game']['pid'])['created_at_100ns'])
+                idol = formation.idol_name if formation is not None else None
+                battle.screen_idol_name = idol
+                cache.start_screen_challenge(formation.layer if formation is not None else None, idol)
+
+            def tap():
+                if argv.node_name == 'IdolRoadStart':
+                    battle.tap_visible_control(argv.node_name, start_screen=start_screen)
+                    return
+                job = battle.tap_visible_control(argv.node_name)
+                if argv.node_name == 'IdolRoadResumeSaved' and job is not None:
+                    # The validated Tower dialog was just resumed. Keep the
+                    # white-frame match inside this task's Tower context.
+                    context.override_pipeline({'IdolRoadResumeBattle': {
+                        'custom_recognition_param': {'in_tower': True}}})
+
+            return _tower_step(context, argv, battle, tap)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             _report_idol_road_stop(context, '导航', error)
             return False
@@ -1607,6 +1639,7 @@ class IdolRoadPolicyBattle(CustomAction):
 
     @staticmethod
     def run_challenge(context, node, params):
+        from agent.live_decision.hiro_runtime import hiro_module
         from agent.live_decision.idol_road_maa import TowerDateChanged
         from agent.live_decision.idol_road_navigation import tower_game_day
 
@@ -1628,8 +1661,6 @@ class IdolRoadPolicyBattle(CustomAction):
             unbound_retry = is_retry and (not algorithm or not cache.active_id())
             client_size = tuple(endpoint['game']['observed_client_size'])
             if params.get('hiro') or resume or unbound_retry:
-                from agent.live_decision.hiro_runtime import hiro_module
-
                 hiro_module('exec.exam')  # Resolve the pinned executor before challenging the floor.
                 tower_runtime = hiro_module('runtime.tower')
                 battle.hiro_policy_route = True
@@ -1642,13 +1673,20 @@ class IdolRoadPolicyBattle(CustomAction):
                     cache.record_position(None)
                 screen_run = tower_runtime.TowerRun(tower_id='idol-road') if screen_mode else None
                 if screen_mode:
-                    if unbound_retry:
-                        screen_run.tries[None] = 1  # One result was observed before entering the retry dialog.
                     active = cache.active_loadout() if algorithm and not unbound_retry else None
                     if active is not None:
                         battle.screen_tower_idol = active.idol.idol_card_id.split('-')[1]
                         battle.last_settled_layer = active.overview.layer
                         battle._tower_result_cache = cache
+                    else:
+                        progress = cache.screen_challenge()
+                        battle._screen_attempt_cache = cache
+                        battle._screen_retry_limit = attempts.limit
+                        battle.screen_idol_name = progress.get('idol')
+                        if progress['layer'] is not None:
+                            battle.last_settled_layer = progress['layer']
+                        if is_retry and progress['count'] >= attempts.limit:
+                            raise ValueError('idol_road_retry_limit_reached')
                     if algorithm:
                         _report_idol_road(dict(event='idol_road_screen_resume',
                             reason='current_exam' if resume else 'formation_cache_missing'))
@@ -1683,7 +1721,7 @@ class IdolRoadPolicyBattle(CustomAction):
             _report_idol_road(dict(event='idol_road_battle_finished', algorithm=battle.algorithm,
                                    rank=result.rank, score=result.score))
             return True
-        except TowerDateChanged:
+        except (TowerDateChanged, hiro_module('loop.comm_error').CommErrorToTitle):
             try:
                 return _resume_idol_road_after_date(context, node, battle, day)
             except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
@@ -1706,7 +1744,8 @@ def _resume_idol_road_after_date(context, node, battle, interrupted_day):
     configured = (context.get_node_data('IdolRoadNavigate') or {}).get('custom_action_param') or {}
     configured = json.loads(configured) if isinstance(configured, str) else configured
     overview = getattr(getattr(battle, 'loadout', None), 'overview', None)
-    battle.resume_tower_after_date(getattr(overview, 'idol_name', None) or configured.get('idol', ''))
+    battle.resume_tower_after_date(getattr(overview, 'idol_name', None)
+                                  or getattr(battle, 'screen_idol_name', None) or configured.get('idol', ''))
     resumed = ('IdolRoadResumeDate', 'IdolRoadResumeSaved', 'IdolRoadResumeBattle', 'IdolRoadFloorOverview',
                'IdolRoadFormationPage')
     override = {
@@ -1769,13 +1808,18 @@ class IdolRoadResultContinue(CustomAction):
         resume = resume_node.get('custom_action_param') or {}
         resume = json.loads(resume) if isinstance(resume, str) else resume
         native = bool(resume.get('algorithm'))
-        if native:
-            cache = TowerLoadoutCache(attempts.directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
+        cache = TowerLoadoutCache(attempts.directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
         if native and (active := cache.active_loadout()) is not None:
             battle.loadout = active
             battle.last_settled_layer = active.overview.layer
             battle.screen_tower_idol = active.idol.idol_card_id.split('-')[1]
             battle._tower_result_cache = cache
+        else:
+            progress = cache.screen_challenge()
+            battle._screen_attempt_cache = cache
+            battle._screen_retry_limit = attempts.limit
+            battle.last_settled_layer = progress['layer']
+            battle.screen_idol_name = progress.get('idol')
         battle.screen_clear = None
         day = tower_game_day()
         try:
@@ -1784,7 +1828,7 @@ class IdolRoadResultContinue(CustomAction):
                 return False
             run = hiro_module('runtime.tower').TowerRun(tower_id='idol-road')
             verdict = battle.settle_hiro_tower(result, attempts, screen_run=run)
-        except TowerDateChanged:
+        except (TowerDateChanged, hiro_module('loop.comm_error').CommErrorToTitle):
             return _resume_idol_road_after_date(context, node, battle, day)
         if verdict == 'stop':
             return False

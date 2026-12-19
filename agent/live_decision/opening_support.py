@@ -161,6 +161,28 @@ def _verify_frame(row, slot, *, anchor=None, title_text=TITLE, suffix_right_marg
         raise ValueError('opening support portrait badge does not match its card')
 
 
+def opening_support_upgrade_visible(image, *, slot, title_row, frame_id, title, disabled_hand=()):
+    """Validate a three-card opening support mark for an already identified title."""
+    try:
+        if disabled_hand:
+            from .partial_card import build_live_card_views, normalize_hif_disabled_art
+
+            views = build_live_card_views(image.shape, disabled_hand)
+            _, disabled_proofs = normalize_hif_disabled_art(image, disabled_hand, views)
+            normalized = next((row for row in disabled_proofs if row['slot'] == slot), None)
+            if normalized is None:
+                return False
+            proof = _read_support_frame(image, frame_id=frame_id, slot=slot, title_row=title_row,
+                anchor=disabled_hand[slot].box[0], title_plate=normalized['title_plate'],
+                title_normalization=normalized)
+        else:
+            proof = read_opening_support_frame(image, frame_id=frame_id, slot=slot, title_row=title_row)
+        _verify_frame(proof, slot, title_text=title)
+    except ValueError:
+        return False
+    return True
+
+
 def _read_occluded_bound_support_frame(image, *, frame_id, slot, title_row, candidates,
                                       selected_slot=None):
     """1187: complete blue title, with the portrait badge behind its neighbour.

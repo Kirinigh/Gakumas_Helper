@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .exam_hud import read_exam_rank_label
+from .hiro_runtime import _RUNTIME_OWNER, hiro_module
 from .idol_road_formation import (
     FormationCard,
     FormationIdol,
@@ -34,10 +35,37 @@ def _ranking_columns(player_rank):
     return columns[::-1]
 
 
-def read_idol_road_live_ranking(image, read_number):
-    """Read the player's live score using Hiro's six-column Tower geometry."""
+def read_idol_road_live_ranking(image, read_number, *, hiro=False):
+    """Read the player's live score, with the fixed-layout Maa reader as fallback."""
     if image.shape != (1280, 720, 3):
         return None
+    official = _read_hiro_live_ranking(image, read_number) if hiro else None
+    if official is not None and official['score'] is not None:
+        return official
+    fallback = _read_maa_live_ranking(image, read_number)
+    if official is not None and (fallback is None or fallback['rank'] != official['rank']):
+        return official
+    return fallback
+
+
+def _read_hiro_live_ranking(image, read_number):
+    vision = hiro_module('vision.tower')
+
+    def maa_number(frame, box):
+        left, top, right, bottom = box
+        return read_number(frame, (left, top, right - left, bottom - top))
+
+    with _RUNTIME_OWNER:
+        original = vision.read_number
+        vision.read_number = maa_number
+        try:
+            result = vision.read_tower_ranking(image)
+        finally:
+            vision.read_number = original
+    return {'rank': result['my_rank'], 'score': result['my_score']} if result is not None else None
+
+
+def _read_maa_live_ranking(image, read_number):
     layouts = [_ranking_columns(rank) for rank in range(1, 7)]
     # DMM outlines the player's wide column even while its fill changes.
     # A cyan animation can briefly fill two adjacent rival columns.
@@ -116,8 +144,6 @@ def read_idol_road_result_frame(ocr, image, *, idol_name=None, hiro=False):
     labels = tuple(ocr(image, roi=(0, 130, 200, 950)))
     scores = tuple(ocr(image, roi=(206, 304, 153, 781)))
     if hiro:
-        from .hiro_runtime import hiro_module
-
         buttons = tuple(ocr(image, roi=(0, 1080, 720, 168)))
         tokens = [(''.join(row.text.split()), (x, y, x + w, y + h))
                   for row in labels + scores + buttons for x, y, w, h in (row.box,)]
@@ -149,7 +175,7 @@ class IdolRoadLoadout:
 
 
 def read_idol_road_loadout(image, *, ocr, show_page, scroll_deck, identify, characters, idol_cards, initial_decks,
-                          on_overview=None):
+                          on_overview=None, resolve_idol=None):
     """Follow Hiro's two-page formation read inside the existing Maa task.
 
     ``show_page(point, number)`` uses the task's normal input and waits for
@@ -157,6 +183,7 @@ def read_idol_road_loadout(image, *, ocr, show_page, scroll_deck, identify, char
     With a fourth memory, ``scroll_deck(toward_bottom, swipe=...)`` waits for
     stable rows at each edge, swiping only when needed.
     Card art is identified in the actual plan, independently of the policy.
+    ``resolve_idol`` may recover the identity from the main memory's unique card.
     """
     overview = read_formation_overview(ocr(image))
     if overview is None:
@@ -168,7 +195,7 @@ def read_idol_road_loadout(image, *, ocr, show_page, scroll_deck, identify, char
         raise ValueError('idol_road_overview_not_visible')
     idol = resolve_formation_idol(overview, characters=characters, idol_cards=idol_cards,
                                   initial_decks=initial_decks)
-    if idol is None:
+    if idol is None and resolve_idol is None:
         raise ValueError('idol_road_formation_idol_unresolved')
     if on_overview is not None:
         on_overview(image, overview, idol)
@@ -177,7 +204,13 @@ def read_idol_road_loadout(image, *, ocr, show_page, scroll_deck, identify, char
     if (deck_page is None or deck_page.page != 2
             or (overview.layer is not None and deck_page.layer is not None and overview.layer != deck_page.layer)):
         raise ValueError('idol_road_formation_deck_not_visible')
-    plan = deck_page.recommended_plan or overview.recommended_plan or idol.plan
+    plan = deck_page.recommended_plan or overview.recommended_plan
+    if plan is None:
+        if idol is None:
+            idol = resolve_idol(overview, None, None)
+            if idol is None:
+                raise ValueError('idol_road_formation_idol_unresolved')
+        plan = idol.plan
 
     def identify_card(frame, box, upgraded, column):
         return identify(frame, box, upgraded, plan, column)
@@ -193,12 +226,17 @@ def read_idol_road_loadout(image, *, ocr, show_page, scroll_deck, identify, char
                  + read_formation_deck(bottom, identify_card, after_scroll=True))
     else:
         cards = read_formation_deck(image, identify_card)
+    if idol is None:
+        main = next((card for card in cards if (card.row, card.column) == (0, 0) and card.card_id), None)
+        idol = resolve_idol(overview, main, plan)
+        if idol is None:
+            raise ValueError('idol_road_formation_idol_unresolved')
     return IdolRoadLoadout(overview, idol, cards)
 
 
 def _wire_card(kernel, card_id, upgraded, *, native=False):
     form = CARD_FORMS.get(card_id) or card_form(kernel.cards.get(card_id), upgraded, native=native)
-    if form is None or form[1] != int(upgraded):
+    if form is None or bool(form[1]) != upgraded:
         raise ValueError(f'idol_road_card_form_unresolved:{card_id}')
     return form[:2]
 

@@ -16,9 +16,9 @@ from card_selection.model import frame_identifier
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
-from ._reader_io import read_screen_ocr
+from ._reader_io import read_navigation_ocr
 from ._reader_errors import ArenaReaderError
-from ._reader_visual import _text, p_item_detail_ocr_atoms
+from ._reader_visual import _text, check_game_session, p_item_detail_ocr_atoms
 from ._arena_page_flow import member_detail_ocr_visible
 from ._reader_evidence import _PItemPanelRow, _PItemOcrObservation
 from ._p_item_detail_evidence import resolve_p_item_ocr_body
@@ -165,6 +165,7 @@ class PItemPageObservation:
             return OcrRows(tuple(detail.all_results or detail.filtered_results or ()) if detail and detail.hit else ())
 
         def panel_ready(rows):
+            check_game_session(rows)
             catalog = self.port.catalog
             panel = self.port._p_item_detail_panel_rows(image, rows)
             scope = {"allow_placeholder_details": True} if allow_placeholder_details else {}
@@ -197,6 +198,7 @@ class PItemPageObservation:
         if not observed and not (detail and detail.hit):
             raise ArenaReaderError("ocr_empty", "full-screen OCR returned no text")
         items = list(observed)
+        check_game_session(items)
         self.port._observe_recognition_probe(image, items, reco_id=getattr(detail, "reco_id", None))
         full_text = "\n".join(_text(item) for item in items)
         panel_rows = self.port._p_item_detail_panel_rows(image, items)
@@ -319,7 +321,7 @@ class PItemPageObservation:
         if member_anchors_visible is None:
             # Both labels belong to this same frozen frame. Reuse its full
             # OCR result instead of recognizing the whole image twice.
-            items = read_screen_ocr(
+            items = read_navigation_ocr(
                 getattr(self.port, "context", None), self.port._ocr, image, member_detail_ocr_visible,
             )
             exact_rows = {_text(item) for item in items}

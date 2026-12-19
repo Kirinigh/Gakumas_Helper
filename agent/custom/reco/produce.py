@@ -177,15 +177,29 @@ class IdolRoadDateNotice(CustomRecognition):
 @AgentServer.custom_recognition("IdolRoadExamVisible")
 class IdolRoadExamVisible(CustomRecognition):
     def analyze(self, context, argv):
-        from agent.live_decision.hiro_runtime import hiro_ui_templates
-        from agent.live_decision.hiro_maa_exam import maa_tower_ranking
+        from agent.live_decision.inventory import _inventory_ocr
+        from agent.live_decision.hiro_runtime import hiro_module, hiro_ui_templates
+        from agent.live_decision.hiro_maa_exam import maa_tower_ranking, maa_tower_exam_hud
+        from agent.live_decision.hiro_maa_device import hiro_maa_ocr
+
+        def ocr(image, **kwargs):
+            return _inventory_ocr(context, image, 'IdolRoadResultOCR', **kwargs)
 
         image = argv.image
         matched = False
         if getattr(image, 'shape', ()) == (1280, 720, 3):
             try:
+                params = json.loads(getattr(argv, 'custom_recognition_param', '') or '{}')
+            except (TypeError, json.JSONDecodeError):
+                params = {}
+            in_tower = isinstance(params, dict) and params.get('in_tower') is True
+            try:
                 with hiro_ui_templates(), maa_tower_ranking() as vision:
-                    matched = vision.is_tower_exam(image)
+                    matched = vision.is_tower_exam_in_run(image) if in_tower else vision.is_tower_exam(image)
+                    if in_tower and not matched and maa_tower_exam_hud(image, vision, context):
+                        with hiro_maa_ocr(ocr):
+                            hit = hiro_module('runtime.tower_play').tower_classify(image)
+                        matched = hit.name in ('EXAM', 'TOWER_EXAM', 'unknown')
             except (ImportError, FileNotFoundError):
                 pass
         return CustomRecognition.AnalyzeResult(box=[0, 0, 1, 1] if matched else None, detail={})

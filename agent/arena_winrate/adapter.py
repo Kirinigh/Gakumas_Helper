@@ -10,6 +10,7 @@ import subprocess
 from typing import Any, Mapping, Sequence
 from pathlib import Path
 from functools import cached_property
+from contextlib import contextmanager
 from dataclasses import field, dataclass
 from collections.abc import Callable
 
@@ -74,6 +75,24 @@ class SubprocessArenaAdapter:
         self.expected_upstream_commit = expected_upstream_commit
         self.cancel_check = cancel_check
         self._load_catalog = load_catalog
+        self._round = None
+
+    @contextmanager
+    def progressive_session(self):
+        """Only the private copy used for this selection can own a live runner."""
+        from ._opponent_simulator import OpponentSimulator, supports_round
+
+        if not supports_round(self.command, self.expected_upstream_commit):
+            yield None
+            return
+        if self._round is not None:
+            raise AdapterError("nested progressive simulator sessions")
+        with OpponentSimulator(self.command) as session:
+            self._round = session
+            try:
+                yield session
+            finally:
+                self._round = None
 
     @classmethod
     def from_bundle(
@@ -158,6 +177,9 @@ class SubprocessArenaAdapter:
                             self.validate_loadout_customizations(member["loadout"])
             except (KeyError, TypeError, ValueError) as error:
                 raise AdapterError(f"invalid skill-card customizations in simulation input: {error}") from error
+
+        if self._round is not None:
+            return self._round.exchange(request, self.timeout_seconds, self.cancel_check or (lambda: None))
 
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:

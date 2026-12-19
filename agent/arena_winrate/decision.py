@@ -11,6 +11,9 @@ VISIBLE_OPPONENT_FAMILY_SIZE = 3
 FAMILYWISE_DECISION_RULE = "bonferroni_one_sided_wilson_lower"
 HIGHEST_WIN_RATE_FALLBACK_RULE = "highest_observed_win_rate_fallback"
 QUICK_THIRD_OPPONENT_RULE = "first_two_below_lower_choose_third"
+EXPECTED_PT_RULE = "highest_expected_pt"
+PT_UNAVAILABLE_RULE = "highest_win_rate_without_pt"
+FULL_READ_PT_RULE = "highest_expected_pt_after_three"
 
 
 @dataclass(frozen=True)
@@ -69,7 +72,7 @@ class OpponentEstimate:
 class ArenaDecision:
     selected_position: int | None
     selected_opponent_id: str | None
-    threshold: float
+    threshold: float | None
     confidence: float
     family_size: int
     familywise_confidence: float
@@ -147,14 +150,14 @@ def _stage_row(estimate: StageEstimate, confidence: float) -> dict[str, float | 
 def select_first_qualified(
     estimates: list[OpponentEstimate],
     *,
-    threshold: float,
+    threshold: float | None,
     confidence: float = 0.95,
     family_size: int = VISIBLE_OPPONENT_FAMILY_SIZE,
     allow_fallback: bool = True,
 ) -> ArenaDecision:
-    """Prefer the first qualified opponent, otherwise the highest win rate."""
+    """With no threshold, supply a best-rate fallback for the Pt comparison."""
 
-    if not 0 <= threshold <= 1:
+    if threshold is not None and not 0 <= threshold <= 1:
         raise ValueError("threshold must be between 0 and 1")
     if len({estimate.position for estimate in estimates}) != len(estimates):
         raise ValueError("opponent positions must be unique")
@@ -164,18 +167,16 @@ def select_first_qualified(
         raise ValueError("estimate count exceeds the declared opponent family")
 
     family_alpha = 1 - confidence
-    individual_alpha = family_alpha / family_size
+    individual_alpha = family_alpha / family_size if threshold is not None else None
 
     rows: list[dict[str, object]] = []
     selected: OpponentEstimate | None = None
     for estimate in sorted(estimates, key=lambda item: item.position):
         lower, upper = wilson_interval(estimate.wins, estimate.trials, confidence)
-        qualification_lower = wilson_lower_bound(
-            estimate.wins,
-            estimate.trials,
-            alpha=individual_alpha,
-        )
-        qualified = qualification_lower >= threshold
+        qualification_lower = qualified = None
+        if threshold is not None:
+            qualification_lower = wilson_lower_bound(estimate.wins, estimate.trials, alpha=individual_alpha)
+            qualified = qualification_lower >= threshold
         rows.append(
             {
                 "opponent_id": estimate.opponent_id,
@@ -199,7 +200,7 @@ def select_first_qualified(
     decision_rule = FAMILYWISE_DECISION_RULE
     if selected is None and estimates and allow_fallback:
         selected = max(estimates, key=lambda item: (item.win_rate, -item.position))
-        decision_rule = HIGHEST_WIN_RATE_FALLBACK_RULE
+        decision_rule = PT_UNAVAILABLE_RULE if threshold is None else HIGHEST_WIN_RATE_FALLBACK_RULE
 
     return ArenaDecision(
         selected_position=selected.position if selected else None,

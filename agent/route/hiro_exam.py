@@ -1,10 +1,21 @@
 """Feed a pinned Hiro cultivation exam into the shared Maa policy host."""
 
 import os
+import json
 from contextlib import contextmanager
 from dataclasses import replace
 
 from agent.live_decision.hiro_runtime import hiro_module, hiro_binding
+
+
+def _bind_combat_deck_review(battle, runtime):
+    from .hiro_exam_deck import review_combat_deck
+
+    def read(plan_type, *, verify_offhand_forms=None):
+        return review_combat_deck(runtime, plan_type, opening_seen=battle.opening_skip_visible,
+                                  verify_offhand_forms=verify_offhand_forms)
+
+    battle.review_hajime_deck = read
 
 
 def update_exam_entry(entry, label, session):
@@ -29,6 +40,39 @@ def update_exam_entry(entry, label, session):
         lesson_kind=kind)
 
 
+def _hajime_audition_resume_entry(entry, label, session):
+    """Recover audition parameters from this run's last committed route observation."""
+    blocked = hiro_module('runtime.loop').ResumeBlocked
+    if label not in ('hajime-mid1', 'hajime-final'):
+        raise blocked('cultivation_hajime_resume_opening_unverified')
+    last = None
+    try:
+        for step in hiro_module('contracts.trace').read_steps(session.trace.dir):
+            last = step
+    except (OSError, ValueError):
+        raise blocked('cultivation_hajime_resume_opening_unverified') from None
+    # The examination stopped before creating a native decision or recording a battle action.
+    if last is None or last.observation.page.area != 'produce' or last.observation.page.name in (
+            'EXAM', 'HIF_EXAM', 'HIF_EXAM_RESULT', 'HAJIME_EXAM_RESULT', 'PRODUCE_END'):
+        raise blocked('cultivation_hajime_resume_opening_unverified')
+    produce = (last.state_after or last.state).produce or {}
+    params = tuple((produce.get('params') or {}).get(attr) for attr in ('Vo', 'Da', 'Vi'))
+    stamina = produce.get('max_stamina')
+    if (produce.get('mode') != entry.produce or produce.get('idol_card_id', entry.idol) != entry.idol
+            or any(type(value) is not int or value <= 0 for value in (*params, stamina))):
+        raise blocked('cultivation_hajime_resume_opening_unverified')
+    session.state.produce = {**(session.state.produce or {}), 'params': produce['params'], 'max_stamina': stamina}
+    return replace(entry, parameters=params, max_stamina=stamina)
+
+
+def recover_cultivation_title(rt):
+    """Use Hiro's date-change count for the whole segment, including in-exam recovery."""
+    play = hiro_module('runtime.play')
+    if rt.session.recoveries.get('date_change', 0) >= play.MAX_DATE_CHANGES:
+        raise hiro_module('runtime.loop').ResumeBlocked(f'一段里日切换超过 {play.MAX_DATE_CHANGES} 次，停机')
+    play.recover_date_change(rt, rt.session)
+
+
 def recover_exam_interrupt(rt, frame, *, reread_handled=False, handle_retry=False):
     """Resume a title interruption; capture callers also replace consumed dialog frames."""
     if not frame.has_dialog:
@@ -46,7 +90,7 @@ def recover_exam_interrupt(rt, frame, *, reread_handled=False, handle_retry=Fals
     except date:
         with hiro_binding(rt):
             try:
-                hiro_module('runtime.play').recover_date_change(rt, rt.session)
+                recover_cultivation_title(rt)
                 hiro_module('runtime.finish').resume_produce(rt)
             except hiro_module('loop.date_change').DataLinkBlocked as error:
                 raise hiro_module('runtime.loop').ResumeBlocked(str(error)) from error
@@ -72,6 +116,7 @@ def standalone_cultivation_exam(battle, log, *, screen=False):
     """Bind a direct Maa exam node to Hiro's same-save recovery before its first frame."""
     from agent.live_decision.hiro_maa_exam import maa_exam_session
     from agent.live_decision.hiro_maa_device import HiroMaaDevice, hiro_maa_route
+    from agent.live_decision.cultivation_maa_exam import _HAJIME_MODES
 
     def authorize():
         if not battle._authorized():
@@ -80,17 +125,20 @@ def standalone_cultivation_exam(battle, log, *, screen=False):
     device = HiroMaaDevice(battle.base, authorize, log=log)
     with (maa_exam_session(log) as session,
           hiro_maa_route(device, battle.ocr, session=session) as rt):
+        if not screen and getattr(getattr(battle, 'entry', None), 'produce', None) in _HAJIME_MODES:
+            _bind_combat_deck_review(battle, rt)
         yield session, _during_exam_capture(rt, battle.capture,
             handle_retry=lambda: screen or battle.native_session is None)
 
 
-def play_cultivation_exam(context, entry, algorithm, *, log, battle_type=None, transaction=None):
+def play_cultivation_exam(context, entry, algorithm, *, log, battle_type=None, transaction=None,
+                          retry_hajime_opening=False, resume_audition_schedule=None):
     from custom.action.produce import _open_idol_road_maa
     from custom.action.live_decision import _ocr_live_score, _locate_live_self_rank
 
     from agent.live_decision.exam_loop import ExamSettlement
     from agent.live_decision.hiro_maa_exam import run_maa_screen_exam
-    from agent.live_decision.cultivation_maa_exam import CultivationMaaExam, read_lesson_result
+    from agent.live_decision.cultivation_maa_exam import _HAJIME_MODES, CultivationMaaExam, read_lesson_result
 
     def read_score(ctx, image):
         result = _ocr_live_score(ctx, image, _locate_live_self_rank(ctx, image))
@@ -98,6 +146,15 @@ def play_cultivation_exam(context, entry, algorithm, *, log, battle_type=None, t
 
     def play(rt, label, session, ended):
         exam_entry = update_exam_entry(entry, label, session)
+        position_path = getattr(getattr(session, 'trace', None), 'native_position', None)
+        resume_exam = getattr(rt, 'gkh_resume_exam', False)
+        recommended = algorithm == 'recommended'
+        resume_opening = (resume_exam and not recommended and retry_hajime_opening and transaction is None
+                          and (position_path is None or not position_path.is_file()))
+        if resume_opening:
+            if exam_entry.produce not in _HAJIME_MODES:
+                raise hiro_module('runtime.loop').ResumeBlocked('cultivation_hajime_resume_opening_unverified')
+            exam_entry = _hajime_audition_resume_entry(exam_entry, label, session)
 
         def factory(ctx, verify, *, log, client_size):
             if battle_type is not None and not label.startswith('lesson-'):
@@ -106,20 +163,30 @@ def play_cultivation_exam(context, entry, algorithm, *, log, battle_type=None, t
             battle = CultivationMaaExam(ctx, verify, log=log, entry=exam_entry, algorithm=algorithm,
                                         client_size=client_size, score_reader=read_score)
             battle.label, battle.session = label, session
+            battle.resume_audition_schedule = resume_audition_schedule
             return battle
 
         battle, _ = _open_idol_road_maa(context, log, factory=factory, require_calibrated_size=transaction is not None)
         if label.startswith('hajime-lesson'):
             battle.hiro_lesson_ended = ended
+
+            def inspect_lesson_hand_growth(plan_type, target):
+                from .hiro_exam_deck import review_combat_deck
+
+                return review_combat_deck(rt, plan_type, opening_seen=battle.opening_skip_visible,
+                                          inspect_hand_growth=target)
+
+            battle.inspect_lesson_hand_growth = inspect_lesson_hand_growth
         resume_blocked = hiro_module('runtime.loop').ResumeBlocked
-        resume_exam = getattr(rt, 'gkh_resume_exam', False)
-        recommended = algorithm == 'recommended'
-        screen_resume = resume_exam and transaction is None
+        screen_resume = resume_exam and transaction is None and not resume_opening
+        if resume_opening:
+            battle.require_unplayed_hajime_opening = True
+        if not recommended and exam_entry.produce in _HAJIME_MODES:
+            _bind_combat_deck_review(battle, rt)
         # Only the native battle bridge and HIF transaction own their retry.
         # Recover the opening, the screen policy and a resumed screen in this runtime.
         battle.capture = _during_exam_capture(rt, battle.capture, handle_retry=lambda: transaction is None and (
             recommended or screen_resume or getattr(battle, 'native_session', None) is None))
-        position_path = getattr(getattr(session, 'trace', None), 'native_position', None)
         try:
             if position_path is not None and transaction is None:
                 if not recommended:
@@ -131,10 +198,15 @@ def play_cultivation_exam(context, entry, algorithm, *, log, battle_type=None, t
                     # an explicit older deck-review recovery.
                     if getattr(battle, 'recovered_position', None) is not None:
                         battle.recovered_position = None
-                elif getattr(battle, 'recovered_position', None) is None:
-                    # A different exam or policy must not leave an old Rust
-                    # decision available after it starts touching the game.
-                    position_path.unlink(missing_ok=True)
+                elif screen_resume and not recommended and retry_hajime_opening:
+                    raise resume_blocked('cultivation_hajime_resume_opening_unverified')
+                elif position_path.is_file():
+                    saved = json.loads(position_path.read_bytes())
+                    if not isinstance(saved, dict) or saved.get('pending') is not None:
+                        raise resume_blocked('cultivation_exam_pending_receipt_unresolved')
+                    # A different exam or policy can discard only an idle checkpoint.
+                    if getattr(battle, 'recovered_position', None) is None:
+                        position_path.unlink(missing_ok=True)
             can_resume_opening = getattr(battle, 'can_resume_opening', None)
             if screen_resume and not recommended and can_resume_opening is not None:
                 screen_resume = not can_resume_opening()

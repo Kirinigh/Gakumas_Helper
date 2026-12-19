@@ -141,6 +141,20 @@ MFA_CORE_PATCH_SCOPE = [
     "dynamic_option_cases",
     "startup_template_and_saved_layout",
 ]
+MFA_CORE_PREPARATION_PATCH_SCOPE = [
+    *MFA_CORE_PATCH_SCOPE,
+    "task_stop_run_isolation",
+    "arena_daily_preparation_next_season",
+]
+MFA_CORE_WORKER_PROXY_PATCH_SCOPE = [
+    *MFA_CORE_PREPARATION_PATCH_SCOPE,
+    "file_update_worker_proxy_compatibility",
+]
+MFA_CORE_STORAGE_PATCH_SCOPE = [
+    *MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+    "verified_runtime_reuse",
+    "portable_storage_and_rotated_logs",
+]
 FORBIDDEN_DERIVED_UPDATE_KEYS = frozenset(
     {"mirrorchyan_rid", "mirrorchyan_multiplatform"}
 )
@@ -621,7 +635,12 @@ def _validate_mfa_core_bundle(bundle: Path) -> dict[str, Any]:
     patch_sha256 = patch.get("sha256")
     if (
         patch.get("path") != MFA_CORE_PATCH_PATH
-        or patch.get("scope") != MFA_CORE_PATCH_SCOPE
+        or patch.get("scope") not in (
+            MFA_CORE_PATCH_SCOPE,
+            MFA_CORE_PREPARATION_PATCH_SCOPE,
+            MFA_CORE_WORKER_PROXY_PATCH_SCOPE,
+            MFA_CORE_STORAGE_PATCH_SCOPE,
+        )
         or not isinstance(patch_sha256, str)
         or re.fullmatch(r"[0-9A-Fa-f]{64}", patch_sha256) is None
     ):
@@ -1447,7 +1466,9 @@ def build_derived_package(
             raise BuildError(
                 f"upstream package version mismatch: {upstream_interface.get('version')!r} != {upstream_tag!r}"
             )
-        shutil.copytree(payload, candidate)
+        # Both directories are in private same-volume staging. Move the verified
+        # payload into place without materializing a second full expansion.
+        os.replace(payload, candidate)
 
         # A release archive must never inherit logs, caches, instance settings,
         # or other mutable state accidentally packed by an upstream build.

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from typing import Any
-from collections import deque
 
 P_ITEM_REFERENCE_SIZE = 130
 P_ITEM_ART_SIZE = 108
@@ -36,6 +35,7 @@ def _normalise_reference_size(image: Any) -> Any:
 def focus_p_item_art(image: Any) -> Any:
     """Keep the centred item artwork while excluding its frame and top-right + marker."""
 
+    import cv2
     import numpy as np
     from PIL import Image, ImageDraw
 
@@ -55,29 +55,11 @@ def focus_p_item_art(image: Any) -> Any:
         (maximum.astype(np.float32) - minimum.astype(np.float32)) * eligibility_scale
         <= P_ITEM_BACKGROUND_MAX_CHANNEL_SPREAD
     )
-    height, width = eligible.shape
-    connected = np.zeros((height, width), dtype=bool)
-    queue: deque[tuple[int, int]] = deque()
-    for x in range(width):
-        queue.append((0, x))
-        queue.append((height - 1, x))
-    for y in range(1, height - 1):
-        queue.append((y, 0))
-        queue.append((y, width - 1))
-    while queue:
-        y, x = queue.popleft()
-        if connected[y, x] or not eligible[y, x]:
-            continue
-        connected[y, x] = True
-        if y:
-            queue.append((y - 1, x))
-        if y + 1 < height:
-            queue.append((y + 1, x))
-        if x:
-            queue.append((y, x - 1))
-        if x + 1 < width:
-            queue.append((y, x + 1))
-    values[connected] = 255
+    # One eligible outer ring seeds all four edges. Mark only the 1s
+    # reachable by four-way steps, leaving enclosed and diagonal islands.
+    padded = cv2.copyMakeBorder(eligible.astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=1)
+    cv2.floodFill(padded, None, (0, 0), 2, flags=4)
+    values[padded[1:-1, 1:-1] == 2] = 255
     return Image.fromarray(values, mode="RGB")
 
 

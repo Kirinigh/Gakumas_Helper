@@ -64,8 +64,8 @@ def prepare(args):
     assets = work / "assets"
     assets.mkdir()
     metadata = file_update.build_adjacent(target, root, assets)
-    operation = root / ".local/updates/worker-test"
-    stage = operation / "step"
+    operation = root / ".local/updates/af036318b24d45b29d915d66208ee4fd"
+    stage = operation / "step-v12.3.2"
     stage.mkdir(parents=True)
     with zipfile.ZipFile(assets / metadata["delta"]["asset"]) as archive:
         archive.extractall(stage)
@@ -117,7 +117,8 @@ $worker = [Diagnostics.Process]::Start($start)
 try {
     $connection = $pipe.WaitForConnectionAsync()
     if (!$connection.Wait(30000)) { throw 'Worker did not connect' }
-    $bytes = [Text.Encoding]::UTF8.GetBytes('{"Token":"","Proxy":""}')
+    # The previous launcher sent host:port without transport type over the pipe.
+    $bytes = [Text.Encoding]::UTF8.GetBytes('{"Token":"","Proxy":"127.0.0.1:7899"}')
     $pipe.Write($bytes,0,$bytes.Length)
     $pipe.Dispose()
     Start-Sleep -Milliseconds 500
@@ -162,10 +163,14 @@ def main(args):
             assert (root / path.relative_to(work / "target")).read_bytes() == path.read_bytes()
     status = json.loads((root / ".local/runtime-data/update-result.json").read_text())
     assert status["status"] == "success"
+    operation = root / ".local/updates/af036318b24d45b29d915d66208ee4fd"
+    expected = operation.name + " " + file_update.digest(root / file_update.STATE)
+    assert (operation / "committed").read_text() == expected
     assert (root / ".local/restart-count").read_text() == "1"
     evidence = {"status": "PASS", "worker": "actual MFA host and rebuilt Core", "parent_exit_gate": True,
                 "target_restarts": 1, "all_target_files_match": True, "no_game_or_GUI": True,
                 "network": "none", "fixed_installation_changed": False,
+                "legacy_scheme_less_proxy_applied_offline": True,
                 "full_repair_uses_verified_worker_and_actual_launcher": bool(args.launcher_harness)}
     (work / "result.json").write_text(json.dumps(evidence, indent=2))
     print(json.dumps(evidence))

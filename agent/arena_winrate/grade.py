@@ -101,6 +101,22 @@ def team_stage_total_anchors(
     return tuple(selected)
 
 
+def stage_member_slot_boxes(
+    frame_shape: tuple[int, ...],
+    total_anchor: tuple[int, int, int, int],
+    *,
+    own_team: bool,
+) -> tuple[tuple[int, int, int, int], ...]:
+    height, width = frame_shape[:2]
+    return fixed_member_slot_boxes(
+        width,
+        total_anchor[1] + 35,
+        int(height * 0.0906),
+        3,
+        group_center_ratio=0.6430555556 if own_team else 0.7361111111,
+    )
+
+
 def measure_member_slot(crop: np.ndarray) -> MemberSlotMetrics:
     """Measure one already-located slot without retaining its screenshot."""
 

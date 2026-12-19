@@ -52,23 +52,29 @@ def _contains(outer: Box, inner: Box) -> bool:
 
 
 def _new_panel(image: np.ndarray, sources: Sequence[np.ndarray], panel: Box) -> bool:
-    """The existing 12/.12/.04 two-source gate, without int16 frame copies."""
+    """The existing 12/.12/.04 two-source gate on the measured rows only."""
     ih, iw = image.shape[:2]
     x, y, w, h = panel
     margin = max(5, round(iw * .018))
-    outside = np.zeros((ih, iw), np.uint8)
-    outside[:round(ih * .48)] = 255
+    outside_bottom = round(ih * .48)
+    # The lower screen never contributes to the outside count. Keep enough
+    # rows to measure the whole panel when it extends below that band.
+    measured_bottom = max(outside_bottom, y + h)
+    outside = np.full((outside_bottom, iw), 255, np.uint8)
     outside[max(0, y - margin):y + h + margin, max(0, x - margin):x + w + margin] = 0
     count = cv2.countNonZero(outside)
     if count < iw * ih * .1:
         return False
     votes = 0
     for source in sources:
-        changed = cv2.bitwise_not(cv2.inRange(cv2.absdiff(image, source), (0, 0, 0), (12, 12, 12)))
+        unchanged = cv2.inRange(cv2.absdiff(image[:measured_bottom], source[:measured_bottom]), (0, 0, 0), (12, 12, 12))
+        changed = cv2.bitwise_not(unchanged)
         if (cv2.countNonZero(changed[y:y + h, x:x + w]) >= w * h * .12
-                and cv2.countNonZero(cv2.bitwise_and(changed, outside)) <= count * .04):
+                and cv2.countNonZero(cv2.bitwise_and(changed[:outside_bottom], outside)) <= count * .04):
             votes += 1
-    return votes >= 2
+            if votes == 2:
+                return True
+    return False
 
 
 def _old_pixels(image: np.ndarray, sources: Sequence[np.ndarray], box: Box, panel: Box) -> bool:

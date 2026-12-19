@@ -12,6 +12,12 @@ except ModuleNotFoundError:
 
 class MaaInputEndpointError(RuntimeError):
     pass
+
+
+class MaaInputGeometryUnavailable(MaaInputEndpointError):
+    """Win32 could not provide a positive client rectangle."""
+
+
 def process_integrity_rid(pid: int) -> int:
     from ctypes import wintypes
 
@@ -145,8 +151,10 @@ def verify_maa_input_endpoints(controller_info, *, expected_client_size=(720, 12
     if require_calibrated_size and profile is None:
         raise MaaInputEndpointError("unsupported observed Maa client size")
     if (not isinstance(expected_client_size, tuple) or len(expected_client_size) != 2
-            or any(type(value) is not int or value <= 0 for value in expected_client_size)):
+            or any(type(value) is not int for value in expected_client_size)):
         raise MaaInputEndpointError("Maa input target size unavailable")
+    if min(expected_client_size) <= 0:
+        raise MaaInputGeometryUnavailable("Maa input target size unavailable")
     if (os.name != "nt" or not isinstance(controller_info, dict)
             or controller_info.get("type") != "win32"
             or type(controller_info.get("hwnd")) is not int
@@ -168,9 +176,11 @@ def verify_maa_input_endpoints(controller_info, *, expected_client_size=(720, 12
     if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(game_pid)):
         raise MaaInputEndpointError("game PID is unavailable")
     if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
-        raise MaaInputEndpointError("Maa input target size unavailable")
+        raise MaaInputGeometryUnavailable("Maa input target size unavailable")
     actual_size = (rect.right-rect.left, rect.bottom-rect.top)
-    if (min(actual_size) <= 0 or any(abs(v-old) > 1 for v,old in zip(actual_size, expected_client_size, strict=True))
+    if min(actual_size) <= 0:
+        raise MaaInputGeometryUnavailable("Maa input target size changed")
+    if (any(abs(v-old) > 1 for v,old in zip(actual_size, expected_client_size, strict=True))
             or (require_calibrated_size and calibrated_live_client_size(actual_size) != profile)):
         raise MaaInputEndpointError("Maa input target size changed")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
