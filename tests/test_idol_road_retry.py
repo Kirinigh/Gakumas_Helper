@@ -7,9 +7,11 @@ import numpy as np
 import pytest
 
 from agent.live_decision import hiro_runtime, idol_road_maa
+from agent.live_decision.idol_road_navigation import tower_exam_menu, tower_exam_retry, sample_retry_target
 
 
 class RetryScreen(SimpleNamespace):
+    confirm_sample_retry = idol_road_maa.IdolRoadMaaBattle.confirm_sample_retry
     enter_formation_retry = idol_road_maa.IdolRoadMaaBattle.enter_formation_retry
 
 
@@ -105,3 +107,104 @@ def test_rebuild_rechecks_option_and_cost_before_ok(battle, second):
         battle.enter_formation_retry(rebuild=True)
     battle.click.assert_called_once()
     assert battle.click.call_args.kwargs["purpose"] == "retry-rebuild-formation"
+
+
+def test_exam_menu_requires_all_three_bars():
+    image = np.zeros((1280, 720, 3), np.uint8)
+    for y in (1187, 1200):
+        image[y - 1:y + 2, 636:671] = 255
+    assert tower_exam_menu(image) is None
+    image[1212:1215, 636:671] = 255
+    assert tower_exam_menu(image) == (653, 1200)
+    assert tower_exam_menu(image[:640]) is None
+
+
+def test_menu_retry_distinguishes_adjacent_retire_and_rejects_merged_text():
+    frame = np.zeros((1280, 720, 3), np.uint8)
+    anchors = [SimpleNamespace(text="最高スコア", box=(223, 1005, 106, 27)),
+               SimpleNamespace(text="リタイア", box=(254, 1091, 89, 27))]
+    retry = SimpleNamespace(text="再挑戦", box=(431, 1090, 66, 26))
+    ocr = Mock(return_value=[*anchors, retry])
+    assert tower_exam_retry(frame, ocr) is None
+    offsets = np.arange(-20, 21)
+    for sign in (-1, 1):
+        frame[1216 + offsets, 624 + sign * offsets] = 255
+    assert tower_exam_retry(frame, ocr) == (464, 1103)
+    for options in ([retry], anchors, [*anchors, retry, retry],
+                    [*anchors, SimpleNamespace(text="リタイア 再挑戦", box=(252, 1090, 240, 26))],
+                    [*anchors, SimpleNamespace(text="再挑戦", box=(254, 1091, 89, 27))]):
+        ocr.return_value = options
+        assert tower_exam_retry(frame, ocr) is None
+
+
+def sample_dialog():
+    frame = np.zeros((1280, 720, 3), np.uint8)
+    frame[825:889, 27:693] = (0, 160, 255)
+    frame[842:858, 66:150] = 255
+    frame[894:1160, 27:693] = 255
+    frame[1030:1044, 76:89] = (0, 122, 255)
+    contents = [
+        ("再挑戦確認", (54, 836, 165, 37)), ("ステージを再挑戦しますか？", (53, 924, 306, 24)),
+        ("※進行中のデータは破棄されます", (52, 960, 360, 25)),
+        ("編成して再挑戦", (100, 1021, 174, 29)), ("同じ編成で再挑戦", (406, 1023, 199, 26)),
+    ]
+    return frame, [SimpleNamespace(text=text, box=box, score=1.0) for text, box in contents]
+
+
+def test_sample_confirm_needs_exact_dialog_and_only_requested_radio():
+    frame, contents = sample_dialog()
+
+    def target(rebuild, confirm=True):
+        return sample_retry_target(frame, Mock(return_value=contents), rebuild=rebuild,
+                                   confirm=confirm, ok_box=(388, 1142, 173, 40))
+
+    assert target(False, False) == (505, 1036)
+    assert target(True, False) == (187, 1035)
+    assert target(True) == (474, 1162)
+    assert target(False) is None
+    frame[1030:1044, 382:396] = (0, 122, 255)
+    assert target(True) is None and target(False) is None
+    frame[1030:1044, 76:89] = 255
+    assert target(False) == (474, 1162)
+    contents[-1].box = (374, 1023, 233, 28)
+    assert target(False) == (474, 1162)
+    assert target(False, False) == (505, 1037)
+    contents.append(SimpleNamespace(text="チケット", box=(150, 990, 100, 24)))
+    assert target(False) is None
+    contents.pop()
+    contents[2].text = "プロデュースデータを破棄します"
+    assert target(False) is None
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_sample_retry_checks_cost_and_selection_on_fresh_frame(battle, monkeypatch, rebuild):
+    frame, contents = sample_dialog()
+    if not rebuild:
+        frame[1030:1044, 76:89] = 255
+        frame[1030:1044, 382:396] = (0, 122, 255)
+    data = dict(kind="retry_confirm", title="再挑戦確認", body="ステージを再挑戦しますか？進行中のデータは破棄されます")
+    frame_class = hiro_runtime.hiro_module("runtime.frame").Frame
+    monkeypatch.setattr(frame_class, "dialog", property(lambda self: data))
+    battle.algorithm = "recorded"
+    battle.target.return_value = (388, 1142, 173, 40)
+    battle.capture = lambda: frame
+    battle.ocr.return_value = contents
+
+    def poll(reader, purpose):
+        for _ in range(3):
+            point = reader(frame)
+            if point is not None:
+                return point
+        raise TimeoutError(purpose)
+
+    battle.poll = poll
+    check = Mock()
+    battle.confirm_sample_retry(rebuild=rebuild, check=check)
+    assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == [
+        "retry-rebuild-formation" if rebuild else "retry-same-formation", "retry-confirm"]
+    battle.click.reset_mock()
+    for extra in ("チケット", "回数", "有償", "リタイア", "データ破棄"):
+        data["body"] = "ステージを再挑戦しますか？進行中のデータは破棄されます" + extra
+        with pytest.raises(ValueError, match="未点击"):
+            battle.confirm_sample_retry(rebuild=rebuild, check=check)
+    battle.click.assert_not_called()

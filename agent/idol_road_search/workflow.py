@@ -115,7 +115,7 @@ def run_task(options, connect, stopping, report):
             check()
             engine = TowerEngine(document)
             deck = store.save(document, specified=options.deck)
-            report(f"已保存并选用编成 {deck.id}，共 {len(engine.faces)} 张技能卡")
+            report(f"已保存并选用编成 {deck.number}，共 {len(engine.faces)} 张技能卡")
             if options.mode == "read":
                 return
         if options.mode == "auto" and not options.relock and store.seed(deck, day) is None:

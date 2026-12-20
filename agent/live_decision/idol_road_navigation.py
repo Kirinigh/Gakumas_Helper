@@ -178,6 +178,97 @@ def read_tower_clear_stars(image, rows, *, ocr, layer=None):
     return result[1] if result is not None else None
 
 
+def tower_exam_menu(image):
+    """Find the three white menu bars on a normalized, unobscured exam frame."""
+    if getattr(image, 'shape', ()) != (1280, 720, 3):
+        return None
+    white = image[1176:1225, 640:666].min(axis=2) >= 215
+    rows = np.flatnonzero(white.mean(axis=1) >= .85)
+    if rows.size == 0:
+        return None
+    bars = np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1)
+    if len(bars) != 3 or any(not 2 <= len(bar) <= 6 for bar in bars):
+        return None
+    centers = [int(bar.mean()) for bar in bars]
+    if any(not 11 <= gap <= 15 for gap in np.diff(centers)):
+        return None
+    return 653, 1176 + centers[1]
+
+
+def tower_exam_retry(image, ocr):
+    """The in-exam sheet places retry immediately to the right of retire."""
+    if getattr(image, 'shape', ()) != (1280, 720, 3):
+        return None
+    # Check the white X strokes, not the animated artwork behind the sheet.
+    offsets = np.arange(-18, 19)
+    for direction in (-1, 1):
+        stroke = image[1216 + offsets, 624 + direction * offsets]
+        if (stroke.min(axis=1) >= 210).mean() < .85:
+            return None
+    rows = ocr(image, roi=(32, 890, 656, 257))
+    labels = [(''.join(row.text.split()), row.box) for row in rows]
+    if not any(text in ('クリア条件', '最高スコア') and 985 <= y + h // 2 <= 1045
+               for text, (_, y, _, h) in labels):
+        return None
+    matches = [box for text, box in labels if text == '再挑戦']
+    if len(matches) != 1:
+        return None
+    x, y, width, height = matches[0]
+    if 360 <= x and x + width <= 525 and 1064 <= y and y + height <= 1144:
+        return x + width // 2, y + height // 2
+    return None
+
+
+def tower_retry_selected(image, label):
+    """Read the radio itself. OCR can include it in the text box or leave it out."""
+    x, y, width, height = label
+    center = y + height // 2
+    if not 980 <= center <= 1090:
+        return False
+    radio = 83 if x + width // 2 < 360 else 389
+    crop = image[center - 14:center + 15, radio - 12:radio + 13]
+    hue, saturation, value = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    orange = (hue >= 7) & (hue <= 26) & (saturation >= 165) & (value >= 190)
+    return int(np.count_nonzero(orange)) >= 75
+
+
+def sample_retry_target(image, ocr, *, rebuild, confirm, ok_box):
+    """Recognize only the free in-exam restart sheet, including its discard warning."""
+    roi = tower_retry_dialog_roi(image)
+    if roi is None or ok_box is None:
+        return None
+    # This exact warning refers to the current sample attempt. Other dialogs
+    # mentioning discard, retirement or additional costs must never qualify.
+    expected = {'再挑戦確認', 'ステージを再挑戦しますか?', '進行中のデータは破棄されます',
+                '編成して再挑戦', '同じ編成で再挑戦'}
+    fields = {}
+    for row in ocr(image, roi=roi):
+        x, y, w, h = row.box
+        if y >= 1110:
+            continue
+        text = ''.join(row.text.split()).replace('？', '?').lstrip('※')
+        if text not in expected or text in fields:
+            return None
+        fields[text] = row.box
+    if fields.keys() != expected:
+        return None
+    left, right = fields['編成して再挑戦'], fields['同じ編成で再挑戦']
+    if not (left[0] < 187 < left[0] + left[2] < 360 < right[0] < 505 < right[0] + right[2]
+            and abs(left[1] - right[1]) < 15):
+        return None
+    label = left if rebuild else right
+    if not confirm:
+        center = label[1] + label[3] // 2
+        if 980 <= center <= 1090:
+            return (187 if rebuild else 505), center
+        return None
+    if not tower_retry_selected(image, label) or tower_retry_selected(image, right if rebuild else left):
+        return None
+    x, y, w, h = ok_box
+    center = x + w // 2, y + h // 2
+    return center if 380 <= center[0] <= 630 and 1120 <= center[1] <= 1200 else None
+
+
 def tower_retry_dialog_roi(image):
     """Locate the orange header and the attached white body before reading it."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):

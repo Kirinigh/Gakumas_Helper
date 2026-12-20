@@ -70,7 +70,7 @@ def snapshot(store):
                 if best:
                     records[objective] = dict(score=best.score, steps=len(best.moves), stars=best.stars)
         idol = source.idols[doc["idol_card_id"]]
-        rows.append(dict(id=deck.id, name=deck.name, fingerprint=deck.fingerprint, document=doc,
+        rows.append(dict(id=deck.id, number=deck.number, name=deck.name, fingerprint=deck.fingerprint, document=doc,
                          idol=source.names[idol["characterId"]], title=idol["name"], plan=idol["planType"],
                          basics=len(source.master.idol_initial_cards(idol["id"])), seed=seed, records=records))
     return dict(day=day, active=store.selected(), decks=rows)
@@ -90,12 +90,15 @@ def execute(store, request):
     if action == "choices":
         source = catalog()
         layers = sorted({layer for _, layer in source.layers})
-        decks = [dict(id=deck.id, name=deck_label(deck, source), layer=deck.document["layer"])
+        decks = [dict(id=deck.id, number=deck.number, name=deck_label(deck, source), layer=deck.document["layer"])
                  for deck in store.list_decks()]
         return dict(layers=layers, decks=decks, active=store.selected())
     if action == "open":
         return dict(**snapshot(store), **definitions())
     if action == "refresh":
+        return snapshot(store)
+    if action == "reorder":
+        store.reorder(request["previous"], request["ordered"])
         return snapshot(store)
     if action == "import":
         imported = import_file(store, Path(request["path"]))

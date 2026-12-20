@@ -6,19 +6,18 @@ from agent.live_decision.idol_road_maa import _center
 from agent.live_decision.hiro_maa_device import hiro_maa_vision
 from agent.live_decision.idol_road_formation import read_formation_overview
 
-from .engine import Move, Route
+from .engine import Route
 from .playback import ATTRS, Playback
 from .seedlock import Observation, MoreEvidence, confirm, check_opening
 
 
 @dataclass
 class Settlement:
-    retry: bool
     stars: int | None = None
 
     def hiro_result(self, formation, result, *, stars, receipt, series):
         self.stars = stars
-        return "retry" if self.retry else "stop"
+        return "stop"
 
 
 class Session:
@@ -87,7 +86,7 @@ class Session:
                     seed = candidates[0]
                     self.store.lock(self.deck, self.day, seed)
                     self._save("locked", seed=seed, rows=data)
-                    self.report(f"编成 {self.deck.id} 今日种子 {seed} 已保存")
+                    self.report(f"编成 {self.deck.number} 今日种子 {seed} 已保存")
                     return seed, rows
             if len(rows) >= self.engine.turns:
                 raise ValueError("未取得唯一种子，保留最后一回合")
@@ -99,27 +98,12 @@ class Session:
 
     def _finish_sample(self, seed, turns_done, *, rebuild):
         destination = "返回编成设置" if rebuild else "同编成再挑战"
-        self.report(f"采样结束，自动跳过本局剩余回合，随后{destination}")
-        exam = self.engine.open(seed)
-        if not 0 <= turns_done < 256:
-            raise ValueError("已保存的采样回合无效")
-        for _ in range(turns_done):
-            exam, _ = self.engine.advance(exam, Move(("end",)))
-        # Search can take minutes. Re-observe before acting on the sample run.
-        self.player.wait("核对采样局", expected=[exam.frame])
-        while not exam.ended:
-            after, _ = self.engine.advance(exam, Move(("end",)))
-            self._save("finishing", seed=seed, turn=exam.current_turn)
-            self.player.skip_current(exam.remain_turn)
-            exam = after
-            if not exam.ended:
-                self.player.wait_skip_ready(exam.frame)
-        result = self.player.wait("采样局结算", settlement=True)
+        self.report(f"采样结束，从回合菜单选择再挑战，{destination}")
+        expected = self.engine.sample_frame(seed, turns_done)
+        self.player.wait("核对采样局", expected=[expected])
         self.check()
         self._save("retry", seed=seed)
-        self.battle.settle_hiro_tower(result, Settlement(retry=True))
-        self.check()
-        self.battle.enter_formation_retry(rebuild=rebuild)
+        self.battle.retry_from_exam(expected.remaining, rebuild=rebuild, check=self.check)
         if rebuild:
             # Wait for the configuration page but never press its challenge button.
             self.battle.poll(self._formation_page, "tower-return-to-formation", duration=35.)
@@ -178,7 +162,7 @@ class Session:
         result = self.player.wait("正式局结算", settlement=True)
         if result.score is None:
             raise ValueError("无法读取实机终分")
-        settlement = Settlement(retry=False)
+        settlement = Settlement()
         self.battle.settle_hiro_tower(result, settlement)
         self.store.finish(self.deck, self.day, seed, route, result.score, settlement.stars)
         self.report(f"第 {self.deck.document['layer']} 层完成，预计 {route.score:,}，实机 {result.score:,}，{settlement.stars} 星")

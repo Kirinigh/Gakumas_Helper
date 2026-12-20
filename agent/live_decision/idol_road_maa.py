@@ -43,7 +43,7 @@ from .exam_loop import (
 from .inventory import _inventory_ocr
 from .drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
 from .hiro_runtime import hiro_module, hiro_ui_templates
-from .hiro_maa_exam import guarded_tower_result
+from .hiro_maa_exam import guarded_sample_retry, guarded_tower_result
 from .hif_card_retry import read_exam_hand_strip, same_readable_resources, read_exam_select_markers
 from .hif_entry_round import read_entry_turn
 from .hif_upstream_ui import HIF_SKIP_RECOGNITION, upstream_drink_actions
@@ -96,9 +96,12 @@ from .idol_road_card_rules import (
     tower_stage_descriptions,
 )
 from .idol_road_navigation import (
+    tower_exam_menu,
+    tower_exam_retry,
     next_unseen_floor,
     tower_date_button,
     read_floor_overview,
+    sample_retry_target,
     read_tower_navigation,
     tower_retry_dialog_roi,
     read_tower_clear_result,
@@ -875,6 +878,47 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
     def enter_same_formation_retry(self):
         self.enter_formation_retry(rebuild=False)
+
+    def retry_from_exam(self, remaining, *, rebuild, check):
+        def menu(image):
+            point = tower_exam_menu(image)
+            if point and self.current_skip(image, remaining) and self.recognition('ProduceRecognitionHealthFlag', image):
+                return point
+            return None
+
+        self._tower_retry_result = None
+        point = self.poll(menu, 'tower-exam-menu')
+        check()
+        self.click(point, purpose='tower-exam-menu')
+        retry = self.poll(lambda image: tower_exam_retry(image, self.ocr), 'tower-exam-retry')
+        check()
+        self.click(retry, purpose='tower-exam-retry')
+        self.confirm_sample_retry(rebuild=rebuild, check=check)
+
+    def confirm_sample_retry(self, *, rebuild, check):
+        # Before every tap wait for the entire dialog to stop sliding.
+        def stable_point(confirm):
+            previous = None
+
+            def read(image):
+                nonlocal previous
+                ok = self.target('IdolRoadRetryConfirm', image)
+                point = sample_retry_target(image, self.ocr, rebuild=rebuild, confirm=confirm, ok_box=ok)
+                stable = point is not None and point == previous
+                previous = point
+                return point if stable else None
+
+            stage = 'confirm' if confirm else 'option'
+            return self.poll(read, f'tower-sample-retry-{stage}')
+
+        with guarded_sample_retry(self, rebuild):
+            self.check_screen_retry_budget()
+            label = stable_point(False)
+            check()
+            self.click(label, purpose='retry-rebuild-formation' if rebuild else 'retry-same-formation')
+            ok = stable_point(True)
+            check()
+            self.click(ok, purpose='retry-confirm')
 
     @guarded_tower_result
     def enter_formation_retry(self, *, rebuild):

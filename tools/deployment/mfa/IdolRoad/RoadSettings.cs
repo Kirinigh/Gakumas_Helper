@@ -152,7 +152,10 @@ internal sealed class RoadSettings : StackPanel
         try
         {
             if (options.All(item => item.Id != selected))
-                options.Add(new Entry(selected, $"#{selected}  ·  未载入"));
+            {
+                var missing = picker == _decks ? "指定编成未载入" : $"第 {selected} 层";
+                options.Add(new Entry(selected, missing));
+            }
             picker.ItemsSource = options;
             picker.SelectedItem = options.Single(item => item.Id == selected);
         }
@@ -208,15 +211,18 @@ internal sealed class RoadSettings : StackPanel
             if (version != _refresh) return;
             var levels = new List<Entry> { new(0, "当前楼层") };
             levels.AddRange(data["layers"]!.Values<int>().Select(layer => new Entry(layer, $"第 {layer} 层")));
-            var automatic = data.Value<int?>("active") is int active ? $"自动匹配   ·   已选 #{active}" : "自动匹配";
+            var rows = data["decks"]!.Children<JObject>().ToList();
+            var activeId = data.Value<int?>("active");
+            var selected = rows.FirstOrDefault(row => row.Value<int>("id") == activeId);
+            var automatic = selected == null ? "自动匹配" : $"自动匹配   ·   已选 #{selected["number"]}";
             var decks = new List<Entry> { new(0, automatic) };
-            foreach (var row in data["decks"]!.Children<JObject>())
+            foreach (var row in rows)
             {
                 int id = row.Value<int>("id");
                 int layer = row.Value<int>("layer");
                 var name = row.Value<string>("name")!;
                 var label = name.EndsWith($"{layer}F", StringComparison.Ordinal) ? name : $"{layer} 层   ·   {name}";
-                decks.Add(new Entry(id, $"#{id}   {label}", layer));
+                decks.Add(new Entry(id, $"#{row["number"]}   {label}", layer));
             }
             SetItems(_layers, levels, Number("road_layer"));
             SetItems(_decks, decks, Number("road_deck"));

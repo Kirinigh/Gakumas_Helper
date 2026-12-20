@@ -132,31 +132,6 @@ class Playback:
         self.dialog_confirmed = False
         battle.click(_center(skip), purpose=purpose)
 
-    def wait_skip_ready(self, expected):
-        """After locking, acknowledge turn changes without reclassifying unused cards."""
-        previous = None
-
-        def read(image):
-            nonlocal previous
-            self.check()
-            if self._confirm(image):
-                return None
-            if not self.battle.current_skip(image, expected.remaining):
-                previous = None
-                return None
-            if not self.battle.recognition("ProduceRecognitionHealthFlag", image):
-                return None
-            attribute, score = self.battle.read_exam_position(image)
-            if ATTRS.get(attribute) != expected.attribute or score != expected.score:
-                previous = None
-                return None
-            if previous is None:
-                previous = time.monotonic()
-            return True if time.monotonic() - previous >= .18 else None
-
-        self.battle.poll(read, f"采样局 T{expected.turn}", duration=35)
-        self.pending_action = None
-
     def _bind_menu(self, menu, selection, before):
         effect, effect_type, destination, minimum, maximum, options = menu
         cards = []

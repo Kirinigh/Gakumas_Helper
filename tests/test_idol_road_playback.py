@@ -37,6 +37,10 @@ class Engine:
             raise AssertionError("Unexpected opening seed")
         return position(1, 0)
 
+    def sample_frame(self, seed, turns_done):
+        assert seed == 123
+        return position(turns_done + 1, 0).frame
+
     def advance(self, before, move):
         score = before.score + (10 if move.token[0] == "play" else 0)
         return position(before.current_turn + 1, score), []
@@ -57,7 +61,6 @@ class Battle:
         self.state = position(1, 0)
         self.events = []
         self.log = Mock()
-        self.at_result = False
         self.screen_clear = None
         self.live_screen = None
 
@@ -90,9 +93,6 @@ class Battle:
             return (640, 730, 40, 70)
         return None
 
-    def read_exam_position(self, image):
-        return ("vocal", "dance", "visual")[("Vo", "Da", "Vi").index(image.frame.attribute)], image.score
-
     def pending_dialog_button(self, image, action):
         return None
 
@@ -119,9 +119,10 @@ class Battle:
     def settle_hiro_tower(self, result, attempts):
         self.events.append(attempts.hiro_result(None, result, stars=0 if result.failed else 3, receipt=None, series=None))
 
-    def enter_formation_retry(self, *, rebuild):
-        assert self.events[-1] == "retry"
-        self.events.append("rebuild" if rebuild else "same")
+    def retry_from_exam(self, remaining, *, rebuild, check):
+        check()
+        assert not self.state.ended and self.state.remain_turn == remaining
+        self.events.extend(["menu", "retry", "rebuild" if rebuild else "same"])
         self.state = position(1, 0)
 
 
@@ -140,7 +141,7 @@ def session(tmp_path, monkeypatch):
 
 def test_search_after_relock_returns_to_formation_before_search(session):
     session.options = Options("search", relock=True)
-    expected = ["tower-enter-challenge"] + ["tower-sample-skip"] * 5 + ["retry", "rebuild"]
+    expected = ["tower-enter-challenge"] + ["tower-sample-skip"] * 3 + ["menu", "retry", "rebuild"]
 
     def search():
         assert session.battle.events == expected
@@ -171,7 +172,7 @@ def test_forced_relock_rechecks_the_paused_sample(session, monkeypatch):
     session._run("exam", saved, lambda: RECORD)
     confirm.assert_called_once()
     assert len(confirm.call_args.args[1]) == 4
-    assert session.battle.events == ["tower-sample-skip"] * 5 + ["retry", "rebuild"]
+    assert session.battle.events == ["tower-sample-skip"] * 3 + ["menu", "retry", "rebuild"]
     assert session.store.pending("today") is None
 
 
@@ -194,7 +195,7 @@ def test_relock_keeps_matching_route_for_replay(session):
     session.store.lock(session.deck, "today", 123)
     session.store.publish(session.deck, "today", 123, "score", RECORD, Mock(document=session.deck.document))
     session._run("formation", {}, lambda: RECORD)
-    assert session.battle.events.count("tower-sample-skip") == 5
+    assert session.battle.events.count("tower-sample-skip") == 3
     assert session.battle.events.count("play") == 5
 
 
@@ -212,7 +213,7 @@ def test_changed_seed_never_replays_or_searches(session):
 
 def test_sample_search_retry_and_play_one_route(session):
     session._run("formation", {}, lambda: RECORD)
-    assert session.battle.events == ["tower-enter-challenge"] + ["tower-sample-skip"] * 5 + ["retry", "same"] + ["play"] * 5 + ["stop"]
+    assert session.battle.events == ["tower-enter-challenge"] + ["tower-sample-skip"] * 3 + ["menu", "retry", "same"] + ["play"] * 5 + ["stop"]
     assert session.store.pending("today") is None
     assert session.store.db.execute("SELECT expected,actual,stars FROM results").fetchone() == (50, 50, 3)
 
@@ -227,7 +228,7 @@ def test_resume_after_confirmed_sample_skip(session):
     session.store.lock(session.deck, "today", 123)
     session.battle.state = position(5, 0)
     session._run("exam", dict(phase="finishing", turn=4, seed=123), lambda: RECORD)
-    assert session.battle.events == ["tower-sample-skip", "retry", "same"] + ["play"] * 5 + ["stop"]
+    assert session.battle.events == ["menu", "retry", "same"] + ["play"] * 5 + ["stop"]
 
 
 def test_unconfirmed_skip_is_not_sent_twice(session):
@@ -246,7 +247,7 @@ def test_unconfirmed_return_keeps_retry_checkpoint_and_never_starts_a_game(sessi
     with pytest.raises(playback.ExamNoProgress, match="tower-return-to-formation"):
         session._run("exam", session.store.pending("today")[1], plan)
     plan.assert_not_called()
-    assert session.battle.events == ["tower-sample-skip"] * 5 + ["retry", "rebuild"]
+    assert session.battle.events == ["tower-sample-skip"] * 3 + ["menu", "retry", "rebuild"]
     assert session.store.pending("today")[1]["phase"] == "retry"
     assert session.store.seed(session.deck, "today") == 123
 
@@ -257,7 +258,7 @@ def test_search_resumes_finishing_a_sample_and_keeps_best_route(session):
     session.store.publish(session.deck, "today", 123, "score", RECORD, Mock(document=session.deck.document))
     session.battle.state = position(5, 0)
     session._run("exam", dict(phase="finishing", turn=4, seed=123), lambda: RECORD)
-    assert session.battle.events == ["tower-sample-skip", "retry", "rebuild"]
+    assert session.battle.events == ["menu", "retry", "rebuild"]
     assert session.store.best(session.deck, "today", 123, "score") == RECORD
     assert session.store.pending("today") is None
 
@@ -269,7 +270,7 @@ def test_play_can_still_resume_a_previously_locked_sample(session):
     assert saved["phase"] == "locked"
     session.options = replace(session.options, mode="play", relock=False)
     session._run("exam", saved, lambda: RECORD)
-    assert session.battle.events.count("tower-sample-skip") == 5
+    assert session.battle.events.count("tower-sample-skip") == 3
     assert session.battle.events.count("same") == 1
 
 

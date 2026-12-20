@@ -43,12 +43,12 @@ internal sealed class FormationClient(int profile) : IDisposable
     }
 
     public async Task<JObject> Request(string action, JObject? deck = null, string? name = null,
-        JObject? document = null, string? path = null)
+        JObject? document = null, string? path = null, int[]? previous = null, int[]? ordered = null)
     {
         var worker = _worker ??= Start();
         var request = new
         {
-            profile, action, name, document, path,
+            profile, action, name, document, path, previous, ordered,
             id = deck?.Value<int>("id"),
             original_name = deck?.Value<string>("name"),
             fingerprint = deck?.Value<string>("fingerprint")

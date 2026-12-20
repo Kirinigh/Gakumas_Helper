@@ -25,6 +25,16 @@ CREATE TABLE IF NOT EXISTS decks (
     document TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS by_content ON decks(fingerprint);
+CREATE TABLE IF NOT EXISTS deck_order (
+    deck INTEGER PRIMARY KEY REFERENCES decks(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL UNIQUE
+);
+-- Stable IDs remain the keys in saved Maa tasks, seeds and checkpoints.
+-- Old archives and newly recognized decks have no explicit rank and append in creation order.
+CREATE TEMP VIEW numbered_decks AS
+SELECT d.id, d.name, d.fingerprint, d.document,
+       ROW_NUMBER() OVER (ORDER BY o.position IS NULL, o.position, d.id) AS number
+FROM decks AS d LEFT JOIN deck_order AS o ON o.deck=d.id;
 CREATE TABLE IF NOT EXISTS selected (
     slot INTEGER PRIMARY KEY CHECK(slot=1),
     deck INTEGER REFERENCES decks(id) ON DELETE CASCADE
@@ -85,6 +95,7 @@ class Deck:
     name: str
     fingerprint: str
     document: dict
+    number: int
 
 
 class Archive:
@@ -117,19 +128,40 @@ class Archive:
         row = self.db.execute("SELECT deck FROM selected WHERE slot=1").fetchone()
         return row[0] if row else None
 
-    def get(self, deck_id=0):
-        if not deck_id:
-            deck_id = self.selected()
-        row = self.db.execute("SELECT * FROM decks WHERE id=?", (deck_id,)).fetchone()
+    @staticmethod
+    def _decode(row):
         if not row:
             raise ValueError("尚未选用有效编成，请先识别、导入或指定编号")
-        deck = Deck(*row[:3], json.loads(row[3]))
+        deck = Deck(*row[:3], json.loads(row[3]), row[4])
         if fingerprint(deck.document) != deck.fingerprint:
             raise ValueError("本地编成内容与指纹不符")
         return deck
 
+    def get(self, deck_id=0):
+        if not deck_id:
+            deck_id = self.selected()
+        return self._decode(self.db.execute("SELECT * FROM numbered_decks WHERE id=?", (deck_id,)).fetchone())
+
+    def by_number(self, number):
+        if number == 0:
+            return self.get()
+        return self._decode(self.db.execute("SELECT * FROM numbered_decks WHERE number=?", (number,)).fetchone())
+
     def list_decks(self):
-        return [self.get(row[0]) for row in self.db.execute("SELECT id FROM decks ORDER BY id")]
+        return [self._decode(row) for row in self.db.execute("SELECT * FROM numbered_decks ORDER BY number")]
+
+    def reorder(self, previous, ordered):
+        """Replace a complete ordering only if it still describes this archive."""
+        if (not isinstance(previous, list) or not isinstance(ordered, list)
+                or any(type(item) is not int for item in previous + ordered)
+                or len(previous) != len(ordered) or set(previous) != set(ordered)):
+            raise ValueError("编成排序无效，请刷新后再操作")
+        with self._transaction():
+            current = [row[0] for row in self.db.execute("SELECT id FROM numbered_decks ORDER BY number")]
+            if current != previous:
+                raise ValueError("编成列表已变化，请刷新后再排序")
+            self.db.execute("DELETE FROM deck_order")
+            self.db.executemany("INSERT INTO deck_order(position, deck) VALUES(?, ?)", enumerate(ordered, 1))
 
     def select(self, deck_id):
         with self._transaction():
@@ -151,7 +183,7 @@ class Archive:
                 deck_id = deck.id
             else:
                 row = self.db.execute(
-                    "SELECT id FROM decks WHERE fingerprint=? ORDER BY id IS ? DESC, id LIMIT 1",
+                    "SELECT id FROM numbered_decks WHERE fingerprint=? ORDER BY id IS ? DESC, number LIMIT 1",
                     (key, self.selected()),
                 ).fetchone()
                 if row and not duplicate:

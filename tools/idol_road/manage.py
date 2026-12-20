@@ -37,7 +37,7 @@ def show_decks(store):
                     scores.append(f"{title} {record.score:,}（预计 {record.stars} 星）")
         active = "✓" if current == deck.id else " "
         label = f"种子 {seed}" if seed is not None else "未锁种"
-        print(f"{active} {deck.id}  {deck.name}  {doc['layer']} 层  {len(doc['produce_cards'])} 张  {label}", *scores)
+        print(f"{active} {deck.number}  {deck.name}  {doc['layer']} 层  {len(doc['produce_cards'])} 张  {label}", *scores)
 
 
 def show_details(store, deck_id):
@@ -104,7 +104,7 @@ def import_records(store, source):
             engine = TowerEngine(deck.document)
             route = convert_route(engine, old_id, day, seed, score, json.loads(payload))
             best = store.publish(deck, day, seed, "score", route, engine)
-            print(f"编成 {deck.id} 已复核旧路线，今日最高分 {best.score:,}")
+            print(f"编成 {deck.number} 已复核旧路线，今日最高分 {best.score:,}")
             count += 1
     print(f"共复核 {count} 份记录，仅限已锁定相同今日种子的编成。")
 
@@ -151,7 +151,7 @@ def manage(store):
                 continue
             if command not in {"1", "2", "4", "5", "6", "8", "9", "10"}:
                 continue
-            deck = store.get(int(input("编成编号（回车使用当前） > ").strip() or 0))
+            deck = store.by_number(int(input("编成编号（回车使用当前） > ").strip() or 0))
             if command == "1":
                 show_details(store, deck.id)
             elif command == "2":
@@ -200,7 +200,7 @@ def main():
         elif args.list:
             show_decks(store)
         elif args.search is not None:
-            search_saved(store, args.deck, args.search, args.threads, args.objective)
+            search_saved(store, store.by_number(args.deck).id, args.search, args.threads, args.objective)
         else:
             manage(store)
 

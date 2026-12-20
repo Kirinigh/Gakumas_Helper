@@ -38,8 +38,33 @@ def _exam_dialog_words(label):
     return hiro_module('runtime.tower').DIALOG_WORDS if label.startswith('tower-') else ()
 
 
+def _check_sample_retry(host, frame, point, purpose, rebuild):
+    from .idol_road_navigation import sample_retry_target
+
+    # A sample restart always warns that the in-progress attempt is
+    # discarded. Require the exact prompt and target on a fresh frame.
+    dialog = frame.dialog
+    option = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
+    if (getattr(host, 'algorithm', None) != 'recorded'
+            or purpose not in (option, 'retry-confirm') or not dialog or dialog['kind'] != 'retry_confirm'
+            or dialog['title'] != '再挑戦確認' or hiro_module('runtime.tower').retry_cost(dialog)):
+        raise ValueError('无法确认免费再挑战，未点击')
+    warning = '進行中のデータは破棄されます'
+    body = ''.join(dialog.get('body', '').split())
+    guard = hiro_module('runtime.guard')
+    text = body.replace(warning, '', 1)
+    word = guard.word_at(frame, *point) or ''
+    if warning not in body or any(guard.contains(text, w) or guard.contains(word, w) for w in guard.HARD_WORDS):
+        raise ValueError('再挑战警告与采样局不符，未点击')
+    target = sample_retry_target(frame.img, host.ocr, rebuild=rebuild,
+                                 confirm=purpose == 'retry-confirm',
+                                 ok_box=host.target('IdolRoadRetryConfirm', frame.img))
+    if target is None or any(abs(a - b) > 5 for a, b in zip(point, target, strict=True)):
+        raise ValueError('再挑战弹窗或选项发生变化，未点击')
+
+
 @contextmanager
-def _guard_exam_clicks(host, label):
+def _guard_exam_clicks(host, label, *, sample_rebuild=None):
     """Check the final Maa target before its original dispatch and receipt, including choice panels."""
     screen = hiro_module('runtime.frame').Screen(SimpleNamespace(screenshot=host.capture), time.monotonic)
     tap_screen = maa_guard_screen(screen, getattr(host, 'context', None))
@@ -48,7 +73,10 @@ def _guard_exam_clicks(host, label):
     dispatch = host.click
 
     def click(point, *, purpose):
-        check_tap(tap_screen, *point, words)
+        if sample_rebuild is None:
+            check_tap(tap_screen, *point, words)
+        else:
+            _check_sample_retry(host, tap_screen.shot(), point, purpose, sample_rebuild)
         return dispatch(point, purpose=purpose)
 
     click.hiro_tap_checked = True
@@ -63,6 +91,13 @@ def guarded_tower_result(handler):
         with hiro_maa_ocr(host.ocr), _guard_exam_clicks(host, 'tower-result'):
             return handler(host, *args, **kwargs)
     return run
+
+
+@contextmanager
+def guarded_sample_retry(host, rebuild):
+    """Use the sample-only prompt policy for the two clicks inside a mid-exam retry."""
+    with hiro_maa_ocr(host.ocr), _guard_exam_clicks(host, 'tower-result', sample_rebuild=rebuild):
+        yield
 
 
 @contextmanager

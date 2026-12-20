@@ -46,6 +46,21 @@ def test_replay_projects_slot_to_instance_and_reuses_frames(native):
     process.assert_called_once()
 
 
+def test_reading_sample_replays_only_observed_skips_and_keeps_planned_line(native):
+    game, process = native
+    saved = game.from_commands(12, [dict(action=1, selects=[[1]])])
+    original = game.trace
+    process.return_value = dict(frames=[dict(frame(False), turn=i) for i in range(1, 5)],
+                                menus=[[], [], []], stars=0)
+    assert game.sample_frame(12, 3).turn == 4
+    process.assert_called_with("replay", game.setup, 12, moves=[{"action": -1}] * 3)
+    assert game.trace is original
+    game.verify(12, saved)
+    assert process.call_count == 2
+    with pytest.raises(ValueError, match="采样回合"):
+        game.sample_frame(12, game.turns)
+
+
 @pytest.mark.parametrize("wrong", [
     Route(201, 3, (Move(("play", 1), (Selection("copy", ("second",)),)),)),
     Route(200, 2, (Move(("play", 1), (Selection("copy", ("second",)),)),)),

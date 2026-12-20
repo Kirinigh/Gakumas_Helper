@@ -26,7 +26,8 @@ def check(client, sdk, loadout, nuget_config):
         subprocess.run(build, check=True)
         # Do not copy config, logs, existing databases or the launcher.
         for folder in ("python", "agent", "data", "resource", "runtimes/win-x64/native", "tools/idol_road"):
-            shutil.copytree(client / folder, sandbox / folder, dirs_exist_ok=True)
+            shutil.copytree(client / folder, sandbox / folder, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         if (client / ".local/card-art.txt").is_file():
             (sandbox / ".local").mkdir(exist_ok=True)
             shutil.copyfile(client / ".local/card-art.txt", sandbox / ".local/card-art.txt")
@@ -37,6 +38,7 @@ def check(client, sdk, loadout, nuget_config):
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
             assert db.execute("SELECT deck FROM selected").fetchall() == [(2,)]
             assert db.execute("SELECT id FROM decks ORDER BY id").fetchall() == [(1,), (2,)]
+            assert db.execute("SELECT deck FROM deck_order ORDER BY position").fetchall() == [(2,), (1,)]
             assert not db.execute("SELECT * FROM checkpoint").fetchall()
     print("Maa controls and archive smoke test passed")
 

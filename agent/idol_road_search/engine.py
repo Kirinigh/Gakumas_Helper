@@ -203,6 +203,17 @@ class TowerEngine:
     def from_commands(self, seed, commands):
         return self._load(seed, commands).route()
 
+    def sample_frame(self, seed, turns_done):
+        """Replay only the observed skips, leaving the planned route in memory."""
+        if type(turns_done) is not int or not 0 <= turns_done < self.turns:
+            raise ValueError("已保存的采样回合无效")
+        commands = [dict(action=-1) for _ in range(turns_done)]
+        response = worker.request("replay", self.setup, seed, moves=commands)
+        position = Trace.decode(seed, [-1] * turns_done, response).positions[-1]
+        if position.ended or position.current_turn != turns_done + 1:
+            raise ValueError("采样局已结束或回合不符")
+        return position.frame
+
     def open(self, seed):
         if self.trace is None or self.trace.positions[0].seed != seed:
             self._load(seed, [])

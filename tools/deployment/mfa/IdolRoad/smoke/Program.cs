@@ -6,6 +6,7 @@ using System.Runtime.Loader;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
@@ -207,8 +208,9 @@ internal static class Program
         WaitFor(() => Controls<Button>(manager).Any(b => b.Content as string == "编辑"), "Open archive");
         TestLibrary(manager);
         WaitFor(() => settings.Data!["road_deck"] == "2", "Backfill selected deck");
-        WaitFor(() => decks.ItemCount == 3 && decks.SelectedIndex == 2, "Refresh selected deck after editing");
-        if (main.OwnedWindows.Count != 0 || decks.SelectedItem?.ToString()?.Contains("牌序调整") != true)
+        WaitFor(() => decks.ItemCount == 3 && decks.SelectedIndex == 1, "Refresh renumbered deck after sorting");
+        string label = decks.SelectedItem?.ToString() ?? "";
+        if (main.OwnedWindows.Count != 0 || !label.StartsWith("#1 ") || !label.Contains("牌序调整"))
             throw new InvalidOperationException("The main task did not receive the selected number");
         CheckRender(main, "selected");
         main.Close();
@@ -223,6 +225,65 @@ internal static class Program
         if (scan.Entry != "IdolRoadScanFormation" || scan.RepeatCount != 1 || scan.Option!.Count != 1
             || scan.Option.Single().Data!["road_deck"] != "0" || task.RepeatCount != 4 || settings.Data!["road_deck"] != "1")
             throw new InvalidOperationException("Scan task is not isolated from the saved configuration");
+    }
+
+    private static Point StartPoint(Window manager, Control control)
+    {
+        var center = new Point(control.Bounds.Width / 2, control.Bounds.Height / 2);
+        return control.TranslatePoint(center, manager)
+            ?? throw new InvalidOperationException("Formation control not visible");
+    }
+
+    private static void DragRow(Window manager, ListBox library, int from, int to, bool cancel = false)
+    {
+        var source = (ListBoxItem)library.Items[from]!;
+        var number = source.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "FormationNumber");
+        var card = source.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "FormationCard");
+        var grip = card.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "FormationGrip");
+        var overlay = Controls<Canvas>(manager).Single(c => c.Name == "FormationDragLayer");
+        var numbers = library.GetVisualDescendants().OfType<TextBlock>()
+            .Where(t => t.Name == "FormationNumber").ToArray();
+        var fixedPositions = numbers.Select(n => StartPoint(manager, n)).ToArray();
+        var start = StartPoint(manager, grip);
+        var target = (ListBoxItem)library.Items[to]!;
+        var neighbour = target.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "FormationCard");
+        var end = new Point(start.X + 9, StartPoint(manager, target).Y);
+        var moved = ((JObject)source.Tag!).Value<int>("id");
+        if (number.Text != ((JObject)source.Tag!)["number"]!.ToString() || number.FontSize >= 17
+            || StartPoint(manager, number).X >= card.TranslatePoint(default, manager)!.Value.X
+            || start.X <= StartPoint(manager, card).X)
+            throw new InvalidOperationException("Expected fixed left number and right handle");
+        manager.MouseMove(start);
+        manager.MouseDown(start, MouseButton.Left);
+        manager.MouseMove(start + new Vector(0, 10), RawInputModifiers.LeftMouseButton);
+        Pump(90);
+        manager.MouseMove(end, RawInputModifiers.LeftMouseButton);
+        Pump(195);
+        var tracked = StartPoint(manager, grip);
+        if (overlay.Children.SingleOrDefault() != card || Math.Abs(tracked.Y - end.Y) > 1
+            || Math.Abs(tracked.X - end.X) > 1 || !fixedPositions.SequenceEqual(numbers.Select(n => StartPoint(manager, n)))
+            || library.Items[from] != source)
+            throw new InvalidOperationException("Dragging must move only cards, not slots or saved order");
+        var nextSlot = (ListBoxItem)library.Items[to + Math.Sign(from - to)]!;
+        if (target.ClipToBounds || Math.Abs(StartPoint(manager, neighbour).Y - StartPoint(manager, nextSlot).Y) > 1)
+            throw new InvalidOperationException("The neighbouring card did not slide into its visible slot");
+        if (cancel)
+        {
+            manager.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+            manager.KeyReleaseQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+        }
+        manager.MouseUp(end, MouseButton.Left);
+        if (cancel)
+        {
+            Pump(200);
+            if (library.Items[from] != source || overlay.Children.Count != 0 || !source.GetVisualDescendants().Contains(card))
+                throw new InvalidOperationException("Cancel did not restore the original row");
+            return;
+        }
+        WaitFor(() => ((JObject)((ListBoxItem)library.Items[to]!).Tag!).Value<int>("id") == moved,
+            $"Drag {from} to {to}");
+        if (library.SelectedIndex != to || overlay.Children.Count != 0)
+            throw new InvalidOperationException("Lost selection or retained a floating card on drop");
     }
 
     private static void TestLibrary(Window manager)
@@ -264,13 +325,42 @@ internal static class Program
         Click(manager, "删除");
         Click((Window)manager.OwnedWindows.Single(), "删除");
         WaitFor(() => library.ItemCount == 2, "Delete disposable deck");
+        Click(manager, "另存为");
+        var another = (Window)manager.OwnedWindows.Single();
+        Controls<TextBox>(another).Single(box => box.MaxLength == 96).Text = "牌序备选";
+        Click(another, "另存为");
+        WaitFor(() => library.ItemCount == 3, "Recreate deleted deck");
+        var replacement = (JObject)((ListBoxItem)library.Items[2]!).Tag!;
+        if (replacement.Value<int>("number") != 3 || replacement.Value<int>("id") == 3)
+            throw new InvalidOperationException("Expected number 3 with a fresh internal ID");
+        filter.Text = "牌序";
+        WaitFor(() => library.ItemCount == 2, "Filter two editable copies");
+        DragRow(manager, library, 1, 0);
+        filter.Text = "";
+        WaitFor(() => library.ItemCount == 3, "Show all after reorder");
+        if (((JObject)((ListBoxItem)library.Items[0]!).Tag!).Value<int>("id") != 1
+            || library.SelectedIndex != 1)
+            throw new InvalidOperationException("Filtered reorder changed a hidden slot or lost focus");
+        Click(manager, "删除");
+        Click((Window)manager.OwnedWindows.Single(), "删除");
+        WaitFor(() => library.ItemCount == 2, "Delete replacement");
+        DragRow(manager, library, 1, 0, cancel: true);
+        Pump(400);
+        DragRow(manager, library, 1, 0);
+        DragRow(manager, library, 0, 1);
+        DragRow(manager, library, 1, 0);
+        Click(manager, "刷新");
+        WaitFor(() => Controls<TextBlock>(manager).Any(text => text.Text == "选用中  #2"), "Refresh active number");
+        var numbers = Controls<TextBlock>(manager).Where(t => t.Name == "FormationNumber").Select(t => t.Text);
+        if (!numbers.SequenceEqual(new[] { "1", "2" }))
+            throw new InvalidOperationException("Displayed formation numbers did not follow the new order");
         Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
         Pump(550);
         CheckRender(manager, "dark");
         manager.Width = 820;
         manager.Height = 562;
         CheckRender(manager, "compact");
-        library.SelectedIndex = 1;
+        library.SelectedIndex = 0;
         Pump(200);
         Click(manager, "选用此编成");
     }

@@ -18,7 +18,7 @@ using static MFAAvalonia.Helper.RoadView;
 
 namespace MFAAvalonia.Helper;
 
-internal sealed class FormationWindow : SukiWindow
+internal sealed partial class FormationWindow : SukiWindow
 {
     private readonly FormationClient _client;
     private readonly ListBox _list = new() { Name = "FormationList" };
@@ -80,22 +80,26 @@ internal sealed class FormationWindow : SukiWindow
             Row(Button("导入编成", () => _ = Import()), Button("刷新", () => _ = Reload()), scan));
         var clear = Button("取消选用", () => _ = ClearSelection());
         clear.Padding = new Thickness(6);
-        var left = Panel(Rows("Auto,Auto,*,Auto", Text("我的编成", 16, true), _filter, _list,
+        var heading = Columns("*,Auto", Text("我的编成", 16, true), Text("拖动排序", 12, muted: true));
+        var left = Panel(Rows("Auto,Auto,*,Auto", heading, _filter, _list,
             Columns("*,Auto", _active, clear)));
         _layout = Rows("Auto,*,Auto", top, Columns("248,*", left, _detail),
             Columns("*,Auto", _status, Button("返回助手", Close)));
         _layout.Margin = new Thickness(20, 10, 20, 16);
-        Content = _layout;
+        Content = new Grid { Children = { _layout, _dragLayer } };
+        EnableReorder();
         _list.SelectionChanged += (_, _) => ShowDetails();
         _list.DoubleTapped += (_, args) =>
         {
-            if (args.Source is Control child && child.FindAncestorOfType<ListBoxItem>() is not null)
+            if (!_dragging && args.Source is Control child && child.FindAncestorOfType<ListBoxItem>() is not null)
                 _ = SelectDeck();
         };
         _filter.TextChanged += (_, _) => Filter(VisibleId);
         KeyDown += (_, args) =>
         {
-            if (args.Key == Key.Escape && !_busy) Close();
+            if (args.Key != Key.Escape || _busy) return;
+            if (_dragging) ResetDrag();
+            else Close();
         };
         Opened += async (_, _) =>
         {
@@ -110,6 +114,7 @@ internal sealed class FormationWindow : SukiWindow
         Closed += (_, _) =>
         {
             _closed = true;
+            ResetDrag();
             _timer.Stop();
             _client.Dispose();
             foreach (var picture in _pictures.Values) picture.Dispose();
@@ -117,7 +122,7 @@ internal sealed class FormationWindow : SukiWindow
     }
 
     private async Task<bool> Reload(string action = "refresh", JObject? deck = null, string? name = null,
-        JObject? document = null, string? path = null)
+        JObject? document = null, string? path = null, int[]? ordered = null)
     {
         if (_busy || _closed) return false;
         _busy = true;
@@ -127,7 +132,8 @@ internal sealed class FormationWindow : SukiWindow
         try
         {
             bool opening = Cards.Count == 0;
-            var state = await _client.Request(opening ? "open" : action, deck, name, document, path);
+            var previous = ordered == null ? null : _decks.Select(item => item.Value<int>("id")).ToArray();
+            var state = await _client.Request(opening ? "open" : action, deck, name, document, path, previous, ordered);
             if (_closed) return false;
             if (opening)
             {
@@ -142,6 +148,7 @@ internal sealed class FormationWindow : SukiWindow
             if (action == "copy" || action == "import") _filter.Text = "";
             if (opening || focus == 0) focus = _pinned > 0 ? _pinned : Active;
             Filter(state.Value<int?>("focus") ?? focus);
+            if (ordered != null && _list.SelectedIndex >= 0) _list.ScrollIntoView(_list.SelectedIndex);
             _status.Text = $"{_decks.Count} 份编成    ·    游戏日 {state["day"]}    ·    北京时间 04:00 更新";
             if (action is "select" or "unselect") Close();
             return true;
@@ -163,25 +170,24 @@ internal sealed class FormationWindow : SukiWindow
 
     private void Filter(int focus)
     {
+        ResetDrag();
         var query = _filter.Text?.Trim() ?? "";
         var rows = new List<ListBoxItem>();
         foreach (var deck in _decks)
         {
             var id = deck.Value<int>("id");
             var doc = deck["document"]!;
-            var subtitle = $"{deck["idol"]} · {doc["layer"]} 层 · #{id}";
-            if (!($"{deck["name"]} {subtitle}").Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+            int number = deck.Value<int>("number");
+            var subtitle = $"{deck["idol"]} · {doc["layer"]} 层";
+            var searchable = $"#{number} {deck["name"]} {subtitle}";
+            if (!searchable.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
             var title = Text((id == Active ? "✓  " : "") + deck.Value<string>("name"), 14, true);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             title.MaxLines = 2;
-            rows.Add(new ListBoxItem
-            {
-                Tag = deck,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = new StackPanel { Spacing = 5, Margin = new Thickness(2, 6), Children = { title, Text(subtitle, 12, muted: true) } }
-            });
+            rows.Add(new FormationRow(deck, title, subtitle));
         }
-        _active.Text = Active == 0 ? "未选用" : $"选用中  #{Active}";
+        var active = _decks.FirstOrDefault(deck => deck.Value<int>("id") == Active);
+        _active.Text = active == null ? "未选用" : $"选用中  #{active["number"]}";
         _list.ItemsSource = rows;
         _list.SelectedItem = rows.FirstOrDefault(item => ((JObject)item.Tag!).Value<int>("id") == focus) ?? rows.FirstOrDefault();
         ShowDetails();

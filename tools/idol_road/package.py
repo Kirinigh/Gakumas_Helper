@@ -24,6 +24,7 @@ NATIVE_SHA256 = "0844f8fb711b36da3a7e0f1dd0cace819e437fea65fa235c890e8e69fb95ca4
 OVERLAY = (
     "agent/custom/action/produce.py",
     "agent/live_decision/high_score/gkms_master_forms.py",
+    "agent/live_decision/hiro_maa_exam.py",
     "agent/live_decision/idol_road_choice.py",
     "agent/live_decision/idol_road_formation.py",
     "agent/live_decision/idol_road_maa.py",
