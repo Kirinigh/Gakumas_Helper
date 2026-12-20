@@ -1,0 +1,9 @@
+# Idol Road scanner and simulator
+
+The optional Windows scanner uses the regular opening-deal and schedule code from [gakumas-engine](https://github.com/huochai67/gakumas-engine/tree/3df9ba6a1ce951f8856c9273f8f7b35c35e0d4d2/crates/engine-bench/src/seedlock) at commit `3df9ba6a1ce951f8856c9273f8f7b35c35e0d4d2` (MIT, copyright 2026 NiceFish4520). The build copies the exact upstream license to `data/idol_road/LICENSE.seedlock-fast` alongside the executable.
+
+The adapter extracts the regular-deal path, calculates the available attribute count from the remaining allocation when only a prefix has been observed, partitions the nonzero candidate range, and checks observed draw batches. It does not link the upstream battle engine. The corresponding build inputs in this repository are `tools/idol_road/build.py` and `tools/idol_road/seedlock.rs`. To rebuild on Windows x64, install a stable Rust compiler, obtain a checkout containing the pinned Git object, and run `python tools/idol_road/build.py <path-to-gakumas-engine>`.
+
+The high-score task uses `idol-road-engine.exe`, built separately from the same gakumas-engine v0.5.1 commit. The executable links the MIT-licensed engine-core and engine-corpus crates. See `data/idol_road/LICENSE.gakumas-engine`. The local adapter under `tools/idol_road/engine` includes a patch for Tower status effects and conditions. The planner adapts the fixed-seed prefix and endgame algorithms previously used by the local tower-assistant. The build applies the patch in an isolated tree and exports the shared pinned catalog to `tower-master.gkmp`.
+
+The catalog, vision helpers and the original climbing policies use the existing distribution described in [HIRO-RUST-OCR.md](HIRO-RUST-OCR.md). The local test package is based on Helper v1.0.5. No personal game captures or account data are required to build it.

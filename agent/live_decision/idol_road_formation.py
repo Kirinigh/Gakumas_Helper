@@ -158,7 +158,16 @@ def scrolled_formation_row_top(image, toward_bottom):
     """Measure the full row that anchors the two visible rows at this edge."""
     if toward_bottom:
         return _card_row_top(image, 460, through=28, verify_height=True)
-    return _card_row_top(image, 375, 29, through=42, verify_height=True)
+    top = _card_row_top(image, 375, 29, through=42, verify_height=True)
+    if top is not None:
+        return top
+    # During rebound the lower tile border can disappear. Require two
+    # independent upper edges at the expected pitch and horizontal offsets.
+    first = _card_row_top(image, 375, 29, through=42)
+    second = _card_row_top(image, 471, 154, through=42)
+    if first is not None and second == first + 96:
+        return first
+    return None
 
 
 def _active_formation_cell(cell):
@@ -208,7 +217,7 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
 
 
 @lru_cache(maxsize=1)
-def _formation_item_icon_library(directory, size):
+def _formation_memory_icon_library(directory, size):
     items = hiro_module('vision.items')
     folder = hiro_route_file(Path('assets/pack/icons/pitem/index.json')).parent
     library = items.IconLibrary.load(folder, size)
@@ -248,7 +257,7 @@ def _formation_item_icon_library(directory, size):
 def _formation_item_asset(image, directory, left, top, size, *, compatible_assets=None):
     """Run Hiro's masked icon match at the formation tile size and position."""
     try:
-        library, min_score, min_margin = _formation_item_icon_library(directory, size)
+        library, min_score, min_margin = _formation_memory_icon_library(directory, size)
     except (ImportError, FileNotFoundError):
         return None
     crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5, 2)

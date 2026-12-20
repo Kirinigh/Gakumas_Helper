@@ -222,10 +222,7 @@
       "entry": "IdolRoad",
       "option": [
         "偶像之路目标偶像",
-        "偶像之路自动回忆",
-        "偶像之路出牌策略",
-        "偶像之路必须三星",
-        "偶像之路失败重试次数"
+        "偶像之路运行模式"
       ],
       "default_check": true,
       "doc": "$偶像之路说明",
@@ -2190,6 +2187,202 @@
         }
       ],
       "label": "$启用领取任务"
+    },
+    "偶像之路运行模式": {
+      "type": "select",
+      "label": "$偶像之路运行模式",
+      "description": "$偶像之路模式说明",
+      "default_case": "climb",
+      "cases": [
+        {
+          "name": "climb",
+          "label": "$偶像之路自动爬塔",
+          "option": [
+            "偶像之路自动回忆",
+            "偶像之路出牌策略",
+            "偶像之路必须三星",
+            "偶像之路失败重试次数"
+          ],
+          "pipeline_override": {}
+        },
+        {
+          "name": "auto",
+          "label": "$偶像之路高分挑战",
+          "option": [
+            "偶像之路搜索设置",
+            "偶像之路高分操作",
+            "偶像之路搜索目标"
+          ],
+          "pipeline_override": {
+            "IdolRoad": {
+              "next": [
+                "IdolRoadSearch"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "偶像之路高分操作": {
+      "type": "select",
+      "label": "$偶像之路高分操作",
+      "description": "$偶像之路高分操作说明",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "search",
+          "label": "$偶像之路仅搜索",
+          "option": [
+            "偶像之路重新锁种"
+          ],
+          "pipeline_override": {
+            "IdolRoadSearch": {
+              "custom_action_param": {
+                "mode": "search"
+              }
+            }
+          }
+        },
+        {
+          "name": "play",
+          "label": "$偶像之路仅重放",
+          "option": [
+            "偶像之路重新锁种"
+          ],
+          "pipeline_override": {
+            "IdolRoadSearch": {
+              "custom_action_param": {
+                "mode": "play"
+              }
+            }
+          }
+        },
+        {
+          "name": "auto",
+          "label": "$偶像之路搜索重放",
+          "option": [
+            "偶像之路重新锁种"
+          ],
+          "pipeline_override": {
+            "IdolRoadSearch": {
+              "custom_action_param": {
+                "mode": "auto"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "偶像之路搜索设置": {
+      "type": "input",
+      "label": "$偶像之路搜索设置",
+      "description": "$偶像之路搜索设置说明",
+      "inputs": [
+        {
+          "name": "road_layer",
+          "label": "$偶像之路指定楼层",
+          "default": "0",
+          "pipeline_type": "int",
+          "verify": "^(0|[1-9]\\d{0,2})$",
+          "pattern_msg": "$偶像之路参数提示"
+        },
+        {
+          "name": "road_deck",
+          "label": "$偶像之路编成编号",
+          "default": "0",
+          "pipeline_type": "int",
+          "verify": "^(0|[1-9]\\d{0,8})$",
+          "pattern_msg": "$偶像之路参数提示"
+        },
+        {
+          "name": "road_profile",
+          "label": "$偶像之路档案编号",
+          "default": "1",
+          "pipeline_type": "int",
+          "verify": "^[1-9]\\d{0,5}$",
+          "pattern_msg": "$偶像之路参数提示"
+        },
+        {
+          "name": "road_seconds",
+          "label": "$偶像之路搜索秒数",
+          "default": "300",
+          "pipeline_type": "int",
+          "verify": "^[1-9]\\d{0,4}$",
+          "pattern_msg": "$偶像之路参数提示"
+        },
+        {
+          "name": "road_threads",
+          "label": "$偶像之路搜索线程",
+          "default": "0",
+          "pipeline_type": "int",
+          "verify": "^([0-9]|[1-5][0-9]|6[0-4])$",
+          "pattern_msg": "$偶像之路参数提示"
+        }
+      ],
+      "pipeline_override": {
+        "IdolRoadSearchSettings": {
+          "attach": {
+            "layer": "{road_layer}",
+            "deck": "{road_deck}",
+            "profile": "{road_profile}",
+            "seconds": "{road_seconds}",
+            "threads": "{road_threads}"
+          }
+        }
+      }
+    },
+    "偶像之路搜索目标": {
+      "type": "select",
+      "label": "$偶像之路搜索目标",
+      "default_case": "score",
+      "cases": [
+        {
+          "name": "score",
+          "label": "$偶像之路最高分",
+          "pipeline_override": {
+            "IdolRoadSearch": {
+              "attach": {
+                "objective": "score"
+              }
+            }
+          }
+        },
+        {
+          "name": "stars",
+          "label": "$偶像之路三星优先",
+          "pipeline_override": {
+            "IdolRoadSearch": {
+              "attach": {
+                "objective": "stars"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "偶像之路重新锁种": {
+      "type": "switch",
+      "label": "$偶像之路重新锁种",
+      "description": "$偶像之路锁种说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "IdolRoadSearchSettings": {
+              "enabled": true
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "IdolRoadSearchSettings": {
+              "enabled": false
+            }
+          }
+        }
+      ]
     },
     "偶像之路目标偶像": {
       "type": "select",

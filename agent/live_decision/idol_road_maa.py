@@ -446,10 +446,12 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self.enter_idol_road(idol)
 
     def enter_idol_road(self, idol):
+        from .idol_road_navigation import tower_entry_header
+
         settle = hiro_module('runtime.tower_play').ACT_WAIT_S
 
         def read(image):
-            if _battle_dialog_header(image) is not None:
+            if tower_entry_header(image) is not None:
                 # Maa owns the resume click. Other dialogs can cover live navigation buttons.
                 return ('resume', None) if self.recognition('IdolRoadResumeSaved', image) else None
             rows = self.ocr(image)
@@ -511,7 +513,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return
         raise ValueError('idol_road_entry_did_not_reach_target')
 
-    def enter_challengeable_floor(self, tower_run=None, *, attempts=None, target_stars=3):
+    def enter_challengeable_floor(self, tower_run=None, *, attempts=None, target_stars=3, requested_layer=None, idol=None):
         from .hiro_maa_device import held_swipe
 
         if attempts is not None:
@@ -522,7 +524,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
         def read(image):
             nonlocal previous
-            floor = read_floor_overview(image, self.ocr(image), self.target('IdolRoadStartFlag', image))
+            floor = read_floor_overview(image, self.ocr(image), self.target('IdolRoadStartFlag', image), idol=idol)
             if floor is None:
                 previous = None
                 return None
@@ -535,6 +537,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
         floor = self.poll(read, 'floor-overview')
         origin = floor.number
+        if requested_layer == 0:
+            requested_layer = origin
         inspected = {}
         step_distance = navigation.NAV_PX0
         max_swipes = navigation.NAV_MAX_MOVES
@@ -547,13 +551,17 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 if same_floor:
                     break
             eligible = floor.challenge is not None and floor.stars < target_stars
+            if requested_layer is not None:
+                if floor.number == requested_layer and floor.challenge is None:
+                    raise ValueError(f'第 {requested_layer} 层未解锁或无法确认挑战按钮')
+                eligible = floor.number == requested_layer
             if eligible and tower_run is not None:
                 eligible = tower_run.pick_layer([dict(layer=floor.number, stars=floor.stars, unlocked=True)]) is not None
             if eligible:
                 self.click(floor.challenge, purpose=f'floor-challenge-{floor.number}')
                 return
             inspected[floor.number] = floor
-            target = next_unseen_floor(origin, inspected)
+            target = requested_layer if requested_layer is not None else next_unseen_floor(origin, inspected)
             if target is None or moves == max_swipes:
                 break
 
@@ -576,6 +584,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             measured = (step_distance + distance / moved) / 2 if moved else step_distance * 1.6
             step_distance = min(navigation.NAV_PX_MAX, max(navigation.NAV_PX_MIN, measured))
             floor = after
+        if requested_layer is not None:
+            raise ValueError(f'未能定位指定的第 {requested_layer} 层')
         goal = '未满三星' if target_stars == 3 else '未通关'
         raise ValueError(f'偶像之路总览未找到可挑战的{goal}楼层')
 
@@ -657,6 +667,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             from .high_score.tower_gnrpa import load_rust_tower
 
             _, hiro_tables = load_rust_tower()
+        elif algorithm == 'recorded':
+            # Recorded runs only need the card catalog and screen reader.
+            hiro_tables = hiro_module('bench_bridge.tower')
         elif supports_native_policy(algorithm):
             from .high_score.tower_gnrpa import load_native_tower
 
@@ -722,7 +735,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             stage = tower_stage_rules(self.loadout.overview.layer, stage_id) if stage_id is not None else None
             if native and stage is None and self.timeline:
                 raise ValueError('idol_road_native_gimmick_variant_unread')
-        if native:
+        if native and algorithm != 'recorded':
             from .high_score.tower_gnrpa import RustTowerStageBindingMissing, resolve_rust_tower_stage
 
             try:
@@ -788,7 +801,11 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             if len(limits) > 1:
                 raise ValueError('idol_road_formation_item_use_limit_ambiguous:' + item_id)
             self.item_uses[item_id] = next(iter(limits), None)
-        if native:
+        if algorithm == 'recorded':
+            from .idol_road_native import TowerCardCatalog
+
+            self.native_rules = TowerCardCatalog(self.kernel)
+        elif native:
             from .idol_road_native import NativeTowerRules
 
             self.native_rules = NativeTowerRules(self.kernel, stage, items=native_items)
@@ -856,9 +873,14 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         if cache is not None and cache.screen_challenge(retry=True)['count'] >= self._screen_retry_limit:
             raise ValueError('idol_road_retry_limit_reached')
 
-    @guarded_tower_result
     def enter_same_formation_retry(self):
+        self.enter_formation_retry(rebuild=False)
+
+    @guarded_tower_result
+    def enter_formation_retry(self, *, rebuild):
         tower_dialog = hiro_module('vision.tower').tower_dialog
+        option = '編成して再挑戦' if rebuild else '同じ編成で再挑戦'
+        name = 'rebuild-formation' if rebuild else 'same-formation'
 
         def dialog(image):
             roi = tower_retry_dialog_roi(image)
@@ -876,14 +898,15 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 return None
             if scene[1].get('cost'):
                 raise ValueError('idol_road_retry_dialog_shows_cost')
-            same = [box for value, box in rows if '同じ編成で再挑戦' in value]
+            # A merged OCR box covering both rows is not a safe click target.
+            choices = [box for value, box in rows if option in value and value.count('再挑戦') == 1]
             ok = self.target('IdolRoadRetryConfirm', image)
-            if len(same) != 1 or ok is None:
+            if len(choices) != 1 or ok is None:
                 return None
             ox, oy = _center(ok)
             # Hiro locates the footer independently of the dialog text.
             # Rounded corners can end the white text region above the OK center.
-            return (tuple(same[0]), ok) if x <= ox < x + w and 900 <= oy <= 1260 else None
+            return (tuple(choices[0]), ok) if x <= ox < x + w and 900 <= oy <= 1260 else None
 
         def retry_page(image):
             found = dialog(image)
@@ -906,11 +929,11 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 self._tower_retry_result = None
             return None
 
-        label, _ = self.poll(retry_page, 'same-formation-retry-dialog')
+        label, _ = self.poll(retry_page, f'{name}-retry-dialog')
         self.check_screen_retry_budget()
         self._tower_retry_result = None
-        self.click(_center(label), purpose='retry-same-formation')
-        _, ok = self.poll(dialog, 'same-formation-retry-confirm')
+        self.click(_center(label), purpose=f'retry-{name}')
+        _, ok = self.poll(dialog, f'{name}-retry-confirm')
         self.click(_center(ok), purpose='retry-confirm')
 
     def read_tower_opening(self, image):
@@ -2366,8 +2389,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                     screen_run.best[layer] = screen_run.best.pop(None)
             verdict = attempts.verdict(screen_run, layer, cleared, stars) if attempts else screen_run.after_result(
                 layer, cleared=cleared, stars=stars)
+        # A single recorded run ends by design, independently of the climb retry limit.
+        reported = 'complete' if verdict == 'stop' and getattr(self, 'algorithm', None) == 'recorded' else verdict
         self.log(dict(event='hiro_tower_result', layer=layer, rank=result.rank, score=result.score,
-                      stars=stars, verdict=verdict, failed=failed))
+                      stars=stars, verdict=reported, failed=failed))
         if verdict == 'retry':
             target = self.poll(lambda image: result_button('IdolRoadRetry', image), 'tower-result-retry')
             self.click(_center(target), purpose='tower-result-retry')

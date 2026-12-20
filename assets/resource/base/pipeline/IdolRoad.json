@@ -23,6 +23,37 @@
       "IdolRoadNavigate"
     ]
   },
+  "IdolRoadScanFormation": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "IdolRoadSearch",
+    "custom_action_param": {
+      "mode": "read"
+    }
+  },
+  "IdolRoadSearch": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "IdolRoadSearch",
+    "custom_action_param": {
+      "mode": "search"
+    },
+    "attach": {
+      "objective": "score"
+    }
+  },
+  "IdolRoadSearchSettings": {
+    "enabled": false,
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "attach": {
+      "layer": 0,
+      "deck": 0,
+      "profile": 1,
+      "seconds": 300,
+      "threads": 0
+    }
+  },
   "IdolRoadResumeDate": {
     "recognition": "Custom",
     "custom_recognition": "IdolRoadDateNotice",

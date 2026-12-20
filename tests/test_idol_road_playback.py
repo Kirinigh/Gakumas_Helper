@@ -1,0 +1,344 @@
+"""Exercise the fixed-route controller against deterministic screen and menu fixtures."""
+
+from types import SimpleNamespace
+from contextlib import closing
+from dataclasses import replace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from agent.live_decision import idol_road_choice
+from agent.idol_road_search import live, playback
+from agent.idol_road_search.live import Session
+from agent.idol_road_search.store import Archive
+from agent.idol_road_search.engine import Face, Move, Route, Position
+from agent.idol_road_search.options import Options
+from agent.live_decision.idol_road_native import NativeChoice
+from agent.live_decision.high_score.contracts import CardRef, ActionKind
+
+
+def position(turn, score, *, extra_turn=False):
+    # Use the worker's frame format, including the attribute on any extra turn.
+    return Position.decode(123, turn - 1, dict(
+        turn=turn, remaining=6 - turn + int(extra_turn), attribute=(1, 2, 3, 1, 2, 2)[turn - 1],
+        hand=[["left", "left", 1], ["right", "right", 1]], ended=turn == 6 and not extra_turn,
+        score=score, stamina=70, block=0, review=0, aggressive=0, plays=1,
+    ))
+
+
+class Engine:
+    turns = 5
+    faces = (Face("left", 1), Face("right", 1))
+    initial = (True, False)
+
+    def open(self, seed):
+        if seed != 123:
+            raise AssertionError("Unexpected opening seed")
+        return position(1, 0)
+
+    def advance(self, before, move):
+        score = before.score + (10 if move.token[0] == "play" else 0)
+        return position(before.current_turn + 1, score), []
+
+    def name(self, face):
+        return face.card_id
+
+    def verify(self, seed, route):
+        assert seed == 123 and route == RECORD
+
+
+RECORD = Route(50, 3, (Move(("play", 1)),) * 5)
+
+
+class Battle:
+    def __init__(self):
+        self.native_rules = SimpleNamespace(cards={("left", 1): ["a"], ("right", 1): ["b"]})
+        self.state = position(1, 0)
+        self.events = []
+        self.log = Mock()
+        self.at_result = False
+        self.screen_clear = None
+        self.live_screen = None
+
+    def capture(self):
+        return self.state
+
+    def poll(self, read, purpose, **kwargs):
+        for _ in range(5):
+            hit = read(self.state)
+            if hit is not None:
+                return hit
+        raise playback.ExamNoProgress(purpose)
+
+    def target(self, name, image):
+        assert name == "IdolRoadStart"
+        return (100, 1020, 110, 45)
+
+    def formation_ocr(self, image):
+        return []
+
+    def observe_live(self, image):
+        frame = image.frame
+        observation = SimpleNamespace(turns=image.remain_turn, attribute=("vocal", "dance", "visual")[
+            ("Vo", "Da", "Vi").index(frame.attribute)], score=image.score, stamina=frame.stamina,
+            genki=0, hand=("a", "b"), playable=(0, 1))
+        return SimpleNamespace(observation=observation)
+
+    def current_skip(self, image, remaining):
+        if image.remain_turn == remaining:
+            return (640, 730, 40, 70)
+        return None
+
+    def read_exam_position(self, image):
+        return ("vocal", "dance", "visual")[("Vo", "Da", "Vi").index(image.frame.attribute)], image.score
+
+    def pending_dialog_button(self, image, action):
+        return None
+
+    def recognition(self, name, image):
+        return name == "ProduceRecognitionHealthFlag" and not image.ended
+
+    def click(self, point, *, purpose):
+        self.events.append(purpose)
+        if purpose == "tower-sample-skip":
+            self.state = position(self.state.current_turn + 1, self.state.score)
+        else:
+            assert purpose == "tower-enter-challenge"
+
+    def submit(self, before, action):
+        assert action.card_instance_id == "right" and action.source_slot == 1
+        self.events.append("play")
+        self.state = position(self.state.current_turn + 1, self.state.score + 10)
+
+    def read_hiro_tower_settlement(self, image):
+        if image.ended:
+            return SimpleNamespace(score=image.score, failed=image.score == 0)
+        return None
+
+    def settle_hiro_tower(self, result, attempts):
+        self.events.append(attempts.hiro_result(None, result, stars=0 if result.failed else 3, receipt=None, series=None))
+
+    def enter_formation_retry(self, *, rebuild):
+        assert self.events[-1] == "retry"
+        self.events.append("rebuild" if rebuild else "same")
+        self.state = position(1, 0)
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    tick = iter(range(500))
+    monkeypatch.setattr(playback, "time", SimpleNamespace(monotonic=lambda: next(tick)))
+    monkeypatch.setattr(live, "read_formation_overview", lambda rows: SimpleNamespace(layer=1))
+    monkeypatch.setattr(live, "confirm", lambda *args: [123])
+    with closing(Archive(root=tmp_path, clock=lambda: "today")) as store:
+        deck = store.save(dict(tower_id="tower_001-test", layer=1, mechanic="exam_review", exam={}, idol_card_id="test",
+                               starting_stamina=70, max_stamina=70, produce_item_ids=[], score_bonus_permils={},
+                               produce_cards=[dict(id="a", upgrade_count=1)]))
+        yield Session(Battle(), store, deck, Engine(), "today", Options("auto"), Mock(), Mock())
+
+
+def test_search_after_relock_returns_to_formation_before_search(session):
+    session.options = Options("search", relock=True)
+    expected = ["tower-enter-challenge"] + ["tower-sample-skip"] * 5 + ["retry", "rebuild"]
+
+    def search():
+        assert session.battle.events == expected
+        assert session.store.pending("today") is None
+        return RECORD
+
+    plan = Mock(side_effect=search)
+    session._run("formation", {}, plan)
+    plan.assert_called_once()
+    assert session.battle.events == expected
+    assert session.store.seed(session.deck, "today") == 123
+    assert session.store.db.execute("SELECT count(*) FROM results").fetchone() == (0,)
+
+
+def test_replay_only_defaults_to_no_sampling(session):
+    session.options = Options("play")
+    session.store.lock(session.deck, "today", 123)
+    session._run("formation", {}, lambda: RECORD)
+    assert session.battle.events == ["tower-enter-challenge"] + ["play"] * 5 + ["stop"]
+
+
+def test_forced_relock_rechecks_the_paused_sample(session, monkeypatch):
+    session.options = Options("search", relock=True)
+    session._sample({})
+    _, saved = session.store.pending("today")
+    confirm = Mock(return_value=[123])
+    monkeypatch.setattr(live, "confirm", confirm)
+    session._run("exam", saved, lambda: RECORD)
+    confirm.assert_called_once()
+    assert len(confirm.call_args.args[1]) == 4
+    assert session.battle.events == ["tower-sample-skip"] * 5 + ["retry", "rebuild"]
+    assert session.store.pending("today") is None
+
+
+def test_replay_only_wont_resume_an_unfinished_sample(session):
+    session.options = Options("play")
+    with pytest.raises(ValueError, match="不会继续采样"):
+        session._run("exam", {"phase": "sample"}, Mock())
+    assert not session.battle.events
+
+
+def test_replay_explicit_relock_requires_a_saved_route(session):
+    session.options = Options("play", relock=True)
+    with pytest.raises(ValueError, match="请先搜索"):
+        session._run("formation", {}, Mock())
+    assert not session.battle.events
+
+
+def test_relock_keeps_matching_route_for_replay(session):
+    session.options = Options("play", relock=True)
+    session.store.lock(session.deck, "today", 123)
+    session.store.publish(session.deck, "today", 123, "score", RECORD, Mock(document=session.deck.document))
+    session._run("formation", {}, lambda: RECORD)
+    assert session.battle.events.count("tower-sample-skip") == 5
+    assert session.battle.events.count("play") == 5
+
+
+def test_changed_seed_never_replays_or_searches(session):
+    session.options = Options("play", relock=True)
+    session.store.lock(session.deck, "today", 111)
+    session.store.publish(session.deck, "today", 111, "score", RECORD, Mock(document=session.deck.document))
+    plan = Mock()
+    with pytest.raises(ValueError, match="原打法已失效"):
+        session._run("formation", {}, plan)
+    plan.assert_not_called()
+    assert session.store.best(session.deck, "today", 123, "score") is None
+    assert not session.battle.events.count("play")
+
+
+def test_sample_search_retry_and_play_one_route(session):
+    session._run("formation", {}, lambda: RECORD)
+    assert session.battle.events == ["tower-enter-challenge"] + ["tower-sample-skip"] * 5 + ["retry", "same"] + ["play"] * 5 + ["stop"]
+    assert session.store.pending("today") is None
+    assert session.store.db.execute("SELECT expected,actual,stars FROM results").fetchone() == (50, 50, 3)
+
+
+def test_known_seed_skips_sampling_and_retry(session):
+    session.store.lock(session.deck, "today", 123)
+    session._run("formation", {}, lambda: RECORD)
+    assert session.battle.events == ["tower-enter-challenge"] + ["play"] * 5 + ["stop"]
+
+
+def test_resume_after_confirmed_sample_skip(session):
+    session.store.lock(session.deck, "today", 123)
+    session.battle.state = position(5, 0)
+    session._run("exam", dict(phase="finishing", turn=4, seed=123), lambda: RECORD)
+    assert session.battle.events == ["tower-sample-skip", "retry", "same"] + ["play"] * 5 + ["stop"]
+
+
+def test_unconfirmed_skip_is_not_sent_twice(session):
+    session.store.lock(session.deck, "today", 123)
+    session.battle.state = position(4, 0)
+    with pytest.raises(ValueError, match="不符"):
+        session._run("exam", dict(phase="finishing", turn=4, seed=123), lambda: RECORD)
+    assert session.battle.events == []
+
+
+def test_unconfirmed_return_keeps_retry_checkpoint_and_never_starts_a_game(session, monkeypatch):
+    session.options = replace(session.options, mode="search", relock=True)
+    session._sample({})
+    monkeypatch.setattr(live, "read_formation_overview", lambda rows: SimpleNamespace(layer=2))
+    plan = Mock()
+    with pytest.raises(playback.ExamNoProgress, match="tower-return-to-formation"):
+        session._run("exam", session.store.pending("today")[1], plan)
+    plan.assert_not_called()
+    assert session.battle.events == ["tower-sample-skip"] * 5 + ["retry", "rebuild"]
+    assert session.store.pending("today")[1]["phase"] == "retry"
+    assert session.store.seed(session.deck, "today") == 123
+
+
+def test_search_resumes_finishing_a_sample_and_keeps_best_route(session):
+    session.options = Options("search", relock=True)
+    session.store.lock(session.deck, "today", 123)
+    session.store.publish(session.deck, "today", 123, "score", RECORD, Mock(document=session.deck.document))
+    session.battle.state = position(5, 0)
+    session._run("exam", dict(phase="finishing", turn=4, seed=123), lambda: RECORD)
+    assert session.battle.events == ["tower-sample-skip", "retry", "rebuild"]
+    assert session.store.best(session.deck, "today", 123, "score") == RECORD
+    assert session.store.pending("today") is None
+
+
+def test_play_can_still_resume_a_previously_locked_sample(session):
+    session._sample({})
+    assert session.battle.state.current_turn == 4
+    _, saved = session.store.pending("today")
+    assert saved["phase"] == "locked"
+    session.options = replace(session.options, mode="play", relock=False)
+    session._run("exam", saved, lambda: RECORD)
+    assert session.battle.events.count("tower-sample-skip") == 5
+    assert session.battle.events.count("same") == 1
+
+
+def test_input_with_missing_receipt_requires_matching_successor(session):
+    session.store.lock(session.deck, "today", 123)
+    session.battle.state = position(2, 10)
+    session._perform(123, RECORD, offset=0, in_flight=True)
+    assert session.battle.events == ["play"] * 4 + ["stop"]
+
+
+def test_wrong_score_stops_before_any_play(session):
+    session.battle.state = position(1, 7)
+    with pytest.raises(ValueError, match="不符"):
+        session._perform(123, RECORD)
+    assert not session.battle.events
+
+
+def test_extra_turn_repeats_last_attribute():
+    exam = position(6, 50, extra_turn=True)
+    assert exam.frame.turn == 6 and exam.remain_turn == 1
+    assert exam.frame.attribute == "Da"
+
+
+@pytest.mark.parametrize("title, marker, expected", [
+    ("夢色リップ＋", 1, True),
+    ("みんな大好き+", 1, False),
+    ("夢色リップ+", 0, False),
+    ("", 1, False),
+    ("夢色リップ", 1, False),
+])
+def test_select_specific_copy_target_instead_of_first(monkeypatch, title, marker, expected):
+    image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    boxes = ((40, 300, 50, 70), (150, 300, 50, 70))
+    menu = NativeChoice("copy", 30, 3, 0, 1, (CardRef("first", "a"), CardRef("second", "b")), ("Hand", "Hand"))
+    monkeypatch.setattr(idol_road_choice, "CHOICE_BOXES", boxes)
+    monkeypatch.setattr(idol_road_choice, "hif_choice_grid", lambda *args, **kwargs: boxes)
+    monkeypatch.setattr(idol_road_choice, "battle_choice_buttons", lambda frame: ((), ()))
+    monkeypatch.setattr(idol_road_choice, "_choice_selected_slot", lambda *args: marker if battle.click.called else None)
+    monkeypatch.setattr(idol_road_choice, "_choice_selected_title_rows", lambda *_: [SimpleNamespace(text=title)])
+
+    def poll(read, purpose):
+        for _ in range(3):
+            result = read(image)
+            if result is not None:
+                return result
+        raise playback.ExamNoProgress(purpose)
+
+    battle = SimpleNamespace(
+        frame_id="frame", client_size=(720, 1280), capture=lambda: image, click=Mock(return_value=3),
+        formation_matcher=SimpleNamespace(identify_visible_target=lambda frame, box, plan: "a" if box == boxes[0] else "b"),
+        loadout=SimpleNamespace(idol=SimpleNamespace(plan="logic")),
+        kernel=SimpleNamespace(cards={"b": SimpleNamespace(name="夢色リップ+")}),
+        poll=poll, context=Mock(), log=Mock(),
+    )
+    if not expected:
+        with pytest.raises(playback.ExamNoProgress, match="recorded-copy-title"):
+            idol_road_choice.execute_native_choice(
+                battle, image, menu, ActionKind.CHOOSE_TARGET, confirm=Mock(), requested=("second",),
+            )
+        assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == ["preview-recorded-copy"]
+        return
+    receipt = idol_road_choice.execute_native_choice(
+        battle, image, menu, ActionKind.CHOOSE_TARGET,
+        confirm=lambda frame: (460, 1080, 60, 30), requested=("second",),
+    )
+    assert receipt.slots == ((1, "second"),)
+    assert battle.click.call_args_list[0].args == ((175, 335),)
+    assert battle.click.call_args_list[1].kwargs["purpose"] == "confirm-recorded-copy"
+    with pytest.raises(ValueError, match="ambiguous"):
+        idol_road_choice.execute_native_choice(
+            battle, image, menu, ActionKind.CHOOSE_TARGET, confirm=Mock(), requested=("missing",),
+        )

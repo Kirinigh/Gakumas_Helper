@@ -1,0 +1,54 @@
+--- a/MFAAvalonia/Helper/TaskOptionGenerator.cs
++++ b/MFAAvalonia/Helper/TaskOptionGenerator.cs
+@@ -425,6 +425,12 @@
+         if (interfaceOption.Inputs == null || interfaceOption.Inputs.Count == 0) return container;
+
+         interfaceOption.InitializeIcon();
++        if (option.Name == RoadControls.Settings)
++        {
++            return new RoadSettings(option, interfaceOption, CreateOptionHeader(interfaceOption),
++                (input, value) => CreateStringInputControl(input, value, option, interfaceOption),
++                saveConfigurationAction, BindIdleEnabled);
++        }
+
+         // Header for multi-input options OR single input with option description
+         if (needsHeader)
+@@ -749,6 +755,20 @@
+                 }
+                 AddSubOption(subOptionsContainer, existing, source);
+             }
++            if (option.Name == RoadControls.TaskMode)
++                RoadControls.LinkSearchFields(subOptionsContainer);
++        }
++
++        if (option.Name == RoadControls.TaskMode)
++        {
++            comboBox.Name = "IdolRoadMode";
++            wrapper.Tag = new RoadControls.ScanRequest(viewModel, source);
++        }
++        if (option.Name == RoadControls.Operation)
++        {
++            UpdateSubOptions(option.Index ?? 0);
++            return RoadControls.Actions(option, interfaceOption, CreateOptionHeader(interfaceOption),
++                subOptionsContainer, UpdateSubOptions, saveConfigurationAction, BindIdleEnabled);
+         }
+
+         var refreshingCases = false;
+--- a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
++++ b/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
+@@ -512,6 +512,7 @@
+                     if ((maaInterface?.Option?.TryGetValue(optName, out var io) ?? false) && io.Cases is { Count: > 0 })
+                     {
+                         // 只有当 Index 超出范围时才调整
++                        RoadControls.Migrate(existing, io);
+                         if (existing.Index.HasValue && existing.Index.Value >= io.Cases.Count)
+                         {
+                             existing.Index = io.Cases.Count - 1;
+@@ -569,6 +570,7 @@
+         HashSet<string> optionPath)
+     {
+         if (!(@interface?.Option?.TryGetValue(option.Name ?? string.Empty, out var io) ?? false)) return;
++        RoadControls.Migrate(option, io);
+         var hasName = !string.IsNullOrEmpty(option.Name);
+         if (hasName && !optionPath.Add(option.Name!))
+         {

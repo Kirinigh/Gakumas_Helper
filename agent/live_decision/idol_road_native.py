@@ -77,7 +77,20 @@ def native_v2(uiobs, snapshot, exam, legal, *, customize_ids=None):
     return observation
 
 
-class NativeTowerRules:
+class TowerCardCatalog:
+    """Map screen IDs to official cards without creating a simulation session."""
+
+    def __init__(self, kernel):
+        self.cards = {}
+        for cid, card in kernel.cards.items():
+            try:
+                form = _wire_card(kernel, cid, card.name.endswith('+'), native=True)
+            except ValueError:
+                continue
+            self.cards.setdefault(form, []).append(cid)
+
+
+class NativeTowerRules(TowerCardCatalog):
     """Prepare a fixed native master and a fresh scenario without assuming an unseen hand."""
 
     def __init__(self, kernel, stage, *, items):
@@ -97,13 +110,7 @@ class NativeTowerRules:
         self.parse_deck_entry = parse_deck_entry
         self.stage = stage
         self.kernel = kernel
-        self.cards = {}
-        for cid, card in kernel.cards.items():
-            try:
-                form = _wire_card(kernel, cid, card.name.endswith('+'), native=True)
-            except ValueError:
-                continue
-            self.cards.setdefault(form, []).append(cid)
+        super().__init__(kernel)
         official_items = tuple(tables.master().rows('ProduceItem'))
         official_ids = {row['id'] for row in official_items}
         self.items = []

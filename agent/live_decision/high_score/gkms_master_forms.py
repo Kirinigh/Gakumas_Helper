@@ -45,10 +45,11 @@ def _same_rarity(entry, rarity):
 @lru_cache(maxsize=2)
 def _by_name(native=False):
     if native:
-        from .tower_gnrpa import load_native_tower
+        from ..hiro_runtime import hiro_module
 
-        _, upstream = load_native_tower()
-        catalog = upstream.master()
+        # The screen reader needs the pinned table rows even when a separate
+        # engine performs the simulation.
+        catalog = hiro_module('bench_bridge.tower').master()
         master = {name: catalog.rows(name) for name in ('ProduceCard', 'ProduceDrink')}
     else:
         master = uinet21_master()

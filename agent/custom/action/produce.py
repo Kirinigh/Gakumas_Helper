@@ -1464,13 +1464,18 @@ def _report_idol_road_stop(context, phase, error):
     logger.error(f'偶像之路{phase}已停止：{reason}')
 
 
-def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=False, guard_tower_controls=True):
+def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=False, guard_tower_controls=True,
+                        cli_evidence=None):
     from route.bootstrap import _endpoint, _PinnedContext, _product_paths, _maa_client_size
 
     from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
     from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
     maa = _product_paths()[2]
+    if cli_evidence is not None:
+        from pathlib import Path
+
+        maa = Path(cli_evidence.maapicli_path)
     # Tower navigation can resize between captures. Cultivation holds one
     # endpoint and size while Hiro normalizes its frames and maps its taps.
     track_window_size = factory is None and guard_tower_controls and not require_calibrated_size
@@ -1480,6 +1485,8 @@ def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=F
         context = _PinnedContext(context)
     controller = context.tasker.controller
     controller_info = controller.info
+    if cli_evidence is not None and controller_info.get('hwnd') != cli_evidence.game_window_handle:
+        raise ValueError('idol_road_controller_window_changed')
     endpoint = _endpoint(context, expected_maa=maa, controller_info=controller_info,
                          require_calibrated_size=require_calibrated_size)
     if controller.set_screenshot_target_long_side(1280) is not True:
@@ -1553,6 +1560,33 @@ def _advance_tower_floor(context, layer, day):
         advanced.add(layer)
     return context.override_pipeline({'IdolRoadFloorOverview': {'custom_action_param': {
         'hiro': True, 'advanced_floors': sorted(advanced), 'progress_day': current_day}}})
+
+
+@AgentServer.custom_action("IdolRoadSearch")
+class IdolRoadSearch(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        import sqlite3
+
+        from utils.win32_input_gate import enforce_maapicli_win32_input_gate
+
+        from agent.idol_road_search.options import Options
+        from agent.idol_road_search.workflow import run_task
+
+        def connect():
+            evidence = enforce_maapicli_win32_input_gate()
+            battle, endpoint = _open_idol_road_maa(context, _report_idol_road, cli_evidence=evidence)
+            battle.client_size = tuple(endpoint['game']['observed_client_size'])
+            return battle
+
+        try:
+            options = Options.from_maa(context, argv)
+            run_task(options, connect, lambda: context.tasker.stopping, logger.info)
+            return True
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+            if not context.tasker.stopping:
+                logger.error(f'偶像之路已停止。{_IDOL_ROAD_STOP_REASONS.get(str(error), str(error))}')
+                log_diagnostic(json.dumps(dict(event='idol_road_search_stopped', reason=str(error)), ensure_ascii=False))
+            return False
 
 
 @AgentServer.custom_action("IdolRoadChooseFloor")

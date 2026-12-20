@@ -55,6 +55,15 @@ def read_floor_overview(image, rows, challenge_box, *, idol=None):
     return FloorOverview(number, stars, challenge)
 
 
+def tower_entry_header(image):
+    """An orange strip ending at the bottom edge cannot have a dialog body."""
+    band = battle_dialog_header(image)
+    if band is not None and band[1] == image.shape[0]:
+        # A real dialog can still be visible above the footer.
+        return battle_dialog_header(image[:band[0]])
+    return band
+
+
 def read_tower_navigation(rows, idol, *, home_visible):
     """Hiro's home → contest → named idol route, using Maa OCR positions."""
     labels = [(''.join(row.text.split()).replace('ヘの道', 'への道'), row.box[0] + row.box[2] // 2,
