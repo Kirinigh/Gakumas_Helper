@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.idol_road_search import seedlock, workflow
+from agent.idol_road_search import seedlock, workflow, navigation
 from agent.idol_road_search.stage import StageCatalog, StageReading, read_parameters
 from agent.idol_road_search.store import Archive, fingerprint
 from agent.idol_road_search.engine import Face, Move, Route, Selection
@@ -245,6 +245,24 @@ def test_pipeline_is_opt_in_and_localized():
             assert labels[case["label"].removeprefix("$")]
 
 
+def test_offline_task_uses_saved_deck_id_and_rejects_window_operations():
+    nodes = {
+        "IdolRoad": {"next": ["IdolRoadSearch"]},
+        "IdolRoadSearch": {"custom_action_param": {"mode": "search"}, "attach": {"objective": "stars"}},
+        "IdolRoadSearchSettings": {
+            "enabled": False,
+            "attach": {"layer": 27, "deck": 5, "profile": 7, "seconds": 70, "threads": 8},
+        },
+        "IdolRoadNavigate": {"custom_action_param": {"idol": "花海咲季"}},
+    }
+    assert Options.from_offline_task(nodes) == Options("search", "花海咲季", 27, 5, 7, 70, 8, "stars")
+    for mode, relock in (("search", True), ("auto", False), ("play", False), ("read", False)):
+        nodes["IdolRoadSearch"]["custom_action_param"]["mode"] = mode
+        nodes["IdolRoadSearchSettings"]["enabled"] = relock
+        with pytest.raises(ValueError, match="离线任务"):
+            Options.from_offline_task(nodes)
+
+
 def test_read_normalized_maa_overrides():
     nodes = {
         "IdolRoadSearch": {"attach": {"objective": "stars"}},
@@ -257,6 +275,51 @@ def test_read_normalized_maa_overrides():
     context = SimpleNamespace(get_node_data=nodes.get)
     options = Options.from_maa(context, SimpleNamespace(custom_action_param='{"mode":"auto"}'))
     assert options == Options("auto", "花海咲季", 27, 5, 7, 70, 8, "stars", True)
+
+
+@pytest.fixture
+def ambiguous_choice_frame():
+    import numpy as np
+
+    # A bright background and the two footer colours satisfy the in-battle button probe.
+    frame = np.zeros((1280, 720, 3), dtype=np.uint8)
+    frame[120:315, 39:689] = 255
+    frame[1147:1177, 110:328] = 255
+    frame[1148:1177, 391:613] = (0, 160, 255)
+    assert navigation.battle_choice_buttons(frame) is not None
+    return frame
+
+
+def test_replay_starts_from_home_despite_choice_colours(monkeypatch, ambiguous_choice_frame):
+    frame = ambiguous_choice_frame
+    monkeypatch.setattr(navigation, "_home_visible", lambda image: image is frame)
+    monkeypatch.setattr(navigation, "catalog", lambda: SimpleNamespace(layers=[("tower", 24)]))
+    battle = Mock()
+    battle.poll.side_effect = lambda read, purpose: read(frame)
+    assert navigation.navigate(battle, "花海咲季", 24, Mock()) == "formation"
+    battle.enter_idol_road.assert_called_once_with("花海咲季")
+    battle.enter_challengeable_floor.assert_called_once_with(requested_layer=24, idol="花海咲季")
+
+    frame[580:626, 30:690] = (0, 160, 255)
+    frame[592:612, 68:190] = 255
+    frame[626:980, 30:690] = 255
+    assert navigation.visible_page(battle, frame, "花海咲季") == ("dialog", None)
+
+
+def test_choice_at_start_requires_card_evidence(monkeypatch, ambiguous_choice_frame):
+    frame = ambiguous_choice_frame
+    monkeypatch.setattr(navigation, "_home_visible", lambda _: False)
+    battle = SimpleNamespace(target=Mock(return_value=None), ocr=Mock(return_value=[]))
+    assert navigation.visible_page(battle, frame, "") is None
+    frame[399:517, 81:199] = 255
+    assert navigation.visible_page(battle, frame, "") == ("choice", None)
+    monkeypatch.setattr(navigation, "_home_visible", lambda _: True)
+    assert navigation.visible_page(battle, frame, "") == ("entry", None)
+
+
+def test_mandatory_move_with_disabled_confirm_is_still_a_choice(monkeypatch):
+    monkeypatch.setattr(navigation, "battle_choice_buttons", lambda _: (None, None))
+    assert navigation.visible_page(Mock(), object(), "") == ("choice", None)
 
 
 def test_tower_entry_distinguishes_bottom_navigation_from_dialog():

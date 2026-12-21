@@ -1,6 +1,8 @@
 """Exercise the actual free-retry handler with simulated screen and controller input."""
 
+import json
 from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -176,6 +178,16 @@ def test_sample_confirm_needs_exact_dialog_and_only_requested_radio():
     assert target(False) is None
 
 
+def test_sample_confirmation_has_no_failure_notification():
+    pipeline = Path(__file__).resolve().parents[1] / "assets/resource/base/pipeline/IdolRoad.json"
+    nodes = json.loads(pipeline.read_bytes())
+    sample = nodes["IdolRoadSampleRetryConfirm"]
+    failed = nodes["IdolRoadRetryConfirm"]
+    assert sample["recognition"] == failed["recognition"]
+    assert "focus" not in sample
+    assert "挑战失败" in failed["focus"]["Node.Recognition.Succeeded"]["content"]
+
+
 @pytest.mark.parametrize("rebuild", [False, True])
 def test_sample_retry_checks_cost_and_selection_on_fresh_frame(battle, monkeypatch, rebuild):
     frame, contents = sample_dialog()
@@ -200,6 +212,7 @@ def test_sample_retry_checks_cost_and_selection_on_fresh_frame(battle, monkeypat
     battle.poll = poll
     check = Mock()
     battle.confirm_sample_retry(rebuild=rebuild, check=check)
+    assert {call.args[0] for call in battle.target.call_args_list} == {"IdolRoadSampleRetryConfirm"}
     assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == [
         "retry-rebuild-formation" if rebuild else "retry-same-formation", "retry-confirm"]
     battle.click.reset_mock()

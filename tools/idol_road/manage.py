@@ -179,6 +179,20 @@ def manage(store):
             print(f"无法完成操作。{error}")
 
 
+def run_offline_task():
+    from agent.idol_road_search.options import Options
+    from agent.idol_road_search.workflow import run_task
+
+    def no_device():
+        raise RuntimeError("离线搜索不能连接游戏窗口")
+
+    try:
+        options = Options.from_offline_task(json.load(sys.stdin))
+        run_task(options, no_device, lambda: False, print)
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError, sqlite3.Error) as error:
+        raise SystemExit(f"偶像之路离线搜索已停止。{error}") from error
+
+
 def main():
     parser = argparse.ArgumentParser(description="管理偶像之路编成并使用已锁定的种子搜索")
     parser.add_argument("--profile", type=int, default=1)
@@ -190,7 +204,11 @@ def main():
     actions.add_argument("--import-file", type=Path)
     actions.add_argument("--import-records", type=Path)
     actions.add_argument("--search", type=int, metavar="SECONDS")
+    actions.add_argument("--task-search", action="store_true", help="从标准输入读取 Maa 离线搜索参数")
     args = parser.parse_args()
+    if args.task_search:
+        run_offline_task()
+        return
     with closing(Archive(args.profile)) as store:
         if args.import_file:
             import_file(store, args.import_file)

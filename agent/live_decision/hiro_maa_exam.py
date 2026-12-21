@@ -58,7 +58,7 @@ def _check_sample_retry(host, frame, point, purpose, rebuild):
         raise ValueError('再挑战警告与采样局不符，未点击')
     target = sample_retry_target(frame.img, host.ocr, rebuild=rebuild,
                                  confirm=purpose == 'retry-confirm',
-                                 ok_box=host.target('IdolRoadRetryConfirm', frame.img))
+                                 ok_box=host.target('IdolRoadSampleRetryConfirm', frame.img))
     if target is None or any(abs(a - b) > 5 for a, b in zip(point, target, strict=True)):
         raise ValueError('再挑战弹窗或选项发生变化，未点击')
 

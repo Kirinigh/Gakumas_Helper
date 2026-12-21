@@ -40,9 +40,22 @@ class Options:
         args = argv.custom_action_param
         if isinstance(args, str):
             args = json.loads(args)
+        return cls._from_nodes(args["mode"], action, settings, navigation)
+
+    @classmethod
+    def from_offline_task(cls, nodes):
+        action = nodes["IdolRoadSearch"]
+        settings = nodes["IdolRoadSearchSettings"]
+        if (_parameters(action).get("mode") != "search" or settings.get("enabled", False) is not False
+                or nodes["IdolRoad"].get("next") != ["IdolRoadSearch"]):
+            raise ValueError("离线任务只支持关闭重新锁种的「仅搜索」")
+        return cls._from_nodes("search", action, settings, nodes.get("IdolRoadNavigate", {}))
+
+    @classmethod
+    def _from_nodes(cls, mode, action, settings, navigation):
         inputs = settings["attach"]
         return cls(
-            mode=args["mode"], idol=_parameters(navigation).get("idol", ""),
+            mode=mode, idol=_parameters(navigation).get("idol", ""),
             layer=int(inputs["layer"]), deck=int(inputs["deck"]), profile=int(inputs["profile"]),
             seconds=int(inputs["seconds"]), threads=int(inputs["threads"]),
             objective=action["attach"]["objective"], relock=settings.get("enabled", False) is True,

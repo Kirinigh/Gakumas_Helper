@@ -187,16 +187,21 @@ internal static class Program
         if (operation.Index != 2 || Controls<ToggleSwitch>(main).Single().IsChecked != false)
             throw new InvalidOperationException("Expected search and replay without forced sampling");
         Click(main, "仅搜索");
+        CheckOfflineMode(mode, expected: true);
+        TestOfflineSearch();
         Controls<ToggleSwitch>(main).Single().IsChecked = true;
+        CheckOfflineMode(mode, expected: false);
         if (operation.Index != 0 || operation.SubOptions!.Single(o => o.Name == Relock).Index != 0)
             throw new InvalidOperationException("Expected search with sampling");
         CheckRender(main, "search");
         Click(main, "仅重放");
+        CheckOfflineMode(mode, expected: false);
         if (operation.Index != 1 || Controls<ToggleSwitch>(main).Single().IsChecked != false
             || Controls<TextBox>(main).Any(box => box.Text == "300"))
             throw new InvalidOperationException("Replay must reset relock and hide search settings");
         CheckRender(main, "replay");
         Click(main, "搜索 + 重放");
+        CheckOfflineMode(mode, expected: false);
         if (!Controls<TextBox>(main).Any(box => box.Text == "300"))
             throw new InvalidOperationException("Search budget was lost");
         main.Width = 320;
@@ -214,6 +219,37 @@ internal static class Program
             throw new InvalidOperationException("The main task did not receive the selected number");
         CheckRender(main, "selected");
         main.Close();
+    }
+
+    private static Type OfflineSearch => typeof(TaskOptionGenerator).Assembly.GetType("MFAAvalonia.Helper.RoadOfflineSearch")!;
+
+    private static void CheckOfflineMode(Option mode, bool expected)
+    {
+        var task = new MaaInterface.MaaInterfaceTask { Entry = "IdolRoad", Option = [mode] };
+        var isLocal = OfflineSearch.GetMethod("IsLocal", BindingFlags.Static | BindingFlags.NonPublic)!;
+        if ((bool)isLocal.Invoke(null, [task])! != expected)
+            throw new InvalidOperationException("Incorrect controller requirement for the selected operation");
+        task.Entry = "IdolRoadScanFormation";
+        if ((bool)isLocal.Invoke(null, [task])!)
+            throw new InvalidOperationException("A scan must still require a device");
+    }
+
+    private static void TestOfflineSearch()
+    {
+        const string pipeline = """
+            [{},{"IdolRoad":{"next":["IdolRoadSearch"]}},
+             {"IdolRoadSearchSettings":{"attach":{"layer":0,"deck":1,"profile":1,"seconds":1,"threads":1}}},
+             {"IdolRoadSearch":{"custom_action_param":{"mode":"search"}}},
+             {"IdolRoadSearchSettings":{"enabled":false}},
+             {"IdolRoadSearch":{"attach":{"objective":"score"}}}]
+            """;
+        var run = OfflineSearch.GetMethod("RunAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var messages = new List<string>();
+        Action<string> log = messages.Add;
+        var search = (Task<bool>)run.Invoke(null, [pipeline, log, log, CancellationToken.None])!;
+        WaitFor(() => search.IsCompleted, "Offline search");
+        if (!search.GetAwaiter().GetResult() || !messages.Any(line => line.Contains("今日最高分")))
+            throw new InvalidOperationException(string.Join(Environment.NewLine, messages));
     }
 
     private static void TestScan(Option mode, Option settings)

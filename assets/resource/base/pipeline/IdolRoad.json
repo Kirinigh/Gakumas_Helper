@@ -444,6 +444,14 @@
     ],
     "post_wait_freezes": 500
   },
+  "IdolRoadSampleRetryConfirm": {
+    "recognition": {
+      "type": "TemplateMatch",
+      "param": {
+        "template": "produce/ok.png"
+      }
+    }
+  },
   "IdolRoadRetryConfirm": {
     "recognition": {
       "type": "TemplateMatch",

@@ -16,7 +16,7 @@ internal static class RoadControls
     internal const string TaskMode = "偶像之路运行模式";
     internal const string Operation = "偶像之路高分操作";
     internal const string Settings = "偶像之路搜索设置";
-    private const string Relock = "偶像之路重新锁种";
+    internal const string Relock = "偶像之路重新锁种";
 
     private sealed class OperationPanel : StackPanel
     {

@@ -902,7 +902,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
             def read(image):
                 nonlocal previous
-                ok = self.target('IdolRoadRetryConfirm', image)
+                ok = self.target('IdolRoadSampleRetryConfirm', image)
                 point = sample_retry_target(image, self.ocr, rebuild=rebuild, confirm=confirm, ok_box=ok)
                 stable = point is not None and point == previous
                 previous = point

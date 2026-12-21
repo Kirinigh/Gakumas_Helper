@@ -3,6 +3,7 @@
 from agent.live_decision.exam_hud import battle_choice_buttons
 from agent.live_decision.hiro_runtime import hiro_module, hiro_ui_templates
 from agent.live_decision.hif_upstream_ui import HIF_SKIP_RECOGNITION
+from agent.live_decision.hif_choice_panel import hif_choice_grid
 from agent.live_decision.idol_road_formation import read_formation_overview
 from agent.live_decision.idol_road_navigation import tower_entry_header, read_floor_overview, read_tower_navigation
 
@@ -30,11 +31,33 @@ def _floor_idol(rows):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
+def _home_visible(frame):
+    with hiro_ui_templates():
+        return hiro_module("vision.classify").at_home(frame)
+
+
+def _choice_card_visible(frame):
+    # Only probe the first slot here. Resume checks the complete grid against the saved move.
+    try:
+        hif_choice_grid(frame, expected_count=1, target_slot=0)
+    except ValueError:
+        return False
+    return True
+
+
 def visible_page(battle, frame, target):
-    if battle_choice_buttons(frame) is not None:
+    buttons = battle_choice_buttons(frame)
+    # A mandatory move already has a verified title and check mark. The two-button
+    # colour pattern alone also occurs on the curved navigation bar of a bright home screen.
+    if buttons is not None and buttons[0] is None:
         return "choice", None
     if tower_entry_header(frame) is not None:
         return "dialog", None
+    if buttons is not None:
+        if _home_visible(frame):
+            return "entry", None
+        if _choice_card_visible(frame):
+            return "choice", None
     if battle.target("ProduceRecognitionSkipRound", frame, HIF_SKIP_RECOGNITION):
         if battle.recognition("ProduceRecognitionHealthFlag", frame):
             return "exam", None
@@ -47,11 +70,7 @@ def visible_page(battle, frame, target):
     if floor:
         return "floor", _floor_idol(rows)
 
-    def home_visible():
-        with hiro_ui_templates():
-            return hiro_module("vision.classify").at_home(frame)
-
-    if read_tower_navigation(rows, target, home_visible=home_visible):
+    if read_tower_navigation(rows, target, home_visible=lambda: _home_visible(frame)):
         return "entry", None
     for node in ("ReturnHome", "BackHome"):
         home = battle.target(node, frame)

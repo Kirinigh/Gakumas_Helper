@@ -52,3 +52,78 @@
          var hasName = !string.IsNullOrEmpty(option.Name);
          if (hasName && !optionPath.Add(option.Name!))
          {
+--- a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
++++ b/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
+@@ -3255,4 +3255,10 @@
+     }
+
++    internal bool HasOnlyOfflineSearches()
++    {
++        var tasks = FilterExecutableTasks(ViewModel?.TaskItemViewModels);
++        return tasks.Count > 0 && tasks.All(task => RoadOfflineSearch.IsLocal(task.InterfaceItem));
++    }
++
+     private List<DragItemViewModel> FilterExecutableTasks(IEnumerable<DragItemViewModel>? source, bool ignoreCheckedState = false)
+     {
+@@ -3309,5 +3315,6 @@
+             LoggerHelper.Info($"准备执行任务队列：任务数量={tasks.Count}");
+             var taskAndParams = tasks.Select((task, index) => CreateNodeAndParam(task, index + 1, runId)).ToList();
+-            InitializeConnectionTasksAsync(token);
++            var offline = taskAndParams.Count > 0 && taskAndParams.All(task => task.IsOfflineSearch);
++            InitializeConnectionTasksAsync(token, offline);
+             AddCoreTasksAsync(taskAndParams, token);
+         }
+@@ -3403,4 +3410,5 @@
+         // }
+         public string? Param { get; set; }
++        internal bool IsOfflineSearch { get; set; }
+         public DragItemViewModel? SourceItem { get; set; }
+         public long RunId { get; set; }
+@@ -3702,4 +3710,5 @@
+             // Tasks = tasks,
+             Param = taskParams,
++            IsOfflineSearch = RoadOfflineSearch.IsLocal(task.InterfaceItem),
+             SourceItem = task,
+             RunId = runId
+@@ -3766,5 +3775,5 @@
+     }
+
+-    private void InitializeConnectionTasksAsync(CancellationToken token)
++    private void InitializeConnectionTasksAsync(CancellationToken token, bool offline)
+     {
+         TaskQueue.Enqueue(CreateMFATask(LangKeys.Prescript.ToLocalization(), async () =>
+@@ -3772,4 +3781,6 @@
+             await TaskManager.RunTaskAsync(async () => await RunScript(), token: token, name: "启动附加开始脚本");
+         }));
++
++        if (offline) return;
+
+         TaskQueue.Enqueue(CreateMFATask(LangKeys.Connection.ToLocalization(), async () =>
+@@ -4046,4 +4057,10 @@
+                     // if (task.Tasks != null)
+                     //     NodeDictionary = task.Tasks;
++                    if (task.IsOfflineSearch)
++                    {
++                        var success = await RoadOfflineSearch.RunAsync(task.Param ?? "[]",
++                            message => AddLog(message), error => AddLog(error, Brushes.OrangeRed), token);
++                        return success ? MaaJobStatus.Succeeded : MaaJobStatus.Failed;
++                    }
+                     return await TryRunTasksAsync(MaaTasker, task.Entry, task.Param, token);
+                 }, task.Count ?? 1, task.SourceItem, task.RunId
+--- a/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
++++ b/MFAAvalonia/ViewModels/Pages/TaskQueueViewModel.cs
+@@ -635,5 +635,6 @@
+
+         var beforeTask = Processor.InstanceConfiguration.GetValue(ConfigurationKeys.BeforeTask, "None");
+-        var skipDeviceCheck = beforeTask.Contains("StartupSoftware", StringComparison.OrdinalIgnoreCase)
++        var offline = Processor.HasOnlyOfflineSearches();
++        var skipDeviceCheck = offline || beforeTask.Contains("StartupSoftware", StringComparison.OrdinalIgnoreCase)
+             || Instances.ConnectSettingsUserControlModel.AutoDetectOnConnectionFailed
+             || HasApplicablePreTask();
+@@ -658,5 +659,5 @@
+         }
+
+-        if (CurrentController == MaaControllerTypes.PlayCover
++        if (!offline && CurrentController == MaaControllerTypes.PlayCover
+             && string.IsNullOrWhiteSpace(Processor.Config.PlayCover.PlayCoverAddress))
+         {
