@@ -14,7 +14,7 @@ from .exam_loop import ExamResult
 from .drink_icons import EVENT_GREEN_JUICE_ID
 from .hiro_runtime import HIRO_REVISION, hiro_module
 from .idol_road_battle import _wire_card
-from .idol_road_runtime import _READY, ATTRIBUTES, _turn_fields, _observed_fields, bind_tower_slots
+from .idol_road_runtime import _READY, ATTRIBUTES, TowerFrame, _turn_fields, _observed_fields, bind_tower_slots
 from .high_score.contracts import CardRef, PlanType, ActionKind, BattleStep, DeckBelief, GameAction, DecisionKind, DeckKnowledge
 from .high_score.tower_gnrpa import _deck_entry, load_native_tower
 from .high_score.gkms_master_forms import PLAN_CODES, drink_id
@@ -41,10 +41,39 @@ def _green_juice_pool(plan):
 
     _, upstream = load_native_tower()
     effect, = MasterAdapter(upstream.master().cat).drink('pdrink_00-3-005')['effects']
+    return _plan_pool(effect, plan)
+
+
+def _plan_pool(effect, plan):
     if effect['op'] != 'create_hand_pool':
-        raise ValueError('Unexpected green juice creation rule')
+        raise ValueError('Unexpected hand creation rule')
     plans = {'ProducePlanType_Common', f'ProducePlanType_Plan{PLAN_CODES[plan.value] - 1}'}
     return {candidate['definition_id'] for candidate in effect['candidates'] if candidate['plan'] in plans}
+
+
+@lru_cache(maxsize=3)
+def tower_creation_pools(plan):
+    # The pinned Rust cards_at does not materialize RandomPool. Use Hiro's
+    # master adapter for the exact search shape and plan, never to pick a card.
+    from gakumas_exam.carddefs import MasterAdapter
+
+    master = load_native_tower()[1].master()
+    adapter = MasterAdapter(master.cat)
+    searches = {row['id'] for row in master.rows('ProduceCardSearch')
+                if row['cardPositionType'] == 'ProduceCardPositionType_RandomPool'}
+    effects = {row['id']: row for row in master.rows('ProduceExamEffect')
+               if row['effectType'] == 'ProduceExamEffectType_ExamCardCreateSearch'
+               and row['produceCardSearchId'] in searches}
+    pools = {}
+    for card in master.rows('ProduceCard'):
+        matching = [play for play in card['playEffects'] if play['produceExamEffectId'] in effects]
+        if not matching:
+            continue
+        if len(matching) != 1 or matching[0]['produceExamTriggerId'] or matching[0]['isOncePlayEffect']:
+            raise ValueError('idol_road_native_creation_not_supported')
+        effect, = adapter.create_hand_pool(effects[matching[0]['produceExamEffectId']])
+        pools[card['id'], card['upgradeCount']] = _plan_pool(effect, plan)
+    return pools
 
 
 def native_v2(uiobs, snapshot, exam, legal, *, customize_ids=None):
@@ -77,7 +106,20 @@ def native_v2(uiobs, snapshot, exam, legal, *, customize_ids=None):
     return observation
 
 
-class NativeTowerRules:
+class TowerCardCatalog:
+    """Map screen IDs to official cards without creating a simulation session."""
+
+    def __init__(self, kernel):
+        self.cards = {}
+        for cid, card in kernel.cards.items():
+            try:
+                form = _wire_card(kernel, cid, card.name.endswith('+'), native=True)
+            except ValueError:
+                continue
+            self.cards.setdefault(form, []).append(cid)
+
+
+class NativeTowerRules(TowerCardCatalog):
     """Prepare a fixed native master and a fresh scenario without assuming an unseen hand."""
 
     def __init__(self, kernel, stage, *, items):
@@ -100,13 +142,7 @@ class NativeTowerRules:
         self.parse_deck_entry = parse_deck_entry
         self.stage = stage
         self.kernel = kernel
-        self.cards = {}
-        for cid, card in kernel.cards.items():
-            try:
-                form = _wire_card(kernel, cid, card.name.endswith('+'), native=True)
-            except ValueError:
-                continue
-            self.cards.setdefault(form, []).append(cid)
+        super().__init__(kernel)
         official_items = tuple(tables.master().rows('ProduceItem'))
         official_ids = {row['id'] for row in official_items}
         self.items = []
@@ -400,6 +436,15 @@ class ChoiceReceipt:
     owner: str | None = None
 
 
+@dataclass(frozen=True)
+class CreationReceipt:
+    snapshot_id: str
+    action: GameAction
+    job_id: int
+    previous: TowerFrame
+    confirm_frame_id: str
+
+
 @dataclass
 class ObservedMoveDeck:
     snapshot: str
@@ -429,11 +474,14 @@ class NativeTowerSession:
         self.actions = {}
         self.choice_receipts = []
         self.recovered_item_uses = {}
+        self.creation_receipt = None
+        self.creation_preflight = set()
 
     def committed_position(self, request):
         from .high_score.hif_mcts_cache import public_request
 
-        if self.candidate is not None or request.decision_kind is not DecisionKind.LIVE or self.choice_receipts:
+        if (self.candidate is not None or request.decision_kind is not DecisionKind.LIVE
+                or self.choice_receipts or self.creation_receipt is not None):
             return None
         return dict(hiro=HIRO_REVISION, native=self.native.export_json(), public=public_request(request),
                     card_slots=request.card_slots, observed_types=list(self.observed_types),
@@ -885,6 +933,13 @@ class NativeTowerSession:
             return None
         if confirmed_draw_cost_growth is not None or source is not None:
             return None
+        pool = self._played_creation_pool(action)
+        if pool is not None:
+            # A transient frame showing just the survivors also matches Rust's
+            # incomplete prediction. Do not commit or try generic draw recovery.
+            if not confirmed_card or self.creation_receipt is None:
+                return None
+            return self._observe_created_play_card(before, action, frame, previous_frame, predicted, pool)
         step = self._match(before, action, frame, predicted)
         if confirmed_support_draw:
             return step
@@ -994,6 +1049,61 @@ class NativeTowerSession:
                for slot, (seen, known) in enumerate(zip(frame.hand[:n], previous, strict=True))):
             return replace(frame, hand=previous + frame.hand[n:])
         return frame
+
+    def _played_creation_pool(self, action):
+        pools = getattr(self.rules, 'tower_creation_pools', None)
+        if not pools or action is None or action.kind is not ActionKind.PLAY_CARD or self.exam['produce'] != 'tower':
+            return None
+        for guid, wire, grade, _ in self.native.cards_info():
+            if guid == action.card_instance_id:
+                return pools.get((wire, grade))
+        return None
+
+    def confirm_engine_card(self, before, action, job, previous, confirm_frame_id):
+        if self._played_creation_pool(action) is None:
+            return
+        # MaaExam.refresh_live may have re-read an unchanged hand since the
+        # decision. Bind that exact reading and the confirm tap to this intent.
+        state = before.state
+        if (self.creation_receipt is not None or type(job) is not int or job <= 0
+                or not confirm_frame_id or previous is None or not previous.frame_id
+                or self.actions.get(('play', action.source_slot)) != action
+                or (action.card_instance_id, action.source_slot) not in before.card_slots
+                or action.source_slot not in previous.playable or previous.drinks != before.drink_slots
+                or previous.hand != tuple(card.card_id for card in state.deck.hand)
+                or (previous.turns, previous.attribute, previous.score, previous.stamina, previous.genki) !=
+                (state.turns_remaining, state.turn_attributes[0], state.score, state.stamina, state.genki)):
+            raise ValueError('idol_road_native_receipt_mismatch')
+        self.creation_receipt = CreationReceipt(before.snapshot_id, action, job, previous, confirm_frame_id)
+
+    def _observe_created_play_card(self, before, action, frame, previous, predicted, pool):
+        receipt = self.creation_receipt
+        if ((receipt.snapshot_id, receipt.action, receipt.previous) != (before.snapshot_id, action, previous)
+                or frame.frame_id in self.creation_preflight
+                or not frame.frame_id or frame.frame_id in (
+                    receipt.snapshot_id, receipt.previous.frame_id, receipt.confirm_frame_id)
+                or frame.turns != previous.turns or frame.attribute != previous.attribute
+                or not frame.end_available or predicted.current_turn != self.native.current_turn
+                or self.unread_formation_cards != 0):
+            return None
+        hand = before.state.deck.hand
+        retained = tuple(card for card in hand if card.instance_id != action.card_instance_id)
+        if (len(retained) + 1 != len(hand) or len(frame.hand) != len(hand)
+                or frame.hand[:-1] != tuple(card.card_id for card in retained)
+                or predicted.zone('hand') != [card.instance_id for card in retained]
+                or len(retained) in frame.estimated_upgrade_slots):
+            return None
+        cid = frame.hand[-1]
+        card = self.rules.kernel.cards.get(cid)
+        if card is None or cid in frame.hand[:-1]:
+            return None
+        wire, grade = _wire_card(self.rules.kernel, cid, card.name.endswith('+'), native=True)
+        if f'{wire}@{grade}' not in pool or len(self.rules.cards.get((wire, grade), ())) != 1:
+            return None
+        # A card with this face may already exist in the deck. Creation must
+        # allocate a fresh instance, never steal that known copy from the deck.
+        predicted.set_zone('hand', predicted.zone('hand') + [predicted.new_card(wire, grade)])
+        return self._match(before, action, frame, predicted, require_observed_agreement=True)
 
     def _observe_created_drink_card(self, before, action, frame, predicted):
         # The upstream Rust pool search currently consumes the drink without creating the card.
@@ -2590,6 +2700,7 @@ class NativeTowerSession:
     def observe_transition(self, before, action, step):
         if self.candidate is None or self.candidate[:3] != (before, action, step):
             raise ValueError('idol_road_native_receipt_mismatch')
+        self.creation_receipt = None
         self.native = self.candidate[3]
         self.unread_formation_cards = self.candidate[4]
         self.recovered_item_uses = self.candidate[5] or {}

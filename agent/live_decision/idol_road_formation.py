@@ -158,7 +158,16 @@ def scrolled_formation_row_top(image, toward_bottom):
     """Measure the full row that anchors the two visible rows at this edge."""
     if toward_bottom:
         return _card_row_top(image, 460, through=28, verify_height=True)
-    return _card_row_top(image, 375, 29, through=42, verify_height=True)
+    top = _card_row_top(image, 375, 29, through=42, verify_height=True)
+    if top is not None:
+        return top
+    # During rebound the lower tile border can disappear. Require two
+    # independent upper edges at the expected pitch and horizontal offsets.
+    first = _card_row_top(image, 375, 29, through=42)
+    second = _card_row_top(image, 471, 154, through=42)
+    if first is not None and second == first + 96:
+        return first
+    return None
 
 
 def _active_formation_cell(cell):

@@ -1,6 +1,7 @@
 """Miyu's move-list input flow for a pending Hiro selection."""
 
-from collections import defaultdict
+import unicodedata
+from collections import Counter, defaultdict
 
 from .exam_hud import battle_choice_buttons
 from .hif_choice_panel import CHOICE_BOXES, hif_choice_grid, _choice_selected_slot, _choice_selected_title_rows
@@ -12,6 +13,72 @@ from .high_score.contracts import ActionKind
 def _center(box):
     x, y, width, height = box
     return x + width // 2, y + height // 2
+
+
+def _normalized_title(text):
+    return ''.join(unicodedata.normalize('NFKC', text).split()).replace('顏', '顔')
+
+
+def _copy_grid(battle, frame, menu):
+    """Read every square thumbnail without restricting matches to the intended face."""
+    boxes = hif_choice_grid(frame, expected_count=len(menu.cards))
+    matcher = battle.formation_matcher
+    ids = tuple(matcher.identify_visible_target(frame, box, battle.loadout.idol.plan) for box in boxes)
+    if Counter(ids) != Counter(card.card_id for card in menu.cards):
+        return None
+    return boxes, ids
+
+
+def _recorded_targets(menu, requested, equivalent):
+    if not menu.minimum <= len(requested) <= menu.maximum or len(set(requested)) != len(requested):
+        raise ValueError('idol_road_recorded_choice_count')
+    # A face-only grid cannot prove which copy is a requested GUID, even
+    # when the engine currently gives the two copies equal modifiers.
+    eligible = {cid: [ids[0]] for cid, ids in equivalent.items()
+                if len(ids) == 1 and ids[0] in requested}
+    if Counter(ids[0] for ids in eligible.values()) != Counter(requested):
+        raise ValueError('idol_road_recorded_choice_ambiguous')
+    return eligible
+
+
+def _copy_target(battle, menu, card_id):
+    """The visible copy order may differ from the engine's candidate order."""
+    previous = None
+
+    def stable_grid(frame):
+        nonlocal previous
+        if battle_choice_buttons(frame) is None:
+            previous = None
+            return None
+        try:
+            grid = _copy_grid(battle, frame, menu)
+        except ValueError:
+            # The panel animates into position before its last rim is visible.
+            previous = None
+            return None
+        if grid is None or grid != previous:
+            previous = grid
+            return None
+        boxes, ids = grid
+        if _choice_selected_slot(frame, boxes) is not None:
+            raise ValueError('复制面板已选中其他卡，未确认')
+        return boxes, ids.index(card_id)
+
+    return battle.poll(stable_grid, 'recorded-copy-grid')
+
+
+def _confirm_copy(battle, menu, slot, card_id, confirm):
+    title = _normalized_title(battle.kernel.cards[card_id].name)
+
+    def verified_button(frame):
+        boxes = hif_choice_grid(frame, expected_count=len(menu.cards))
+        if _choice_selected_slot(frame, boxes) != slot:
+            return None
+        rows = _choice_selected_title_rows(battle.context, frame)
+        actual = _normalized_title(''.join(row.text for row in rows))
+        return confirm(frame) if actual and actual == title else None
+
+    return battle.poll(verified_button, 'recorded-copy-title')
 
 
 def _chinai_targets(battle, menu):
@@ -41,7 +108,8 @@ def _chinai_targets(battle, menu):
     return campaign, selected
 
 
-def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=None):
+def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=None, requested=None,
+                          replay_record=None):
     """Bind the visible slots and return the job that confirmed their selection."""
     by_id = defaultdict(list)
     for card, zone in zip(menu.cards, menu.source_zones, strict=True):
@@ -49,18 +117,38 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
     equivalent = {cid: [ref.instance_id for ref, _ in candidates]
                   for cid, candidates in by_id.items()
                   if len({(ref.semantic_key, zone) for ref, zone in candidates}) == 1}
+    recorded = requested is not None
+    if not recorded and (replay_record is not None or getattr(battle, 'algorithm', None) == 'recorded'):
+        raise ValueError('idol_road_recorded_choice_request_missing')
+    if recorded:
+        if (getattr(battle, 'algorithm', None) != 'recorded' or getattr(battle, 'native_session', None) is not None
+                or getattr(battle, 'native_rules', None) is not None):
+            raise ValueError('idol_road_recorded_choice_outside_replay')
+        requested = tuple(requested)
+        eligible = _recorded_targets(menu, requested, equivalent)
+    copy = recorded and menu.effect_type in (21, 30) and menu.maximum == 1 and bool(requested)
+    copy_boxes = None
     move = kind is ActionKind.MOVE_CARD
     low = move and low_move_layout(image)
     count = len(menu.cards)
-    wanted = min(menu.maximum, count)
+    wanted = len(requested) if recorded else min(menu.maximum, count)
     record = getattr(battle, 'pending_record', None)
+    if replay_record is not None:
+        pending, persist = replay_record
+        if record is not None:
+            raise ValueError('idol_road_native_choice_receipt_conflict')
+        record = {'pending': pending}
+    else:
+        def persist():
+            battle.write_pending_record()
+
     scrolls = list(record['pending'].get('choice_scrolls', ())) if record else []
 
     def journal(_stage, payload):
         scrolls[:] = payload['choice_scrolls']
         if record:
             record['pending']['choice_scrolls'] = scrolls
-            battle.write_pending_record()
+            persist()
 
     scroll = dict(capture=battle.capture, identify_frame=lambda *_: battle.frame_id, journal=journal,
                   client_size=battle.client_size)
@@ -75,11 +163,20 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                 guid not in equivalent.get(card_id, ()) for _, card_id, guid in progress['targets'])):
             raise ValueError('idol_road_native_choice_receipt_mismatch')
         targets = progress['targets']
+        if recorded and (tuple(guid for _, _, guid in targets) != requested
+                         or len({slot for slot, _, _ in targets}) != len(targets)
+                         or any(type(slot) is not int or not 0 <= slot < count
+                                or (slots is not None and slot not in slots) for slot, _, _ in targets)):
+            raise ValueError('idol_road_native_choice_receipt_mismatch')
         if targets:
             count = max(count, max(slot for slot, _, _ in targets) + 1)
+    elif copy:
+        card_id, = eligible
+        copy_boxes, slot = _copy_target(battle, menu, card_id)
+        targets = [(slot, card_id, requested[0])]
     else:
-        selection = _chinai_targets(battle, menu)
-        to_bind = equivalent
+        selection = None if recorded else _chinai_targets(battle, menu)
+        to_bind = eligible if recorded else equivalent
         if selection is not None:
             campaign, guids_to_select = selection
             wanted = len(guids_to_select)
@@ -94,11 +191,11 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         views = (scan_move_viewports(battle.context, image, count, **scroll, previous=scrolls) if low
                  else ((image, None, enumerate(CHOICE_BOXES[:count])),))
         targets = []
-        for frame, offset, cells in views:
+        for frame, offset, cells in (() if recorded and not wanted else views):
             for slot, box in cells:
                 if slots is not None and slot not in slots:
                     continue
-                if selection is not None and any(slot == bound[0] for bound in targets):
+                if (recorded or selection is not None) and any(slot == bound[0] for bound in targets):
                     continue
                 try:
                     hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset)
@@ -114,37 +211,63 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                 break
         if selection is not None and len(targets) != wanted:
             campaign.blocked('exam choice', 'idol_road_native_choice_targets_unbound')
-        if len(targets) < menu.minimum:
+        if len(targets) < menu.minimum or (recorded and len(targets) != wanted):
             raise ValueError('idol_road_native_choice_targets_unbound')
+        if recorded:
+            targets.sort(key=lambda item: requested.index(item[2]))
+    if progress is None:
         progress = dict(effect=menu.effect, targets=targets, steps={})
         if record:
             record['pending']['choice_progress'] = progress
 
     def sent(key):
         step = progress['steps'].get(key)
-        if step is not None and not step['job']:
+        if step is not None and (not step.get('job') or (recorded and (
+                type(step['job']) is not int or step['job'] <= 0 or not step.get('frame')
+                or step.get('owner') != getattr(battle, 'position_owner', None)))):
             raise ValueError(f'idol_road_choice_dispatch_receipt_missing:{key}')
         return step
+
+    if recorded:
+        jobs = [sent(key)['job'] for key in progress['steps']]
+        if len(set(jobs)) != len(jobs):
+            raise ValueError('idol_road_native_choice_receipt_mismatch')
 
     def tap(key, point, purpose):
         if previous := sent(key):
             return previous
         step = progress['steps'][key] = dict(frame=battle.frame_id, job=None, owner=getattr(battle, 'position_owner', None))
         if record:
-            battle.write_pending_record()
-        step['job'] = battle.click(point, purpose=purpose)
+            persist()
+        job = battle.click(point, purpose=purpose)
+        if recorded and (type(job) is not int or job <= 0 or any(
+                prior['job'] == job for prior in progress['steps'].values())):
+            raise ValueError(f'idol_road_choice_dispatch_receipt_missing:{key}')
+        step['job'] = job
         if record:
-            battle.write_pending_record()
-        return step
+            persist()
+        return sent(key) if recorded else step
 
     picked = tuple((slot, guid) for slot, _, guid in targets)
     if completed := sent('confirm'):
-        return ChoiceReceipt(menu.effect, picked, completed['frame'], completed['job'], completed['owner'])
+        return ChoiceReceipt(menu.effect, picked, completed['frame'], completed['job'], completed.get('owner'))
+    if copy:
+        (slot, card_id, _), = targets
+        preview = f'preview-{slot}'
+        if not sent(preview):
+            if copy_boxes is None:
+                copy_boxes, current_slot = _copy_target(battle, menu, card_id)
+                if slot != current_slot:
+                    raise ValueError('idol_road_native_choice_slot_changed')
+            tap(preview, _center(copy_boxes[slot]), 'preview-recorded-copy')
+        button = _confirm_copy(battle, menu, slot, card_id, confirm)
+        committed = tap('confirm', _center(button), 'confirm-recorded-copy')
+        return ChoiceReceipt(menu.effect, picked, committed['frame'], committed['job'], committed['owner'])
     if not targets:
         buttons = battle_choice_buttons(image)
-        if buttons is not None and buttons[0] is None:
+        if (recorded and not buttons) or (buttons is not None and buttons[0] is None):
             raise ValueError('idol_road_native_choice_targets_unbound')
-        cancel = tap('confirm', (220, 1160), 'cancel-move-choice')
+        cancel = tap('confirm', _center(buttons[0]) if recorded else (220, 1160), 'cancel-move-choice')
         return ChoiceReceipt(menu.effect, (), cancel['frame'], cancel['job'], cancel['owner'])
 
     for slot, card_id, _ in targets:
@@ -166,6 +289,9 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
             if menu.maximum == 1 and _choice_selected_slot(frame, (box,)) == 0:
                 return box
             rows = _choice_selected_title_rows(battle.context, frame)
+            if recorded:
+                actual = _normalized_title(''.join(row.text for row in rows))
+                return box if actual and actual == _normalized_title(battle.kernel.cards[card_id].name) else None
             title = ''.join(''.join(row.text.split()) for row in rows).replace('顏', '顔')
             expected = ''.join(battle.kernel.cards[card_id].name.split()).replace('顏', '顔')
             return box if title == expected else None

@@ -1433,6 +1433,12 @@ def _report_idol_road(row):
 
 
 _IDOL_ROAD_STOP_REASONS = {
+    'idol_road_engine_unavailable': '请核对 gakumas-engine 0.6.0 和配套塔主表是否可用。',
+    'idol_road_engine_stage_unbound': '无法核对当前偶像、楼层和场地的对应关系。',
+    'idol_road_engine_formation_unverified': '无法确认当前编成，请返回编成页重新识别。',
+    'idol_road_engine_customization_ambiguous': '有相同牌面和等级的卡使用了不同定制，暂时无法区分。',
+    'idol_road_engine_resume_unverified': '无法确认本局进度，未继续操作，请核对当前画面。',
+    'idol_road_engine_active_strategy_mismatch': '本局使用 gakumas-engine，请用相同策略继续。',
     'idol_road_no_progress:formation-page-1': '未能切换到编成第 1 页。',
     'idol_road_no_progress:formation-page-2': '未能切换到编成第 2 页。',
     'idol_road_no_progress:formation-deck-rows': '编成第 2 页的卡行未稳定，请核对画面。',
@@ -1556,6 +1562,41 @@ def _advance_tower_floor(context, layer, day):
         'hiro': True, 'advanced_floors': sorted(advanced), 'progress_day': current_day}}})
 
 
+@AgentServer.custom_action("IdolRoadSearch")
+class IdolRoadSearch(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        import sqlite3
+
+        def connect():
+            # An offline search must never bind a controller or change its capture profile.
+            from route.bootstrap import _process_instance
+
+            from agent.live_decision.idol_road_navigation import TowerLoadoutCache
+
+            battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
+            game = endpoint['game']
+            battle.client_size = tuple(game['observed_client_size'])
+            attempts = _tower_attempts(context)
+            instance = _process_instance(game['pid'])['created_at_100ns']
+            battle._screen_attempt_cache = TowerLoadoutCache(attempts.directory, instance)
+            battle._screen_retry_limit = attempts.limit
+            battle.tower_date_watch = True
+            return battle
+
+        try:
+            from agent.idol_road_search.options import Options
+            from agent.idol_road_search.workflow import run_task
+
+            options = Options.from_maa(context, argv)
+            run_task(options, connect, lambda: context.tasker.stopping, logger.info)
+            return True
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, LookupError, sqlite3.Error) as error:
+            if not context.tasker.stopping:
+                logger.error(f'偶像之路高分任务已停止。{_IDOL_ROAD_STOP_REASONS.get(str(error), str(error))}')
+            log_diagnostic(json.dumps(dict(event='idol_road_search_stopped', reason=str(error)), ensure_ascii=False))
+            return False
+
+
 @AgentServer.custom_action("IdolRoadChooseFloor")
 class IdolRoadChooseFloor(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -1589,23 +1630,38 @@ class IdolRoadTap(CustomAction):
         try:
             battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
 
-            def start_screen(formation):
+            def challenge_cache():
                 from route.bootstrap import _process_instance
 
                 from agent.live_decision.idol_road_navigation import TowerLoadoutCache
 
-                cache = TowerLoadoutCache(_tower_attempts(context).directory,
-                                          _process_instance(endpoint['game']['pid'])['created_at_100ns'])
+                return TowerLoadoutCache(_tower_attempts(context).directory,
+                                         _process_instance(endpoint['game']['pid'])['created_at_100ns'])
+
+            def start_screen(formation):
                 idol = formation.idol_name if formation is not None else None
                 battle.screen_idol_name = idol
-                cache.start_screen_challenge(formation.layer if formation is not None else None, idol)
+                challenge_cache().start_screen_challenge(formation.layer if formation is not None else None, idol)
 
             def tap():
                 if argv.node_name == 'IdolRoadStart':
                     battle.tap_visible_control(argv.node_name, start_screen=start_screen)
                     return
+                resume = argv.node_name == 'IdolRoadResumeSaved'
+                algorithm = _tower_resume_options(context).get('algorithm') if resume else None
+                engine = algorithm == 'gakumas-engine'
+                if resume:
+                    # The dialog may lead to either a live hand or a settlement.
+                    cache = challenge_cache()
+                    cache.require_active_strategy(algorithm)
+                    if engine:
+                        _prepare_engine_resume(context, battle, cache)
                 job = battle.tap_visible_control(argv.node_name)
-                if argv.node_name == 'IdolRoadResumeSaved' and job is not None:
+                if engine:
+                    from agent.live_decision.hiro_maa_exam import confirmed_tower_job
+
+                    confirmed_tower_job(job)
+                if resume and job is not None:
                     # The validated Tower dialog was just resumed. Keep the
                     # white-frame match inside this task's Tower context.
                     context.override_pipeline({'IdolRoadResumeBattle': {
@@ -1631,6 +1687,26 @@ class IdolRoadNavigate(CustomAction):
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             _report_idol_road_stop(context, '入场', error)
             return False
+
+
+def _tower_engine_target(context):
+    node = (getattr(context, 'get_node_data', lambda _: None)('IdolRoadNavigate') or {})
+    params = node.get('custom_action_param') or {}
+    params = json.loads(params) if isinstance(params, str) else params
+    return params.get('idol', '').strip()
+
+
+def _tower_resume_options(context):
+    node = getattr(context, 'get_node_data', lambda _: None)('IdolRoadResumeBattle') or {}
+    params = node.get('custom_action_param') or {}
+    return json.loads(params) if isinstance(params, str) else params
+
+
+def _prepare_engine_resume(context, battle, cache):
+    if not cache.active_id():
+        raise ValueError('idol_road_engine_resume_unverified')
+    battle.target_idol = _tower_engine_target(context)
+    battle.prepare('gakumas-engine', cached=cache.load(require_verified=True))
 
 
 @AgentServer.custom_action("IdolRoadPolicyBattle")
@@ -1659,7 +1735,15 @@ class IdolRoadPolicyBattle(CustomAction):
 
             directory = DEFAULT_RUNTIME_ROOT / 'idol-road'
             cache = TowerLoadoutCache(directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
+            if resume or is_retry:
+                cache.require_active_strategy(algorithm)
             unbound_retry = is_retry and (not algorithm or not cache.active_id())
+            if algorithm == 'gakumas-engine':
+                route = 'IdolRoadResumeBattle' if resume else 'IdolRoadRetryConfirm' if is_retry else 'IdolRoadStart'
+                if (node != route or (resume and is_retry) or (not resume and params.get('hiro') is not True)
+                        or unbound_retry or (resume and not cache.active_id())):
+                    raise ValueError('idol_road_engine_resume_unverified')
+                battle.target_idol = _tower_engine_target(context)
             client_size = tuple(endpoint['game']['observed_client_size'])
             if params.get('hiro') or resume or unbound_retry:
                 hiro_module('exec.exam')  # Resolve the pinned executor before challenging the floor.
@@ -1670,6 +1754,8 @@ class IdolRoadPolicyBattle(CustomAction):
                 opening = bool(resume and not restored and algorithm and battle.restore_tower_opening(
                     algorithm, client_size, cache))
                 screen_mode = (resume and not (restored or opening)) or unbound_retry
+                if screen_mode and algorithm == 'gakumas-engine':
+                    raise ValueError('idol_road_engine_resume_unverified')
                 if screen_mode and algorithm and cache.committed_position() is not None:
                     cache.record_position(None)
                 screen_run = tower_runtime.TowerRun(tower_id='idol-road') if screen_mode else None
@@ -1805,12 +1891,16 @@ class IdolRoadResultContinue(CustomAction):
         battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
         battle.hiro_policy_route = True
         battle.tower_date_watch = True
-        resume_node = get_node('IdolRoadResumeBattle') or {}
-        resume = resume_node.get('custom_action_param') or {}
-        resume = json.loads(resume) if isinstance(resume, str) else resume
+        resume = _tower_resume_options(context)
         native = bool(resume.get('algorithm'))
         cache = TowerLoadoutCache(attempts.directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
-        if native and (active := cache.active_loadout()) is not None:
+        cache.require_active_strategy(resume.get('algorithm'))
+        if resume.get('algorithm') == 'gakumas-engine':
+            _prepare_engine_resume(context, battle, cache)
+            active = battle.loadout
+        else:
+            active = cache.active_loadout() if native else None
+        if active is not None:
             battle.loadout = active
             battle.last_settled_layer = active.overview.layer
             battle.screen_tower_idol = active.idol.idol_card_id.split('-')[1]

@@ -618,5 +618,44 @@
     "box_index": 0,
     "action": "Custom",
     "custom_action": "IdolRoadTap"
+  },
+  "IdolRoadScanFormation": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "IdolRoadSearch",
+    "custom_action_param": {
+      "mode": "read"
+    }
+  },
+  "IdolRoadSearch": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "IdolRoadSearch",
+    "custom_action_param": {
+      "mode": "search"
+    },
+    "attach": {
+      "objective": "score"
+    }
+  },
+  "IdolRoadSearchSettings": {
+    "enabled": false,
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "attach": {
+      "layer": 0,
+      "deck": 0,
+      "profile": 1,
+      "seconds": 300,
+      "threads": 0
+    }
+  },
+  "IdolRoadSampleRetryConfirm": {
+    "recognition": {
+      "type": "TemplateMatch",
+      "param": {
+        "template": "produce/ok.png"
+      }
+    }
   }
 }

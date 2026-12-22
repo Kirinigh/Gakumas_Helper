@@ -65,6 +65,94 @@ def guarded_tower_result(handler):
     return run
 
 
+def confirmed_tower_job(result):
+    """Maa normally returns the checked task ID. Never accept an unverified job object."""
+    job_id = result if type(result) is int else (
+        getattr(result, 'job_id', None) if getattr(result, 'succeeded', None) is True else None)
+    if type(job_id) is not int or job_id <= 0:
+        raise ValueError('偶像之路缺少点击回执')
+    return job_id
+
+
+def _check_sample_retry(host, frame, point, *, rebuild, confirm):
+    """Exempt only the sample discard sentence. Read the point and the whole retry sheet."""
+    from .idol_road_navigation import sample_retry_target
+
+    dialog = frame.dialog
+    tower = hiro_module('runtime.tower')
+    if (getattr(host, 'algorithm', None) != 'recorded' or getattr(host, 'native_session', None) is not None
+            or not dialog or dialog.get('kind') != 'retry_confirm' or dialog.get('title') != '再挑戦確認'
+            or tower.retry_cost(dialog)):
+        raise ValueError('无法确认免费再挑战，未点击')
+
+    guard = hiro_module('runtime.guard')
+    warning = '進行中のデータは破棄されます'
+    body = ''.join((dialog.get('body') or '').split())
+    forbidden = (*guard.HARD_WORDS, *tower.DIALOG_WORDS)
+
+    def check_text(text):
+        if any(guard.contains(text, word) for word in forbidden):
+            raise ValueError('再挑战包含消耗或其他危险操作，未点击')
+
+    if body.count(warning) != 1:
+        raise ValueError('再挑战警告与采样局不符，未点击')
+    check_text(body.replace(warning, '', 1))
+    check_text(''.join((guard.word_at(frame, *point) or '').split()))
+
+    def read_sheet(image, *, roi):
+        # The white body may end above the OK text. Include its footer for cost checks
+        # even when the layout reader ignores those rows for locating the radio buttons.
+        x, y, w, h = roi
+        bottom = min(image.shape[0], max(y + h, 1240))
+        rows = tuple(row for row in host.ocr(image, roi=(x, y, w, bottom - y))
+                     if x < row.box[0] + row.box[2] and row.box[0] < x + w
+                     and y < row.box[1] + row.box[3] and row.box[1] < bottom)
+        text = ''.join(''.join((row.text or '').split()) for row in rows)
+        check_text(text.replace(warning, '', 1))
+        return rows
+
+    target = sample_retry_target(frame.img, read_sheet, rebuild=rebuild, confirm=confirm,
+                                 ok_box=host.target('IdolRoadSampleRetryConfirm', frame.img))
+    if target is None or any(abs(a - b) > 5 for a, b in zip(point, target, strict=True)):
+        raise ValueError('再挑战弹窗或选项发生变化，未点击')
+
+
+@contextmanager
+def guarded_sample_retry(host, rebuild):
+    """Authorize the option and its confirmation once, only inside a tower sample retry."""
+    if (type(rebuild) is not bool or getattr(host, 'algorithm', None) != 'recorded'
+            or getattr(host, 'native_rules', None) is not None or getattr(host, 'native_session', None) is not None
+            or not callable(getattr(host, 'check_screen_retry_budget', None))):
+        raise ValueError('未确认采样再挑战，未点击')
+    # Checks identity without spending another attempt. Only the caller reserves the OK.
+    host.check_screen_retry_budget(sample=True)
+    screen = hiro_module('runtime.frame').Screen(SimpleNamespace(screenshot=host.capture), time.monotonic)
+    tap_screen = maa_guard_screen(screen, getattr(host, 'context', None))
+    dispatch = host.click
+    option = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
+    expected, option_job = option, None
+
+    def click(point, *, purpose):
+        nonlocal expected, option_job
+        if not expected or purpose != expected:
+            raise ValueError('采样再挑战步骤与回执不符，未点击')
+        expected = None
+        _check_sample_retry(host, tap_screen.shot(), point, rebuild=rebuild, confirm=purpose == 'retry-confirm')
+        job = confirmed_tower_job(dispatch(point, purpose=purpose))
+        if purpose == option:
+            expected, option_job = 'retry-confirm', job
+        elif job == option_job:
+            raise ValueError('采样再挑战点击回执重复')
+        return job
+
+    click.hiro_tap_checked = True
+    with hiro_maa_ocr(host.ocr), _perception(host, click=click):
+        try:
+            yield
+        finally:
+            expected = None
+
+
 @contextmanager
 def maa_tower_ranking():
     """Keep Hiro's Tower geometry and use the DMM player outline as a fallback."""
@@ -517,16 +605,26 @@ class MaaExam:
         return taps
 
     def confirm(self, rect):
+        if getattr(self.host, 'algorithm', None) == 'gakumas-engine':
+            self.host.native_session.confirm_engine_card(
+                self.box.request, self.box.pending_action, confirmed_tower_job(self.last_job),
+                self.host.live_screen.observation, self.host.frame_id)
         self.waiting_since = time.monotonic()
         self.host.card_confirmation = ExamCardConfirmation(rect, self.waiting_since)
         if getattr(self.host, 'position_path', None) is not None:
             self.host.record_card_confirmation(self.last_job)
         self.feedback = self.host.action_feedback(self.box.request, self.box.pending_action, hiro_ui=True)
 
+    def pending_tower_creation(self):
+        return (getattr(self.host, 'algorithm', None) == 'gakumas-engine'
+                and self.host.native_session.creation_receipt is not None)
+
     def persistent_select(self, upstream, marker):
         action = self.box.pending_action
         if action is None or action.kind is not ActionKind.PLAY_CARD or not self.action_taps:
             return upstream(marker)
+        if self.pending_tower_creation():
+            return False  # Wait for the generated card before retapping.
         if self.host.card_confirmation is not None or (self.resumed_panel is not None and
                 any(tap['phase'] != 'card-open' for tap in self.resumed_panel['taps'])):
             return False
@@ -640,7 +738,13 @@ class MaaExam:
                 else:
                     self.host.exam_tap_phase = 'primary'
         try:
-            self.last_job = self.host.click(point, purpose='hiro-exam' if not forced_skip else 'hiro-forced-skip')
+            job = self.host.click(point, purpose='hiro-exam' if not forced_skip else 'hiro-forced-skip')
+            if getattr(self.host, 'algorithm', None) == 'gakumas-engine':
+                prior, self.last_job = self.last_job, None
+                job = confirmed_tower_job(job)
+                if job == prior:
+                    raise ValueError('idol_road_native_receipt_mismatch')
+            self.last_job = job
             if skip_point and action is not None and action.kind is ActionKind.END_TURN and self.last_job is not None:
                 self.end_turn_job = self.last_job
             if self.dispatch_taps is not None and not deselect:
@@ -763,7 +867,7 @@ class MaaExam:
             self.box.observe_transition(request.state, action, observed)
             self.action_applied = True
         elif fresh:
-            if self.dispatched_effect_pending():
+            if self.dispatched_effect_pending() or self.pending_tower_creation():
                 return False
             # Hiro returns to its exam loop after a first tap without SELECT.
             # The fresh position can clear this intent without another effect wait.
@@ -978,6 +1082,16 @@ class MaaExam:
                   and screen.observation.frame_id != request.snapshot_id)
         if rebind and self.box.pending_action is not None:
             return None
+        if getattr(self.host, 'algorithm', None) == 'gakumas-engine':
+            # The engine records both the policy snapshot and the visible dispatch hand.
+            # No preflight frame may prove that a random card appeared afterwards.
+            previous = self.host.live_screen.observation
+            current = screen.observation
+            self.host.native_session.creation_preflight.update(
+                (request.snapshot_id, previous.frame_id, current.frame_id))
+            if rebind and idle and replace(current, frame_id=previous.frame_id) == previous:
+                # Keep the original request only for an exact (including slots and grades) re-read.
+                rebind = False
         if rebind or (idle and not same):
             # A native receipt must identify the same frame as the policy's
             # decision, even when an animation left its visible state intact.
