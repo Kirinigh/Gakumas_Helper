@@ -56,8 +56,11 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
 
 
+_DETAIL_GLYPHS = str.maketrans({"值": "値", "增": "増", "强": "強", "·": "・"})
+
+
 def _normalize_detail_atom(text: str) -> str:
-    return normalize(text).translate(str.maketrans({"值": "値", "增": "増", "·": "・"})).replace("体力消费", "体力消費")
+    return normalize(text).translate(_DETAIL_GLYPHS).replace("体力消费", "体力消費")
 
 
 def _valid_detail_atoms(atoms: Sequence[Mapping], size: tuple[int, int] | None = None) -> bool:
@@ -1145,7 +1148,134 @@ class PItemDetailTextIndex:
             atom_rows, title_index, sources, layout, result, plan=plan, eligible_ids=eligible_ids,
             panel_box=panel_box, detail_image=detail_image, detail_coordinate_size=detail_coordinate_size,
         )
-        return retain_native_detail_vetoes(result, vetoes)
+        result = retain_native_detail_vetoes(result, vetoes)
+        title = normalize(atom_rows[title_index]["text"])
+        if (result.status == "unique" and not title.endswith("+")
+                and len(result.diagnostics.get("plan_scoped_ids", ())) > 1
+                and self._variant_depends_on_alias(atom_rows, result)):
+            # Preserve the old same-frame native check in both directions.
+            # Even a native alias alone cannot promote an unmarked title.
+            result = replace(result, diagnostics={**result.diagnostics, "variant_glyph_only": True})
+            if self._upgraded(result.ids[0]):
+                result = replace(result, status="unknown", ids=(), reason="unconfirmed_variant_glyph")
+        if (panel_box is not None and result.reason in ("explicit_or_protected_field_conflict", "unconfirmed_variant_glyph")
+                and not vetoes and not result.diagnostics.get("numeric_operand_fragments")
+                and (title.endswith("+") or _detached_title_plus(
+                    atom_rows, title_index, sources, detail_coordinate_size or (720, 1280),
+                ) is None)):
+            return self._note_numeric_outlier(atom_rows, title_index, layout, result, text, title,
+                                              detail_image, detail_coordinate_size)
+        return result
+
+    @staticmethod
+    def _variant_depends_on_alias(atoms, result):
+        """A known discriminator outside the simplified spelling still wins."""
+        details = result.diagnostics
+        affected = {i for row in details.get("layout", {}).get("body_atom_indices", ()) for i in row
+                    if "强" in atoms[i]["text"]}
+        if not affected:
+            return False
+        return not any(
+            "強" not in "".join(field["literal_fragments"]) or not affected.intersection(hit["atom_indices"])
+            for field in details["observed_fields"] if field.get("discriminative")
+            for hit in field["observations"]
+        )
+
+    def _note_numeric_outlier(self, atoms, title_index, layout, result, text, title, image, coordinate_size):
+        """Flag one inconsistent operand, without repairing or accepting this observation."""
+        from ._p_item_detail_decorations import recover_repeated_paragraph_marks
+
+        details = result.diagnostics
+        scoped = details["plan_scoped_ids"]
+        exact = [i for i in scoped if i in self._titles.get(title, ())]
+        if (len(exact) != 1 or details["unbound_reference_ids"] or details["protected_fields"]
+                or layout["status"] != "resolved" or details.get("native_detail_vetoes")
+                or any(entry["reason"] in ("after_body_geometric_gap", "outside_connected_body_column")
+                       for entry in layout.get("rejected", ()))):
+            return result
+        item_id, = exact
+        conflicts = details["conflicts"][item_id]
+        differences = [entry for entry in conflicts if entry["reason"] == "explicit_reference_field_conflict"]
+        if (len(differences) != 1 or any(entry["reason"] not in (
+                "explicit_reference_field_conflict", "explicit_complete_field_value_conflict",
+        ) for entry in conflicts)):
+            return result
+        field, = differences
+        literals = field["literal_fragments"]
+        # Limit the exception to the newly equivalent 強/强 fields. Ordinary
+        # cost, operand-boundary and other native vetoes remain irreversible.
+        if "強" not in "".join(literals) or not field["expected"]:
+            return result
+        observed, = field["observed"]
+        changed = [(a, b) for a, b in zip(observed, field["expected"], strict=True) if a != b]
+        if len(changed) != 1:
+            return result
+        actual, expected = changed[0]
+        if re.sub("[0-9]+", "#", actual) != re.sub("[0-9]+", "#", expected):
+            return result
+        known = self._tables[details["title_family_ids"]][literals]["expected"]
+        # A legitimate different identity stays a veto. A plain sibling
+        # excluded by the explicit '+' is not a legal alternative. Nor is an
+        # apparent promotion supported solely by the uncertain glyph above.
+        if result.reason != "unconfirmed_variant_glyph" and any(
+            known.get(i) == observed and not any(c["reason"] == "explicit_plus_title_conflict"
+                                                for c in details["conflicts"][i])
+            for i in scoped
+        ):
+            return result
+        # An early frame can omit whole paragraphs. Every visible character
+        # must still belong to ordered, intact paragraphs, including the
+        # *observed* wrong value. This check never supplies positive evidence.
+        paragraph = "".join(label + value for label, value in zip(literals, (*observed, ""), strict=True))
+        paragraphs = tuple(paragraph if source_field(p)[0] == literals else normalize(p)
+                           for p in self._references[item_id]["paragraphs"])
+        ends = {0}
+        for part in paragraphs:
+            following = {end + len(part) for end in ends if text.startswith(part, end)}
+            ends = following if part == paragraph else ends | following
+        if len(text) not in ends and recover_repeated_paragraph_marks(
+            atoms, title_index, layout, paragraphs, image=image, coordinate_size=coordinate_size,
+        ) is None:
+            return result
+        return replace(result, diagnostics={**details, "isolated_numeric_candidate": item_id})
+
+    def _confirm_title_body(
+        self, atoms: list[dict], title_index: int, layout: dict, result: PItemDetailTextResult,
+        *, plan: str | None, eligible_ids: frozenset[int] | None, image: Any, coordinate_size: tuple[int, int] | None,
+    ) -> PItemDetailTextResult:
+        """Add independent evidence for an exact title, without changing the selected ID."""
+        from ._p_item_detail_decorations import recover_repeated_paragraph_marks
+
+        item_id, = result.ids
+        title = normalize(atoms[title_index]["text"])
+        details = result.diagnostics
+        if (details["unbound_reference_ids"]
+                or title != normalize(self._references[item_id]["name"])
+                or any(self._bodies[other] == self._bodies[item_id]
+                       for other in details["plan_scoped_ids"] if other != item_id)):
+            return result
+        proof = recover_repeated_paragraph_marks(
+            atoms, title_index, layout, self._references[item_id]["paragraphs"],
+            image=image, coordinate_size=coordinate_size,
+        )
+        if proof is None:
+            return result
+        # A leading pictograph is the only atom-internal boundary this proof
+        # can explain. A protected numeric contradiction already vetoes the ID.
+        prefixes = {edit["atom_index"] for edit in proof["edits"] if edit["kind"] == "leading_effect_pictograph"}
+        if any(not prefixes.intersection(hit["atom_indices"])
+               for field in details["protected_fields"] for hit in field["observations"]):
+            return result
+        recovered = self._resolve(title, proof["text"], proof["spans"], plan=plan,
+                                  eligible_ids=eligible_ids, layout_diagnostics=details["layout"])
+        if (recovered.status != "unique" or recovered.ids != result.ids
+                or "complete_reference_positive" not in recovered.diagnostics["positive_support"][item_id]):
+            return result
+        return replace(recovered, reason="repeated_paragraph_mark_recovery", diagnostics={
+            **recovered.diagnostics,
+            "decoration_recovery": {"edits": proof["edits"], "complete_reference_id": item_id,
+                                    "numeric_value_edits": 0, "additional_ocr_calls": 0},
+        })
 
     def _recover_native_body(
         self, atom_rows: list[dict], title_index: int, sources: PItemSourceTextFrames, layout: dict,
@@ -1172,6 +1302,14 @@ class PItemDetailTextIndex:
             )
             if recovered is not None:
                 return recovered
+        # An exact title can reach the bounded panel when the first slot
+        # still needs independent body evidence. Keep native votes untouched.
+        if (panel_box is not None and result.status == "unique"
+                and "complete_reference_positive" not in result.diagnostics["positive_support"][result.ids[0]]):
+            confirmed = self._confirm_title_body(atom_rows, title_index, layout, result, plan=plan,
+                                                 eligible_ids=eligible_ids, image=detail_image, coordinate_size=detail_coordinate_size)
+            if confirmed is not result:
+                return confirmed
         contextual_candidate = bool(
             result.status == "unique" and not normalize(str(atom_rows[title_index]["text"])).endswith("+")
             and "reference_difference" in result.diagnostics.get("positive_support", {}).get(result.ids[0], ())

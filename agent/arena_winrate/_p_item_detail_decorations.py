@@ -2,11 +2,21 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from itertools import accumulate
 
 import cv2
 import numpy as np
 
-from ._p_item_detail_text import BOUNDARY, bounds, normalize, source_field, atom_text_view, token_span_valid
+from ._p_item_detail_text import (
+    BOUNDARY,
+    bounds,
+    normalize,
+    source_field,
+    atom_text_view,
+    token_span_valid,
+    _normalize_detail_atom,
+)
 
 DELAY = re.compile(r"[1-9][0-9]*ターン後、")
 
@@ -68,6 +78,94 @@ def _same_frame_mark_match(image, observed, recognized, coordinate_size):
     return (similarity, mean_error) if similarity >= .985 and mean_error <= 4 else None
 
 
+def _can_compare_marks(layout, image, coordinate_size):
+    return (layout["status"] == "resolved" and sum(map(len, layout["atoms"])) <= 96
+            and not any(entry["reason"] in ("after_body_geometric_gap", "outside_connected_body_column")
+                        for entry in layout.get("rejected", ()))
+            and isinstance(image, np.ndarray) and image.dtype == np.uint8
+            and image.ndim == 3 and image.shape[2] == 3
+            and coordinate_size is not None and len(coordinate_size) == 2 and min(coordinate_size) > 0)
+
+
+def recover_repeated_paragraph_marks(atoms, title_index, layout, paragraphs, *, image, coordinate_size):
+    """Verify repeated detached marks against intact, possibly wrapped paragraphs."""
+    if not _can_compare_marks(layout, image, coordinate_size):
+        return None
+    rows = layout["atoms"]
+    reference = tuple(map(normalize, paragraphs))
+    expected = "".join(reference)
+    height = layout["title_height"]
+    left = atoms[title_index]["box"][0]
+    labels = [source_field(part)[0][0] for part in reference]
+    words = {i: _normalize_detail_atom(atoms[i]["text"]) for row in rows for i in row}
+    # The layout has already separated standalone ornamental symbols. They
+    # remain useful as independent pixel witnesses for a different OCR label.
+    symbols = [d["index"] for d in layout.get("decorations", ()) if d["reason"] == "complete_symbol_decoration"]
+    pairs = []
+    cleaned = list(atoms)
+    edits = []
+    for row in rows:
+        owner = row[0]
+        witnesses = [i for i in symbols if _separate_paragraph_mark(atoms[i], atoms[owner], height)]
+        if len(witnesses) != 1:
+            continue
+        word = words[owner]
+        # Some engines attach an effect pictograph to the beginning of an
+        # otherwise intact label. Keep ordinary text, signs and digits intact.
+        if (word and "\U0001f300" <= word[0] <= "\U0001f5ff" and unicodedata.category(word[0]) == "So"
+                and any(head and word[1:].startswith(head) for head in labels)):
+            cleaned[owner] = {**atoms[owner], "text": word[1:]}
+            edits.append({"kind": "leading_effect_pictograph", "atom_index": owner, "observed": word[0]})
+            word = word[1:]
+        if any(head and word.startswith(head) for head in labels):
+            i = witnesses[0]
+            words[i] = normalize(atoms[i]["text"])
+            pairs.append((i, owner))
+    icons = _effect_icon_indices(atoms, rows, words, height, labels)
+    pairs.extend((row[0], row[1]) for row in rows if len(row) >= 2 and row[0] in icons)
+    if not pairs:
+        return None
+    # A '+' cannot establish a bullet column. It can only agree with a
+    # separate non-operator witness, before a label (never before a value).
+    first = pairs[0][0]
+    if any(words[row[0]] == "+" for row in rows):
+        icons = _effect_icon_indices(atoms, rows, words, height, labels, bullet_left=atoms[first]["box"][0])
+        pairs.extend((row[0], row[1]) for row in rows if len(row) >= 2 and row[0] in icons
+                     and words[row[0]] == "+" and _separate_paragraph_mark(atoms[row[0]], atoms[row[1]], height))
+    if len(pairs) < 2 or len(pairs) > len(reference):
+        return None
+    if len({i for i, _ in pairs}) != len(pairs) or len({owner for _, owner in pairs}) != len(pairs):
+        return None
+    for i, owner in pairs:
+        x = atoms[i]["box"][0]
+        mark = words[i]
+        if (mark.isnumeric() or mark in "xX不非未無无否" or (mark != "+" and mark in expected)
+                or not .5 * height <= x - left <= 1.5 * height
+                or abs(x - atoms[first]["box"][0]) > .2 * height
+                or bounds(atoms[i])[2] > atoms[owner]["box"][0]):
+            return None
+
+    # Keep the original atom indices and numeric boundaries, including any
+    # extra cost or trailing operand. Every removed box must precede a real
+    # paragraph start, never a continuation line or a prefix inside a word.
+    omitted = {i for i, _ in pairs}
+    text, spans = atom_text_view(cleaned, {"atoms": [[i for i in row if i not in omitted] for row in rows]})
+    if text != expected:
+        return None
+    starts = set(accumulate(map(len, reference), initial=0))
+    owners = {s["atom_index"] for s in spans if s["start"] in starts}
+    if any(owner not in owners for _, owner in pairs):
+        return None
+    for i, owner in pairs:
+        witness = first if i != first else pairs[1][0]
+        match = _same_frame_mark_match(image, atoms[i], atoms[witness], coordinate_size)
+        if match is None:
+            return None
+        edits.append({"kind": "repeated_paragraph_mark", "atom_index": i, "owner_atom_index": owner,
+                      "reference_atom_index": witness, "observed": words[i], "similarity": match[0], "mean_error": match[1]})
+    return {"text": text, "spans": spans, "edits": edits}
+
+
 def recover_owned_effect_icons(atoms, title_index, layout, paragraphs, *, image, coordinate_size):
     """Recover a complete body only after confirming each detached paragraph mark.
 
@@ -77,16 +175,11 @@ def recover_owned_effect_icons(atoms, title_index, layout, paragraphs, *, image,
     Nothing in this fallback classifies a digit, a word-internal glyph, a
     colored effect icon with no witnessed instance, or a numeric operator.
     """
-    if (layout["status"] != "resolved" or len(paragraphs) < 2
-            or any(entry["reason"] in ("after_body_geometric_gap", "outside_connected_body_column")
-                   for entry in layout.get("rejected", ()))
-            or not isinstance(image, np.ndarray) or image.dtype != np.uint8
-            or image.ndim != 3 or image.shape[2] != 3
-            or coordinate_size is None or len(coordinate_size) != 2 or min(coordinate_size) <= 0):
+    if len(paragraphs) < 2 or not _can_compare_marks(layout, image, coordinate_size):
         return None
     rows = layout["atoms"]
     decorations = layout.get("decorations", ())
-    if not decorations or sum(map(len, rows)) > 96:
+    if not decorations:
         return None
     references = {item_id: tuple(normalize(part) for part in body) for item_id, body in paragraphs.items()}
     shared = set.intersection(*(set(body) for body in references.values()))
@@ -143,8 +236,7 @@ def recover_contextual_effect_icon(atoms, title_index, layout, paragraphs, effec
     rows = layout["atoms"]
     if sum(map(len, rows)) > 96:
         return None
-    text_by_atom = {i: normalize(atoms[i]["text"]).translate(str.maketrans({"值": "値", "增": "増", "·": "・"}))
-                    for row in rows for i in row}
+    text_by_atom = {i: _normalize_detail_atom(atoms[i]["text"]) for row in rows for i in row}
     icons = _effect_icon_indices(atoms, rows, text_by_atom, layout["title_height"], effect_heads)
     if not icons or len(icons) > 8:
         return None
@@ -247,8 +339,7 @@ def recover_decorated_body(atoms, title_index, layout, paragraphs, effect_heads)
         {match.group() for text in texts if (match := DELAY.match(normalize(text)))}
         for texts in paragraphs.values()
     ))
-    text_by_atom = {i: normalize(atoms[i]["text"]).translate(str.maketrans({"值": "値", "增": "増", "·": "・"}))
-                    for row in rows for i in row}
+    text_by_atom = {i: _normalize_detail_atom(atoms[i]["text"]) for row in rows for i in row}
     delays = {row[0] for row in rows
               if left + .5 * height <= atoms[row[0]]["box"][0] <= left + 1.5 * height
               and any(text_by_atom[row[0]].startswith("+" + delay) for delay in shared_delays)}
