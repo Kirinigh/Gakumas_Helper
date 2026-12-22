@@ -233,5 +233,11 @@
       "expected": "相談"
     },
     "action": "DoNothing"
+  },
+  "ProduceChinaiBattleSettings": {
+    "action": "DoNothing",
+    "attach": {
+      "engine": "solver"
+    }
   }
 }
