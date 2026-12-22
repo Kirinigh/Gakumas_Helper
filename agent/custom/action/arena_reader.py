@@ -1200,8 +1200,12 @@ class MaaArenaReaderBackend:
 
     _has_support_bonus_heading = staticmethod(_reader_visual._has_support_bonus_heading)
 
-    def _assert_support_bonus_closed(self) -> None:
-        return self._component_member_navigation_reader()._assert_support_bonus_closed()
+    def _assert_support_bonus_closed(
+        self, *, confirmed_bonus: float | None = None, info_box: tuple[int, int, int, int] | None = None,
+    ) -> None:
+        return self._component_member_navigation_reader()._assert_support_bonus_closed(
+            confirmed_bonus=confirmed_bonus, info_box=info_box,
+        )
 
     _support_bonus_from_overlay = staticmethod(_reader_visual._support_bonus_from_overlay)
 

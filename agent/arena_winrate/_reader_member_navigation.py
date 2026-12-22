@@ -23,7 +23,7 @@ from arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box
 from arena_winrate._reader_io import read_navigation_ocr
 from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
 from arena_winrate._reader_errors import ArenaSessionInvalid
-from arena_winrate._reader_visual import _box, _text
+from arena_winrate._reader_visual import _box, _text, _support_bonus_dialog_headings
 from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, member_detail_ocr_visible
 from arena_winrate._reader_evidence import _DetailIdentityProof
 from arena_winrate._preparation_page import preparation_start
@@ -33,6 +33,7 @@ from arena_winrate._member_read_session import (
     member_detail_recovery_state,
     consume_member_detail_recovery,
 )
+from arena_winrate._reader_communication import _has_blocking_text, confirm_reader_page
 
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 
@@ -44,7 +45,9 @@ class MemberNavigationReaderPort(Protocol):
 
     def _add_timing(self, name: str, elapsed: float) -> None: ...
     def _assert_member_detail(self, timeout_seconds: float = ..., *, stage_number: int | None = ...) -> None: ...
-    def _assert_support_bonus_closed(self) -> None: ...
+    def _assert_support_bonus_closed(
+        self, *, confirmed_bonus: float | None = ..., info_box: tuple[int, int, int, int] | None = ...,
+    ) -> None: ...
     def _back(self, *, image: Any = ...) -> None: ...
     def _capture(self) -> Any: ...
 
@@ -131,31 +134,54 @@ class MemberNavigationReader:
         self.port._pending_stage_preview = None
         if preview is not None and preview[:2] == (target, stage_number):
             self.port._check_cancelled()
-            _, _, image, totals = preview
+            _, _, image, captured_at, totals = preview
             self.port._increment("stage_preview_observation_reuses")
         else:
             image = self.port._capture()
+            captured_at = self.clock.perf_counter()
             totals = self.port._team_stage_total_anchors(target, image)
-        anchor = totals[stage_number - 1]
         if self.port._grade is None:
             raise ArenaReaderError("arena_grade_missing", "contest Grade was not read from the arena main screen")
         slot_cap = stage_member_cap(self.port._grade, stage_number)
-        occupied: dict[int, tuple[int, int, int, int]] = {}
-        observations: dict[int, tuple[MemberSlotState, MemberSlotMetrics, tuple[int, int, int, int]]] = {}
-        for slot, box in enumerate(
-            grade_rules.stage_member_slot_boxes(image.shape, anchor, own_team=target.is_own_team),
-            start=1,
+        key = (target.team_id, stage_number)
+        self.port._member_boxes.pop(key, None)
+        self.port._member_slot_observations.pop(key, None)
+        observations, uncertain = self._observe_stage_slots(target, stage_number, image, totals, slot_cap)
+        if uncertain and all(
+            state is MemberSlotState.EMPTY for slot, (state, _, _) in observations.items() if slot > slot_cap
         ):
-            x0, y0, avatar_width, slot_height = box
-            crop = image[y0 : y0 + slot_height, x0 : x0 + avatar_width]
-            if crop.shape[:2] != (slot_height, avatar_width):
+            # No member has been opened. Give a fading row one local sample,
+            # never mixing a portrait or a click box from two different frames.
+            remaining = 0.08 - (self.clock.perf_counter() - captured_at)
+            if remaining > 0:
+                self.port._sleep(remaining)
+            fresh = self.port._capture()
+            captured = self.clock.perf_counter()
+            self.port._increment("member_slot_resamples")
+            anchors = self._resample_preview_anchors(target, image, fresh, totals)
+            reason = "stage preview not confirmed on the fresh frame"
+            failed = min(uncertain)
+            if anchors is not None:
+                updated, unresolved = self._observe_stage_slots(target, stage_number, fresh, anchors, slot_cap)
+                changed = {
+                    slot for slot, (state, _, _) in observations.items()
+                    if slot <= slot_cap and slot not in uncertain and updated[slot][0] is not state
+                }
+                if not changed and not unresolved:
+                    self.port._check_cancelled()
+                    image, totals, observations = fresh, anchors, updated
+                    reason = ""
+                else:
+                    failed = min(changed or unresolved)
+                    reason = "confirmed slot changed" if changed else "neither an explicit black blank nor a confirmed portrait"
+            if reason:
                 self._raise_member_slot_failure(
                     target, stage_number, image, totals, observations, slot_cap,
-                    ArenaReaderError("member_slot_roi_invalid", f"member slot exceeds frame: {box}"),
-                    slot=slot, box=box,
+                    ArenaReaderError("member_slot_ambiguous",
+                                     f"{target.team_id}/stage-{stage_number}/slot-{failed} after resample: {reason}"),
+                    slot=failed, box=observations[failed][2], resample=(captured_at, captured, fresh),
                 )
-            state, metrics = self.classify_member_slot(crop)
-            observations[slot] = (state, metrics, box)
+        occupied: dict[int, tuple[int, int, int, int]] = {}
         for slot, (state, metrics, box) in observations.items():
             if slot > slot_cap:
                 if state is MemberSlotState.OCCUPIED:
@@ -198,10 +224,73 @@ class MemberNavigationReader:
                     f"{target.team_id}/stage-{stage_number} has no occupied member within Grade {self.port._grade} cap {slot_cap}",
                 ),
             )
-        key = (target.team_id, stage_number)
         self.port._member_boxes[key] = occupied
         self.port._member_slot_observations[key] = observations
+        if uncertain:
+            self.port._increment("member_slot_resample_recoveries")
         return tuple(occupied)
+
+    def _observe_stage_slots(self, target, stage_number, image, totals, slot_cap):
+        boxes = grade_rules.stage_member_slot_boxes(
+            image.shape, totals[stage_number - 1], own_team=target.is_own_team,
+        )
+        observations = {}
+        uncertain = set()
+        for slot, box in enumerate(boxes, start=1):
+            x, y, width, height = box
+            crop = image[y:y + height, x:x + width]
+            if crop.shape[:2] != (height, width):
+                self._raise_member_slot_failure(
+                    target, stage_number, image, totals, observations, slot_cap,
+                    ArenaReaderError("member_slot_roi_invalid", f"member slot exceeds frame: {box}"),
+                    slot=slot, box=box,
+                )
+            state, metrics = self.classify_member_slot(crop)
+            observations[slot] = (state, metrics, box)
+            if slot <= slot_cap and (
+                state is MemberSlotState.AMBIGUOUS
+                or (state is MemberSlotState.EMPTY and grade_rules.possible_fading_portrait(crop, metrics))
+            ):
+                uncertain.add(slot)
+        return observations, uncertain
+
+    def _resample_preview_anchors(self, target, original, image, previous):
+        if image.shape != original.shape:
+            return None
+
+        def aligned_anchors(rows):
+            # The fast and fallback readers must satisfy the same layout.
+            if not self._is_preview(rows, target):
+                return None
+            try:
+                anchors = grade_rules.team_stage_total_anchors(
+                    tuple(map(_box, self.port._matching_ocr_items(rows, r"^総合力$"))),
+                    own_team=target.is_own_team,
+                )
+            except (ArenaReaderError, ValueError):
+                return None
+            # The last row moves up by as much as 16 px during fade-in.
+            if any(abs(x - ax) > w / 2 or abs(y - ay) > h
+                   for (x, y, w, h), (ax, ay, _, _) in zip(previous, anchors, strict=True)):
+                return None
+            return anchors
+
+        items = read_navigation_ocr(
+            getattr(self.port, "context", None), self.port._ocr, image,
+            lambda rows: error_retry_box(rows) is not None or aligned_anchors(rows) is not None,
+        )
+        if (
+            self.port._retry_transient_communication_items(items)
+            or _has_blocking_text(items) or _support_bonus_dialog_headings(image, items)
+            or self.port._matching_ocr_items(items, r"^閉じる$")
+            or (not target.is_own_team and grade_rules.opponent_header_changed(original, image, previous[0]))
+        ):
+            return None
+        anchors = aligned_anchors(items)
+        if anchors and target.is_own_team and getattr(self.port, "_own_preparation_start", None) is not None:
+            # Keep the season and time checks, reusing this frame's OCR.
+            return self.port._team_stage_total_anchors(target, image)
+        return anchors
 
     def _raise_member_slot_failure(
         self, target: TeamTarget, stage_number: int, image: Any,
@@ -209,11 +298,13 @@ class MemberNavigationReader:
         observations: dict[int, tuple[MemberSlotState, MemberSlotMetrics, tuple[int, int, int, int]]],
         slot_cap: int, error: ArenaReaderError, *,
         slot: int | None = None, box: tuple[int, int, int, int] | None = None,
+        resample: tuple[float, float, Any] | None = None,
     ) -> NoReturn:
         """Keep the rejected preview before recovery; never acquire another frame."""
         try:
             diagnostic = {
-                "started": self.clock.perf_counter(), "source": image, "frames": [], "actions": [],
+                "started": resample[0] if resample else self.clock.perf_counter(), "source": image,
+                "frames": [(resample[1], resample[2])] if resample else [], "actions": [],
                 "position": {
                     "team_id": target.team_id, "opponent_position": target.opponent_position,
                     "stage_number": stage_number, "member_slot": slot,
@@ -302,13 +393,7 @@ class MemberNavigationReader:
             if remaining > 0:
                 self.port._sleep(remaining)
         image = self.port._capture()
-        height, width = image.shape[:2]
-        info_box = (
-            int(width * 0.955),
-            int(height * 0.022),
-            1,
-            1,
-        )
+        info_box = self._support_info_box(image)
         self._toggle_support_bonus(info_box, "opening")
         started = self.clock.perf_counter()
         deadline = self.clock.monotonic() + 2.0
@@ -442,17 +527,48 @@ class MemberNavigationReader:
         # member pages.  OCR's visible 閉じる label belongs to overlay content
         # and is not a reliable hit target across these two layouts.
         self._toggle_support_bonus(info_box, "closing")
-        self.port._assert_support_bonus_closed()
+        self.port._assert_support_bonus_closed(confirmed_bonus=value, info_box=info_box)
         return value
 
-    def _toggle_support_bonus(self, box: tuple[int, int, int, int], direction: str) -> None:
+    @staticmethod
+    def _support_info_box(image: Any) -> tuple[int, int, int, int]:
+        height, width = image.shape[:2]
+        return int(width * 0.955), int(height * 0.022), 1, 1
+
+    def _support_sheet_heading(
+        self, image: Any, items: Sequence[Any], text: str, closes: Sequence[Any], confirmed_bonus: float,
+    ) -> tuple[int, int] | None:
+        """Require the original value between one dialog heading and its footer."""
+        try:
+            if len(closes) != 1 or self.port._support_bonus_from_overlay(text, close_count=1) != confirmed_bonus:
+                return None
+            headings = _support_bonus_dialog_headings(image, items)
+            values = self.port._matching_ocr_items(items, r"^\s*\+[0-9]+(?:\.[0-9]+)?%\s*$")
+            if len(headings) != 1 or len(values) != 1:
+                return None
+            height, width = image.shape[:2]
+            title, value, close = map(_box, (headings[0], values[0], closes[0]))
+            if close[1] < height * 0.7:
+                return None
+            bottom = 0
+            for x, y, w, h in (title, value, close):
+                if not (0 <= x < x + w <= width and bottom <= y < y + h <= height):
+                    return None
+                bottom = y + h
+            return title[1], title[1] + title[3]
+        except (ArenaReaderError, TypeError, ValueError, OverflowError):
+            return None
+
+    def _toggle_support_bonus(
+        self, box: tuple[int, int, int, int], direction: str, *, deadline: float | None = None,
+    ) -> SupportBonusToggle:
         # The existing completed-action counter distinguishes cancellation at
         # _click's pre-dispatch guard from its post-dispatch guard. No input or
         # cancellation boundary is deferred to finish the transition.
         self.port._check_cancelled()
         state = self.port._page_recovery_state
         previous = state.support_bonus_toggle
-        toggle = SupportBonusToggle(direction)
+        toggle = SupportBonusToggle(direction, recovery_deadline=deadline)
         before = self.port._runtime_counts.get("click_actions", 0)
         state.support_bonus_toggle = toggle
         try:
@@ -461,9 +577,12 @@ class MemberNavigationReader:
             if self.port._runtime_counts.get("click_actions", 0) == before:
                 state.support_bonus_toggle = previous
             raise
+        return toggle
 
     @without_vulkan_cold_wait()
-    def _assert_support_bonus_closed(self) -> None:
+    def _assert_support_bonus_closed(
+        self, *, confirmed_bonus: float | None = None, info_box: tuple[int, int, int, int] | None = None,
+    ) -> None:
         state = self.port._page_recovery_state
         toggle = state.support_bonus_toggle
         if toggle is None:
@@ -471,6 +590,10 @@ class MemberNavigationReader:
             state.support_bonus_toggle = toggle
         if toggle.recovery_deadline is None:
             toggle.recovery_deadline = self.clock.monotonic() + 8.0
+        # Only this uninterrupted, confirmed member read can retry. A new
+        # member attempt gets its own allowance. Cleanup never inherits it.
+        headings: list[tuple[int, int]] = []
+        retried = False
         while toggle.recovery_reads < 3:
             if self.clock.monotonic() >= toggle.recovery_deadline:
                 break
@@ -486,16 +609,49 @@ class MemberNavigationReader:
             communication = self.port._retry_transient_communication_items(items)
             if self.clock.monotonic() >= toggle.recovery_deadline:
                 break
+            blocked = communication or _has_blocking_text(items)
+            closes = self.port._matching_ocr_items(items, r"^\s*閉じる\s*$")
             if (
-                not communication
-                and not self.port._has_support_bonus_heading(text)
-                and not self.port._matching_ocr_items(items, r"^閉じる$")
+                not blocked
+                and not self.port._matching_ocr_items(items, r"^\s*サポートボーナス\s*$")
+                and not closes
                 and self.port._matching_ocr_items(items, r"^体力$")
                 and self.port._matching_ocr_items(items, r"^総合力$")
+                and (not retried or (
+                    member_detail_ocr_visible(items)
+                    and not self.port._matching_ocr_items(items, r"^\s*\+[0-9]+(?:\.[0-9]+)?%\s*$")
+                ))
             ):
                 self.port._page_recovery_state.support_bonus_toggle = None
+                confirm_reader_page(self.port._page_recovery_state, image, items)
+                if retried:
+                    self.port._increment("support_bonus_close_retry_recoveries")
                 return
-            self.port._sleep(0.12)
+            if (
+                not retried and not blocked and toggle.direction == "closing" and confirmed_bonus is not None
+                and info_box is not None and info_box == self._support_info_box(image)
+            ):
+                heading = self._support_sheet_heading(image, items, text, closes, confirmed_bonus)
+                if heading is not None:
+                    headings.append(heading)
+            if toggle.recovery_reads == 3:
+                # A readable sheet sliding away must not be toggled back open.
+                if retried or info_box is None or len(headings) != 3:
+                    break
+                if max(top for top, _ in headings) >= min(bottom for _, bottom in headings):
+                    break
+                self.port._check_cancelled()
+                if self.clock.monotonic() + 0.12 >= toggle.recovery_deadline or state.support_bonus_toggle is not toggle:
+                    break
+                # The new close owns its three verification frames, sharing
+                # the original deadline. Cleanup may finish them, never retry.
+                retried = True
+                toggle = self._toggle_support_bonus(info_box, "closing", deadline=toggle.recovery_deadline)
+                self.port._increment("support_bonus_close_retries")
+            if toggle.recovery_reads < 3 and self.clock.monotonic() + 0.12 < toggle.recovery_deadline:
+                self.port._sleep(0.12)
+            else:
+                break
         raise ArenaReaderError(
             "support_bonus_close_unconfirmed",
             "support overlay did not disappear before returning to the member page",
@@ -835,6 +991,7 @@ class MemberNavigationReader:
                 and self.port._matching_ocr_items(items, r"^体力$")
                 and self.port._ocr(image, r"^総合力$")
             ):
+                confirm_reader_page(self.port._page_recovery_state, image, items)
                 return
             self.port._sleep(0.25)
         raise ArenaReaderError(

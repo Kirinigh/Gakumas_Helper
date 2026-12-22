@@ -6,6 +6,16 @@ import re
 import unicodedata
 
 ARENA_LOADING_TEXT = r"(?i)^\s*NOW\s*LOADING[.\s…]*$"
+_RETRY_QUESTION = r"(?:リトライ|再試行|再接続)しますか\?"
+
+
+def _compact_text(row) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(getattr(row, "text", ""))))
+
+
+def retry_question_visible(rows) -> bool:
+    """An incomplete set of controls still covers the page. Never authorizes input."""
+    return any(re.fullmatch(_RETRY_QUESTION, _compact_text(row)) for row in rows)
 
 
 def _control_box(row) -> tuple[int, int, int, int] | None:
@@ -18,10 +28,12 @@ def _control_box(row) -> tuple[int, int, int, int] | None:
 
 def _confirmation_retry_box(rows) -> tuple[int, int, int, int] | None:
     """Bind Yes to an explicit retry question, never to a generic confirmation."""
-    texts = [(row, re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(getattr(row, "text", ""))))) for row in rows]
+    texts = [(row, _compact_text(row)) for row in rows]
     groups = [
         [row for row, text in texts if re.fullmatch(pattern, text)]
-        for pattern in (r"通信エラ[ー一]?", r"(?:リトライ|再試行|再接続)しますか\?", r"はい", r"キャンセル")
+        # SIMD sometimes groups the printed cross with the cancellation label.
+        # Count both forms together so two candidate controls stay ambiguous.
+        for pattern in (r"通信エラ[ー一]?", _RETRY_QUESTION, r"はい", r"×?キャンセル")
     ]
     if any(len(group) != 1 for group in groups):
         return None

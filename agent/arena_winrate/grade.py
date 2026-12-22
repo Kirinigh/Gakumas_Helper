@@ -117,16 +117,33 @@ def stage_member_slot_boxes(
     )
 
 
+def opponent_header_changed(first: np.ndarray, fresh: np.ndarray, first_anchor: tuple[int, int, int, int]) -> bool:
+    """Veto a different opponent banner during a same-size preview resample."""
+    # The stage rows are animated. The right-hand banner above the tabs
+    # is already visible. Sample it sparsely, ignoring small light changes.
+    _, y, _, height = first_anchor
+    bottom = y - 2 * height
+    if bottom <= 0:
+        return True
+    region = np.s_[:bottom:4, first.shape[1] // 2::4, :3]
+    # Recorded fade pairs stayed below 1. Different banners exceeded 36.
+    return bool(np.mean(np.abs(first[region].astype(np.int16) - fresh[region])) > 20.0)
+
+
+def _slot_gray(crop: np.ndarray) -> np.ndarray:
+    return (
+        crop[:, :, 0].astype(np.float32) * 0.114
+        + crop[:, :, 1].astype(np.float32) * 0.587
+        + crop[:, :, 2].astype(np.float32) * 0.299
+    ).astype(np.uint8)
+
+
 def measure_member_slot(crop: np.ndarray) -> MemberSlotMetrics:
     """Measure one already-located slot without retaining its screenshot."""
 
     if crop.ndim != 3 or crop.shape[2] < 3 or crop.shape[0] < 10 or crop.shape[1] < 10:
         raise ValueError(f"member-slot crop has an unsupported shape: {crop.shape!r}")
-    gray = (
-        crop[:, :, 0].astype(np.float32) * 0.114
-        + crop[:, :, 1].astype(np.float32) * 0.587
-        + crop[:, :, 2].astype(np.float32) * 0.299
-    ).astype(np.uint8)
+    gray = _slot_gray(crop)
     inset_y = max(1, int(gray.shape[0] * 0.1))
     inset_x = max(1, int(gray.shape[1] * 0.1))
     inner = gray[inset_y:-inset_y, inset_x:-inset_x]
@@ -244,3 +261,26 @@ def classify_member_slot(crop: np.ndarray) -> tuple[MemberSlotState, MemberSlotM
     if _has_centered_empty_slot_dash(crop):
         return MemberSlotState.EMPTY, metrics
     return MemberSlotState.AMBIGUOUS, metrics
+
+
+def possible_fading_portrait(crop: np.ndarray, metrics: MemberSlotMetrics) -> bool:
+    """For an EMPTY result only, request a fresh frame without reclassifying it."""
+    if (
+        metrics.inner_gray_mean > EMPTY_PLACEHOLDER_MAX_INNER_GRAY_MEAN
+        or (metrics.inner_gray_mean <= EMPTY_SLOT_MAX_INNER_GRAY_MEAN
+            and metrics.inner_dark_pixel_ratio >= EMPTY_SLOT_MIN_DARK_PIXEL_RATIO)
+    ):
+        return False
+    # During fade-in, detail survives inside a dim portrait even when none
+    # of its edges reaches the full-contrast cutoff. Ignore the frame rim,
+    # small quantization noise and a lone bar or two-tone background.
+    height, width = crop.shape[:2]
+    dy, dx = max(1, int(height * 0.1)), max(1, int(width * 0.1))
+    inner = _slot_gray(crop[dy:-dy, dx:-dx]).astype(np.int16)
+    edge = max(3.0, float(np.ptp(inner)) * 25 / 255)
+    # Resampling can spread an edge over two neighboring pixels.
+    return all(
+        any(np.mean(np.abs(rows[step:] - rows[:-step]) > edge) >= MEMBER_SLOT_MIN_EDGE_DENSITY
+            for step in (1, 2))
+        for rows in (inner, inner.T)
+    ) and not (_has_centered_empty_slot_dash(crop) or _has_translucent_empty_slot_dash(crop, metrics))
