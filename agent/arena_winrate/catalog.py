@@ -967,6 +967,132 @@ class ArenaEntityCatalog:
                         f"view {index} has an unresolved fragment for {marker[:-1]!r}"
                     )
 
+    def independent_growth_targets(self, card_id: int) -> dict[str, int]:
+        """Added growth targets distinct from an existing base growth effect."""
+        card = self._cards_by_id[card_id]
+        base = ";".join(_normalise_text(card.get(key)) for key in ("actions", "effects", "conditions", "cost"))
+        targets = {}
+        if "g.score+=" not in base:
+            return targets
+        for cid in self.available_customization_ids(card_id):
+            target = _added_target_growth_contract(self._customizations[cid])
+            if target is not None and f"target:{target[0]}{{" not in base:
+                targets[target[0]] = cid
+        return targets
+
+    def infer_missing_growth_group(
+        self, card_id: int, views: tuple[str, str, str], combined_text: str,
+    ) -> dict[str, int] | None:
+        """Last resort for one explicit added recipient whose amount never rendered in OCR.
+
+        Keep each title-scoped observation independent. Neither an absent row
+        nor a badge total may eliminate a competing legal group here.
+        """
+        targets = self.independent_growth_targets(card_id)
+        if len(targets) != 1 or len(views) != 3 or any(_OCR_EFFECT_VIEW_BOUNDARY in view for view in views):
+            return None
+        scope, growth = next(iter(targets.items()))
+        if any(owner == scope and (not complete or amount not in ("", "+"))
+               for owner, amount, complete in _target_growth_fields(_normalise_effect_text(combined_text))):
+            return None
+        card = self._cards_by_id[card_id]
+        identifiers = self.available_customization_ids(card_id)
+        if any(self._pure_generic_cost_delta(cid) is not None for cid in identifiers):
+            return None
+        base = ";".join(_normalise_text(card.get(key)) for key in ("actions", "effects"))
+        observed: dict[str, int] = {}
+        for view in views:
+            tokens = self._missing_growth_tokens(view, scope, base)
+            if not tokens:
+                return None
+            positive: dict[str, int] = {}
+            for cid in identifiers:
+                if cid == growth:
+                    continue
+                matcher = self._cached_effective_detail_matcher(card, cid)
+                if matcher is None:
+                    return None
+                levels = self._visible_effect_levels(card, cid, matcher, view)
+                if not levels or levels == {0}:
+                    continue
+                (level,) = levels
+                if not self._unique_growth_anchor(tokens, matcher, level):
+                    return None
+                positive[str(cid)] = level
+            if not positive or (observed and observed != positive):
+                return None
+            observed = positive
+
+        matches = [
+            group for count in range(self.maximum_customization_count(card_id) + 1)
+            for group in self.legal_customization_groups(card_id, expected_count=count)
+            if str(growth) in group and all(group.get(key) == level for key, level in observed.items())
+        ]
+        if len(matches) != 1 or set(matches[0]) != observed.keys() | {str(growth)}:
+            return None
+        return matches[0]
+
+    @staticmethod
+    def _unique_growth_anchor(tokens: tuple[str, ...], matcher: Any, level: int) -> bool:
+        # Full-body matchers can find 全力値+5 inside 全力値+5以上. The
+        # independent positive signature must consume a whole OCR span.
+        anchors = [t for t in tokens if matcher(t, level)]
+        if len(anchors) != 1:
+            return False
+        anchor = anchors[0]
+        if matcher(anchor[1:], level) or matcher(anchor[:-1], level):
+            return False
+        # A second value for that same field can be outside every legal
+        # level, so looking only at the catalog's matches would miss it.
+        parts = re.split(r"[+−-]?[0-9]+", anchor)
+        return len(parts) == 1 or sum(re.split(r"[+−-]?[0-9]+", t) == parts for t in tokens) == 1
+
+    @staticmethod
+    def _missing_growth_tokens(view: str, scope: str, base: str) -> tuple[str, ...]:
+        """Require a complete owner and label in one spatially assembled span."""
+        boundary = _OCR_NUMERIC_TOKEN_BOUNDARY
+        tokens = []
+        missing = 0
+        for line in view.splitlines():
+            raw = _normalise_effect_text(line)
+            token = raw.strip(boundary + "★☆✦◆◇・")
+            if not token:
+                continue
+            if re.fullmatch(r"[+−-]*[0-9]*", token) and not (raw.startswith(boundary) and raw.endswith(boundary)):
+                return ()
+            tokens.append(token)
+            for field in _TARGET_GROWTH_FIELD.finditer(token):
+                if field[scope]:
+                    if (field[0] != token or not field["value_label"] or field["amount"] not in ("", "+")
+                            or not field[scope].endswith("スキルカードの")):
+                        return ()
+                    missing += 1
+                elif field["value_label"]:
+                    # A separately owned base effect is allowed only at its
+                    # literal value. A bare score cannot identify its owner.
+                    owner = next((k for k in ("self", "all", "hand", "held") if field[k]), None)
+                    if owner is None or not re.fullmatch(r"\+[1-9][0-9]*", field["amount"]):
+                        return ()
+                    target = "this" if owner == "self" else owner
+                    if not re.search(rf"target:{target}\{{g\.score\+={field['amount'][1:]}(?:;|\}})", base):
+                        return ()
+        return tuple(tokens) if missing == 1 else ()
+
+    def _check_mixed_growth_values(self, card_id: int, compact: str) -> None:
+        """Base growth may explain a bare value, never two values for one added target."""
+        if compact.count("値増加") < 2:
+            return
+        for target, cid in self.independent_growth_targets(card_id).items():
+            amounts = {
+                amount for scope, amount, complete in _target_growth_fields(compact)
+                if scope == target and complete and re.fullmatch(r"[+−-][0-9]+", amount)
+            }
+            if len(amounts) > 1:
+                raise ConflictingEffectTiers(
+                    f"card {card_id} detail has conflicting added target growth values for {target}",
+                    customization_id=cid,
+                )
+
     def _check_independent_optional_effects(
         self, card_id: int, matchers: Mapping[int, Any], compact: str,
         *, matched_levels: Mapping[int, tuple[int, ...]] | None = None,
@@ -4549,11 +4675,14 @@ class ArenaEntityCatalog:
             checked.append((customization_id, matcher, maximum, positive_matches))
 
         merged = f"\n{_OCR_EFFECT_VIEW_BOUNDARY}\n".join(views)
-        if len(views) == 1 or not checked:
+        if not checked:
+            return merged
+        merged_compact = compact_views[0] if len(views) == 1 else _normalise_effect_text(merged)
+        self._check_mixed_growth_values(card_id, merged_compact)
+        if len(views) == 1:
             return merged
         # The merged view can only manufacture evidence across a boundary.
         # Reuse raw positive matches, never the filtered visible levels above.
-        merged_compact = _normalise_effect_text(merged)
         for customization_id, matcher, maximum, positive_matches in checked:
             source_levels = tuple(
                 matched.union((0,)) if matcher(compact, 0) else matched
@@ -4642,6 +4771,7 @@ class ArenaEntityCatalog:
                 f"card {card_id} has unsupported final-effect signatures for customizations {unsupported}"
             )
         compact = _normalise_effect_text(detail_text)
+        self._check_mixed_growth_values(card_id, compact)
         maximum_total = self.maximum_customization_count(card_id)
         levels: dict[int, tuple[int, ...]] = {}
         for cid, matcher in matchers.items():

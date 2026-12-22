@@ -28,10 +28,11 @@ from ._reader_evidence import (
     _effect_roi_observation_count,
 )
 from ._card_detail_state import card_detail_state
-from ._detail_effect_layout import TierConflict, SplitTierConflict
+from ._detail_effect_layout import TierConflict, GrowthObservation, SplitTierConflict
 
 _POSITIVE_CROP_OCR_SECONDS = 0.20
 _POSITIVE_CROP_MINIMUM_REMAINING_SECONDS = 0.60
+_GROWTH_DOMAIN = "detail_growth_domain"
 
 
 class SkillDetailSession:
@@ -217,6 +218,10 @@ class SkillDetailSession:
         self.positive_confirmation_wait_from_capture = False
 
         self.positive_crop_confirmation = None
+        self.growth_observation: GrowthObservation | None = None
+        self.growth_recovery: ClickedSkillCard | None = None
+        self.exhausted_growth_card_id: int | None = None
+        self.growth_wait_credit = 0.0
 
         self.cost_fallback_candidate: ClickedSkillCard | None = None
 
@@ -303,9 +308,14 @@ class SkillDetailSession:
                 self.detail_identity_observations.extend(observations)
                 self.backend._increment("skill_card_detail_positive_confirmation_crop_acceptances")
                 return self._finish_without_count_override(identity_observed=True)
-            step = self._resolve_current_text()
-            if step is not _FrameStep.NEXT:
-                return step
+            if self.growth_recovery is not None:
+                # Reuse this frame's ordinary cost, count and confirmation
+                # checks without re-running OCR or rewriting the source text.
+                self.resolved, self.growth_recovery = self.growth_recovery, None
+            else:
+                step = self._resolve_current_text()
+                if step is not _FrameStep.NEXT:
+                    return step
             self.conservative_cost_assumption = getattr(
                 self.resolved,
                 "conservative_cost_assumption",
@@ -468,6 +478,9 @@ class SkillDetailSession:
             self.confirmation_candidate = None
             self.confirmation_reason = None
             self.last_error = str(error)
+            if error.code == "skill_card_detail_positive_unconfirmed" and self._awaiting_growth():
+                # This frame already passed body repair and communication handling.
+                return _FrameStep.NEXT
             self.pending_title_error = (
                 error if error.code in {"skill_card_detail_upgrade_mark_missing", "skill_card_detail_title_unresolved"} else None
             )
@@ -522,6 +535,11 @@ class SkillDetailSession:
                 self.zero_candidate = self.positive_candidate = self.cost_fallback_candidate = None
                 self.positive_confirmation_wait_from_capture = False
                 return _FrameStep.REPEAT
+            if self.exhausted_growth_card_id is not None and error.code == "skill_card_detail_ambiguous":
+                self.growth_recovery = self._recover_missing_growth(self.exhausted_growth_card_id)
+                self.exhausted_growth_card_id = None
+                if self.growth_recovery is not None:
+                    return _FrameStep.REPEAT
             if (isinstance(error, TierConflict) and self.tier_conflict is None and self.frame_is_settled
                     and error.dispute.card_id in self.candidate_ids and self.clock.monotonic() + 0.08 < self.deadline
                     and error.same_opening(self.backend, self.key, error.images[0], self.transaction_token, self.last_contact_released_at)):
@@ -560,12 +578,17 @@ class SkillDetailSession:
                     return _FrameStep.STOP
         return _FrameStep.NEXT
 
+    def _awaiting_growth(self) -> bool:
+        return (self.growth_observation is not None and self.positive_candidate is not None
+                and self.positive_candidate.resolution_source == _GROWTH_DOMAIN)
+
     def _read_next_frame(self):
+        self.exhausted_growth_card_id = None
         wait_seconds = 0.08
         clean_positive = self.positive_confirmation_wait_from_capture
         if clean_positive and self.frame_capture_started_at is not None:
-            # Only a clean first positive result may count its capture/OCR
-            # processing toward the existing 80 ms interval. The next vote
+            # Count the first positive frame's capture/OCR processing
+            # toward the existing 80 ms interval. The next vote
             # still needs a new capture and OCR; settle/recovery waits stay fixed.
             if self.frame_counter is not None:
                 wait_seconds = max(0.0, self.frame_counter + 0.08 - self.clock.perf_counter())
@@ -574,6 +597,19 @@ class SkillDetailSession:
                 wait_seconds = max(0.0, self.frame_capture_started_at + 0.08 - self.clock.monotonic())
         # One-shot permission: a failed capture/OCR must use the ordinary wait.
         self.positive_confirmation_wait_from_capture = False
+        # A failed inferred vote must not squeeze an extra read into the
+        # original retry window. Restore the credited interval once on retry.
+        if self.growth_wait_credit:
+            wait_seconds += self.growth_wait_credit
+            self.growth_wait_credit = 0.0
+        if self._awaiting_growth():
+            if clean_positive:
+                self.growth_wait_credit = max(0.0, 0.08 - wait_seconds)
+                clean_positive = False  # Never use a confirmation crop for a missing amount.
+            else:
+                # The immediately following frame failed. No later frame
+                # may bridge that gap, even if the opening appears to match.
+                self.positive_candidate = None
         if self.clock.monotonic() + wait_seconds >= self.deadline:
             return False
         self.backend._sleep(wait_seconds)
@@ -1131,6 +1167,11 @@ class SkillDetailSession:
                             allow_zero_without_badge_count=(self.allow_zero_without_badge_count),
                         )
                         if recovery is None:
+                            if (initial_error.code == exhausted_error.code == "skill_card_detail_ambiguous"
+                                    and enhanced_roi_text is not None and not enhanced_without_ordinary):
+                                # Cached body repair and communication handling
+                                # still get first refusal in _resolve_frame.
+                                self.exhausted_growth_card_id = card_id
                             raise
                         self.combined_text, self.resolved = recovery
                         # Recovery admits positive signatures only.
@@ -1143,6 +1184,53 @@ class SkillDetailSession:
                 self.backend._increment("skill_card_detail_enhanced_effect_roi_recoveries")
             self.backend._increment("skill_card_detail_same_frame_effect_roi_recoveries")
         return _FrameStep.NEXT
+
+    def _growth_frame(self, card_id: int, *, binding=None) -> GrowthObservation | None:
+        return GrowthObservation.current(
+            self.backend, self.key, self.detail_image, card_id, self.transaction_token,
+            self.last_contact_released_at, self.frame_capture_started_at, binding=binding,
+        )
+
+    def _recover_missing_growth(self, card_id: int) -> ClickedSkillCard | None:
+        """Try scoped evidence once after the normal and cached repairs failed."""
+        view = self.roi_text
+        if (self.tier_conflict is not None or not self.frame_is_settled or self.clock.monotonic() >= self.deadline
+                or (self.expected_customization_count is None and not self.allow_zero_without_badge_count)):
+            return None
+        # Never borrow a prior ordinary vote, or restart inference after an
+        # interrupted pair. The original reader remains free to recover.
+        if self.growth_observation is not None or self.positive_candidate is not None:
+            if not self._awaiting_growth():
+                return None
+        if (getattr(self.backend, "_card_face_cost_optional_errors", {}).get(self.key)
+                or not isinstance(view, _TitleBoundEffectRoiText) or view.observation_count != 3
+                or view.source_binding is None):
+            return None
+        native_title, _, native = view.scoped_native_text.partition("\n")
+        bodies = view.scoped_body_text.split(_OCR_EFFECT_VIEW_BOUNDARY)
+        if len(bodies) != 2 or not native or not all(bodies):
+            return None
+        catalog = self.backend.catalog
+        try:
+            if native_title.strip() != catalog.skill_card_title(card_id):
+                return None
+            frame = self._growth_frame(card_id, binding=view.source_binding)
+            if frame is None:
+                return None
+            group = catalog.infer_missing_growth_group(card_id, (native, bodies[0], bodies[1]), self.combined_text)
+        except ArenaCatalogError:
+            return None
+        if (not group or self.clock.monotonic() >= self.deadline
+                or (self.expected_customization_count is not None and self.expected_customization_count != sum(group.values()))):
+            return None
+        candidate = ClickedSkillCard(card_id, group, resolution_source=_GROWTH_DOMAIN, detail_evidence_mode="positive_unique")
+        if self.growth_observation is None:
+            self.growth_observation = frame
+        elif (not frame.confirms(self.growth_observation)
+              or not self.backend._same_clicked_card_resolution(self.positive_candidate, candidate)):
+            self.positive_candidate = None
+            return None
+        return candidate
 
     def _confirm_native_omission(self, *, preserve_body_boundaries=False):
         if self.count_mismatch:
@@ -1410,9 +1498,18 @@ class SkillDetailSession:
             self.backend._increment("skill_card_detail_structural_omission_certifications")
 
     def _confirm_positive_evidence(self):
+        inferred = self.resolved.resolution_source == _GROWTH_DOMAIN
+        if not inferred and self._awaiting_growth():
+            # A fresh complete reading can confirm the inferred vote, but
+            # the pair must never teach the badge classifier a glyph.
+            frame = self._growth_frame(self.resolved.card_id)
+            if (frame is None or not frame.confirms(self.growth_observation)
+                    or not self.backend._same_clicked_card_resolution(self.positive_candidate, self.resolved)):
+                self.positive_candidate = None
+            elif self.resolved.resolution_source == "detail_unconstrained":
+                self.resolved = replace(self.resolved, resolution_source=_GROWTH_DOMAIN)
         if (
-            self.allow_zero_without_badge_count
-            and self.expected_customization_count is None
+            (inferred or (self.allow_zero_without_badge_count and self.expected_customization_count is None))
             and self.resolved_count > 0
             and self.resolved.detail_evidence_mode == "positive_unique"
         ):
@@ -1452,16 +1549,16 @@ class SkillDetailSession:
                 self.positive_confirmation_wait_from_capture = (
                     self.positive_candidate is None
                     and self.conservative_cost_assumption is None
-                    and not self.same_frame_effect_roi_attempted
-                    and not self.same_frame_body_recovery_attempted
-                    and not self.body_recovery_active
+                    and (inferred or (not self.same_frame_effect_roi_attempted
+                                      and not self.same_frame_body_recovery_attempted
+                                      and not self.body_recovery_active))
                 )
                 if self.positive_candidate is not None:
                     self.backend._increment("skill_card_detail_positive_confirmation_conflicts")
                 self.positive_candidate = self.resolved
                 if self.positive_confirmation_started_at is None:
                     self.positive_confirmation_started_at = self.clock.perf_counter()
-                if not self.positive_confirmation_extension_applied:
+                if not inferred and not self.positive_confirmation_extension_applied:
                     # This is deadline grace, not a minimum capture interval.
                     self.deadline = max(
                         self.deadline,

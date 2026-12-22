@@ -233,8 +233,7 @@ def resolve_nonbattle_detail(context, catalog, card_id, observations, frames, fr
     text = ordered[0].text + ''.join(value.text for value in ordered[1:])
     badge = _course_detail_badge(context, frames[0], frame_ids[0])
     catalog.confirm_clicked_skill_card(text, predicted_card_id=int(card_id))
-    groups = catalog.resolve_effective_customizations(int(card_id), text, expected_count=badge['count'],
-        allow_positive_completion=False)
+    groups = catalog.resolve_effective_customizations(int(card_id), text, expected_count=badge['count'])
     return groups, badge
 
 

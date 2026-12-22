@@ -17,7 +17,7 @@ from ._detail_text_layout import (
     _inside_roi,
     _text_connected,
 )
-from ._effect_tier_evidence import cleared_tier
+from ._effect_tier_evidence import _inside, _occupied, cleared_tier, _body_unchanged
 from ._skill_card_title_recovery import _one_edit
 
 # These are shared game terms, independent of the current card's allowed effects.
@@ -113,7 +113,52 @@ def superseded_effect_anchors(
         return (incomplete,)
     if not hasattr(catalog, "competing_effect_atoms"):
         return None
-    return cleared_tier(native, derived, title, roi, catalog, card_id)
+    return cleared_tier(native, derived, title, roi, catalog, card_id) or cleared_growth_row(
+        native, derived, title, roi, catalog, card_id,
+    )
+
+
+def cleared_growth_row(
+    native: Sequence[Atom], derived: Sequence[Atom], title: Box, roi: Box, catalog: ArenaEntityCatalog, card_id: int,
+) -> tuple[Atom, ...] | None:
+    """Clear only a whole, isolated duplicate missing from an aligned view."""
+    if sum("増加" in text for text, _ in native) < 2 or not hasattr(catalog, "independent_growth_targets"):
+        return None
+    targets = catalog.independent_growth_targets(card_id)
+    if not targets:
+        return None
+
+    def field(atom: Atom) -> tuple[str, str] | None:
+        text, box = atom
+        if not _inside(box, title, roi):
+            return None
+        match = _TARGET_GROWTH_FIELD.fullmatch(_normalise_effect_text(text))
+        if match and match["value_label"] and re.fullmatch(r"\+[0-9]+", match["amount"]):
+            for target in targets:
+                if match[target]:
+                    return target, match["amount"]
+        return None
+
+    missing = [(a, value) for a in native if (value := field(a)) and not _occupied(a[1], derived)]
+    if len(missing) != 1:
+        return None
+    lost, (target, amount) = missing[0]
+    _, y, _, height = lost[1]
+    if any(a != lost and _inside(a[1], title, roi)
+           and max(y, a[1][1]) < min(y + height, a[1][1] + a[1][3]) for a in native):
+        return None
+    if not _body_unchanged(native, derived, (lost,), title, roi, catalog, card_id):
+        return None
+    # The retained row may wrap. The lost one must have contained its own
+    # target and amount in a single box, never just one end of the wrap.
+    def amounts(items: Sequence[Atom]) -> list[str]:
+        grouped = assemble_wrapped_target_growth(tuple(items), title, roi, separator="")
+        return [v[1] for a in grouped if (v := field(a)) and v[0] == target]
+
+    kept = amounts(derived)
+    if len(kept) == 1 and kept[0] != amount and sorted(amounts(native)) == sorted([amount, *kept]):
+        return (lost,)
+    return None
 
 
 def incomplete_timed_percent_anchor(
@@ -313,10 +358,29 @@ def complete_wrapped_score(
     return True
 
 
+def _leading_growth_marker(atom: Atom, scope: Box) -> bool:
+    text, (x, y, width, height) = atom
+    sx, sy, _, sh = scope
+    return bool(
+        _LEADING_EFFECT_MARKER.fullmatch(text.strip()) and x < sx
+        and x + width - sx <= min(sh, height) / 3
+        and min(y + height, sy + sh) - max(y, sy) >= min(sh, height) / 2
+    )
+
+
+def touches_numeric_suffix(field: Box, fragment: Box) -> bool:
+    """Can a detached box continue the right end of this numeric row?"""
+    x, y, width, height = field
+    a, b, _, h = fragment
+    scale = min(height, h)
+    overlap = min(y + height, b + h) - max(y, b)
+    return scale > 0 and overlap >= 0.5 * scale and 0 <= a - x - width <= 0.75 * scale
+
+
 def assemble_wrapped_target_growth(
     atoms: tuple[Atom, ...], title: Box, roi: Box, *, separator: str = "\n",
 ) -> tuple[Atom, ...]:
-    """Group complete, uniquely connected growth rows within one OCR observation."""
+    """Bind one visible target to its own growth label in a single OCR view."""
     scopes = [i for i, (text, _) in enumerate(atoms) if _TARGET_GROWTH_SCOPE_ATOM.fullmatch(text.strip())]
     if not scopes:
         return atoms
@@ -324,21 +388,38 @@ def assemble_wrapped_target_growth(
     def in_body(box: Box) -> bool:
         return box[1] >= title[1] + title[3] and _inside_roi(box, roi)
 
-    values = [
-        i for i, (text, box) in enumerate(atoms)
-        if "加" in text and in_body(box)
-        and (field := _TARGET_GROWTH_FIELD.fullmatch(_normalise_effect_text(unicodedata.normalize("NFKC", text))))
-        and field["value_label"] and not any(field[group] for group in ("hand", "held", "all", "self", "other"))
-        and re.fullmatch(r"\+[0-9]+", field["amount"])
-    ]
-    pairs = [
-        (head, tail) for head in scopes for tail in values
-        if in_body(scope := atoms[head][1]) and (value := atoms[tail][1])[1] >= scope[1] + scope[3]
-        # The generic row connector allows a return to the title's indent.
-        # Ownership of a value also needs overlap within the same text column.
-        and max(scope[0], value[0]) < min(scope[0] + scope[2], value[0] + value[2])
-        and _text_connected(scope, value, title[0])
-    ]
+    values: dict[int, str] = {}
+    for i, (text, box) in enumerate(atoms):
+        if "加" not in text or not in_body(box):
+            continue
+        field = _TARGET_GROWTH_FIELD.fullmatch(_normalise_effect_text(unicodedata.normalize("NFKC", text)))
+        if not field or not field["value_label"] or any(field[k] for k in ("hand", "held", "all", "self", "other")):
+            continue
+        if re.fullmatch(r"\+[0-9]+", field["amount"]):
+            values[i] = text
+        elif (field["amount"] in ("", "+")
+              and (i + 1 == len(atoms) or not _OPERAND_START.match(atoms[i + 1][0].strip()))):
+            # A dangling label needs another observation. A number appended
+            # from outside this crop must never supply its missing operand.
+            values[i] = text + NUMERIC_TOKEN_BOUNDARY
+
+    def connected(head: int, tail: int) -> bool:
+        scope, value = atoms[head][1], atoms[tail][1]
+        if not in_body(scope) or not _text_connected(scope, value, title[0]):
+            return False
+        sx, sy, sw, sh = scope
+        vx, vy, vw, vh = value
+        if vy >= sy + sh:
+            # A return to the title indent alone cannot connect two columns.
+            return max(sx, vx) < min(sx + sw, vx + vw)
+        # A bullet physically to the left may sort between two words of one
+        # row. Do not reorder a number, a different label or a second row.
+        return (tail == head + 2 and _leading_growth_marker(atoms[head + 1], scope)
+                and _text_connected(atoms[head + 1][1], scope, title[0])
+                and 0 <= vx - sx - sw <= 2 * min(sh, vh)
+                and min(sy + sh, vy + vh) - max(sy, vy) >= min(sh, vh) / 2)
+
+    pairs = [(head, tail) for head in scopes for tail in values if connected(head, tail)]
     head_counts = Counter(head for head, _ in pairs)
     tail_counts = Counter(tail for _, tail in pairs)
     grouped: dict[int, int] = {}
@@ -349,7 +430,13 @@ def assemble_wrapped_target_growth(
         scope, value = atoms[head][1], atoms[tail][1]
         sx, sy, sw, sh = scope
         vx, vy, vw, vh = value
+        if vy < sy + sh:
+            grouped[tail] = head
+            continue
+        left, right = min(sx, vx), max(sx + sw, vx + vw)
+        first, last = sorted((head, tail))
         side_tokens: set[int] = set()
+        single_only = False
         for i, (text, box) in enumerate(atoms):
             x, y, width, height = box
             # Keep an isolated 固, only if wholly outside the panel,
@@ -364,16 +451,21 @@ def assemble_wrapped_target_growth(
             if i in (head, tail) or not sy <= y + height / 2 < vy + vh:
                 continue
             text = text.strip()
-            # Independently boxed page numbers can span both rows in Y.
-            # Keep them as numbers with their own lexical boundaries.
-            if re.fullmatch(r"[0-9]+", text) and x - max(sx + sw, vx + vw) > 2 * max(height, sh, vh):
-                if min(head, tail) < i < max(head, tail):
-                    side_tokens.add(i)
+            # Reading order can interleave background digits from either side.
+            # Measure the gap to both rows and keep the digit's own boundaries.
+            if re.fullmatch(r"[+＋−-]?[0-9]+", text):
+                gap = max(left - x - width, x - right)
+                if not (text.isdecimal() and gap > 2 * max(height, sh, vh)):
+                    # For one interleaved box, check the actual operand,
+                    # not the variable distance to the longer of the rows.
+                    # Never move a possible suffix or choose among fragments.
+                    if not first < i < last or gap < 0 or touches_numeric_suffix(value, box):
+                        break
+                    single_only = True
+                side_tokens.add(i)
                 continue
             # A leading bullet may overlap the scope's loose left edge.
-            if (_LEADING_EFFECT_MARKER.fullmatch(text) and x < sx
-                    and x + width - sx <= min(sh, height) / 3
-                    and min(y + height, sy + sh) - max(y, sy) >= min(sh, height) / 2):
+            if _leading_growth_marker(atoms[i], scope):
                 continue
             # Retain the existing treatment of an isolated Latin glyph at
             # the leading edge; it cannot be a continuation of the amount.
@@ -381,14 +473,16 @@ def assemble_wrapped_target_growth(
                 continue
             break
         else:
+            if single_only and len(side_tokens) > 1:
+                continue
             grouped[tail] = head
-            isolated.update(side_tokens)
+            isolated.update(i for i in side_tokens if first < i < last)
 
     if not grouped:
         return atoms
     heads = set(grouped.values())
     return tuple(
-        (separator.join((atoms[grouped[i]][0], text)), box) if i in grouped
+        (separator.join((atoms[grouped[i]][0], values[i])), box) if i in grouped
         else (f"{NUMERIC_TOKEN_BOUNDARY}{text}{NUMERIC_TOKEN_BOUNDARY}", box) if i in isolated
         else (text, box)
         for i, (text, box) in enumerate(atoms) if i not in heads

@@ -264,7 +264,7 @@ def resolve_detail_customizations(catalog, card_id, observations, *,
         expected_count = 0
     groups = [(catalog.resolve_effective_customizations_without_badge_count(int(card_id), text)
                if expected_count is None else catalog.resolve_effective_customizations(
-                   int(card_id), text, expected_count=expected_count, allow_positive_completion=False))
+                   int(card_id), text, expected_count=expected_count))
               for text in texts]
     if any(group != groups[0] for group in groups[1:]):
         raise ValueError('customization detail changes across frames')
