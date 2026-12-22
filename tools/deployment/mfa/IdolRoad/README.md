@@ -1,0 +1,52 @@
+# 偶像之路界面补丁与离线验证
+
+本目录沿用 [NanoAstral 的 PR #5](https://github.com/NanoAstral/Gakumas_Helper/tree/60ee95041fa485f34fcabffc00ea6c158b1b3c73/tools/deployment/mfa/IdolRoad)，适配已有爬塔任务和编成管理。界面组件单独构建，保留原更新流程、用户配置与默认自动爬塔。编成管理通过本机 Python 子进程读写指定编号的档案。加载设置和打开管理窗口不提交挑战。
+
+## 离线构建界面组件
+
+使用 MFAAvalonia v2.15.2 固定源码归档（`6065fe33`，GPL-3.0-only）、Windows x64 .NET 10 SDK（主版本 10、次版本 0、补丁版本 400）、Git 及本地 NuGet 依赖目录。开发树可能缺少 [GKH v1.0.5 的基础补丁](https://github.com/Kirinigh/Gakumas_Helper/blob/6c9530aff7be86aaf53cdb6216366701041738e7/tools/deployment/mfa/MFAAvalonia-v2.15.2-resource-update-github-fallback.patch)。通过 `--base-patch` 指向只读原件。未传此参数时只查本仓同名文件，两种来源均核对固定 SHA-256。
+
+在仓库根目录运行。下例中的 `$mfaZip`、`$dotnet`、`$localNuget` 和 `$v105Public` 分别指向本机已有的源码归档、SDK 可执行文件、离线依赖目录和公开源码根目录。每次构建用新工作目录和空输出目录。
+
+```powershell
+$basePatch = Join-Path $v105Public 'tools/deployment/mfa/MFAAvalonia-v2.15.2-resource-update-github-fallback.patch'
+$area = Join-Path (Get-Location) '.local/road-ui-check'
+python tools/idol_road/build_ui.py $mfaZip $dotnet "$area/work" "$area/gui" --source $localNuget --base-patch $basePatch
+```
+
+脚本依次应用原有基础补丁、`integration.patch`，再复制本目录顶层的 C# 源码。传入 `--source` 时只使用指定的本地源，包缓存与临时文件隔离在工作目录中。输出限于 `MFAAvalonia.Core.dll` 和 `build.json`。正式发行另需对应源码、许可、正式构建清单及更新验证。此处无需原开发打包脚本、Rust 编译器或运行中的客户端。
+
+## 配置迁移回归
+
+`TaskLoader.UpdateOptions` 在重建顶层列表前将自动回忆、出牌策略、必须三星和失败重试次数移入自动爬塔子项。按名称匹配，有效子项优先，空值才从旧项补入，双方都没有的项由 MFA 填默认值。目标偶像保留在顶层。旧开发模式缺少明确的操作时选择仅搜索，不继承旧的重新锁种开关。异常定义、重复值和越界索引会报告错误并保留原选项。
+
+`$v105` 指向已解压的原版 v1.0.5 只读验证目录。测试仅使用其中的依赖和界面定义，新旧组件在不同进程中加载。无需 Avalonia.Headless、设备或运行中的实例。
+
+```powershell
+$tests = 'tools/deployment/mfa/IdolRoad/loader-check'
+$libs = Join-Path $v105 'libs'
+$oldInterface = Join-Path $v105 'interface.json'
+python -m pytest -q "$tests/test_build_ui.py"
+& $dotnet build "$tests/LoaderCheck.csproj" --artifacts-path "$area/control-obj" -o "$area/control" "-p:CorePath=$libs/MFAAvalonia.Core.dll" "-p:LibDir=$libs"
+& $dotnet "$area/control/LoaderCheck.dll" $oldInterface assets/interface.json --v105-control
+& $dotnet build "$tests/LoaderCheck.csproj" --artifacts-path "$area/check-obj" -o "$area/check" "-p:CorePath=$area/gui/MFAAvalonia.Core.dll" "-p:LibDir=$libs"
+& $dotnet "$area/check/LoaderCheck.dll" $oldInterface assets/interface.json
+```
+
+对照组断言原版在新层级下丢失四项旧值。修复组验证原始加载器、序列化重载、跨实例隔离、已有子项优先、部分配置、任务节点参数和异常输入。旧定义用原版进行同结构加载，确保该流程仍正常。
+
+## 编成管理
+
+- `RoadControls.cs` 与 `RoadSettings.cs` 管理模式、楼层、档案和编成编号。独立识别只通过用户明确选择的按钮请求，测试不运行队列。
+- `FormationWindow.cs`、`FormationReorder.cs`、`FormationEditor.cs` 和 `RoadView.cs` 提供编成管理、排序、编辑与主题资源。缺原图时使用稀有度标记。
+- `FormationClient.cs` 调用随包的 `python/python.exe` 和 [library_bridge.py](../../../idol_road/library_bridge.py)，同目录还需 `manage.py`、`route_import.py`。档案使用 `.local/runtime-data/idol-road-search/<档案编号>/formations.sqlite3`。不同档案独立，显示序号变化不改变内部编成 ID。
+
+完整界面测试使用与组件一致的 Avalonia.Skia、客户端 libs 下的 Newtonsoft.Json.dll，以及仅供测试的 Avalonia.Headless 11.3.12。将已核验的 [Headless 测试依赖](https://www.nuget.org/packages/Avalonia.Headless/11.3.12) 与构建用本地源一同写入临时 NuGet 配置，清除默认联网源。另需含新版界面、完整塔引擎和配套 Hiro 数据的隔离测试目录，以及能离线验证并含两张可编辑技能卡的测试编成文件。用本地依赖配置运行 `python tools/deployment/mfa/IdolRoad/smoke/run.py $client $dotnet $loadoutJson --nuget-config $nugetConfig`。该测试在临时目录操作档案，检查模式切换、预算显隐、识别任务副本、编辑和拖动排序。加载器回归无法代替这些界面交互检查。
+
+## 无游戏窗口时仅搜索
+
+在偶像之路高分模式下选择「仅搜索」，关闭「重新锁种」。本地搜索读取已保存的编成和今日种子，将结果保存到对应档案。缺少今日种子时会停止并提示先锁种，不会自行进入挑战。普通爬塔仍为默认模式。
+
+只有队列中的任务全部明确满足上述条件时，才跳过连接设备和截图测速。已配置的启动前脚本仍会运行。混合队列、竞技场、识别编成、重新锁种和重放都保留既有设备检查。停止离线搜索时会终止本次搜索及其子进程。
+
+无窗口测试在临时档案中写入测试种子，用当前界面选项生成实际任务参数并调用 Python 和 Rust 搜索，检查最高分写入。测试同时核对纯搜索、竞技场和两种混排顺序生成的初始化任务数，不执行启动脚本、设备连接或截图测速。
