@@ -1,3 +1,4 @@
+import re
 import time
 
 from utils import logger
@@ -8,171 +9,119 @@ from maa.agent.agent_server import AgentServer
 
 @AgentServer.custom_action("ShoppingCoinGachaAuto")
 class ShoppingCoinGachaAuto(CustomAction):
-    """自动执行扭蛋商店的金币扭蛋购买。
+    """按同一帧中的扭蛋标题、抽取按钮和按钮下方的持有数判断是否兑换。"""
 
-    根据活动是否存在动态调整布局，遍历各扭蛋类别（活动/好友/感性/理性/非凡），
-    通过 OCR 识别当前持有数量，数量 >= 10 时自动切换页面并执行购买。
-    每页一次 OCR 识别全部扭蛋横幅目标，再按类型从中选择点击。
-    """
-
-    GACHA_TEXTS = {
-        "activity": ["期限"],
-        "friend": ["フレンドガシャ", "好友扭蛋"],
-        "sense": ["センスガシャ", "感性扭蛋"],
-        "logic": ["ロジックガシャ", "理性扭蛋"],
-        "anomaly": ["アノマリーガシャ", "非凡扭蛋"],
+    # 顶部币种顺序和卡池顺序不一致。先匹配全部标题，再应用用户的勾选。
+    POOLS = {
+        "Activity": ("活动", ("期限",)),
+        "Friend": ("好友", ("フレンドガシャ", "好友扭蛋")),
+        "Sense": ("感性", ("センスガシャ", "感性扭蛋")),
+        "Logic": ("理性", ("ロジックガシャ", "理性扭蛋")),
+        "Anomaly": ("非凡", ("アノマリーガシャ", "非凡扭蛋")),
     }
 
-    def run(
-        self,
-        context: Context,
-        argv: CustomAction.RunArg,
-    ) -> bool:
-        """执行金币扭蛋购买流程。
+    def _buttons_by_pool(self, context: Context, image) -> dict[str, tuple[int, int]]:
+        titles = context.run_recognition("ShoppingCoinGachaBuy", image)
+        if not titles or not titles.hit:
+            return {}
+        buttons = context.run_recognition("ShoppingCoinButton", image)
+        if not buttons or not buttons.hit:
+            return {}
 
-        流程：检测活动扭蛋 → 计算各扭蛋项的布局和 ROI → OCR 读取持有数量 → 按需翻页购买。
+        matches = {}
+        for button in buttons.filtered_results:
+            x, y, w, h = button.box
+            cx, cy = x + w // 2, y + h // 2
+            # 720 宽的标准画面上，标题在按钮中心上方约 115px，活动期限在下一行。
+            if not (x <= image.shape[1] // 2 < x + w) or cy + 68 > image.shape[0]:
+                continue
+            keys = {
+                key
+                for title in titles.filtered_results
+                if 60 <= cy - title.box[1] <= 140
+                for key, (_, texts) in self.POOLS.items()
+                if any(text in (title.text or "") for text in texts)
+            }
+            if len(keys) == 1:
+                key = keys.pop()
+                matches.setdefault(key, set()).add((cx, cy))
+        return {key: next(iter(points)) for key, points in matches.items() if len(points) == 1}
 
-        Args:
-            context: MAA 任务上下文，提供控制器、识别和任务执行能力。
-            argv: 自定义动作运行参数。
-
-        Returns:
-            True 表示动作执行完毕（无论是否实际购买）。
-        """
-        image = context.tasker.controller.post_screencap().wait().get()
-        reco_detail = context.run_recognition(
-            "ShoppingCoinGachaCheckActivity",
+    @staticmethod
+    def _balance(context: Context, image, cx: int, cy: int) -> int | None:
+        # 只读本按钮下的灰色持有栏，不包含橙色按钮中的单抽价格「1回10」。
+        roi = [cx - 68, cy + 34, 158, 34]
+        detail = context.run_recognition(
+            "ShoppingCoinGachaCount",
             image,
-            pipeline_override={
-                "ShoppingCoinGachaCheckActivity": {
-                    "recognition": "TemplateMatch",
-                    "template": "shopping_gacha_anomaly_coin.png",
-                    "roi": [296, 135, 62, 66],
-                }
-            },
+            pipeline_override={"ShoppingCoinGachaCount": {"roi": roi}},
         )
-        if reco_detail and reco_detail.hit:
-            logger.info("检测到活动扭蛋")
-            has_activity = True
-        else:
-            has_activity = False
+        if not detail or not detail.hit:
+            return None
+        # 标签和数字可能合框。保留框间空格，遇到多个数字、奖励进度或价格时拒绝拼接。
+        text = " ".join((result.text or "").strip() for result in detail.filtered_results)
+        match = re.fullmatch(r"(?:所持|持有|拥有|擁有)\s*(\d+|\d{1,3}(?:,\d{3})+)", text.replace("，", ","))
+        return int(match[1].replace(",", "")) if match else None
 
-        BASE_X = 344
-        BASE_Y = 26
-        OFFSET_X = 202
-        OFFSET_Y = 58
-        WIDTH = 150
-        HEIGHT = 44
-
-        # 所有条目
-        items = {
-            "activity": ("活动", "ShoppingCoinGachaActivityGacha"),
-            "friend": ("好友", "ShoppingCoinGachaFriendGacha"),
-            "sense": ("感性", "ShoppingCoinGachaSenseGacha"),
-            "logic": ("理性", "ShoppingCoinGachaLogicGacha"),
-            "anomaly": ("非凡", "ShoppingCoinGachaAnomalyGacha"),
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        remaining = {
+            key
+            for key in self.POOLS
+            if (context.get_node_data(f"ShoppingCoinGacha{key}Gacha") or {}).get("enabled", False)
         }
-
-        layout = (
-            {
-                # 无 activity 时（4 项）
-                "friend": (0, 0),
-                "sense": (0, 1),
-                "logic": (1, 0),
-                "anomaly": (1, 1),
-            }
-            if not has_activity
-            else {
-                # 有 activity 时（5 项）
-                "activity": (0, 0),
-                "friend": (0, 1),
-                "sense": (1, 0),
-                "logic": (1, 1),
-                "anomaly": (2, 0),
-            }
-        )
-
-        params = {}
-
-        for key, (row, col) in layout.items():
-            name, node_key = items[key]
-            node_data = context.get_node_data(node_key) or {}
-            roi = [
-                BASE_X + OFFSET_X * col,
-                BASE_Y + OFFSET_Y * row,
-                WIDTH,
-                HEIGHT,
-            ]
-            params[key] = {
-                "name": name,
-                "enabled": node_data.get("enabled", True),
-                "roi": roi,
-                "count": 0,
-                "page": row + 1,
-            }
-
-        image = context.tasker.controller.post_screencap().wait().get()
-
-        # 一次 OCR 读取整个数量面板，按数字框中心落入的格子归类到各扭蛋类型
-        # 归类时同步记录、打印需抽类型并生成 remaining（勾选且数量 >= 10）
-        reco_detail = context.run_recognition("ShoppingCoinGachaCount", image)
-        remaining = {}
-        if reco_detail and reco_detail.filtered_results:
-            for result in reco_detail.filtered_results:
-                box = result.box
-                cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
-                for key, (row, col) in layout.items():
-                    if key in remaining:
-                        continue
-                    x0 = BASE_X + OFFSET_X * col
-                    y0 = BASE_Y + OFFSET_Y * row
-                    if x0 <= cx <= x0 + WIDTH and y0 <= cy <= y0 + HEIGHT:
-                        count_str = "".join(filter(lambda c: c.isdigit(), (result.text or "").replace(",", "")))
-                        info = params[key]
-                        info["count"] = int(count_str) if count_str else 0
-                        if info["enabled"] and info["count"] >= 10:
-                            logger.info(f"{info['name']}硬币数量:{info['count']}")
-                            remaining[key] = list(self.GACHA_TEXTS[key])
-                        else:
-                            logger.info(f"{info['name']}硬币数量不足10，跳过购买")
-                        break
-
-        max_page = max(info["page"] for info in params.values())
+        controller = context.tasker.controller
         page = 1
-        while remaining and page <= max_page:
-            if context.tasker.stopping:
-                logger.error("任务中断")
-                return True
-
-            # 逐条结果与 remaining 比对，匹配到即购买并从 remaining 移除
-            image = context.tasker.controller.post_screencap().wait().get()
-            reco_detail = context.run_recognition("ShoppingCoinGachaBuy", image)
-            if reco_detail and reco_detail.filtered_results:
-                for result in reco_detail.filtered_results:
-                    if context.tasker.stopping:
-                        logger.error("任务中断")
-                        return True
-                    for key, texts in remaining.items():
-                        if any(t in (result.text or "") for t in texts):
-                            box = result.box
-                            logger.info(f"开始购买 {params[key]['name']}扭蛋")
-                            context.tasker.controller.post_click(box[0] + 330, box[1] + 120).wait()
-                            context.run_task("ShoppingCoinGachaDecide")
-                            time.sleep(0.8)
-                            remaining.pop(key)
-                            break
-
-            if not remaining or page == max_page:
+        while remaining and not context.tasker.stopping:
+            image = controller.post_screencap().wait().get()
+            if image is None:
+                logger.warning("未取得扭蛋画面，停止兑换")
+                return False
+            buttons = self._buttons_by_pool(context, image)
+            if not buttons:
                 break
-            logger.debug(f"切换到第{page + 1}页")
-            context.run_task("ShoppingNextPage")
-            time.sleep(0.5)
-            page += 1
+            for key, (cx, cy) in sorted(buttons.items(), key=lambda item: item[1][1]):
+                if key not in remaining:
+                    continue
+                if context.tasker.stopping:
+                    return True
+                name = self.POOLS[key][0]
+                remaining.remove(key)
+                count = self._balance(context, image, cx, cy)
+                if count is None:
+                    logger.warning(f"{name}扭蛋持有数未确认，跳过购买")
+                    continue
+                if count < 10:
+                    logger.info(f"{name}硬币数量为{count}，不足10，跳过购买")
+                    continue
 
-        if remaining:
-            logger.warning(f"以下扭蛋未完成购买: {[params[k]['name'] for k in remaining]}")
+                if context.tasker.stopping:
+                    return True
+                logger.info(f"{name}硬币数量为{count}，开始购买{name}扭蛋")
+                if not controller.post_click(cx, cy).wait().succeeded:
+                    logger.warning(f"{name}扭蛋点击失败，停止兑换")
+                    return False
+                if context.tasker.stopping:
+                    return False
+                result = context.run_task("ShoppingCoinGachaDecide")
+                if not result or not result.status.succeeded:
+                    logger.warning(f"{name}扭蛋确认流程失败，停止兑换")
+                    return False
+                logger.info(f"{name}扭蛋确认流程完成")
+                time.sleep(0.8)
+                # 购买可能改变页面，剩余卡池必须重新定位，不能复用旧帧坐标。
+                break
+            else:
+                # 普通四池和含活动的五池最多需要三屏。
+                if not remaining or page >= 3 or context.tasker.stopping:
+                    break
+                result = context.run_task("ShoppingNextPage")
+                if not result or not result.status.succeeded:
+                    return False
+                time.sleep(0.5)
+                page += 1
 
-        logger.debug("结束扭蛋购买")
+        if remaining and not context.tasker.stopping:
+            logger.warning(f"未定位到唯一的扭蛋按钮，跳过购买: {[self.POOLS[k][0] for k in sorted(remaining)]}")
         return True
 
 
