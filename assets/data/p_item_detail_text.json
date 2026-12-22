@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task410-p-item-text-v14",
+  "revision": "task410-p-item-text-v15",
   "source": {
     "repository": "https://github.com/vertesan/gakumasu-diff",
     "revision": "5b8969e363ae60cd1d9bf64560783b4b445f7da6",
@@ -153,8 +153,8 @@
       }
     ],
     "compilation": {
-      "source_revision": "876cb03a5de653c8366655511592bcf2775513c1",
-      "catalog_revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
+      "source_revision": "146d0c031b582da049c3b1ef6d7bf48aadcffaa0",
+      "catalog_revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
       "generator_revision": "task410-p-item-text-compiler-v1"
     },
     "binding_updates": [
@@ -9258,6 +9258,54 @@
         "pIdolId": 170,
         "welfare": false,
         "effects": "at:startOfTurn { if:concentration>=8 { concentration+=9; fixedStamina-=1 }; limit:1 }"
+      }
+    },
+    {
+      "id": 530,
+      "source_id": "pitem_02-3-398-0",
+      "name": "零れ落ちるメロディ",
+      "paragraphs": [
+        "アクティブスキルカード使用時、",
+        "ランダムな山札か捨札にあるアクティブスキルカード2枚を手札に移動",
+        "スキルカード使用数追加+1",
+        "固定体力消費1",
+        "（試験・ステージ内1回）"
+      ],
+      "active": {
+        "id": 530,
+        "name": "零れ落ちるメロディ",
+        "rarity": "SSR",
+        "upgraded": false,
+        "plan": "logic",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 171,
+        "welfare": false,
+        "effects": ""
+      }
+    },
+    {
+      "id": 531,
+      "source_id": "pitem_02-3-398-1",
+      "name": "零れ落ちるメロディ+",
+      "paragraphs": [
+        "アクティブスキルカード使用時、",
+        "ランダムな山札か捨札にあるアクティブスキルカード2枚を手札に移動",
+        "スキルカード使用数追加+1",
+        "元気+2",
+        "（試験・ステージ内1回）"
+      ],
+      "active": {
+        "id": 531,
+        "name": "零れ落ちるメロディ+",
+        "rarity": "SSR",
+        "upgraded": true,
+        "plan": "logic",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 171,
+        "welfare": false,
+        "effects": "at:activeCardUsed { moveRandomToHand[active & (deck | discarded)](2); cardUsesRemaining+=1; genki+=2; limit:1 }"
       }
     }
   ]
