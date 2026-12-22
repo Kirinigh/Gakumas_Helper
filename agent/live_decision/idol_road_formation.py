@@ -217,7 +217,7 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
 
 
 @lru_cache(maxsize=1)
-def _formation_item_icon_library(directory, size):
+def _formation_memory_icon_library(directory, size):
     items = hiro_module('vision.items')
     folder = hiro_route_file(Path('assets/pack/icons/pitem/index.json')).parent
     library = items.IconLibrary.load(folder, size)
@@ -257,7 +257,7 @@ def _formation_item_icon_library(directory, size):
 def _formation_item_asset(image, directory, left, top, size, *, compatible_assets=None):
     """Run Hiro's masked icon match at the formation tile size and position."""
     try:
-        library, min_score, min_margin = _formation_item_icon_library(directory, size)
+        library, min_score, min_margin = _formation_memory_icon_library(directory, size)
     except (ImportError, FileNotFoundError):
         return None
     crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5, 2)
