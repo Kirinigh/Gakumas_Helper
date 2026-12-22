@@ -40,7 +40,7 @@ pub fn prefix(root: &FastEngine, route: &[Move], until: i32) -> Option<Branch> {
 
 pub fn distinct(state: &FastEngine, seen: &mut HashSet<(u64, u64, i32)>) -> bool {
     state
-        .exact_tt_key()
+        .exact_tt_key(true)
         .is_none_or(|(a, b)| seen.insert((a, b, state.score_of())))
 }
 
@@ -212,7 +212,7 @@ impl Tail {
             }
             return;
         }
-        if let Some(key) = state.exact_tt_key() {
+        if let Some(key) = state.exact_tt_key(true) {
             if self
                 .seen
                 .get(&key)

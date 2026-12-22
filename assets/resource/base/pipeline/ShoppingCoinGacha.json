@@ -92,7 +92,7 @@
       }
     },
     "focus": {
-      "Node.Action.Succeeded": "[color:DeepSkyBlue]扭蛋已兑换[/color]"
+      "Node.Action.Succeeded": "[color:DeepSkyBlue]扭蛋检查结束[/color]"
     },
     "next": [
       "[JumpBack]CloseButton",
@@ -101,15 +101,9 @@
   },
   "ShoppingCoinGachaCount": {
     "recognition": "OCR",
-    "expected": ".*\\d.*",
-    "roi": [
-      345,
-      25,
-      345,
-      170
-    ],
+    "order_by": "Horizontal",
     "threshold": 0.9
-    },
+  },
   "ShoppingCoinGachaBuy": {
     "recognition": {
       "type": "OCR",

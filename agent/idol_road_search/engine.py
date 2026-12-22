@@ -64,7 +64,13 @@ class Route:
 
     @classmethod
     def decode(cls, data):
-        return cls(data["score"], data["stars"], tuple(Move.decode(row) for row in data["moves"]))
+        if (type(data["score"]) is not int or data["score"] < 0 or type(data["stars"]) is not int
+                or not 0 <= data["stars"] <= 3 or not isinstance(data["moves"], list) or not data["moves"]):
+            raise ValueError("存档路线的分数、星级或动作无效")
+        moves = tuple(Move.decode(row) for row in data["moves"])
+        for move in moves:
+            action_index(move.token)
+        return cls(data["score"], data["stars"], moves)
 
 
 def action_index(token):
@@ -80,6 +86,8 @@ def action_index(token):
 
 
 def action_token(action):
+    if type(action) is not int or not -65 <= action < 64:
+        raise ValueError("引擎动作编号超出范围")
     if action == -1:
         return ("end",)
     if action < -1:
@@ -115,6 +123,8 @@ class Position:
 
     @classmethod
     def decode(cls, seed, index, data):
+        if type(data["attribute"]) is not int or not 1 <= data["attribute"] <= len(ATTRIBUTES):
+            raise ValueError("复演回合属性无效")
         hand = {guid: tuple(values) for guid, *values in data["hand"]}
         if len(hand) != len(data["hand"]):
             raise ValueError("复演手牌实例编号重复")

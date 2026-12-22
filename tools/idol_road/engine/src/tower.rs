@@ -18,6 +18,7 @@ pub struct Setup {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Objective {
     rivals: Vec<i32>,
     lost_ssr_max: Option<usize>,
@@ -29,6 +30,31 @@ pub struct Tower {
     pub objective: Objective,
     opening: Cell,
     pub schedule: Vec<usize>,
+}
+
+pub fn exam_settings(master: &Master) -> Result<&Cell> {
+    let setting = master.row("ExamSetting", "p_exam_setting-1");
+    if !setting["handLimit"].as_i64().is_some_and(|n| n > 0)
+        || !setting["produceExamPanicStaminaCandidates"].as_array().is_some_and(|a| {
+            !a.is_empty() && a.iter().all(|c| c.as_i64().is_some_and(|v| v > 0))
+        })
+    {
+        return Err("塔主表缺少考试设置或恐慌体力费用".into());
+    }
+    Ok(setting)
+}
+
+pub fn base_turns(order: [usize; 3], counts: [usize; 3]) -> Result<usize> {
+    let mut sorted = order;
+    sorted.sort_unstable();
+    if sorted != [1, 2, 3] || counts.iter().any(|&n| n > 61) {
+        return Err("关卡属性顺序或回合分配无效".into());
+    }
+    let turns = counts.iter().sum::<usize>() + 3;
+    if !(4..=64).contains(&turns) {
+        return Err("关卡回合数无效".into());
+    }
+    Ok(turns)
 }
 
 impl Setup {
@@ -43,12 +69,14 @@ impl Setup {
             )
             .into());
         }
-        let mut order = self.order;
-        order.sort_unstable();
-        let turns = self.counts.iter().sum::<usize>() + 3;
-        if order != [1, 2, 3] || !(4..=64).contains(&turns) || self.npc_draws > 4096 {
-            return Err("关卡回合配置无效".into());
+        let turns = base_turns(self.order, self.counts)?;
+        self.objective.validate()?;
+        if self.npc_draws > 4096 || effects.is_empty() || !self.opening["rules"].is_object() {
+            return Err("关卡回合配置或开局规则无效".into());
         }
+        let settings = exam_settings(master)?;
+        self.opening["rules"]["produceExamPanicStaminaCandidates"] =
+            json!(settings["produceExamPanicStaminaCandidates"]);
         self.opening["turnGimmicks"] = Value::Array(effects);
         self.opening["limitTurn"] = json!(turns);
         Ok(())
@@ -108,7 +136,7 @@ impl Tower {
 
     pub fn start<O: SimObserver, S: SelectDriver>(&self) -> Result<SimCore<O, S>> {
         let mut game = SimCore::from_opening_cell(self.master.clone(), self.opening.clone())?;
-        game.fire_opening_audition_entry()
+        game.fire_opening_tower_entry()
             .map_err(|error| format!("发动开局效果失败 {error:?} {:?}", game.unmodeled()))?;
         if game.is_finished() || game.unmodeled_len() != 0 {
             return Err("开局含未支持的效果".into());
@@ -122,27 +150,25 @@ impl Tower {
     }
 
     pub fn stars<O: SimObserver, S: SelectDriver>(&self, game: &SimCore<O, S>) -> u8 {
-        let objective = &self.objective;
-        let ahead = objective
-            .rivals
-            .iter()
-            .filter(|&&score| score >= game.score_of())
-            .count();
-        if ahead > 0 {
-            return 3usize.saturating_sub(ahead) as u8;
-        }
-        if objective
-            .lost_ssr_max
-            .is_some_and(|limit| game.tower_lost_ssr() > limit)
+        self.objective.stars(game)
+    }
+}
+
+impl Objective {
+    pub fn validate(&self) -> Result<()> {
+        if self.rivals.is_empty() || self.rivals.iter().any(|&score| score < 0)
+            || (self.lost_ssr_max.is_some() && self.debuffs_min.is_some())
         {
-            return 2;
+            return Err("塔目标或对手条件无效".into());
         }
-        if objective
-            .debuffs_min
-            .is_some_and(|minimum| game.tower_debuff_count() < minimum)
-        {
-            return 2;
-        }
-        3
+        Ok(())
+    }
+
+    pub fn enable_stars<O: SimObserver, S: SelectDriver>(&self, game: &mut SimCore<O, S>) {
+        game.set_tower_goal(&self.rivals, self.lost_ssr_max, self.debuffs_min);
+    }
+
+    pub fn stars<O: SimObserver, S: SelectDriver>(&self, game: &SimCore<O, S>) -> u8 {
+        game.tower_stars(&self.rivals, self.lost_ssr_max, self.debuffs_min)
     }
 }

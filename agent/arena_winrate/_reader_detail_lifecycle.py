@@ -28,6 +28,7 @@ from arena_winrate._detail_identity import (
 from arena_winrate._reader_evidence import _DetailIdentityProof, _DetailIdentityObservation
 from arena_winrate.recognition_probe import RecognitionProbe
 from arena_winrate._card_detail_state import CardBox, CardKey, CardDetailState, ClosedCardDetail, card_detail_state
+from arena_winrate._reader_communication import possible_retry_panel, card_communication_pending
 from arena_winrate._detail_capture_evidence import frame_evidence_state, _FullFrameOcrEvidence
 
 from agent.live_decision.simd_ocr import limit_ocr_deadline, without_vulkan_cold_wait
@@ -540,6 +541,7 @@ class DetailLifecycleReader:
             ):
                 first_capture_at = self.clock.perf_counter() + _WARM_DETAIL_FIRST_CAPTURE_SECONDS
             poll_interval = 0.25
+            covered = False
             while self.clock.monotonic() < deadline:
                 # Prepare the already frozen source while the popup renders,
                 # then capture its current contents. Keep this inside the
@@ -561,6 +563,12 @@ class DetailLifecycleReader:
                 detail_capture_started_at = self.clock.monotonic()
                 capture_counter = self.clock.perf_counter()
                 detail_image = self.io._capture()
+                covered = card_communication_pending(self.port, detail_image, clock=self.clock, deadline=deadline)
+                if covered:
+                    if self.clock.monotonic() + poll_interval >= deadline:
+                        break
+                    self.io._sleep(poll_interval)
+                    continue
                 try:
                     with limit_ocr_deadline(deadline, clock=self.clock.monotonic):
                         last_text = self.port._skill_card_detail_ocr_text(
@@ -643,6 +651,8 @@ class DetailLifecycleReader:
                 if self.clock.monotonic() + poll_interval >= deadline:
                     break
                 self.io._sleep(poll_interval)
+            if covered:
+                raise ArenaReaderError("skill_card_detail_missing", "communication dialog still covers the clicked card")
             # A failed OCR/identity read does not prove that the overlay stayed
             # closed. The same card point is a toggle while a detail is open,
             # so every retry first performs an inert backdrop dismissal and
@@ -1279,6 +1289,10 @@ class DetailLifecycleReader:
             return False
         for frame_index in range(2):
             image = first_frame if frame_index == 0 and first_frame is not None else self.io._capture()
+            # The restoration deadline has expired. A possible modal must
+            # never supply a title vote for a second backdrop dismissal.
+            if possible_retry_panel(image):
+                return False
             title_text = self.port._authoritative_skill_card_title_text(
                 group_index,
                 image,

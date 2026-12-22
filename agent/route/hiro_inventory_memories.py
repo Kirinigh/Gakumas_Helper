@@ -55,6 +55,13 @@ def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slo
 
     picker = pickers.Picker(device.shoot, device.click, swipe, clock=rt.clock, sleep=device.sleep,
                             ocr=device.ocr or hiro_module('produce.ops').ocr_boxes)
+    if memory_slot and memory_slot[0] == 'hif':
+        from agent.route.chinai77 import current_campaign
+
+        if (advisor := current_campaign()) is not None:
+            from agent.route.chinai77_formation import observe_picker
+
+            observe_picker(picker, advisor)
 
     def ready(image):
         return pickers.picker_open(picker.ocr(image))

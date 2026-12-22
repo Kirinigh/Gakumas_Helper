@@ -1669,9 +1669,19 @@ def exam_deck_card_reader(original, plan_type):
     from agent.card_selection.model import ModelIntegrityError
     from agent.live_decision.idol_road_formation import load_formation_thumbnail_matcher
 
-    def read(cell):
-        card = original(cell)
-        if card is not None and (plan_type is None or card.plan_type in (plan_type, 'ProducePlanType_Common')):
+    def matches(card, category):
+        return ((plan_type is None or card.plan_type in (plan_type, 'ProducePlanType_Common'))
+                and (category is None or card.category == category))
+
+    def read(cell, *, category=None):
+        try:
+            card = original(cell)
+        except ModuleNotFoundError as error:
+            if error.name != 'faiss':
+                raise
+            # The GKH thumbnail matcher does not depend on Hiro's FAISS index.
+            card = None
+        if card is not None and matches(card, category):
             return card
         try:
             family = load_formation_thumbnail_matcher().identify_deck_family(cell)
@@ -1679,7 +1689,9 @@ def exam_deck_card_reader(original, plan_type):
             return card
         if family is not None:
             alternative = hiro_module('vision.cards').card_version(family, 0)
-            if alternative is not None and (card is None or alternative.plan_type in (plan_type, 'ProducePlanType_Common')):
+            # With no category evidence, a missing first match keeps the full
+            # gallery available for special cards outside the current plan.
+            if alternative is not None and ((card is None and category is None) or matches(alternative, category)):
                 return alternative
         return card
 
@@ -1714,6 +1726,12 @@ def _cell_receipt(cards):
 def read_exam_deck_page(image, known_counts=None):
     deck = hiro_module('vision.deck')
     left, top, right, bottom = deck.LIST_VIEW
+
+    def read_rows(region):
+        # The zoned reader replaces Hiro's read_deck_list. Keep its row
+        # filtering too: a clipped tile in column 3 is not a new last row.
+        return deck._left_filled_rows(deck.read_card_grid(image, region, 'list'))
+
     headings = _exam_deck_headings(image, deck.LIST_VIEW)
     observed = _heading_receipts(headings)
     # After scrolling, the preceding section's heading can be above the
@@ -1727,7 +1745,7 @@ def read_exam_deck_page(image, known_counts=None):
         end = min(bottom, headings[i + 1][0]) if i + 1 < len(headings) else bottom
         start = max(top, start)
         if count and end - start >= deck.GEOMETRY['list']['cell'] - 8:
-            cells = deck.read_card_grid(image, (left, start, right, end), 'list')
+            cells = read_rows((left, start, right, end))
         else:
             cells = []
         zones[zone] = {'count': count, 'cards': cells}
@@ -1739,7 +1757,7 @@ def read_exam_deck_page(image, known_counts=None):
     page['pieces'] = {name: _cell_receipt(part['cards']) for name, part in zones.items()}
     if not headings and known_counts:
         # A long zone can fill the whole viewport after its heading scrolls away.
-        cells = deck.read_card_grid(image, deck.LIST_VIEW, 'list')
+        cells = read_rows(deck.LIST_VIEW)
         if len(getattr(image, 'shape', ())) == 3:
             sample = image[top:bottom, left + 70:right - 70]
             pale = (sample.min(axis=2) > 200) & (sample.max(axis=2) - sample.min(axis=2) < 25)
@@ -2031,7 +2049,8 @@ def finish_exam_deck(pages, *, strict=False):
         group['cards'] = cards
         receipt = _cell_receipt(cards)
         unread = receipt['unread'] if strict else merged['unknown']
-        group['complete'] = merged['complete'] and len(cards) == count and not unread and not cell_conflicts
+        group['aligned'] = merged['complete'] and len(cards) == count and not cell_conflicts
+        group['complete'] = group['aligned'] and not unread
         merged_zones[name] = dict(count=count, **receipt, complete=group['complete'],
                                   new_rows=merged['new_rows'], problems=merged['problems'])
         if 'scroll_shifts' in merged:

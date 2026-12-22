@@ -21,7 +21,8 @@ from ._reader_errors import ArenaReaderError
 from ._reader_visual import _text, check_game_session, p_item_detail_ocr_atoms
 from ._arena_page_flow import member_detail_ocr_visible
 from ._reader_evidence import _PItemPanelRow, _PItemOcrObservation
-from ._p_item_detail_evidence import resolve_p_item_ocr_body
+from ._p_item_detail_text import PItemSourceTextFrames, normalize, same_source_position
+from ._p_item_detail_evidence import complete_p_item_body, resolve_p_item_ocr_body
 from ._p_item_source_evidence import p_item_source_frame_evidence, p_item_source_generation_evidence
 
 
@@ -156,6 +157,8 @@ class PItemPageObservation:
 
         override = {"recognition": "OCR", "expected": r".+", "order_by": "Vertical"}
         detail = None
+        disputed_variant_title = ""
+        body_read = None
 
         def read_native():
             nonlocal detail
@@ -165,6 +168,7 @@ class PItemPageObservation:
             return OcrRows(tuple(detail.all_results or detail.filtered_results or ()) if detail and detail.hit else ())
 
         def panel_ready(rows):
+            nonlocal disputed_variant_title, body_read
             check_game_session(rows)
             catalog = self.port.catalog
             panel = self.port._p_item_detail_panel_rows(image, rows)
@@ -189,6 +193,18 @@ class PItemPageObservation:
                 source_frames=source_frames, plan=plan, slot_index=slot_index,
                 **scope,
             )
+            if result.diagnostics.get("variant_glyph_only"):
+                if result.reason == "unconfirmed_variant_glyph":
+                    disputed_variant_title = title
+                if disputed_variant_title or complete_p_item_body(result):
+                    body_read = (rows, atoms[title_index])
+                return False
+            if (result.reason == "explicit_or_protected_field_conflict"
+                    and result.diagnostics.get("layout", {}).get("panel_box")
+                    and any(conflict["reason"] == "explicit_reference_field_conflict"
+                            and "強" in "".join(conflict["literal_fragments"])
+                            for entries in result.diagnostics["conflicts"].values() for conflict in entries)):
+                body_read = (rows, atoms[title_index])
             return result.status == "unique" and len(result.ids) == 1
 
         observed = read_ocr_node(
@@ -199,6 +215,19 @@ class PItemPageObservation:
             raise ArenaReaderError("ocr_empty", "full-screen OCR returned no text")
         items = list(observed)
         check_game_session(items)
+        if body_read is not None and source_frames and items:
+            # A native read of the same header alone cannot erase a complete
+            # body or a numeric veto. Any other new atom leaves native evidence
+            # authoritative, including a detached '+' or a conflicting value.
+            fast_rows, header = body_read
+            sources = source_frames if isinstance(source_frames, PItemSourceTextFrames) else PItemSourceTextFrames(source_frames)
+            height = header["box"][3]
+            new = [atom for atom in p_item_detail_ocr_atoms(image, items)
+                   if len(sources.matching_frames(atom, height)) < 2]
+            if (len(new) == 1 and normalize(new[0]["text"]) == normalize(header["text"])
+                    and same_source_position(new[0], header, height)):
+                items = list(fast_rows)
+                detail = None
         self.port._observe_recognition_probe(image, items, reco_id=getattr(detail, "reco_id", None))
         full_text = "\n".join(_text(item) for item in items)
         panel_rows = self.port._p_item_detail_panel_rows(image, items)
@@ -216,7 +245,8 @@ class PItemPageObservation:
             member_anchors_visible,
             panel_rows,
             background_rows,
-            tuple(items),
+            disputed_variant_title=disputed_variant_title,
+            all_items=tuple(items),
         )
 
     def assert_source_restored(

@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from enum import Enum, auto
-from dataclasses import replace
+from dataclasses import replace, dataclass
 
 from .reader import ArenaReaderError
 from ._reader_errors import ArenaSessionInvalid
 from ._detail_title_region import isolated_p_item_body_region
-from ._p_item_detail_evidence import PItemDetailEvidence, p_item_body_support, resolve_p_item_ocr_body
+from ._p_item_detail_evidence import PItemDetailEvidence, p_item_body_support, complete_p_item_body, resolve_p_item_ocr_body
 
 
 class PItemBodyUnconfirmed(ArenaReaderError):
@@ -23,6 +23,14 @@ class _FrameStep(Enum):
     DETAIL = auto()
     SOURCE = auto()
     SOURCE_TRANSITION = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class _NumericRecheck:
+    item_id: int
+    title: str
+    outlier_image: object
+    prior_image: object
 
 
 class PItemDetailSession:
@@ -118,6 +126,7 @@ class PItemDetailSession:
         self.ordinary_fallback_blocked = False
         self.ordinary_fallback_family = None
         self.detail_conflicted_ids = set()
+        self.numeric_recheck = None
         open_wait_started = self.clock.perf_counter()
         self._wait_for_detail()
         self.backend._add_timing(
@@ -219,6 +228,8 @@ class PItemDetailSession:
             if self.diagnostic is not None:
                 self.diagnostic.pop("p_item_text", None)
             step = self._observe_detail()
+            if step is not _FrameStep.DETAIL or self.last_text_result is None:
+                self.numeric_recheck = None
             if self.terminal_error is not None:
                 self._record_family_title(False)
                 break
@@ -274,7 +285,7 @@ class PItemDetailSession:
                 self.detail_confirmed = True
                 self.transaction_states.extend(("DETAIL_CONFIRMED", "RESOLVED"))
                 break
-            elif self.matches or (self.require_body and self.raw_matches):
+            elif self.matches or ((self.require_body or self.numeric_recheck is not None) and self.raw_matches):
                 self.consecutive_source_transition_reads = 0
                 self.last_unique_match = None
                 self.consecutive_unique_matches = 0
@@ -426,6 +437,46 @@ class PItemDetailSession:
         if result.status == "unique" or len(supported) == 1:
             conflicts.update(item_id for item_id in family if item_id not in supported)
         return conflicts
+
+    def _apply_detail_conflicts(self, result, exact_title):
+        """A single bad value is never a vote. Only two new complete frames can win."""
+        if self.evidence.disputed_variant_title == self.last_title_text:
+            # The native rows are the only voting rows. A title-only native
+            # read cannot turn a disputed upgrade into the ordinary timeout ID.
+            self.ordinary_fallback_blocked = True
+        pending = self.numeric_recheck
+        candidate = result.diagnostics.get("isolated_numeric_candidate")
+        conflicts = self._detail_conflict_ids(result)
+        allow_complete_vote = False
+        if pending is not None or candidate is not None:
+            self.backend._check_cancelled()
+            eligible = (exact_title and not self.last_source_row_uncertain and len(self.source_images) == 3
+                        and not any(self.image is source for source in self.source_images)
+                        and not result.diagnostics.get("native_detail_vetoes")
+                        and not result.diagnostics.get("title_one_substitution_recovery")
+                        and self.clock.monotonic() < self.deadline)
+            if pending is not None:
+                if (not eligible or self.last_title_text != pending.title
+                        or result.status == "unknown" or pending.item_id not in result.ids or pending.item_id in conflicts
+                        or self.image is pending.outlier_image or self.image is pending.prior_image):
+                    self.numeric_recheck = None
+                elif complete_p_item_body(result):
+                    # Reuse the ordinary consecutive-image counter. Keep the
+                    # conflict recorded so neither timeout fallback can vote.
+                    allow_complete_vote = True
+                    result = replace(result, diagnostics={**result.diagnostics, "numeric_recheck_id": pending.item_id})
+                # A compatible title or partial body resets consecutive votes
+                # in the wait loop, without turning absence into a second veto.
+            elif eligible and candidate in conflicts and candidate not in self.detail_conflicted_ids:
+                self.numeric_recheck = _NumericRecheck(candidate, self.last_title_text, self.image, self.last_unique_image)
+                self.ordinary_fallback_blocked = True
+        self.detail_conflicted_ids.update(conflicts)
+        if (result.status == "unique" and not allow_complete_vote
+                and any(item_id in self.detail_conflicted_ids for item_id in result.ids)):
+            return replace(result, status="unknown", ids=(), reason="contradictory_detail_observations", diagnostics={
+                **result.diagnostics, "opening_conflicted_ids": tuple(sorted(self.detail_conflicted_ids)),
+            })
+        return result
 
     def _classify_source_frame(self):
         """Use this capture and its existing OCR before interpreting detail text."""
@@ -668,6 +719,7 @@ class PItemDetailSession:
                     detail_text=self.last_text,
                     allow_one_substitution=not exact_title,
                     require_body=self.require_body,
+                    require_complete=self.numeric_recheck is not None,
                 )
                 if panel_used:
                     self.backend._increment("p_item_detail_panel_reuses")
@@ -685,12 +737,7 @@ class PItemDetailSession:
                     if self.clock.monotonic() >= self.deadline:
                         self.matches = ()
                         return _FrameStep.DETAIL
-                self.detail_conflicted_ids.update(self._detail_conflict_ids(text_result))
-                if text_result.status == "unique" and any(item_id in self.detail_conflicted_ids for item_id in text_result.ids):
-                    text_result = replace(text_result, status="unknown", ids=(), reason="contradictory_detail_observations", diagnostics={
-                        **text_result.diagnostics,
-                        "opening_conflicted_ids": tuple(sorted(self.detail_conflicted_ids)),
-                    })
+                text_result = self._apply_detail_conflicts(text_result, exact_title)
                 self.backend._add_timing("p_item_detail_text", self.clock.perf_counter() - text_started)
                 self.backend._increment(f"p_item_detail_text_{text_result.status}")
                 self.last_text_result = text_result

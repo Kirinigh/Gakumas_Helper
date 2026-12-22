@@ -170,7 +170,7 @@ game accuracy and complete produce-flow acceptance remain unverified.
 - 技能卡 936–939 和 P 道具 526–529 的身份和强化关系由固定的正式目录与原生主表复核。技能参考使用 PC 清单 `705100:0097` 的两份发行方原画及固定的社区普通／强化界面图，P 道具参考和正文使用 [gakumas-tools 固定部署 b5b62dde](https://github.com/gakumas-tools/gakumas-tools/tree/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84) 中的公开图标和详情。随包提供数值参考、强化标记及结构化数据。目录数据和项目代码各按原许可证发布，游戏图形权利仍归权利人。 [P 道具来源与逐项摘要](tools/p-item-embedding/evidence/p_item_production_source_published_ui_20261208.json)
 - 固定 Hiro 的偶像头像识别图库从 504 张补到 551 张。新增 47 张来自 [KAA 固定数据包](https://github.com/kotonebot/kaa-game-data/releases/tag/data-edc305aac3ac0204806c96164ce36fb795ba81e1)，源档 SHA-256 为 `46d66cbe64198443573c251587221cc35615e54b5c4a724846cfd0c19212bca7`，按运行清单逐张绑定。游戏图像随识别资料提供，其权利仍归原权利人。
 
-配套竞技场模拟组件固定 [gakumas-tools 生产修订 8827b07f](https://github.com/gakumas-tools/gakumas-tools/tree/8827b07f5aefa0b67c873723551ddf0e6b245873)。首次构建固定源树及依赖，技能、P 道具、费用参考与正文按随包清单校验。配套 MFA Core 源自 [MFAAvalonia v2.15.2](https://github.com/MaaXYZ/MFAAvalonia/tree/6065fe33798b72906c5079fa6f210646801d9a5c)，使用 [.NET SDK 10.0.400](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 的确定性构建。对应补丁与原有构建方式见 [MFA Core 补丁](tools/deployment/mfa/MFAAvalonia-v2.15.2-resource-update-github-fallback.patch)。Hiro、Rust 和 SIMD OCR 对应源码与 v1.0.0 的固定运行时相同。
+配套竞技场模拟组件固定 [gakumas-tools 生产修订 8827b07f](https://github.com/gakumas-tools/gakumas-tools/tree/8827b07f5aefa0b67c873723551ddf0e6b245873)。首次构建固定源树及依赖，技能、P 道具、费用参考与正文按随包清单校验。配套 MFA Core 源自 [MFAAvalonia v2.15.2](https://github.com/MaaXYZ/MFAAvalonia/tree/6065fe33798b72906c5079fa6f210646801d9a5c)，使用 [.NET 10 SDK（主版本 10、次版本 0、补丁版本 400）](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 的确定性构建。对应补丁与原有构建方式见 [MFA Core 补丁](tools/deployment/mfa/MFAAvalonia-v2.15.2-resource-update-github-fallback.patch)。Hiro、Rust 和 SIMD OCR 对应源码与 v1.0.0 的固定运行时相同。
 
 ### Hiro runtime in v1.0.2
 
@@ -205,3 +205,10 @@ The pinned Hiro revision and master commit are unchanged. `tools/deployment/comp
 The bundled master tables use the original table codec and reconstruct the same SQLite database under the protected runtime data directory. The modified Hiro readers are supplied as `tools/deployment/hiro/portable-stock.patch` and as complete source in the corresponding source archive. The client-side cache builder follows the database schema of the pinned gakumas-player source included in that archive.
 
 The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF457321F9` produces `MFAAvalonia.Core.dll` with SHA-256 `16958A4829D03C1D89D687B8FF1634182A1195AA9C1EC2CB27FD4C7F5F954239`. The upstream source, compiler and offline dependency pins remain unchanged. The updated code handles selective file repair, rotated logs, verified staging cleanup and background file compression.
+
+### 识别资料与可选策略的源码更新（2026-12-22）
+
+- 技能卡「海底のゆりかご」原版和强化版（940、941）已接入手牌、竞技场、强化标记和 HIF 遮罩索引。「零れ落ちるメロディ」两种状态（530、531）已接入 P 道具图库和正文 v15。可核对[道具来源](tools/p-item-embedding/evidence/p_item_production_source_published_ui_20261216.json)和[正文编译记录](assets/data/p_item_detail_text.json)。正文的源数据修订为 `146d0c031b582da049c3b1ef6d7bf48aadcffaa0`，目录修订为 `59bc132a514675c8010f5ba91fee9476cdc937f5`。图鉴名称、文字和图像权利归原权利方。
+- 技能卡 942–951 和 P 道具 532–535 只登记目录身份。临时图不参与识别，缺少正文时不从相近名称推断。各图库保留原有验证记录和启用掩码。
+- HIF 的可选千奈路线提供 GKH 适配代码和本地准备工具。外部 ChinAI 77 求解器及菜单模型、Sora 的 V2 开局模型均须另行取得授权，仓库不提供这些文件。使用者需自备与校验值相符、来源可信的文件。配置保留原有自定义方案，缺少依赖时不能使用相应策略。配有固定 Hiro 运行环境时，可以用 `python -m pytest -q tools/task275/tests` 运行适配层离线测试。
+- 偶像之路的编成、搜索和重放功能改编自 [NanoAstral 的 PR #5](https://github.com/Kirinigh/Gakumas_Helper/pull/5)。普通爬塔可选的对局引擎和独立扫描器均使用 gakumas-engine 0.6.0。固定来源、MIT 许可、规划器归属及界面构建说明见[组件声明](THIRD_PARTY_NOTICES/IDOL-ROAD-SEEDLOCK.md)。源码更新不包含编成档案、运行日志、生成的主表或编译后的程序。

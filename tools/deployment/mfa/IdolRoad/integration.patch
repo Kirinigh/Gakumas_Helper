@@ -36,7 +36,20 @@
          var refreshingCases = false;
 --- a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
 +++ b/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
-@@ -512,6 +512,7 @@
+@@ -495,7 +495,11 @@
+     {
+         if (newItem.Option != null)
+         {
+-            var existingDict = oldItem.InterfaceItem?.Option?.ToDictionary(t => t.Name ?? string.Empty)
++            var saved = oldItem.InterfaceItem?.Option;
++            if (newItem.Entry == "IdolRoad" && saved != null && saved.Any(RoadControls.IsClimbOption)
++                && newItem.Option.Any(item => item.Name == RoadControls.TaskMode))
++                saved = RoadControls.MigrateClimb(maaInterface, CloneSubOptions(saved));
++            var existingDict = saved?.ToDictionary(t => t.Name ?? string.Empty)
+                 ?? new Dictionary<string, MaaInterface.MaaInterfaceSelectOption>();
+
+             var newOptions = new List<MaaInterface.MaaInterfaceSelectOption>();
+@@ -512,6 +516,7 @@
                      if ((maaInterface?.Option?.TryGetValue(optName, out var io) ?? false) && io.Cases is { Count: > 0 })
                      {
                          // 只有当 Index 超出范围时才调整
@@ -44,7 +57,7 @@
                          if (existing.Index.HasValue && existing.Index.Value >= io.Cases.Count)
                          {
                              existing.Index = io.Cases.Count - 1;
-@@ -569,6 +570,7 @@
+@@ -569,6 +574,7 @@
          HashSet<string> optionPath)
      {
          if (!(@interface?.Option?.TryGetValue(option.Name ?? string.Empty, out var io) ?? false)) return;
@@ -54,18 +67,20 @@
          {
 --- a/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
 +++ b/MFAAvalonia/Extensions/MaaFW/MaaProcessor.cs
-@@ -3255,4 +3255,10 @@
+@@ -3255,4 +3255,12 @@
      }
 
 +    internal bool HasOnlyOfflineSearches()
 +    {
-+        var tasks = FilterExecutableTasks(ViewModel?.TaskItemViewModels);
-+        return tasks.Count > 0 && tasks.All(task => RoadOfflineSearch.IsLocal(task.InterfaceItem));
++        var tasks = ViewModel?.TaskItemViewModels;
++        return tasks != null && RoadOfflineSearch.OnlyLocal(tasks
++            .Where(t => !t.IsResourceOptionItem && (t.IsChecked || t.IsCheckedWithNull == null))
++            .Select(t => t.InterfaceItem));
 +    }
 +
      private List<DragItemViewModel> FilterExecutableTasks(IEnumerable<DragItemViewModel>? source, bool ignoreCheckedState = false)
      {
-@@ -3309,5 +3315,6 @@
+@@ -3309,5 +3317,6 @@
              LoggerHelper.Info($"准备执行任务队列：任务数量={tasks.Count}");
              var taskAndParams = tasks.Select((task, index) => CreateNodeAndParam(task, index + 1, runId)).ToList();
 -            InitializeConnectionTasksAsync(token);
@@ -73,33 +88,33 @@
 +            InitializeConnectionTasksAsync(token, offline);
              AddCoreTasksAsync(taskAndParams, token);
          }
-@@ -3403,4 +3410,5 @@
+@@ -3403,4 +3412,5 @@
          // }
          public string? Param { get; set; }
 +        internal bool IsOfflineSearch { get; set; }
          public DragItemViewModel? SourceItem { get; set; }
          public long RunId { get; set; }
-@@ -3702,4 +3710,5 @@
+@@ -3702,4 +3712,5 @@
              // Tasks = tasks,
              Param = taskParams,
 +            IsOfflineSearch = RoadOfflineSearch.IsLocal(task.InterfaceItem),
              SourceItem = task,
              RunId = runId
-@@ -3766,5 +3775,5 @@
+@@ -3766,5 +3777,5 @@
      }
 
 -    private void InitializeConnectionTasksAsync(CancellationToken token)
 +    private void InitializeConnectionTasksAsync(CancellationToken token, bool offline)
      {
          TaskQueue.Enqueue(CreateMFATask(LangKeys.Prescript.ToLocalization(), async () =>
-@@ -3772,4 +3781,6 @@
+@@ -3772,4 +3783,6 @@
              await TaskManager.RunTaskAsync(async () => await RunScript(), token: token, name: "启动附加开始脚本");
          }));
 +
 +        if (offline) return;
 
          TaskQueue.Enqueue(CreateMFATask(LangKeys.Connection.ToLocalization(), async () =>
-@@ -4046,4 +4057,10 @@
+@@ -4046,4 +4059,10 @@
                      // if (task.Tasks != null)
                      //     NodeDictionary = task.Tasks;
 +                    if (task.IsOfflineSearch)

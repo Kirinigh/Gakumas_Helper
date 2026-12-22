@@ -141,7 +141,7 @@ def test_offline_search_does_not_connect(monkeypatch, store, document):
     deck = store.save(document)
     store.lock(deck, store.clock(), 17)
     connect = Mock(side_effect=AssertionError("Unexpected controller access"))
-    plan = Mock()
+    plan = Mock(return_value=route())
     monkeypatch.setattr(workflow, "Archive", lambda _: store)
     monkeypatch.setattr(workflow, "_plan", plan)
     monkeypatch.setattr(workflow, "TowerEngine", Mock())
@@ -152,6 +152,7 @@ def test_offline_search_does_not_connect(monkeypatch, store, document):
 
 @pytest.mark.parametrize(("mode", "relock", "message"), [
     ("search", False, "重新锁种"),
+    ("auto", False, "重新锁种"),
     ("play", False, "请先搜索"),
     ("play", True, "请先搜索"),
 ])
@@ -233,7 +234,7 @@ def test_pipeline_is_opt_in_and_localized():
     assert not scan.get("next")
     assert "偶像之路高分操作" in cases["auto"]["option"]
     execution = interface["option"]["偶像之路高分操作"]
-    assert execution["default_case"] == "auto"
+    assert execution["default_case"] == "search" == pipeline["IdolRoadSearch"]["custom_action_param"]["mode"]
     assert interface["option"]["偶像之路重新锁种"]["default_case"] == "No"
     assert [case["name"] for case in execution["cases"]] == ["search", "play", "auto"]
     for entry in execution["cases"]:
@@ -256,6 +257,15 @@ def test_offline_task_uses_saved_deck_id_and_rejects_window_operations():
         "IdolRoadNavigate": {"custom_action_param": {"idol": "花海咲季"}},
     }
     assert Options.from_offline_task(nodes) == Options("search", "花海咲季", 27, 5, 7, 70, 8, "stars")
+    invalid = deepcopy(nodes)
+    invalid["IdolRoad"]["next"].append("IdolRoadStart")
+    with pytest.raises(ValueError, match="离线任务"):
+        Options.from_offline_task(invalid)
+    for value in ("false", 0, None):
+        invalid = deepcopy(nodes)
+        invalid["IdolRoadSearchSettings"]["enabled"] = value
+        with pytest.raises(ValueError, match="离线任务"):
+            Options.from_offline_task(invalid)
     for mode, relock in (("search", True), ("auto", False), ("play", False), ("read", False)):
         nodes["IdolRoadSearch"]["custom_action_param"]["mode"] = mode
         nodes["IdolRoadSearchSettings"]["enabled"] = relock
@@ -296,8 +306,9 @@ def test_replay_starts_from_home_despite_choice_colours(monkeypatch, ambiguous_c
     monkeypatch.setattr(navigation, "catalog", lambda: SimpleNamespace(layers=[("tower", 24)]))
     battle = Mock()
     battle.poll.side_effect = lambda read, purpose: read(frame)
+    battle.enter_challengeable_floor.return_value = 84
     assert navigation.navigate(battle, "花海咲季", 24, Mock()) == "formation"
-    battle.enter_idol_road.assert_called_once_with("花海咲季")
+    battle.enter_idol_road.assert_called_once_with("花海咲季", high_score=True)
     battle.enter_challengeable_floor.assert_called_once_with(requested_layer=24, idol="花海咲季")
 
     frame[580:626, 30:690] = (0, 160, 255)
@@ -429,3 +440,136 @@ def test_overlapped_plus_requires_a_unique_upgraded_form_in_the_deck():
     assert seedlock.visible_grades((upgraded, plain, *others), hand) == hand
     assert seedlock.visible_grades((upgraded, *others), hand[:3]) == hand[:3]
     assert seedlock.visible_grades((upgraded, *others), (*others, plain)) == (*others, plain)
+
+
+@pytest.mark.parametrize("name,value", [
+    ("threads", True), ("profile", 1.01), ("deck", " 01"), ("layer", "２"), ("seconds", "0"),
+    ("layer", None), ("relock", "false"), ("relock", 1), ("idol", False), ("idol", "  "),
+])
+def test_maa_rejects_coerced_options(name, value):
+    inputs = dict(threads=1, profile=1, deck=0, layer=2, seconds=3, relock=False, idol="")
+    inputs[name] = value
+    nodes = {
+        "IdolRoadSearch": {"attach": {"objective": "score"}},
+        "IdolRoadNavigate": {"custom_action_param": {"idol": inputs.pop("idol")}},
+        "IdolRoadSearchSettings": {"enabled": inputs.pop("relock"), "attach": inputs},
+    }
+    with pytest.raises(ValueError):
+        Options.from_maa(SimpleNamespace(get_node_data=nodes.get), SimpleNamespace(custom_action_param={"mode": "auto"}))
+
+
+def test_active_checkpoint_is_not_replaceable_from_another_archive(store, document, tmp_path):
+    deck = store.save(document)
+    other = store.save(document, name="second", duplicate=True)
+    store.lock(deck, "today", 18)
+    first = store.checkpoint(deck, "today", dict(phase="play", in_flight=True, revision=1))
+    with closing(Archive(root=tmp_path, clock=lambda: "today")) as peer:
+        stale = peer.checkpoint_info()
+        for operation in (
+            lambda: peer.checkpoint(other, "today", dict(phase="sample")),
+            lambda: peer.checkpoint(deck, "today", dict(phase="play")),
+            lambda: peer.lock(deck, "today", 22),
+            lambda: peer.finish(deck, "today", 18, route(), 80, 2),
+            lambda: peer.edit(deck.id, document=dict(document, max_stamina=75)),
+            lambda: peer.delete(deck.id),
+        ):
+            with pytest.raises(ValueError, match="未确认"):
+                operation()
+        assert store.seed(deck, "today") == 18
+        assert peer.checkpoint_info() == stale
+        current = store.checkpoint(deck, "today", dict(phase="play", in_flight=False, revision=2), previous=first)
+        with pytest.raises(ValueError, match="进度已变化"):
+            peer.checkpoint(deck, "today", first, previous=first)
+        with pytest.raises(ValueError, match="进度已变化"):
+            peer.clear_reviewed(stale)
+        assert peer.pending("today") == (deck, current)
+        peer.clear_reviewed(peer.checkpoint_info())
+    assert store.pending("today") is None
+    assert store.db.execute("SELECT count(*) FROM results").fetchone()[0] == 0
+
+
+def test_unconfirmed_input_survives_new_day_and_incompatible_build(store, document, tmp_path):
+    deck = store.save(document)
+    store.lock(deck, "today", 10)
+    state = store.checkpoint(deck, "today", dict(phase="retry", seed=10))
+    store.db.execute("UPDATE checkpoint SET version='previous'")
+    with closing(Archive(root=tmp_path, clock=lambda: "tomorrow")) as opened:
+        assert opened.pending("tomorrow") is None and opened.seed(deck, "tomorrow") is None
+        assert opened.checkpoint_info() == (deck.id, "today", "previous", state)
+        with pytest.raises(ValueError, match="未确认"):
+            opened.checkpoint(deck, "tomorrow", {"phase": "sample"})
+
+
+def test_uncertain_retry_cannot_be_replaced_by_starting_at_formation(store, document, monkeypatch):
+    store.clock = tower_game_day
+    deck = store.save(document)
+    store.checkpoint(deck, store.clock(), {"phase": "retry", "seed": 88})
+    monkeypatch.setattr(workflow, "Archive", lambda _: store)
+    connect = Mock(side_effect=AssertionError("New controller cannot be bound"))
+    with pytest.raises(ValueError, match="进度未确认"):
+        workflow.run_task(Options("auto", relock=True), connect, lambda: False, Mock())
+    connect.assert_not_called()
+
+
+def test_incomplete_tower_binding_stops_before_navigation(store, document, monkeypatch):
+    store.clock = tower_game_day
+    deck = store.save(document)
+    monkeypatch.setattr(workflow, "Archive", lambda _: store)
+    monkeypatch.setattr(workflow, "engine_paths", Mock())
+    monkeypatch.setattr(workflow, "scanner_path", Mock())
+    monkeypatch.setattr(workflow, "catalog", lambda: SimpleNamespace(validate=lambda _: SimpleNamespace(config_bound=False)))
+    with pytest.raises(ValueError, match="绑定"):
+        workflow.run_task(Options("auto", deck=deck.id, relock=True), Mock(side_effect=AssertionError), lambda: False, Mock())
+
+
+def test_saved_job_cannot_navigate_away_from_a_different_page(store, document, monkeypatch):
+    store.clock = tower_game_day
+    deck = store.save(document)
+    store.checkpoint(deck, store.clock(), dict(phase="sample", objective="score", game=2, run_id="sample"))
+    monkeypatch.setattr(workflow, "Archive", lambda _: store)
+    monkeypatch.setattr(workflow, "engine_paths", Mock())
+    monkeypatch.setattr(workflow, "scanner_path", Mock())
+    monkeypatch.setattr(workflow, "catalog", lambda: SimpleNamespace(validate=lambda _: SimpleNamespace(config_bound=True)))
+    monkeypatch.setattr(workflow, "target_name", lambda _: "test")
+    monkeypatch.setattr(workflow, "navigate", Mock(side_effect=AssertionError("Cannot auto-navigate")))
+    battle = SimpleNamespace(_screen_attempt_cache=SimpleNamespace(game_created_at=2), poll=lambda *_: ("formation", None))
+    with pytest.raises(ValueError, match="当前页面"):
+        workflow.run_task(Options("auto", relock=True), lambda: battle, lambda: False, Mock())
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_maa_offline_entry_never_opens_an_input_endpoint(monkeypatch, store, document, stopped):
+    from produce_action_stub import load_produce_module
+
+    produce = load_produce_module()
+    nodes = json.loads(Path("assets/resource/base/pipeline/IdolRoad.json").read_text("utf-8"))
+    context = SimpleNamespace(tasker=SimpleNamespace(stopping=stopped), get_node_data=nodes.get)
+    params = SimpleNamespace(custom_action_param=nodes["IdolRoadSearch"]["custom_action_param"])
+    store.clock = tower_game_day
+    deck = store.save(document)
+    store.lock(deck, store.clock(), 3)
+    monkeypatch.setattr(workflow, "Archive", lambda _: store)
+    monkeypatch.setattr(workflow, "TowerEngine", Mock())
+    plan = Mock(return_value=route())
+    monkeypatch.setattr(workflow, "_plan", plan)
+    endpoint = Mock(side_effect=AssertionError("No input or capture required"))
+    monkeypatch.setattr(produce, "_open_idol_road_maa", endpoint)
+    assert produce.IdolRoadSearch().run(context, params) is not stopped
+    assert plan.call_count == int(not stopped)
+    endpoint.assert_not_called()
+
+
+def test_formation_entry_refuses_unverified_endpoint(monkeypatch, store):
+    from produce_action_stub import load_produce_module
+
+    produce = load_produce_module()
+    nodes = json.loads(Path("assets/resource/base/pipeline/IdolRoad.json").read_text("utf-8"))
+    context = SimpleNamespace(tasker=SimpleNamespace(stopping=False), get_node_data=nodes.get)
+    params = SimpleNamespace(custom_action_param=nodes["IdolRoadScanFormation"]["custom_action_param"])
+    store.clock = tower_game_day
+    monkeypatch.setattr(workflow, "Archive", lambda _: store)
+    monkeypatch.setattr(workflow, "navigate", Mock(side_effect=AssertionError("No navigation without endpoint proof")))
+    endpoint = Mock(side_effect=ValueError("input ownership is not active"))
+    monkeypatch.setattr(produce, "_open_idol_road_maa", endpoint)
+    assert produce.IdolRoadSearch().run(context, params) is False
+    endpoint.assert_called_once_with(context, produce._report_idol_road)

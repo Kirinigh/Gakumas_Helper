@@ -15,7 +15,8 @@ from agent.live_decision.idol_road_navigation import tower_game_day
 
 from .engine import Route
 
-VERSION = f"{HIRO_REVISION}/{HIRO_MASTER_REVISION}/tower-1"
+# Invalidate cached simulations when the engine, data or Tower rules change.
+VERSION = f"{HIRO_REVISION}/{HIRO_MASTER_REVISION}/gakumas-b9d8a91a/tower-3"
 ROOT = DEFAULT_RUNTIME_ROOT / "idol-road-search"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS decks (
@@ -109,8 +110,9 @@ class Archive:
         try:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.executescript(_SCHEMA)
-            for table in ("seeds", "checkpoint"):
-                self.db.execute(f"DELETE FROM {table} WHERE day<>? OR version<>?", (clock(), VERSION))
+            # Only replace an incompatible seed when locking a new one. Opening
+            # an archive in another build must never erase an uncertain input.
+            self.db.execute("DELETE FROM seeds WHERE day<>?", (clock(),))
         except (sqlite3.Error, ValueError, OSError):
             self.db.close()
             raise
@@ -209,15 +211,26 @@ class Archive:
                 raise ValueError("编成名不能为空")
             key = fingerprint(content)
             if key != deck.fingerprint:
+                self._protect_deck(deck_id)
                 self.db.execute("DELETE FROM seeds WHERE deck=?", (deck_id,))
                 self.db.execute("DELETE FROM checkpoint WHERE deck=?", (deck_id,))
             self.db.execute("UPDATE decks SET name=?, fingerprint=?, document=? WHERE id=?",
                             (label, key, canonical(content), deck_id))
             return self.get(deck_id)
 
+    def _protect_deck(self, deck_id):
+        row = self.db.execute("SELECT state FROM checkpoint WHERE deck=?", (deck_id,)).fetchone()
+        if row:
+            state = json.loads(row[0])
+            # Legacy empty sample markers have never issued a command.
+            if state != {"phase": "sample"}:
+                raise ValueError("该编成有未确认的操作，请先核对任务进度")
+
     def delete(self, deck_id):
         with self._transaction():
-            self.db.execute("DELETE FROM decks WHERE id=?", (self.get(deck_id).id,))
+            deck = self.get(deck_id)
+            self._protect_deck(deck.id)
+            self.db.execute("DELETE FROM decks WHERE id=?", (deck.id,))
 
     def _check(self, deck, day):
         if day != self.clock():
@@ -231,10 +244,11 @@ class Archive:
                               (deck.id, day, VERSION)).fetchone()
         return row[0] if row else None
 
-    def lock(self, deck, day, seed):
+    def lock(self, deck, day, seed, *, previous=None):
         if type(seed) is not int or not 0 < seed < 2**32:
             raise ValueError("种子超出可用范围")
         with self._transaction():
+            self.require_checkpoint(deck, day, previous)
             if self.seed(deck, day) != seed:
                 self.db.execute("DELETE FROM seeds WHERE deck=?", (deck.id,))
                 self.db.execute("INSERT INTO seeds VALUES(?,?,?,?)", (deck.id, day, VERSION, seed))
@@ -261,36 +275,60 @@ class Archive:
             self.db.execute("INSERT OR REPLACE INTO best VALUES(?,?,?)", (deck.id, objective, canonical(route.encode())))
             return route
 
-    def checkpoint(self, deck, day, state):
+    def checkpoint_info(self):
+        """Include old versions and days for explicit review, never automatic resumption."""
+        row = self.db.execute("SELECT deck, day, version, state FROM checkpoint WHERE slot=1").fetchone()
+        return (*row[:3], json.loads(row[3])) if row else None
+
+    def require_checkpoint(self, deck, day, previous):
+        self._check(deck, day)
+        expected = (deck.id, day, VERSION, previous) if previous is not None else None
+        if self.checkpoint_info() != expected:
+            raise ValueError("有未确认操作或任务进度已变化，已停止")
+
+    def checkpoint(self, deck, day, state, *, previous=None):
+        """Compare and replace within one write transaction, including a first claim."""
+        payload = canonical(state)
         with self._transaction():
-            self._check(deck, day)
+            self.require_checkpoint(deck, day, previous)
             self.db.execute("INSERT OR REPLACE INTO checkpoint VALUES(1,?,?,?,?)",
-                            (deck.id, day, VERSION, canonical(state)))
+                            (deck.id, day, VERSION, payload))
+        return json.loads(payload)
 
     def pending(self, day):
-        row = self.db.execute("SELECT deck, state FROM checkpoint WHERE day=? AND version=?", (day, VERSION)).fetchone()
-        if row is None:
+        row = self.checkpoint_info()
+        if row is None or row[1:3] != (day, VERSION):
             return None
         deck = self.get(row[0])
         self._check(deck, day)
-        return deck, json.loads(row[1])
+        return deck, row[3]
 
-    def complete_sample(self, deck, day, seed):
-        """Release only this sample's retry checkpoint. Its seed and best route stay valid."""
+    def clear_reviewed(self, snapshot):
+        """Local manager only. Refuse to clear a job that advanced during review."""
         with self._transaction():
-            if self.seed(deck, day) != seed:
-                raise ValueError("返回编成页后种子发生变化，已停止")
-            receipt = canonical(dict(phase="retry", seed=seed))
-            deleted = self.db.execute(
-                "DELETE FROM checkpoint WHERE deck=? AND day=? AND version=? AND state=?",
-                (deck.id, day, VERSION, receipt),
-            )
-            if deleted.rowcount != 1:
+            if not snapshot or self.checkpoint_info() != snapshot:
+                raise ValueError("待核对进度已变化，请重新检查")
+            self.db.execute("DELETE FROM checkpoint WHERE slot=1")
+
+    def complete_sample(self, deck, day, seed, *, previous):
+        with self._transaction():
+            self.require_checkpoint(deck, day, previous)
+            if (self.seed(deck, day) != seed or previous.get("phase") != "retry"
+                    or previous.get("seed") != seed):
                 raise ValueError("返回编成页后采样进度已变化，已停止")
+            self.db.execute("DELETE FROM checkpoint WHERE slot=1")
 
-    def finish(self, deck, day, seed, route, score, stars):
+    def finish(self, deck, day, seed, route, score, stars, *, previous=None):
         with self._transaction():
-            self._check(deck, day)
+            self.require_checkpoint(deck, day, previous)
+            if (self.seed(deck, day) != seed or (previous is not None and (
+                    previous.get("phase") != "settlement" or previous.get("seed") != seed
+                    or previous.get("route") != route.encode() or previous.get("actual") != score))):
+                raise ValueError("结算记录与当前任务不一致")
             self.db.execute("INSERT INTO results(deck, day, seed, expected, actual, stars) VALUES(?,?,?,?,?,?)",
                             (deck.id, day, seed, route.score, score, stars))
-            self.db.execute("DELETE FROM checkpoint WHERE deck=?", (deck.id,))
+            if previous is not None and (score != route.score or stars != route.stars):
+                review = dict(previous, phase="review", stars=stars)
+                self.db.execute("UPDATE checkpoint SET state=? WHERE slot=1", (canonical(review),))
+            else:
+                self.db.execute("DELETE FROM checkpoint WHERE deck=?", (deck.id,))

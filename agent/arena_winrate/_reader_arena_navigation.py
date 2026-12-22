@@ -18,12 +18,13 @@ from arena_winrate import (
 )
 from arena_winrate.grade import MemberSlotState, classify_member_slot, stage_member_slot_boxes
 from arena_winrate.stages import StageCatalogError, ContestStageCatalog, ContestSeasonDefinition
-from arena_winrate.recovery import error_retry_box
+from arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box, retry_question_visible
 from arena_winrate._reader_io import read_navigation_ocr, read_validated_ocr_detail
 from arena_winrate._reader_visual import _box, _text, check_game_session, _support_bonus_dialog_headings, _support_bonus_overlay_visible
 from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, RecoveryPageObservation, recovery_ocr_visible
 from arena_winrate._preparation_page import JAPAN_TIME, preparation_start, preparation_visible
 from arena_winrate.upstream_component import ArenaComponentError
+from arena_winrate._reader_communication import confirm_reader_page
 
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 
@@ -123,6 +124,12 @@ class ArenaNavigationReader:
                     getattr(self.port, "context", None), self.port._ocr, image,
                     recovery_ocr_visible if expired_close else self._entry_ocr_visible,
                 ))
+            if expired_close and (retry_question_visible(grade_observations) or error_retry_box(grade_observations) is not None):
+                self.port._check_cancelled()
+                raise ArenaReaderError(
+                    "support_bonus_close_unconfirmed",
+                    "a communication dialog still obscures the page after support close",
+                )
             preparation_rows = getattr(self.port, "_standalone_own_score", False) and preparation_visible(grade_observations)
             if expired_close or preparation_rows:
                 state, counts = self.port._arena_page_state(image, observations=grade_observations)
@@ -148,10 +155,7 @@ class ArenaNavigationReader:
                     # This new entry can retire an old close using the page it
                     # already observed. The original budget stays exhausted.
                     self.port._check_cancelled()
-                    if (
-                        self.port._matching_ocr_items(grade_observations, r"^\s*閉じる\s*$")
-                        or error_retry_box(grade_observations) is not None
-                    ):
+                    if self.port._matching_ocr_items(grade_observations, r"^\s*閉じる\s*$"):
                         raise ArenaReaderError(
                             "support_bonus_close_unconfirmed",
                             "arena main anchors coexist with dialog evidence; team entry blocked",
@@ -243,6 +247,7 @@ class ArenaNavigationReader:
                 f"contest Grade changed during one read: {self.port._grade} -> {grade}",
             )
         self.port._grade = grade
+        confirm_reader_page(recovery, image, grade_observations)
         return None
 
     def _entry_ocr_visible(self, rows: Sequence[Any]) -> bool:
@@ -499,10 +504,11 @@ class ArenaNavigationReader:
         if stage_number not in (1, 2, 3):
             raise ArenaReaderError("stage_number_invalid", f"stage number is outside 1..3: {stage_number}")
         image = self.port._capture()
+        captured_at = self.clock.perf_counter()
         totals = self.port._team_stage_total_anchors(target, image)
         # No stage-selection input exists on this three-stage preview. The
         # immediately following slot read consumes this fresh observation once.
-        self.port._pending_stage_preview = (target, stage_number, image, totals)
+        self.port._pending_stage_preview = (target, stage_number, image, captured_at, totals)
 
     def leave_team(self, target: TeamTarget) -> None:
         if target.is_own_team and getattr(self.port, "_own_preparation_start", None) is not None:
@@ -626,7 +632,9 @@ class ArenaNavigationReader:
             stage_total_count = len(self.port._matching_ocr_items(items, r"^総合力$"))
             exhausted_notice_count = len(self.port._matching_ocr_items(items, r"^本日の挑戦権を消費しました$"))
             counts = (rehearsal_count, opponent_count, stage_label_count, stage_total_count, exhausted_notice_count)
-            if _support_bonus_dialog_headings(image, items):
+            if (_support_bonus_dialog_headings(image, items)
+                    or self.port._matching_ocr_items(items, ARENA_LOADING_TEXT)
+                    or retry_question_visible(items) or error_retry_box(items) is not None):
                 return ArenaPageState.AMBIGUOUS, counts
             state = classify_arena_page(
                 rehearsal_count=rehearsal_count,

@@ -1,32 +1,63 @@
-# 偶像之路高分引擎
+# 偶像之路对局引擎
 
-高分挑战只调用一个 Rust 对局引擎。seedlock-fast 只筛选开局种子。Helper 继续使用共享的主数据、图像识别和游戏控制层。自动爬塔有自己的策略入口。
+普通自动爬塔和高分挑战共用本地 Rust 引擎与塔主表。两条路径的输入、决策和恢复方式各自独立。Maa 负责截图、输入和动作回执。
+
+## 普通自动爬塔
+
+在「偶像之路 → 出牌策略」选择「gakumas-engine（本机搜索）」。默认仍为「游戏推荐出牌」，UINet 和 Hiro · Rust GNRPA 也可继续选用。新选项需要项目固定的 Hiro 原生模块、带本补丁的对局引擎和配套主表，不需要 UINet 权重。
+
+- 发起挑战前确认引擎支持公开局面搜索，核对楼层、偶像、两页编成、逐卡定制和道具。缺少楼层绑定或卡图、同卡同等级的不同定制无法区分时停止。续战只接受能与当前游戏日、编成和画面对应的已确认记录。该策略对局尚未结束时，其余策略（含游戏推荐出牌）不会接管续战、重试或结算。
+- Hiro 根据实读手牌和回执维护当前状态。[策略适配器](../../../agent/live_decision/high_score/tower_gakumas_engine.py)只提交公开信息。只剩一个合法动作时直接沿用该动作。其余情况由[普通塔搜索](src/public.rs)在 800 毫秒搜索预算内抽取 8 组可能的未知牌序和回合属性，每组先比较终局星数，再比较分数。复演后按首选票数、星数合计、分数合计依次比较。进程启动、主表加载及画面操作另计。
+- 每次只返回当前动作。二次选择和新生成的牌仍按现场核对。并列、超时、动作失效或回执不明时停止。普通策略不会发起锁种、额外采样挑战或读取高分路线。
 
 ## 从源码构建
 
 [build_engine.py](../build_engine.py) 从本地 gakumas-engine 仓库导出固定提交到临时目录，校验并应用 [tower.patch](tower.patch)，再把本目录放到源码旁边编译。Cargo.toml 中的相对依赖路径针对这个临时目录。原仓库保持不变。Cargo 使用随适配器保存的锁文件。离线构建需要本机已有所需 Rust 依赖。
 
-在 Helper 根目录运行以下命令。已配置项目固定主数据的开发环境可以直接生成本地测试用数据包。生成客户端时 [package.py](../package.py) 会使用随包 Python 和客户端主数据单独生成该包。
+在 Helper 根目录执行。把 `$engineRepo` 指向包含提交 [0.6.0 固定提交 `b9d8a91a6326a56b91e7497f2e20f805179469fa`](https://github.com/huochai67/gakumas-engine/commit/b9d8a91a6326a56b91e7497f2e20f805179469fa) 的本地 gakumas-engine 仓库。使用项目已配置的 Python、Rust 和固定版 Hiro 主表。输出仅放在开发树 `.local/idol-road/bin`，不要写入正在使用的客户端。
 
 ```powershell
 $bin = ".local/idol-road/bin"
 python tools/idol_road/build.py $engineRepo
 python tools/idol_road/build_engine.py $engineRepo $bin --offline
 python tools/idol_road/pack_master.py "$bin/idol-road-engine.exe" "$bin/tower-master.gkmp"
-python -m pytest -q tools/idol_road/tests/test_stages.py
+python -m pytest -q tools/idol_road/tests/test_engine_rules.py tools/idol_road/tests/test_stages.py tools/idol_road/tests/test_offline.py
+python -m pytest -q tests/test_idol_road_engine.py tests/test_idol_road_search.py tools/idol_road/tests/test_idol_road_recorded_dispatch.py tools/idol_road/tests/test_idol_road_recorded_host.py
+python -m pytest -q tools/idol_road/tests/test_tower_gakumas_engine.py tools/idol_road/tests/test_idol_road_engine_host.py
 ```
 
-完整的 Maa 开发版构建和界面测试见 [GUI 补丁说明](../../deployment/mfa/IdolRoad/README.md)。
+## 高分挑战的离线试算与路线预览
+
+有一份编成 JSON 即可试算。以下命令读取指定文件，使用假设的开局种子。试算不会打开编成库或游戏控制器，也不会生成当日种子或实机成绩。
+
+```powershell
+python tools/idol_road/manage.py --formation $formationJson --simulate 8765432 --seconds 5 --threads 2
+```
+
+使用已有档案时，运行 `python tools/idol_road/manage.py --list`，按列表里的显示编号选择编成。命令行 `--deck` 采用当前显示编号，界面持久化使用内部 ID。以下命令假设选用档案 1 的第 2 份编成。
+
+```powershell
+python tools/idol_road/manage.py --profile 1 --deck 2 --simulate 8765432 --seconds 5
+python tools/idol_road/manage.py --profile 1 --deck 2 --search 30 --objective stars
+python tools/idol_road/manage.py --profile 1 --deck 2 --preview --objective stars
+```
+
+- `--simulate` 仅试算。输出的手牌位置对应模拟时的顺序，不能当作实机坐标。
+- `--search` 和 `--preview` 要求已核实的当日种子。种子和路线按编成、游戏日和规则版本区分，星级优先与分数优先分开保存。档案切换前请确认游戏账号和对应档案。
+- 不带操作参数可打开交互式管理器。遇到已中断的进度，先停止原任务，核对游戏中的实际状态。只有确认可以放弃时才使用“核对未确认操作”。该操作不会退回游戏资源或重置重试额度。
+- 高分模式默认仅搜索并关闭重新锁种。seedlock-fast 只参与开局候选筛选。规则版本更新后，旧种子和路线不再自动使用。重新锁种会进场、跳过多个回合并尝试免费再挑战。搜索加重放和仅重放均可能启动正式挑战。无明确楼层绑定时只能存档、试算，不能进入正式局。实机链路仍待专项验收。
+
+界面构建与旧配置迁移见 [图形界面补丁说明](../../deployment/mfa/IdolRoad/README.md)。本次未采用原拉取请求中的开发包制作脚本，保留项目原有安装与更新流程。
 
 ## 协议与兼容性
 
 - [setup.py](../../../agent/idol_road_search/setup.py) 从编成、主数据和楼层配置构造输入，保留技能卡的物理顺序和定制成长。Rust 负责日程抽取、对手随机数消耗、洗牌、发牌和状态推进。
-- 工作进程以主数据包路径为参数，从标准输入读取一份 UTF-8 JSON。每次执行一个命令。确认候选使用 `confirm`，逐步复演使用 `replay`，全跳过采样局使用 `skip`，高分搜索使用 `search`。搜索输出多行 JSON，每次发现可复演的新纪录就发送 `route`，正常结束发送 `complete`。停止任务时 Helper 结束本次子进程，保留已写入的纪录。
-- [search.rs](src/search.rs) 和 [branches.rs](src/branches.rs) 移植原 tower-assistant 的整局 GNRPA、完整回合枚举、显式二次选牌、前缀再搜索和限时尾局枚举。按关卡回合数决定尾段长度，独立评分时校验关卡附加星级条件。搜索受时间、分支数量和去重表大小限制，结果是预算内最佳有效路线。
+- 工作进程以主数据包路径为参数，从标准输入读取一份 UTF-8 JSON。每次执行一个命令。普通塔用 `capabilities` 检查引擎能否加载主表并支持公开搜索，`public` 只接收当前局面、楼层配置、合法动作和搜索预算。高分挑战确认候选使用 `confirm`，逐步复演使用 `replay`，全跳过采样局使用 `skip`，高分搜索使用 `search`。搜索输出多行 JSON，每次发现可复演的新纪录就发送 `route`，正常结束发送 `complete`。停止任务时 Helper 结束本次子进程，保留已写入的纪录。
+- [search.rs](src/search.rs) 和 [branches.rs](src/branches.rs) 移植原 tower-assistant 的整局 GNRPA、完整回合枚举、显式二次选牌、前缀再搜索和限时尾局枚举。按关卡回合数决定尾段长度。星级优先时，在搜索和复演中都核对对手分数与附加条件。第 26 层检查终局负面状态数，第 27 层检查已除外的 SSR 数。分数优先时仍按原始得分搜索。搜索受时间、分支数量和去重表大小限制，结果是预算内最佳有效路线。
 - [replay.rs](src/replay.rs) 通过同一引擎的观察器与选牌接口导出候选、目标和每步状态。保存时将选牌槽位换成实例标识，读取时由当步候选反查槽位。旧版记录使用相同的开局卡牌编号和生成顺序。得分、星数或目标不一致时停止。只有完整通过同一引擎复演的路线才能执行。
 
 ## 更新主数据时的检查
 
-开考触发的延迟效果从 T0 计时。打包脚本只给这类触发器生成校正后的效果副本，保留普通出牌和跳过触发器的延迟。构建补丁实现恐慌造成的当回合随机体力费用、眠气导致的元气减少、终局负面状态计数和已除外 SSR 计数。当前塔机关中的卡牌搜索条件全部对应已除外 SSR。如果出现其他搜索条件，打包会停止并提示适配。
+开考触发的延迟效果从 T0 计时。打包脚本只给这类触发器生成校正后的效果副本，保留普通出牌和跳过触发器的延迟。0.6.0 已提供恐慌随机费用、已结束回合数门槛和条件检索。塔补丁负责开局效果与减抽、固定体力消耗、状态费用、眠气与元气减益、终局负面状态及已除外 SSR 计数。续战时还原上一张牌、累计出牌数和状态生效时点。当前塔机关中的卡牌搜索条件全部对应已除外 SSR。如果出现其他搜索条件，打包会停止并提示适配。
 
 更换上游版本时需要重新核对随机数顺序、效果来源、复制实例编号、额外回合属性和特殊选牌。对未绑定楼层的合成测试仅验证引擎及控制流程。实机仍需核对编成和机关。

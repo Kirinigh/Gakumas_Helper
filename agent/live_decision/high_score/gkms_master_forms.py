@@ -15,6 +15,7 @@ _CARD_TITLE_ALIASES = {
     '愛をこめて': '愛を込めて',
     '月明りに包まれて': '月明かりに包まれて',
     '夢と現境界線': '夢と現の境界線',
+    'ストレッチ談義': 'ストレッチ談議',
 }
 _TYPED_COSTS = {
     'FULL_POWER': 'ExamFullPowerPoint',

@@ -2,9 +2,9 @@
 
 from agent.live_decision.exam_hud import battle_choice_buttons
 from agent.live_decision.hiro_runtime import hiro_module, hiro_ui_templates
+from agent.live_decision.hiro_maa_exam import confirmed_tower_job
 from agent.live_decision.hif_upstream_ui import HIF_SKIP_RECOGNITION
 from agent.live_decision.hif_choice_panel import hif_choice_grid
-from agent.live_decision.idol_road_formation import read_formation_overview
 from agent.live_decision.idol_road_navigation import tower_entry_header, read_floor_overview, read_tower_navigation
 
 from .stage import catalog
@@ -46,6 +46,8 @@ def _choice_card_visible(frame):
 
 
 def visible_page(battle, frame, target):
+    from agent.live_decision.idol_road_formation import read_formation_overview
+
     buttons = battle_choice_buttons(frame)
     # A mandatory move already has a verified title and check mark. The two-button
     # colour pattern alone also occurs on the curved navigation bar of a bright home screen.
@@ -70,7 +72,7 @@ def visible_page(battle, frame, target):
     if floor:
         return "floor", _floor_idol(rows)
 
-    if read_tower_navigation(rows, target, home_visible=lambda: _home_visible(frame)):
+    if read_tower_navigation(rows, target, home_visible=lambda: buttons is None and _home_visible(frame)):
         return "entry", None
     for node in ("ReturnHome", "BackHome"):
         home = battle.target(node, frame)
@@ -85,7 +87,8 @@ def navigate(battle, target, layer, report):
     if layer and not any(number == layer for _, number in catalog().layers):
         raise ValueError(f"主数据中没有第 {layer} 层")
     page, details = battle.poll(lambda frame: visible_page(battle, frame, target), "tower-entry-page")
-    report(f"当前页面 {page}，目标 {target or '当前偶像'}，楼层 {layer or '当前'}")
+    floor = f"第 {layer} 层" if layer else "当前楼层"
+    report(f"正在核对{target or '当前偶像'}的{floor}")
     if page == "dialog":
         raise ValueError("当前有弹窗或其他未完成的挑战，未自动确认")
     if page in ("exam", "choice"):
@@ -104,8 +107,8 @@ def navigate(battle, target, layer, report):
         if page == "menu":
             # Only leave a menu through the visible home control. Never use
             # blind back presses that could dismiss another challenge.
-            battle.tap_visible_control(details)
+            confirmed_tower_job(battle.tap_visible_control(details))
             battle.poll(lambda image: battle.recognition("HomeFlag", image), "tower-return-home")
-        battle.enter_idol_road(target)
-    battle.enter_challengeable_floor(requested_layer=layer, idol=target)
+        battle.enter_idol_road(target, high_score=True)
+    confirmed_tower_job(battle.enter_challengeable_floor(requested_layer=layer, idol=target))
     return "formation"

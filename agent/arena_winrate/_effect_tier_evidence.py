@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from typing import NamedTuple
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from .catalog import (
     _DIRECT_GROWTH_ATOM,
@@ -254,6 +254,11 @@ def _scalar(field: _Field) -> bool:
     return bool(_DIRECT_GROWTH_ATOM.fullmatch(field.value) or _PROPORTIONAL_SCORE_ATOM.fullmatch(field.value))
 
 
+_RowClearance = Callable[
+    [Sequence[Atom], Sequence[Atom], Box, Box, ArenaEntityCatalog, int], tuple[Atom, ...] | None,
+]
+
+
 class TierDispute(NamedTuple):
     """One ambiguous exposure, not a vote for either level."""
 
@@ -262,6 +267,7 @@ class TierDispute(NamedTuple):
     roi: Box
     original: tuple[Atom, ...]
     exterior: Atom | None
+    clear_row: _RowClearance = cleared_tier
 
     def cleared_by(self, atoms: tuple[Atom, ...], catalog: ArenaEntityCatalog) -> tuple[Atom, ...] | None:
         text, title_box = self.title
@@ -269,7 +275,7 @@ class TierDispute(NamedTuple):
         if len(titles) != 1 or not _same_position(titles[0], title_box):
             return None
         lost = ((self.exterior,) if self.exterior else
-                cleared_tier(self.original, atoms, title_box, self.roi, catalog, self.card_id))
+                self.clear_row(self.original, atoms, title_box, self.roi, catalog, self.card_id))
         if lost is None:
             return None
         # The new observation must independently show every other body field.
@@ -287,7 +293,7 @@ class TierDispute(NamedTuple):
 
 def tier_dispute(
     native: tuple[Atom, ...], derived: tuple[Atom, ...], title: Atom, roi: Box,
-    catalog: ArenaEntityCatalog, card_id: int,
+    catalog: ArenaEntityCatalog, card_id: int, *, growth_clearance: _RowClearance | None = None,
 ) -> TierDispute | None:
     """Only a matching pair of readings from one exposure can request a fresh frame."""
     text, box = title
@@ -302,6 +308,8 @@ def tier_dispute(
         return None
     outside = [f for f in _fields([item for item in native if item not in local], catalog, card_id, box, roi) if _scalar(f)]
     if not outside:
+        if growth_clearance is not None:
+            return TierDispute(card_id, title, roi, native, None, growth_clearance)
         pair = _compare_fields(native, derived, box, roi, catalog, card_id)
         if pair and any(f.wrapped is None for f in pair[0]):
             return TierDispute(card_id, title, roi, native, None)

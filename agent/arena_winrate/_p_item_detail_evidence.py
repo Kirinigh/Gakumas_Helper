@@ -23,10 +23,19 @@ def p_item_body_support(result):
     return "reference_difference" in support or "complete_reference_positive" in support
 
 
-def resolve_p_item_ocr_body(resolve_text, atoms, *, image, source_images, title_index, require_body=False, **options):
+def complete_p_item_body(result):
+    return (result.status == "unique"
+            and "complete_reference_positive" in result.diagnostics.get("positive_support", {}).get(result.ids[0], ()))
+
+
+def resolve_p_item_ocr_body(resolve_text, atoms, *, image, source_images, title_index,
+                           require_body=False, require_complete=False, **options):
     """Retry unresolved text with proved panel ownership on the same frame."""
     result = resolve_text(atoms, title_index=title_index, **options)
-    if (result.status == "unique" and (not require_body or p_item_body_support(result))) or not atoms or not source_images:
+    if not atoms or not source_images or (
+        result.status == "unique" and (not require_complete or complete_p_item_body(result))
+        and (not require_body or p_item_body_support(result))
+    ):
         return result, False
 
     from ._detail_title_region import isolated_p_item_body_region
@@ -271,6 +280,7 @@ class PItemDetailEvidence:
                 **self.slot_scope,
             }
         observation = self.backend._p_item_ocr_observation(image, **detail_scope)
+        self.disputed_variant_title = getattr(observation, "disputed_variant_title", "")
 
         def normalize_rows(geometric_rows: Sequence[Any]) -> tuple[_NormalizedPItemRow, ...]:
             normalized_rows_list = []

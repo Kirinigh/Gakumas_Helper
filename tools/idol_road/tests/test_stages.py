@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+import pytest
+
 from agent.idol_road_search.stage import EFFECTS, StageReading, catalog
 from agent.idol_road_search.engine import Move, TowerEngine
 from agent.idol_road_search.search import search
@@ -130,7 +132,8 @@ def test_skip_and_search_each_schedule():
 def test_turn_counts():
     """Vary only the battle config to exercise even unobserved turn counts."""
     source = catalog()
-    base = next(doc for doc in synthetic_formations() if doc["layer"] == 1)
+    # Only an unbound synthetic floor can legitimately exercise arbitrary schedules.
+    base = next(doc for doc in synthetic_formations() if not source.validate(doc).config_bound)
     durations = Counter()
     for config in source.configs:
         params = (1500, 2300, 2800)
@@ -147,3 +150,28 @@ def test_turn_counts():
             verify_search(doc, 12345)
         durations[config["turn"]] += 1
     assert durations == Counter(config["turn"] for config in source.configs)
+
+
+def test_saved_stage_bindings_reject_config_substitution():
+    """Exercise every schedule without a worker, including wrong configs with the same duration."""
+    source = catalog()
+    key = "produce_exam_battle_config_id"
+    counts = Counter()
+    for doc in synthetic_formations():
+        stage = source.validate(doc)
+        actual = source.tables.layer_exam(doc["tower_id"], doc["layer"], doc["mechanic"])["exam"]
+        if not actual.get(key):
+            assert not stage.config_bound
+            counts["unbound"] += 1
+            continue
+        assert stage.config_bound and actual[key] == stage.config
+        counts["known"] += 1
+        turns = source.master.battle_config(stage.config)["turn"]
+        for same in (True, False):
+            wrong = next(row["id"] for row in source.configs if row["id"] != stage.config
+                         and (row["turn"] == turns) == same and not row["isStaticTurnParameterType"])
+            changed = dict(doc, exam={**doc["exam"], key: wrong})
+            with pytest.raises(ValueError, match="战斗配置"):
+                source.validate(changed)
+            counts["same" if same else "different"] += 1
+    assert counts == Counter(known=96, unbound=146, same=96, different=96)

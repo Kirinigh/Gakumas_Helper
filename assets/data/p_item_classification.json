@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task095-temporary-missing-p-items-529-v1",
+  "revision": "task095-temporary-missing-p-items-533-v1",
   "status": "USER_AUTHORIZED_TEMPORARY_MISSING_REFERENCES",
   "classification_rule": "p_item_plan_and_four_kinds_v1",
   "runtime_filtering_enabled": false,
@@ -8,29 +8,27 @@
     "catalog": {
       "repository": "https://github.com/gakumas-tools/gakumas-tools",
       "path": "packages/gakumas-data/csv/p_items.csv",
-      "revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
-      "p_items_sha256": "9F18EFE7C1084B2D87455C08D14ADCD86BB8D8915199934E6969430661E18A68"
+      "revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
+      "p_items_sha256": "2EADFF89D0DCA18A2793263C259A0D55899AF7380B3AE19F2DBEF7EBF7E3C1BB"
     },
     "official_master": {
       "file": "ProduceItem.yaml",
-      "revision": "876cb03a5de653c8366655511592bcf2775513c1",
-      "sha256": "0577C8889199C18B764E2E2FA9178F31B0D38EE6BE2995BF9F45C2C1C86D87F5",
-      "old_accepted_parsed_sha256": "93ECBE9955BC1E7057D9A2B85EA7C357E76A63709C40F3DC171230283063687F",
+      "revision": "146d0c031b582da049c3b1ef6d7bf48aadcffaa0",
+      "sha256": "79A100737E66635A44CF80B0099E3B518853AEC5455FE3F1DB60370100FBE352",
+      "old_accepted_parsed_sha256": "0577C8889199C18B764E2E2FA9178F31B0D38EE6BE2995BF9F45C2C1C86D87F5",
       "added_rows": [
-        526,
-        527,
-        528,
-        529
+        530,
+        531
       ]
     },
-    "catalog_evidence_sha256": "1FEB646927EA1EB159094048079D87DC6D39B7845FA3666DEED1A25C87D8EA4B",
+    "catalog_evidence_sha256": "B951B6072E82A7CB3A84AEC312BE01F02FCF18C39C826FAC0CB108ECFE02B7B5",
     "visual_dataset_manifest_sha256": "EAC98A86F5FF40F122675E374B3B764FFE95CBB44584198F2E7C1EC5F2D7795D",
     "visual_crosswalk_sha256": "487AD54AD0929BEFA59AD09E32CEA30D227EFE9CC6AB7F72107CBF5293A3DB49",
     "temporary_placeholder_catalog": {
       "repository": "https://github.com/gakumas-tools/gakumas-tools",
       "path": "packages/gakumas-data/json/p_items.json",
-      "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
-      "sha256": "35638FC2F2467C718BBE95331B26CB5D2B6D8D75D47A060C32D6282397A13749"
+      "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
+      "sha256": "DC824CA1EA77F104ED59A9332EDD609E50CD07B0E1D1B5A93BC32D296111A637"
     }
   },
   "facets": {
@@ -19409,13 +19407,87 @@
       "upgraded": false,
       "plan": "logic",
       "kind": "p_idol",
-      "reference_available": false,
-      "paired_business_id": 531,
+      "reference_available": true,
       "source": {
         "catalog_plan": "logic",
         "catalog_mode": "stage",
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 171,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "official_plan",
+        "kind_basis": "catalog_source",
+        "official_mapping": "unique_normalized_name",
+        "official": {
+          "id": "pitem_02-3-398-0",
+          "assetId": "img_general_pitem_3-398",
+          "name": "零れ落ちるメロディ",
+          "planType": "ProducePlanType_Plan2",
+          "isExamEffect": true,
+          "isUpgraded": false,
+          "rarity": "ProduceItemRarity_Ssr",
+          "originIdolCardId": "i_card-hmsz-3-022",
+          "originSupportCardId": "",
+          "libraryHidden": false,
+          "isChallenge": false,
+          "isHighScoreRush": false,
+          "isResearch": false,
+          "isEasy": false,
+          "isLimited": false
+        }
+      },
+      "paired_business_id": 531
+    },
+    {
+      "business_id": 531,
+      "name": "零れ落ちるメロディ+",
+      "upgraded": true,
+      "plan": "logic",
+      "kind": "p_idol",
+      "reference_available": true,
+      "source": {
+        "catalog_plan": "logic",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 171,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "official_plan",
+        "kind_basis": "catalog_source",
+        "official_mapping": "unique_normalized_name",
+        "official": {
+          "id": "pitem_02-3-398-1",
+          "assetId": "img_general_pitem_3-398",
+          "name": "零れ落ちるメロディ+",
+          "planType": "ProducePlanType_Plan2",
+          "isExamEffect": true,
+          "isUpgraded": true,
+          "rarity": "ProduceItemRarity_Ssr",
+          "originIdolCardId": "i_card-hmsz-3-022",
+          "originSupportCardId": "",
+          "libraryHidden": false,
+          "isChallenge": false,
+          "isHighScoreRush": false,
+          "isResearch": false,
+          "isEasy": false,
+          "isLimited": false
+        }
+      },
+      "paired_business_id": 530
+    },
+    {
+      "business_id": 532,
+      "name": "踏み出した輝き",
+      "upgraded": false,
+      "plan": "anomaly",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 533,
+      "source": {
+        "catalog_plan": "anomaly",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 172,
         "catalog_rarity": "SSR",
         "catalog_welfare": false,
         "plan_basis": "catalog_plan_for_temporary_missing_reference",
@@ -19430,18 +19502,70 @@
       }
     },
     {
-      "business_id": 531,
-      "name": "零れ落ちるメロディ+",
+      "business_id": 533,
+      "name": "踏み出した輝き+",
       "upgraded": true,
-      "plan": "logic",
+      "plan": "anomaly",
       "kind": "p_idol",
       "reference_available": false,
-      "paired_business_id": 530,
+      "paired_business_id": 532,
       "source": {
-        "catalog_plan": "logic",
+        "catalog_plan": "anomaly",
         "catalog_mode": "stage",
         "catalog_source_type": "pIdol",
-        "catalog_p_idol_id": 171,
+        "catalog_p_idol_id": 172,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
+    },
+    {
+      "business_id": 534,
+      "name": "燃え上がる輝き",
+      "upgraded": false,
+      "plan": "sense",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 535,
+      "source": {
+        "catalog_plan": "sense",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 173,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
+    },
+    {
+      "business_id": 535,
+      "name": "燃え上がる輝き+",
+      "upgraded": true,
+      "plan": "sense",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 534,
+      "source": {
+        "catalog_plan": "sense",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 173,
         "catalog_rarity": "SSR",
         "catalog_welfare": false,
         "plan_basis": "catalog_plan_for_temporary_missing_reference",
@@ -19686,7 +19810,9 @@
         526,
         527,
         528,
-        529
+        529,
+        534,
+        535
       ],
       "logic": [
         5,
@@ -19993,7 +20119,9 @@
         506,
         507,
         522,
-        523
+        523,
+        532,
+        533
       ]
     },
     "kind": {
@@ -20336,7 +20464,11 @@
         528,
         529,
         530,
-        531
+        531,
+        532,
+        533,
+        534,
+        535
       ],
       "support_inheritable": [
         71,
@@ -20539,12 +20671,12 @@
   "counts": {
     "plan": {
       "free": 50,
-      "sense": 176,
+      "sense": 178,
       "logic": 180,
-      "anomaly": 123
+      "anomaly": 125
     },
     "kind": {
-      "p_idol": 339,
+      "p_idol": 343,
       "support_inheritable": 50,
       "support_non_inheritable": 92,
       "other": 48
@@ -20560,15 +20692,17 @@
     437,
     438,
     439,
-    530,
-    531
+    532,
+    533,
+    534,
+    535
   ],
   "gallery_coverage": {
     "component": "p_item_reference",
     "join_key": "business_id",
-    "business_id_count": 464,
-    "manifest_sha256": "8D581D24B3B733059D601EF2DF252C7A4C4C368D130542CF408F1A38CBF3AA09",
-    "gallery_sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF",
+    "business_id_count": 466,
+    "manifest_sha256": "1FC11449360F3F804B7ADD112255A4CBD47A8C67CF5B100D3F9377DF1198E6BF",
+    "gallery_sha256": "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B",
     "without_reference_business_ids": [
       1,
       2,
@@ -20633,15 +20767,19 @@
       511,
       516,
       517,
-      530,
-      531
+      532,
+      533,
+      534,
+      535
     ]
   },
   "temporary_missing_references": {
     "rule_version": "catalog-only-blank-reference-v1",
     "business_ids": [
-      530,
-      531
+      532,
+      533,
+      534,
+      535
     ],
     "placeholder_image": "resource/base/model/embedding/p_item_missing-reference.png",
     "reference_enabled": false,

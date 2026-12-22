@@ -1,7 +1,6 @@
 """Local JSON-lines interface to the same archive used by the Maa action."""
 
 import os
-import csv
 import sys
 import json
 import sqlite3
@@ -15,39 +14,60 @@ if (ROOT / "runtimes/win-x64/native").is_dir():
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "runtimes/win-x64/native")
 
 from tools.idol_road.manage import import_file, verified_document
-from agent.utils.runtime_paths import resolve_runtime_path
 from agent.idol_road_search.stage import catalog
 from agent.idol_road_search.store import Archive
 
+# The release-only classifier maps card art, not customization ordering.
+# Read each branch by its exact master id, including equal-price branches.
+_GROW_LABELS = {
+    "AggressiveAdd": "干劲增加", "BlockAdd": "元气增加", "CostReduce": "减费",
+    "FullPowerPointAdd": "全力值增加", "InitialAdd": "初始手牌", "LessonAdd": "参数增加",
+    "LessonBuffAdd": "集中增加", "LessonCountAdd": "参数次数增加",
+    "ParameterBuffTurnAdd": "好调回合增加", "ParameterBuffMultiplePerTurnAdd": "绝好调回合增加",
+    "ReviewAdd": "好印象增加", "StaminaConsumptionDownTurnAdd": "体力消耗减少回合增加",
+}
 
-def _data(name):
-    return resolve_runtime_path("assets/data/" + name, "data/" + name)
+
+def _branch_label(levels, effects, positions):
+    def describe(row):
+        result = []
+        for key in row["produceCardGrowEffectIds"]:
+            effect = effects[key]
+            label = _GROW_LABELS.get(effect["effectType"].removeprefix("ProduceCardGrowEffectType_"))
+            if not label:
+                result.append(key.removeprefix("g_effect-"))
+            else:
+                result.append(f"{label} {effect['value']}" if effect["value"] else label)
+        return "、".join(result)
+
+    rows = sorted(levels, key=lambda row: row["customizeCount"])
+    names = list(dict.fromkeys(row["description"] or describe(row) for row in rows))
+    zones = {positions.get(effects[key]["playProduceExamEffectId"])
+             for row in rows for key in row["produceCardGrowEffectIds"]}
+    zone = next(iter(zones)) if len(zones) == 1 else None
+    suffix = f"（{zone}）" if zone else ""
+    costs = "/".join(str(row["producePoint"]) for row in rows)
+    return f"{' / '.join(names)}{suffix} · {costs} pt"
 
 
 @cache
 def definitions():
     master = catalog().master
-    mapping = json.loads(_data("skill_card_classification.json").read_bytes())["cards"]
-    local = {(item["internal_id"], int(item["upgraded"])): item["business_id"] for item in mapping}
-    with _data("skill_cards.csv").open(encoding="utf-8-sig", newline="") as stream:
-        options = {int(row["id"]): row["availableCustomizations"].split(",") for row in csv.DictReader(stream)}
-    names = {str(row["id"]): row["name"] for row in json.loads(_data("customizations.json").read_bytes())}
+    effects = {row["id"]: row for row in master.rows("ProduceCardGrowEffect")}
+    zones = {"p_card_search-hold": "保留", "p_card_search-hand": "手牌"}
+    positions = {row["id"]: zones.get(row["produceCardSearchId"]) for row in master.rows("ProduceExamEffect")}
     levels = {}
     for row in master.rows("ProduceCardCustomize"):
-        entry = levels.setdefault(row["id"], {"name": "", "max": 0})
-        entry["max"] = max(entry["max"], row["customizeCount"])
-        if row["description"]:
-            entry["name"] = row["description"]
+        levels.setdefault(row["id"], []).append(row)
+    branches = {
+        key: dict(id=key, name=_branch_label(rows, effects, positions), maximum=max(row["customizeCount"] for row in rows))
+        for key, rows in levels.items()
+    }
     cards = []
     for row in master.rows("ProduceCard"):
         cid, up = row["id"], row["upgradeCount"]
         custom = row["produceCardCustomizeIds"]
-        codes = options.get(local.get((cid, up)), [])
-        choices = []
-        for i, key in enumerate(custom):
-            info = levels[key]
-            name = names.get(codes[i]) if len(codes) == len(custom) else None
-            choices.append(dict(id=key, name=name or info["name"] or f"定制 {i + 1}", maximum=info["max"]))
+        choices = [branches[key] for key in custom]
         cards.append(dict(id=cid, grade=up, name=row["name"], plan=row["planType"], rarity=row["rarity"].split("_")[-1].upper(),
                           category=row["category"].split("_")[-1], asset=row["assetId"], character=row["isCharacterAsset"],
                           hidden=row["libraryHidden"], choices=choices))

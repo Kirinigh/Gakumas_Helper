@@ -5,12 +5,13 @@ from contextlib import closing
 
 from agent.live_decision.idol_road_navigation import tower_game_day
 
-from .store import Archive
+from .stage import catalog
+from .store import Archive, fingerprint
 from .engine import TowerEngine
 from .search import search
+from .worker import engine_paths
 from .seedlock import scanner_path
-from .formation import prepare_battle, read_formation
-from .navigation import navigate, target_name, matches_target
+from .navigation import navigate, target_name, visible_page, matches_target
 
 MODE_NAMES = {
     "read": "仅识别并保存编成",
@@ -73,53 +74,108 @@ def run_task(options, connect, stopping, report):
             _check_target(deck, options)
             if store.seed(deck, day) is None:
                 raise ValueError("当前编成没有今日种子。请打开「重新锁种」后再搜索")
-            _plan(store, deck, TowerEngine(deck.document), options, day, check, report)
+            best = _plan(store, deck, TowerEngine(deck.document), options, day, check, report)
+            if best is None:
+                raise ValueError("未找到通过复演的今日路线")
+            report(f"当前编成今日最高分 {best.score:,}，预计 {best.stars} 星")
             return
+        # A local search only needs the saved loadout and the pinned worker.
+        from .formation import prepare_battle, read_formation
+
+        pending = store.pending(day)
+        if store.checkpoint_info() is not None and pending is None:
+            raise ValueError("有跨日或旧版的未确认操作，请先在本地编成管理中核对")
         chosen = store.get(options.deck) if options.deck else None
+        if pending:
+            if options.mode == "read":
+                raise ValueError("有未结束的挑战，请先核对任务进度")
+            chosen, resume = pending
+            if (resume.get("phase") not in ("sample", "locked", "play")
+                    or resume.get("objective") != options.objective or not resume.get("run_id")):
+                raise ValueError("上次进度未确认或搜索目标已改变，请先核对")
+        else:
+            resume = None
         if chosen:
             _check_target(chosen, options)
-        if options.mode == "play":
-            decks = [chosen] if chosen else store.list_decks()
-            for candidate in decks:
+
+        # Without an explicit sampling request we may only use a verified seed.
+        # Replay-only must also have its route before any live navigation.
+        candidates = []
+        if options.mode == "play" or (options.mode == "auto" and not options.relock):
+            for candidate in [chosen] if chosen else store.list_decks():
                 if not matches_target(candidate.document, options.idol, options.layer):
                     continue
                 seed = store.seed(candidate, day)
-                if seed is not None and store.best(candidate, day, seed, options.objective):
-                    break
-            else:
-                raise ValueError("未找到对应目标的今日最高分打法，请先搜索")
-        if options.relock and options.mode != "read":
-            scanner_path()
+                if seed is None:
+                    continue
+                if options.mode == "play" and not store.best(candidate, day, seed, options.objective):
+                    continue
+                candidates.append(candidate)
+            if not candidates:
+                if options.mode == "play":
+                    raise ValueError("未找到对应目标的今日最高分打法，请先搜索")
+                raise ValueError("当前编成没有今日种子。请明确选择重新锁种后再进入挑战")
+        if options.mode != "read":
+            engine_paths()
+            if options.relock:
+                scanner_path()
+            if chosen and not catalog().validate(chosen.document).config_bound:
+                raise ValueError("当前楼层缺少明确配置绑定，仅支持保存编成和离线模拟")
+            if chosen and candidates:
+                # Reject corrupted cached commands and missing master data before input.
+                probe = TowerEngine(chosen.document)
+                seed = store.seed(chosen, day)
+                saved = store.best(chosen, day, seed, options.objective)
+                if saved:
+                    probe.verify(seed, saved)
+                else:
+                    probe.open(seed)
         target = options.idol or (target_name(chosen.document) if chosen else "")
         layer = options.layer or (chosen.document["layer"] if chosen else 0)
-        battle = connect()
-        page = navigate(battle, target, layer, report)
         check()
-        resume = None
-        if page in ("exam", "choice"):
-            if options.mode == "read":
-                raise ValueError("识别编成需要从挑战前页面开始")
-            pending = store.pending(day)
-            if page == "choice" and not (pending and pending[1].get("phase") == "play" and pending[1].get("in_flight")):
-                raise ValueError("没有与选择弹窗对应的出牌记录")
-            if pending:
-                deck, resume = pending
-            elif chosen:
-                deck = chosen
-            else:
-                raise ValueError("当前考试缺少匹配任务，请指定已核对的编成编号并停在 T1")
-            _check_target(deck, options)
+        battle = connect()
+        check()
+        if pending:
+            # Never leave a page or enter a different battle while resuming a job.
+            deck = chosen
+            store.require_checkpoint(deck, day, resume)
+            if resume.get("game") != battle._screen_attempt_cache.game_created_at:
+                raise ValueError("游戏进程已改变，未自动恢复上次操作")
+            page, _ = battle.poll(lambda frame: visible_page(battle, frame, target), "tower-resume-page")
+            if page != "exam":
+                raise ValueError("当前页面与未完成的考试不符，未自动操作")
             engine = TowerEngine(deck.document)
         else:
+            if options.relock and options.mode != "read":
+                limit = battle._screen_retry_limit
+                if type(limit) is not int or limit <= 1:
+                    raise ValueError("未授权重试次数，无法开始采样")
+            page = navigate(battle, target, layer, report)
+            check()
+            if page != "formation":
+                raise ValueError("请在挑战前识别编成，当前考试缺少可核对的任务记录")
             document = read_formation(battle, target=target, layer=layer, report=report)
             check()
+            if not matches_target(document, target, layer):
+                raise ValueError("识别的编成与任务目标不符")
             engine = TowerEngine(document)
-            deck = store.save(document, specified=options.deck)
+            if options.mode != "read" and not catalog().validate(document).config_bound:
+                raise ValueError("当前楼层缺少明确配置绑定，请单独保存编成并离线模拟")
+            specified = options.deck
+            if candidates:
+                matches = [d.id for d in candidates if d.fingerprint == fingerprint(document)]
+                if store.selected() in matches:
+                    specified = store.selected()
+                elif len(matches) == 1:
+                    specified = matches[0]
+                else:
+                    raise ValueError("当前编成匹配不到唯一的今日记录，请明确选择编成编号")
+            deck = store.save(document, specified=specified)
             report(f"已保存并选用编成 {deck.number}，共 {len(engine.faces)} 张技能卡")
             if options.mode == "read":
                 return
-        if options.mode == "auto" and not options.relock and store.seed(deck, day) is None:
-            scanner_path()
+        check()
+        engine.open(store.seed(deck, day) or 1)
         prepare_battle(battle, engine)
         from .live import Session
 

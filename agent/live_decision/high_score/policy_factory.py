@@ -7,9 +7,9 @@ from collections.abc import Callable
 from .contracts import BattleStrategy, DecisionRequest
 
 if __package__.startswith('agent.'):
-    from ...route.battle_policy import FAST_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
+    from ...route.battle_policy import FAST_PROFILE, CHINAI_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
 else:
-    from route.battle_policy import FAST_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
+    from route.battle_policy import FAST_PROFILE, CHINAI_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
 
 def _hif_network(profile, *, context, event, catalog_path):
     from .hif_fast_native import HifFastNativePolicy, observed_exam_context
@@ -167,6 +167,7 @@ class NativePolicy:
     observation_version: int | None
     open_search: Callable | None = None
     open_strategy: Callable[[DecisionRequest], BattleStrategy] | None = None
+    open_session_strategy: Callable | None = None
 
 
 def _native_network(profile, *, model=None, exam=None):
@@ -177,12 +178,34 @@ def _native_network(profile, *, model=None, exam=None):
     return NativePolicy(loader(native_rules=True) if model is None else model, 2 if v2 else 1)
 
 
+def _native_chinai(_profile, *, model=None, exam=None):
+    from agent.route.chinai77 import current_campaign
+    from agent.route.chinai77_policy import IDOL
+
+    campaign = current_campaign()
+    if (campaign is None or not isinstance(exam, dict) or exam.get('idol') != IDOL
+            or exam.get('produce') not in ('produce-007', 'produce-008') or exam.get('lesson')):
+        raise ValueError('chinai77_requires_active_hif_exam')
+    if getattr(campaign, 'strict', False):
+        return NativePolicy(None, 2, open_session_strategy=campaign.open_battle)
+    fallback = _native_network('uinet-2.1', model=model, exam=exam)
+    return NativePolicy(fallback.model, fallback.observation_version, open_session_strategy=campaign.open_battle)
+
+
 def _native_rust(_profile, *, model=None, exam=None):
     from .tower_gnrpa import open_native_tower_search
 
     if exam is not None:
         raise ValueError('decision_box_unknown_native_profile')
     return NativePolicy(model, 1, open_native_tower_search)
+
+
+def _native_gakumas_engine(_profile, *, model=None, exam=None):
+    if exam is not None:
+        raise ValueError('decision_box_unknown_native_profile')
+    from .tower_gakumas_engine import open_search
+
+    return NativePolicy(None, 2, open_search)
 
 
 def _screen_policy(profile, *, host, opening_drinks):
@@ -220,10 +243,12 @@ def _hif_joint_search(_profile, *, context, event, catalog_path):
 
 
 _PROVIDERS = {
+    CHINAI_PROFILE: {'native': _native_chinai},
     'uinet-1.1': {'python': _python_network, 'native': _native_network},
     'uinet-2.1': {'python': _python_network, 'native': _native_network},
     'strong': {'python': _python_strong},
     'rust-gnrpa': {'python': _python_rust, 'native': _native_rust},
+    'gakumas-engine': {'native': _native_gakumas_engine},
     'recommended': {'screen': _screen_policy, 'maa': _maa_recommended},
     'hiro-screen': {'screen': _screen_policy},
     FAST_PROFILE: {'python': _python_network, 'hif': _hif_network},
@@ -244,8 +269,12 @@ def shared_policy_builder(profile):
 def supports_native_policy(profile, *, cultivation=False):
     if not isinstance(profile, str):
         return False
+    if profile == CHINAI_PROFILE:
+        return cultivation
     providers = _PROVIDERS.get(profile, {})
-    return ('native' in providers or 'shared' in providers) and (not cultivation or profile != 'rust-gnrpa')
+    if cultivation and profile in ('rust-gnrpa', 'gakumas-engine'):
+        return False
+    return 'native' in providers or 'shared' in providers
 
 
 def uses_hif_transaction(profile):

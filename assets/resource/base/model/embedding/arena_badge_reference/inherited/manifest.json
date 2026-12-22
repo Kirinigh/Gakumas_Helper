@@ -13,19 +13,19 @@
   "component": "task410_arena_card_reference",
   "evaluation": {
     "path": "hard_negative_evaluation.json",
-    "sha256": "8EBC95E153D53CFA4EC30F0186DF912B507954AD6D11269441E8CD15CD105F21",
+    "sha256": "06DFD606C3094F94B0D6CE9E02B82791DC026DA0F1BB2613907B15A1DF19CE69",
     "status": "PASS",
     "tool_contract": "task095-card-badge-hard-negative-evaluation-v1"
   },
   "gallery": {
-    "business_card_id_count": 939,
+    "business_card_id_count": 941,
     "normalization_size": [
       96,
       96
     ],
     "path": "badge_reference_gallery.npz",
-    "sha256": "F477C6F0037690E084147B8CE3B5CB3D29F1CC7520F79822CA0A21C3536D94EA",
-    "visual_group_count": 482
+    "sha256": "CD2CBE548BEDF6B8F378E12CC1CC26FF514FE3FD433BEC5B6471B80E5646D1FA",
+    "visual_group_count": 483
   },
   "production_handoff": {
     "reason": "private-live target, inherited rows, geometry stress, and authoritative hard negatives passed offline; independent live holdout remains PENDING",
@@ -42,144 +42,80 @@
   "source": {
     "added_reference_file_count": 1,
     "arena_component": "arena_custom_card_embedding",
-    "arena_component_manifest_sha256": "2279080DA61D99C33F6D5DE2EEF550BB771C4390CC9CB345EF983B9E49C47EA9",
-    "arena_gallery_sha256": "A29113BD59035D4A55C7F4742FB9D453CE21022EBB850CD75E7F11ADF981F943",
-    "base_manifest_sha256": "405BFD356B0A34FE73448B594CD09D3DC1809766B32108A862CBF7B40693BBA6",
-    "base_reference_file_count": 3617,
+    "arena_component_manifest_sha256": "EC04AFA9FB64AA4F6EAEC1C13508FC165C801B8658014E17EA80BDE5AE6D7CE0",
+    "arena_gallery_sha256": "5B597ABC6951C301DC8D13C24A649E8255AA73C2D524EC745141AD348BA3017C",
+    "base_manifest_sha256": "07561B4D7B9EC6910FB5F82EFB8A6737ED27F358259841AFFD7475457125D98E",
+    "base_reference_file_count": 3619,
     "catalog_license": "BSD-3-Clause",
     "catalog_repository": "https://github.com/surisuririsu/gakumas-tools",
-    "catalog_revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
-    "extension_dataset_id": "task095-skill-card-extension-pc-705100-0097-936-939-20261208",
-    "extension_dataset_manifest_sha256": "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172",
-    "fixed_icon_provenance_sha256": "EA13E2A3637F1BFFAC02F1DEACADC3ED2646158D18248997042A74BE107E7E88",
+    "catalog_revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
+    "extension_dataset_id": "task095-skill-card-extension-pc-705100-0100-940-941-20261216",
+    "extension_dataset_manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
+    "fixed_icon_provenance_sha256": "1199121F729F2CBF8AF770EF176754F31B9B0BC44370AFF460A2B07A2AFCF807",
     "fixed_icons": {
       "references": {
-        "936": {
-          "business_id": 936,
+        "940": {
+          "business_id": 940,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            96,
-            96
+            222,
+            222
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-12-08",
+          "frozen_at": "2026-12-16",
           "kind": "skill_card",
-          "name": "スーパースターの光",
+          "name": "海底のゆりかご",
           "original_dimensions": [
-            96,
-            96
+            222,
+            222
           ],
-          "original_file": "skill-936.png",
-          "original_sha256": "3A705C1E5B70B7D917DC621CBBA5749386A2699B271A2371D2A50EAE71FAB8D6",
-          "original_size": 22741,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/936.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/936.png",
-          "png_sha256": "27222F73061D916F6337820FDC44049E85F673F4517EF25B4D2B51F873ED22B5",
-          "publisher": "gakumas-tools/gakumas-tools",
+          "original_file": "skill-940.png",
+          "original_sha256": "F3B2F79A79C5137BE4EE2F398DD5377D1988577C0CC42F8DE88B1B7C154F0427",
+          "original_size": 95002,
+          "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-skill.png",
+          "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
+          "png_sha256": "BBEDEEE49D5894784F545C9F71C68548D6A31965FF6AC00BC843B41622BF48E0",
+          "publisher": "sakigames.jp",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "C0355D168CC081B5F33249AAF2CE7BF3421D41824BE113D7B9FA77554D2B95A4",
-          "size": 29368,
+          "rgb_pixel_sha256": "FD0C3161C97B4807EF9566C80D04F9929447AAD2A7D80EF843D89B101EE2C74A",
+          "size": 31025,
           "upgraded": false
         },
-        "937": {
-          "business_id": 937,
+        "941": {
+          "business_id": 941,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            96,
-            96
+            222,
+            222
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-12-08",
+          "frozen_at": "2026-12-16",
           "kind": "skill_card",
-          "name": "スーパースターの光",
+          "name": "海底のゆりかご",
           "original_dimensions": [
-            96,
-            96
+            222,
+            222
           ],
-          "original_file": "skill-937.png",
-          "original_sha256": "20CB355F69F82D79DEB1137B404D94ECAB2340819E09CBA667A67B72F841AC40",
-          "original_size": 22910,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/937.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/937.png",
-          "png_sha256": "74558936C810A871A57F68BE5A8E2227CB58BC3F4F7FD755C694F12C1F1451C2",
-          "publisher": "gakumas-tools/gakumas-tools",
+          "original_file": "skill-941.png",
+          "original_sha256": "541103C8647831B1DFF19E4393B9A18F7C18FC92CD82182A671699901A29A436",
+          "original_size": 95437,
+          "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-skill-after.png",
+          "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
+          "png_sha256": "33A61B4490EB55CD1D0CD5720AA395607FF75FF7824680938DB3A317CA29311C",
+          "publisher": "sakigames.jp",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "B7DF65179EEB197057B40AC028564E39CBE301F8768D184DD5E2EE2DF859F204",
-          "size": 29384,
-          "upgraded": true
-        },
-        "938": {
-          "business_id": 938,
-          "capture_provenance": "UNKNOWN",
-          "crop_box": [
-            0,
-            0,
-            96,
-            96
-          ],
-          "dimensions": [
-            130,
-            130
-          ],
-          "frozen_at": "2026-12-08",
-          "kind": "skill_card",
-          "name": "私のなりたい姿",
-          "original_dimensions": [
-            96,
-            96
-          ],
-          "original_file": "skill-938.png",
-          "original_sha256": "27CE662E9C3E695C0038020CFBD59B8B10795D45462FA98CA04BEB0381626A4E",
-          "original_size": 23080,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/938.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/938.png",
-          "png_sha256": "2CB73963A39367ABCAD6EBA24D743C9E340C6B63DBA1891AA8584350DB2E0811",
-          "publisher": "gakumas-tools/gakumas-tools",
-          "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "A16B2E3DBF58325608FA5D72F2194C617DA7A30164D6DF33A0CDA8C69D40F515",
-          "size": 30771,
-          "upgraded": false
-        },
-        "939": {
-          "business_id": 939,
-          "capture_provenance": "UNKNOWN",
-          "crop_box": [
-            0,
-            0,
-            96,
-            96
-          ],
-          "dimensions": [
-            130,
-            130
-          ],
-          "frozen_at": "2026-12-08",
-          "kind": "skill_card",
-          "name": "私のなりたい姿",
-          "original_dimensions": [
-            96,
-            96
-          ],
-          "original_file": "skill-939.png",
-          "original_sha256": "BA06EF45A041C6FDE80D63E483E76026F0B3E03CF033530E2BE98ADA6928A927",
-          "original_size": 23175,
-          "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/939.png",
-          "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/skillCards/icons/939.png",
-          "png_sha256": "E92E97E1B6D238704975FC70C08ECC45B8C48AFF97AC8CB103203C260E449DB9",
-          "publisher": "gakumas-tools/gakumas-tools",
-          "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "B8AD357335995588D4879FF1D629F0B92ADBD3DB98451743526C23CDA13D96E5",
-          "size": 31116,
+          "rgb_pixel_sha256": "77B50837C72081D5BBA53BC83BEE1DEA847D093341BBD1F281598E616387143A",
+          "size": 30974,
           "upgraded": true
         }
       },
@@ -209,10 +145,10 @@
         ]
       }
     ],
-    "reference_file_count": 3618,
+    "reference_file_count": 3620,
     "reference_set_digest_contract": "sha256(base_reference_set_sha256 || public_dataset_id || NUL || public_dataset_revision || NUL || ordered(public_reference_name || NUL || business_id || NUL || visual_group_id || NUL || top_coarse_bytes || reused_green_mask_bytes))",
-    "reference_set_sha256": "0152E2A2D4D1A716C960BF5ED2E169EB2EB744189C2928E3AD4C64FE4F98582A",
+    "reference_set_sha256": "A58D5F8168F10AF3C229AFAA7CD0E1578DA695973C1A4F73D06511B7F302ECE4",
     "replaced_reference_file_count": 0,
-    "retained_reference_file_count": 3617
+    "retained_reference_file_count": 3619
   }
 }

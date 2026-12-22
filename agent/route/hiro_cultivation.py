@@ -11,6 +11,7 @@ from functools import partial
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 
+from agent.route.chinai77 import current_campaign
 from agent.live_decision.hiro_runtime import HIRO_REVISION, hiro_module
 from agent.live_decision.hiro_maa_device import hiro_maa_route
 
@@ -389,7 +390,25 @@ def _hiro_reward_drink_button():
 
             return tap(button, confirmed, timeout, what=what)
 
-        with _replace(run, 'tap_confirmed', tap_button), _replace(run, 'until_text', wait_for_button):
+        until = run.until
+
+        def observe_confirmation(check, timeout, **kwargs):
+            before = len(run.taps)
+            ok, image = until(check, timeout, **kwargs)
+            if ok or timeout != swap.DISCARD_TIMEOUT or len(run.taps) == before:
+                return ok, image
+            # Hiro's settled() may find and tap a late confirmation *inside*
+            # the last poll. The image returned on timeout then predates the
+            # tap. Observe the close once, without invoking settled() again.
+            rows = run.ocr(image)
+            yes = swap.find_text(rows, swap.CONFIRM_TEXTS, region=swap.DIALOG_BUTTONS)
+            if not yes or list(yes) != run.taps[-1] or not swap.find_text(rows, swap.CONFIRM_TITLE):
+                return False, image
+            after = run.shoot()
+            return swap.find_text(run.ocr(after), swap.DETAIL_TITLE + swap.CONFIRM_TITLE) is None, after
+
+        with (_replace(run, 'tap_confirmed', tap_button), _replace(run, 'until_text', wait_for_button),
+              _replace(run, 'until', observe_confirmation)):
             return original(run, slot, slots)
 
     with _replace(swap, 'discard_owned', discard), _replace(swap, 'resolve_overflow', overflow):
@@ -440,6 +459,12 @@ def _hiro_card_changes():
     def column(self, pick, decision):
         nonlocal selected_mark
         selected_mark = None
+        advisor = current_campaign()
+        if getattr(advisor, 'strict', False):
+            # Hiro defaults to column zero after its read retries run out.
+            expected = advisor.planned.pop('SKILL_CARD_CHANGE_1', None)
+            if expected is None or expected != decision.action or expected.args.get('pick_index') != pick:
+                advisor.blocked('SKILL_CARD_CHANGE_1', '未取得 ChinAI 换入选择，未点击候选')
         candidates = self.s.state.page_fields.get('candidates') or []
         center = next((c.get('center') for c in candidates if c.get('index') == pick), None)
         if not center:
@@ -487,7 +512,15 @@ def _hiro_card_changes():
         return changed
 
     def events(page, action, ok, page_fields, produce, *, seq):
-        observed = original_events(page, action, ok, page_fields, produce, seq=seq)
+        source = page
+        if (page == 'SKILL_CARD_CHANGE_1' and current_campaign() is not None
+                and (action or {}).get('kind') in ('Reroll', 'ExcludeCard')):
+            source = 'SELECT_CARD'  # Same candidate indexes and Hiro reward events.
+        observed = original_events(source, action, ok, page_fields, produce, seq=seq)
+        if ok and action and current_campaign() is not None:
+            from agent.route.chinai77_execution import receipt_events
+
+            observed = receipt_events(page, action, produce, observed, seq=seq)
         for index, event in enumerate(observed):
             if event.kind != 'CARD_CHANGE':
                 continue
@@ -524,6 +557,10 @@ def _hiro_card_changes():
         return original_r1_deck(exam, session, context)
 
     def record(self, obs=None, *, execution=None, **kwargs):
+        if execution is not None and kwargs.get('decision') is not None and current_campaign() is not None:
+            from agent.route.chinai77_execution import record_actual
+
+            kwargs['decision'] = record_actual(self, obs or self.last, kwargs['decision'], execution)
         if execution is not None and execution.ok and execution.action.args.get('confirm_late'):
             ledger._CHANGE_IN.clear()
             _mark_deck_pending(self.state)
@@ -587,6 +624,8 @@ class _Trace:
     def write(self, step):
         page = step.observation.page.name
         fields = step.observation.fields or {}
+        if (advisor := current_campaign()) is not None:
+            advisor.observe(step)
         if page == 'HIF_FINALS_RANKING' and fields.get('kind') == 'round_result':
             self.r1_recorded = True
         if step.events or step.decision is not None or step.execution is not None:
@@ -698,6 +737,11 @@ def _hiro_consult_decision(core):
     decide = core.deciders.decide
 
     def with_services(page, state, **kwargs):
+        advisor = current_campaign()
+        if getattr(advisor, 'strict', False):
+            from .chinai77_menu_review import review_menu
+
+            state = review_menu(core, advisor, page, state)
         if page == 'CONSULT' and (services := state.page_fields.get('services')):
             # The pinned version reads "交換済" and tracks completed services for
             # this visit, but its ordinary policy only checks "available".
@@ -708,9 +752,45 @@ def _hiro_consult_decision(core):
                     name: {**service, 'available': False} if name in unavailable else service
                     for name, service in services.items()
                 }}
-        return decide(page, state, **kwargs)
+        decision = decide(page, state, **kwargs)
+        if page == 'PDRINK_MAX' and current_campaign() is not None and getattr(decision, 'plugin', None):
+            # The plugin gate returns before Hiro's normal overflow bookkeeping.
+            with _replace(core.deciders, '_drink_overflow', lambda _: decision):
+                return core.deciders.drink_overflow(state)
+        return decision
 
     return with_services
+
+
+def _handle_purchase_overflow(rt, frame, hit):
+    if hit.name not in ('PDRINK_MAX', 'PDRINK_MAX_CONFIRM'):
+        return False
+    outcome = rt.handlers[hit.name](rt, frame, hit)
+    if outcome.kind == 'stop':
+        raise hiro_module('runtime.loop').ResumeBlocked(f'{hit.name}：{outcome.reason}')
+    return True
+
+
+def _hiro_purchase_runner(rt, runner):
+    """Hiro shares shop._buy between consultation and the finals interval."""
+    shop = hiro_module('produce.shop')
+    pages = hiro_module('vision.pages')
+
+    class Purchase(runner):
+        def until(self, check, timeout, *, tick=None, min_checks=1):
+            def advance(img):
+                # shop._buy normally taps the animation here. A full drink
+                # rack puts a selectable row under that exact tap instead.
+                if pages.dialog_header(img) is not None:
+                    frame = hiro_module('runtime.frame').Frame(img, rt.clock())
+                    if _handle_purchase_overflow(rt, frame, rt.classify(img)):
+                        return
+                tick(img)
+
+            settling = tick and list(shop.CONFIRM_TAP) in self.taps
+            return super().until(check, timeout, tick=advance if settling else tick, min_checks=min_checks)
+
+    return Purchase
 
 
 def _hiro_interval_execution(rt, execute):
@@ -722,28 +802,7 @@ def _hiro_interval_execution(rt, execute):
     kinds = hiro_module('contracts').ActionKind
     blocked = hiro_module('runtime.loop').ResumeBlocked
     logger = logging.getLogger(__name__)
-
-    def handle_overflow(frame, hit):
-        if hit.name not in ('PDRINK_MAX', 'PDRINK_MAX_CONFIRM'):
-            return False
-        outcome = rt.handlers[hit.name](rt, frame, hit)
-        if outcome.kind == 'stop':
-            raise blocked(f'{hit.name}：{outcome.reason}')
-        return True
-
-    class IntervalPurchase(interval.Run):
-        def until(self, check, timeout, *, tick=None, min_checks=1):
-            def advance(img):
-                # shop._buy normally taps the animation here. A full drink
-                # rack puts a selectable row under that exact tap instead.
-                if pages.dialog_header(img) is not None:
-                    frame = hiro_module('runtime.frame').Frame(img, rt.clock())
-                    if handle_overflow(frame, rt.classify(img)):
-                        return
-                tick(img)
-
-            settling = tick and list(shop.CONFIRM_TAP) in self.taps
-            return super().until(check, timeout, tick=advance if settling else tick, min_checks=min_checks)
+    purchase = _hiro_purchase_runner(rt, interval.Run)
 
     def wait(predicate, timeout):
         def ready(frame):
@@ -760,7 +819,7 @@ def _hiro_interval_execution(rt, execute):
 
         def purchased(frame, hit):
             nonlocal acquired
-            if handle_overflow(frame, hit):
+            if _handle_purchase_overflow(rt, frame, hit):
                 return False
             if hit.name == 'ACQUIRE':
                 fields = hit.fields or pages.acquire_over(frame.img) or {}
@@ -822,7 +881,22 @@ def _hiro_interval_execution(rt, execute):
 
     def execute_current(action, fields):
         if action.kind is kinds.INTERVAL_BUY:
-            with _replace(interval, 'Run', IntervalPurchase):
+            if action.args.get('service') == 'change' and (advisor := current_campaign()) is not None:
+                from agent.route.chinai77_execution import change_interval
+
+                result = change_interval(rt, execute, action, fields)
+                if not result.ok:
+                    advisor.issue('interval', result.error)
+                return result
+            if action.args.get('service') == 'customize' and (advisor := current_campaign()) is not None:
+                from agent.route.chinai77_execution import customize_interval
+
+                result = customize_interval(rt, action, fields)
+                if not result.ok:
+                    advisor.interval_custom = False
+                    advisor.issue('interval', result.error)
+                return result
+            with _replace(interval, 'Run', purchase):
                 result = execute(action, fields)
         else:
             result = execute(action, fields)
@@ -841,7 +915,15 @@ def _hiro_interval_execution(rt, execute):
 
 def _hiro_interval_loop(core, loop, *, rt=None):
     def with_decision_target(*args, hp_target, **kwargs):
+        advisor = current_campaign()
+        if advisor is not None:
+            advisor.interval_end = False
+
         def target(max_hp):
+            if advisor is not None and advisor.interval_end:
+                # The menu has already budgeted healing explicitly. Do not
+                # spend the remaining P again in Hiro's normal shop cleanup.
+                return 0
             if (getattr(core.deciders, 'interval_target_hp', None) is not None
                     or getattr(core.profile, 'interval_hp_target', None)):
                 return hp_target(max_hp)
@@ -852,6 +934,10 @@ def _hiro_interval_loop(core, loop, *, rt=None):
 
         if rt is not None:
             kwargs['execute'] = _hiro_interval_execution(rt, kwargs['execute'])
+        if getattr(advisor, 'strict', False):
+            from .chinai77_strict import shop_action
+
+            kwargs['execute'] = shop_action(advisor, 'HIF_ROUND_INTERVAL', kwargs['execute'])
         return loop(*args, hp_target=target, **kwargs)
 
     return with_decision_target
@@ -968,6 +1054,26 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     class Core(parent):
         _hajime_review_generation = None
 
+        def _reroll(self, obs, d, t0):
+            advisor = current_campaign()
+            if getattr(advisor, 'strict', False) and advisor.planned.get('SELECT_CARD') != d.action:
+                advisor.blocked('SELECT_CARD', '排除未完成，不替换为重抽')
+            return super()._reroll(obs, d, t0)
+
+        def _pick_index(self, d, n, fallback):
+            advisor = current_campaign()
+            if getattr(advisor, 'strict', False) and d.action.kind is not hiro_module('contracts').ActionKind.ACTIVATE_EFFECT:
+                advisor.blocked('SELECT_CARD', '未完成原选择，不替换为领取')
+            return super()._pick_index(d, n, fallback)
+
+        def on_select_drink(self, ctx=None):
+            if (advisor := current_campaign()) is None:
+                return super().on_select_drink(ctx)
+            from agent.route.chinai77_execution import full_bar_choices
+
+            with full_bar_choices(self, advisor):
+                return super().on_select_drink(ctx)
+
         def on_exam_entered(self, ctx=None):
             if mode != 'qualify':
                 return super().on_exam_entered(ctx)
@@ -996,7 +1102,37 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
                 except hif.PageLeft:
                     return hiro_module('runtime.loop').STAY
 
+        def on_consult(self, ctx):
+            if (advisor := current_campaign()) is None:
+                return super().on_consult(ctx)
+            shop = hiro_module('produce.shop')
+            with (ExitStack() as consult, _replace(shop, 'Run', _hiro_purchase_runner(rt, shop.Run)),
+                  _replace(advisor, 'shelf', 'CONSULT')):
+                if getattr(advisor, 'strict', False):
+                    from .chinai77_strict import shop_action
+                    consult.enter_context(_replace(shop, 'execute_shop', shop_action(advisor, 'CONSULT', shop.execute_shop)))
+                return super().on_consult(ctx)
+
         def _maybe_review_deck(self):
+            if (advisor := current_campaign()) is not None:
+                from .hiro_exam_deck import exam_deck_card_reader
+
+                # A recovered Hiro session can retain the pre-story deck as an
+                # inference but lose the outstanding review. Use its normal
+                # once-per-day review, respecting the user's deck review setting.
+                state = self.s.state
+                if advisor.tracker.needs_story_review and state.field_status.get('produce.deck') not in ('verified', 'observed'):
+                    _mark_deck_pending(state)
+                deck = hiro_module('vision.deck')
+                reader = exam_deck_card_reader(deck.match_grid_card, advisor.tracker.idol['planType'])
+                with _replace(deck, 'match_grid_card', reader):
+                    super()._maybe_review_deck()
+                if self.s.state.page.name == 'DECK_LIST':
+                    # Hiro's review returned to the day menu, but the last
+                    # committed observation can still describe the deck grid.
+                    self.s.observe_complete('ACTION_SELECT', hif.ACTION_REQUIRED)
+
+                return
             if mode != 'hajime' or not review_hajime_deck:
                 return super()._maybe_review_deck()
 
@@ -1043,6 +1179,9 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         def on_hif_round_interval(self, ctx=None):
             interval = hiro_module('produce.interval')
             with _replace(interval, 'interval_loop', _hiro_interval_loop(self, interval.interval_loop, rt=rt)):
+                if (advisor := current_campaign()) is not None:
+                    with _replace(advisor, 'shelf', 'HIF_ROUND_INTERVAL'):
+                        return super().on_hif_round_interval(ctx)
                 return super().on_hif_round_interval(ctx)
 
         def _battle_label(self, context):
@@ -1657,8 +1796,15 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
         scope.enter_context(_hiro_memory_indexes())
         scope.enter_context(_replace(hiro_module('produce.schedule_probe'), 'enabled', lambda: False))
         # Keep the task's cultivation policy and retry ownership inside Maa.
+        advisor = current_campaign() if mode in ('qualify', 'main') else None
+        if advisor is not None:
+            from agent.route.chinai77_execution import guidance, card_dialogs
+
+            advisor.begin_segment(mode, trace=trace)
+            scope.enter_context(card_dialogs(advisor))
+            scope.enter_context(guidance(advisor))
         scope.enter_context(_replace(hiro_module('brain.plugin_gate'), 'produce_decide',
-                                     lambda *args, **kwargs: (None, None)))
+                                     advisor.produce_decide if advisor else lambda *args, **kwargs: (None, None)))
         scope.enter_context(_replace(hiro_module('runtime.retry_handoff'), 'enabled', lambda: False))
         scope.enter_context(_replace(nia, '_save_stop_frame', lambda rt, sampler, frame, hit:
             trace.save('failure_scene', trace.next_seq(), frame.img) if trace.save else None))
@@ -1668,6 +1814,10 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                               play_exam=play_exam, fallback=fallback, log=log, retry=retry, reward_policy=reward_policy,
                               resume_exam_label=resume_exam_label, opening_submitted=opening_submitted,
                               review_hajime_deck=review_hajime_deck, final_rank=final_rank)
+        if advisor is not None:
+            from .chinai77_briefing import observe_briefing
+
+            scope.enter_context(_replace(rt, 'classify', observe_briefing(rt.classify, advisor)))
         scope.enter_context(_replace(hiro_module('produce.hif'), 'run_exam', battle))
         started = enter is None
         resuming_after_title = False
@@ -1691,7 +1841,12 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                     from_saved = (resume_saved and not resuming_after_title
                                   or bool(resuming_after_title and position is not None and position.is_file()))
                     resumed_exam = from_saved and _resume_native_exam_page(rt, trace, device)
-                    if not resumed_exam and (resuming_after_title or not entered_save):
+                    resumed_interval = False
+                    if from_saved and mode == 'main' and advisor is not None and not resumed_exam:
+                        from agent.route.chinai77_execution import resume_interval_customization
+
+                        resumed_interval = resume_interval_customization(rt, advisor)
+                    if not resumed_exam and not resumed_interval and (resuming_after_title or not entered_save):
                         if mode == 'hajime' and _is_next_goal_talk(rt.screen.shot()):
                             # The current in-produce dialogue belongs to the original live loop.
                             opened = 'already'

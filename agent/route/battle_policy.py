@@ -1,5 +1,6 @@
 """Explicit battle choice, retained across a cultivation's handoffs."""
 
+CHINAI_PROFILE = 'chinai-77'
 FAST_PROFILE = 'hif-gkms-fast-trial-v1'
 UINET21_PROFILE = 'hif-gkms-uinet21-trial-v1'
 STRONG_PROFILE = 'hif-strong-reference-trial-v1'
@@ -20,6 +21,8 @@ def _shared_policy(profile):
 def selected_profile(selection):
     if selection is None:
         return None
+    if selection == CHINAI_PROFILE:
+        return CHINAI_PROFILE
     if isinstance(selection, str):
         if selection in BATTLE_PROFILES:
             return BATTLE_PROFILES[selection]

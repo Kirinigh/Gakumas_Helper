@@ -15,9 +15,6 @@ assets/resource/base/model/embedding/p_item_reference/*.json -text whitespace=cr
 tools/p-item-embedding/evidence/*.json -text whitespace=cr-at-eol
 # Preserve the reviewed MFAAvalonia source patch and redistributed GPL text byte-for-byte.
 tools/deployment/mfa/*.patch -text whitespace=-blank-at-eol
-# These patches are applied to LF-only source archives, including on Windows.
-tools/deployment/mfa/IdolRoad/integration.patch text eol=lf
-tools/idol_road/engine/tower.patch text eol=lf
 THIRD_PARTY_NOTICES/MFAAvalonia-LICENSE -text
 assets/data/skill_card_classification.json -text whitespace=cr-at-eol
 assets/data/p_item_classification.json -text whitespace=cr-at-eol
@@ -29,3 +26,7 @@ assets/resource/base/model/detect/arena_cards_*.onnx -text
 assets/data/p_item_detail_text.json -text whitespace=cr-at-eol
 
 *.onnx binary
+
+# These patches are applied to LF-only source archives, including on Windows.
+tools/deployment/mfa/IdolRoad/integration.patch text eol=lf
+tools/idol_road/engine/tower.patch text eol=lf

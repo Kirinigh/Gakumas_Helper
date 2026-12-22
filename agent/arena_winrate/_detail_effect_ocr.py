@@ -189,6 +189,9 @@ class DetailEffectOcr:
             height, width = image.shape[:2]
             roi = self.port._title_anchored_effect_roi_without_background_parameters(width, height, titles[0], native_items)
             self._assert_native_view_numeric_fragments(native_items, image, titles[0], roi, evidence)
+            # Numeric recovery must retain the same target and operand as
+            # the native view, including a label whose amount is still missing.
+            atoms = assemble_wrapped_target_growth(atoms, titles[0], roi)
             wrapped = self.recover_wrapped_signed_text(atoms, titles[0], roi)
             if wrapped.status == "recovered":
                 self.port._increment("skill_card_error_wrapped_row_repairs")

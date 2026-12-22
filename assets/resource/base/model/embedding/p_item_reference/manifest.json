@@ -5,7 +5,7 @@
   },
   "evaluation": {
     "path": "production_handoff_evaluation.json",
-    "sha256": "B2D56650DB9C7C8A963EA5141F67FC7853316501B2B9B82AC32CD2E4CFB53364",
+    "sha256": "2D16A117E254E185B2C770EF1937ED1188642FAE2C846D7BC6634A08135358F0",
     "status": "PASS",
     "tool_contract": "task095-static-reference-production-promotion-v1"
   },
@@ -15,13 +15,13 @@
   },
   "recognizer": "p_item_rendered_reference_v1",
   "reference_gallery": {
-    "business_id_count": 464,
+    "business_id_count": 466,
     "color_order": "BGR",
     "image_shape": "original_png_dimensions",
     "image_shape_count": 19,
     "path": "p_item_rendered_reference_gallery.npz",
     "provisional_business_ids": [],
-    "sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF"
+    "sha256": "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B"
   },
   "runtime": {
     "ambiguous_action": "bounded_detail_or_fail_closed",
@@ -54,7 +54,7 @@
   },
   "schema_version": 1,
   "source": {
-    "business_id_count": 464,
+    "business_id_count": 466,
     "business_ids": [
       7,
       8,
@@ -519,22 +519,22 @@
       526,
       527,
       528,
-      529
+      529,
+      530,
+      531
     ],
-    "evidence_id": "published-ui-20261208",
+    "evidence_id": "published-ui-20261216",
     "extension_provenance": {
       "base_gallery": {
         "added_business_ids": [
-          526,
-          527,
-          528,
-          529
+          530,
+          531
         ],
-        "base_business_id_count": 460,
-        "inherited_business_id_count": 460,
+        "base_business_id_count": 464,
+        "inherited_business_id_count": 464,
         "replaced_business_ids": [],
-        "sha256": "23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28",
-        "target_business_id_count": 464
+        "sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF",
+        "target_business_id_count": 466
       },
       "catalog": {
         "arena_stage_business_ids": [
@@ -924,23 +924,11 @@
           526,
           527,
           528,
-          529
+          529,
+          530,
+          531
         ],
         "excluded_current_rows": [
-          {
-            "business_id": 524,
-            "mode": "produce",
-            "name": "変身ヒーローズ",
-            "reason": "non-stage row is outside the arena-stage contract",
-            "source_type": "support"
-          },
-          {
-            "business_id": 525,
-            "mode": "produce",
-            "name": "協力シューティング",
-            "reason": "non-stage row is outside the arena-stage contract",
-            "source_type": "support"
-          },
           {
             "business_id": 568,
             "mode": "stage",
@@ -1027,151 +1015,85 @@
           }
         ],
         "included_business_ids": [
-          526,
-          527,
-          528,
-          529
+          530,
+          531
         ],
-        "p_items_git_blob_sha1": "52200fc662887edb47ee56d4c7224a11ce07a9ad",
-        "p_items_sha256": "16B2D2A7890B19FE51CA36CD8BAC69A76B964D9CAA4856E61877DB276036943B",
+        "p_items_git_blob_sha1": "9b7a80b5e6d93f9281230feeab66372115ce5210",
+        "p_items_sha256": "C81B6D278320BCF170DD64DB89F8B8BA5A82DB865AA07F62075E26319290C722",
         "path": "packages/gakumas-data/json/p_items.json",
         "repository": "https://github.com/surisuririsu/gakumas-tools",
-        "revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
+        "revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
         "stage_scope_contract": "EntityBank selectable entities use modes=['stage']; coverage/generate-suite filters p.mode === 'stage'"
       },
       "published_ui_crops": {
         "catalog_production_deployment": {
-          "deployment_id": 8380295381,
-          "revision": "b5b62dde3b522d6eb5e4f08f7de2207fb5292f84",
+          "deployment_id": 8588410184,
+          "revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
           "status": "success"
         },
         "references": {
-          "526": {
-            "business_id": 526,
+          "530": {
+            "business_id": 530,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
               0,
-              96,
-              96
+              222,
+              222
             ],
             "dimensions": [
               130,
               130
             ],
-            "frozen_at": "2026-12-08",
+            "frozen_at": "2026-12-16",
             "kind": "p_item",
-            "name": "飛翔の標",
+            "name": "零れ落ちるメロディ",
             "original_dimensions": [
-              96,
-              96
+              222,
+              222
             ],
-            "original_file": "p-526.png",
-            "original_sha256": "56825BA23692F1430407ECD2D7B2954D64A60D09FAC7E9058C264BBD8F2B51DF",
-            "original_size": 18327,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/526.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/526.png",
-            "png_sha256": "F3C2E7D1B2ACE6E4B8F521856C790E0C9E61E74F6937DD4FB99605A93550FC22",
-            "publisher": "gakumas-tools/gakumas-tools",
+            "original_file": "p-530.png",
+            "original_sha256": "F7C0227893E910AE1B9972FD5F8A709181E6BB82001F5E27AC749FA87CEAC91C",
+            "original_size": 50890,
+            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-item.png",
+            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
+            "png_sha256": "EF129C939E5E026EB008CCCD8D43F2C9ED436A07DD89A1F84CAF57345C2D52AE",
+            "publisher": "sakigames.jp",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "F4F14573FA64CF2FD2C8D60DEE2CFF3C2894D89E7BC5E28F87BC71EF91C6C534",
-            "size": 25056,
+            "rgb_pixel_sha256": "B2D405703709EA1AC6105496BAB250849CE902D87EBEF07FFFCE292D0AFF566C",
+            "size": 19325,
             "upgraded": false
           },
-          "527": {
-            "business_id": 527,
+          "531": {
+            "business_id": 531,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
               0,
-              96,
-              96
+              222,
+              222
             ],
             "dimensions": [
               130,
               130
             ],
-            "frozen_at": "2026-12-08",
+            "frozen_at": "2026-12-16",
             "kind": "p_item",
-            "name": "飛翔の標",
+            "name": "零れ落ちるメロディ",
             "original_dimensions": [
-              96,
-              96
+              222,
+              222
             ],
-            "original_file": "p-527.png",
-            "original_sha256": "31D89808B0856794B0A2A83F18A7A200253EAED85FD778415B435E43BDD90D4F",
-            "original_size": 18856,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/527.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/527.png",
-            "png_sha256": "8B7C0C5C9A1122F2ED74714B9A3C8D0C992D9821404F0553E1950F5A3DB35F78",
-            "publisher": "gakumas-tools/gakumas-tools",
+            "original_file": "p-531.png",
+            "original_sha256": "ADE7274794430BB5D3A4BFA80FEF65F5263E6592FAD9390CAE8BFFC2351C2EAD",
+            "original_size": 53943,
+            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-item-after.png",
+            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
+            "png_sha256": "4AA5298876658639405DE518C74ED449FDE0234A59C57D1A7B47FFC16EA75185",
+            "publisher": "sakigames.jp",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "BDCCA56BBA9ECA90B9ACF9F668F6F6B5F97942EAFBEEE154F59BA0F3F57FC09B",
-            "size": 25787,
-            "upgraded": true
-          },
-          "528": {
-            "business_id": 528,
-            "capture_provenance": "UNKNOWN",
-            "crop_box": [
-              0,
-              0,
-              96,
-              96
-            ],
-            "dimensions": [
-              130,
-              130
-            ],
-            "frozen_at": "2026-12-08",
-            "kind": "p_item",
-            "name": "幸せの標",
-            "original_dimensions": [
-              96,
-              96
-            ],
-            "original_file": "p-528.png",
-            "original_sha256": "DAEE6AFC0ED09BD64A3740A8A6685E4C5E6E1F1FBED3C321E16DDAF7A24CF26A",
-            "original_size": 18154,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/528.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/528.png",
-            "png_sha256": "29966A652515A3E93074977FA2C378CCBE312FC9B8EEF603954F62E7F7BF8FC1",
-            "publisher": "gakumas-tools/gakumas-tools",
-            "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "2CF63FBD23BBD74F2BDB54E386BA8D3A2648407D88A1797C0E389726182E31FE",
-            "size": 24534,
-            "upgraded": false
-          },
-          "529": {
-            "business_id": 529,
-            "capture_provenance": "UNKNOWN",
-            "crop_box": [
-              0,
-              0,
-              96,
-              96
-            ],
-            "dimensions": [
-              130,
-              130
-            ],
-            "frozen_at": "2026-12-08",
-            "kind": "p_item",
-            "name": "幸せの標",
-            "original_dimensions": [
-              96,
-              96
-            ],
-            "original_file": "p-529.png",
-            "original_sha256": "D294EF095724D1E7CBCB4DD56A74BF526ACB7444378740E4AC0086ED28D566E4",
-            "original_size": 18645,
-            "original_url": "https://raw.githubusercontent.com/gakumas-tools/gakumas-tools/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/529.png",
-            "page_url": "https://github.com/gakumas-tools/gakumas-tools/blob/b5b62dde3b522d6eb5e4f08f7de2207fb5292f84/packages/gakumas-images/images/pItems/icons/529.png",
-            "png_sha256": "B24D1D48EFEBDF5B88CDA9CE363AED9C0C04A9023EB847885A26756EB7AEAC19",
-            "publisher": "gakumas-tools/gakumas-tools",
-            "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "7434DDF32C831FC52A9156933E4D57407A3A7C62D8FA399CB711715781A4E403",
-            "size": 25270,
+            "rgb_pixel_sha256": "C01AC34404CD73ED52C8447A369C8D0B994732B3C5A825AAD36206A219128746",
+            "size": 20033,
             "upgraded": true
           }
         },
@@ -1180,33 +1102,19 @@
       "schema_version": 4,
       "validation": {
         "full_gallery_64px": {
-          "526": {
-            "margin": 0.014665961265563965,
-            "top1_business_id": 526,
-            "top1_similarity": 1.0,
-            "top2_business_id": 527,
-            "top2_similarity": 0.985334038734436
-          },
-          "527": {
-            "margin": 0.014665603637695312,
-            "top1_business_id": 527,
+          "530": {
+            "margin": 0.03941380977630615,
+            "top1_business_id": 530,
             "top1_similarity": 0.9999996423721313,
-            "top2_business_id": 526,
-            "top2_similarity": 0.985334038734436
+            "top2_business_id": 531,
+            "top2_similarity": 0.9605858325958252
           },
-          "528": {
-            "margin": 0.015237033367156982,
-            "top1_business_id": 528,
+          "531": {
+            "margin": 0.039414167404174805,
+            "top1_business_id": 531,
             "top1_similarity": 1.0,
-            "top2_business_id": 529,
-            "top2_similarity": 0.984762966632843
-          },
-          "529": {
-            "margin": 0.015237033367156982,
-            "top1_business_id": 529,
-            "top1_similarity": 1.0,
-            "top2_business_id": 528,
-            "top2_similarity": 0.984762966632843
+            "top2_business_id": 530,
+            "top2_similarity": 0.9605858325958252
           },
           "coarse_fine_guard": "fails_safe_to_full_gallery"
         },
@@ -1214,12 +1122,10 @@
           "runtime_detail_authority": false,
           "status": "PENDING"
         },
-        "metadata_removed_business_id_count": 464,
+        "metadata_removed_business_id_count": 466,
         "source_added_business_ids": [
-          526,
-          527,
-          528,
-          529
+          530,
+          531
         ],
         "source_replacement_changed_business_ids": []
       }
@@ -1234,10 +1140,10 @@
       "logic": 407,
       "sense": 406
     },
-    "revision": "base-gallery-sha256@23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28+gakumas-tools@b5b62dde3b522d6eb5e4f08f7de2207fb5292f84+published-ui-crops-v1",
-    "sanitized_icons_sha256": "E49DCF252A7C51B24E298BE75F38B5C9EEF9EC189FAB48BBC00184EE46ACD142",
-    "scope": "460 inherited reference PNGs and four game P encyclopedia captures",
-    "source_icons_sha256": "BF7B5BF826EF3E119E6DBA0BE29ACB1BA969192B69F44F0C5A3DAE8D89A0B680"
+    "revision": "base-gallery-sha256@5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF+gakumas-tools@59bc132a514675c8010f5ba91fee9476cdc937f5+published-ui-crops-v1",
+    "sanitized_icons_sha256": "6137A00B8B9C65E7B87E5D3DC221B3F587C0AD6AA7E24F0F8F1CAC3F47920D80",
+    "scope": "464 inherited reference PNGs and two published UI crops",
+    "source_icons_sha256": "B7F1611CC477D2E83A2CBF5A63A2384ECD142C2B4DF9079E63E486203F1BFC96"
   },
   "validation": {
     "coarse_fine_720_calibration": "NEW_FULL_GALLERY_RANKINGS_PASS_REAL_JJC_PENDING",

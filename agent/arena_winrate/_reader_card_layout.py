@@ -22,6 +22,7 @@ from arena_winrate._source_ocr import prepare_source_ocr
 from arena_winrate._reader_visual import _box, _text, _value
 from arena_winrate.badge_reference import CardIdentityCache
 from arena_winrate._card_detector_input import prepare_card_detector_input
+from arena_winrate._reader_communication import confirm_reader_page, possible_retry_panel, card_communication_pending
 from arena_winrate._detail_capture_evidence import frame_evidence_state
 
 from agent.live_decision.simd_ocr import warm_vulkan_ocr, prefetch_vulkan_sequence, without_vulkan_cold_wait
@@ -181,12 +182,16 @@ class CardLayoutReader:
         # content and only adds latency; the fixed-slot presence gate has
         # already been attempted on every stable frame.
         image = self.port._capture()
+        assert first_error is not None
+        # The sampling deadline has expired. Let the existing member recovery
+        # inspect a possible overlay instead of swiping on its background.
+        if possible_retry_panel(image):
+            raise first_error
         rows = canonical_skill_card_rows(
             image.shape,
             self.port._raw_card_candidate_boxes(image),
             image=image,
         )
-        assert first_error is not None
         if not rows:
             # No measured displacement. Let the existing member recovery
             # identify the page and any overlay before another gesture.
@@ -366,6 +371,8 @@ class CardLayoutReader:
             image = None
             try:
                 image = self.port._capture()
+                if card_communication_pending(self.port, image, clock=self.clock, deadline=deadline):
+                    raise ArenaReaderError("arena_communication_pending", "communication dialog covers the card rows")
                 observation = [image, None]
                 observed = self.port._validated_card_group_rows(
                     image,
@@ -374,6 +381,8 @@ class CardLayoutReader:
                     detection_observation=observation,
                 )
             except ArenaReaderError as error:
+                if not error.retry_whole_read or error.code == "maa_click_failed":
+                    raise
                 if image is None:
                     # Allow one failed job to interrupt sampling, never to
                     # supply a vote, renew a deadline or authorize a swipe.
@@ -567,6 +576,7 @@ class CardLayoutReader:
                     )
                     if groups == (0, 1) and allow_fixed_secondary:
                         frame_evidence_state(self.port).source_batch = prepare_source_ocr(self.port, stable_frames)
+                    confirm_reader_page(getattr(self.port, "_page_recovery_state", None), image)
                     return
                 if len(detections) == 3:
                     detections.pop(0)

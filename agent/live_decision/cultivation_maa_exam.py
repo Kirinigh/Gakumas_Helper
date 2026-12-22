@@ -817,7 +817,10 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
         if pending and (not pending['job'] or pending.get('sending')):
             raise ValueError('上次考试输入的 Maa 回执缺失，无法核销。')
-        before = prior if pending or grades or deal else fresh.observation
+        # A changed status icon also needs a transition from the saved frame.
+        # Giving the restored box the new frame ID would reuse it on reobserve.
+        reobserve = not pending and (grades or deal or saved['frame'][9:] != fresh_key[9:])
+        before = prior if pending or reobserve else fresh.observation
         self._restored_exam_box, self.native_session = open_native_decision_box(
             self.algorithm, self.native_rules, None, self.loadout, self.observed_types, item_uses={}, statuses=(),
             exam=exam, resumed=(saved, before))
@@ -842,10 +845,11 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             # The live masks choose today's legal moves. OCR of a faint buff
             # can also change; reconcile its current value through the normal
             # idle observation instead of requiring an identical status row.
-            if grades or deal or saved['frame'][9:] != fresh_key[9:]:
+            if reobserve:
                 box = self._restored_exam_box
                 if grades:
-                    current = self.native_session.observed_grades(box.request, fresh.observation, grades)
+                    current = self.native_session.observed_grades(
+                        box.request, fresh.observation, grades, visible_titles=fresh.visible_titles)
                 else:
                     observed = self.reobserve_visible(image, box.request, deal or fresh)
                     current, fresh = observed if observed is not None else (None, fresh)

@@ -43,7 +43,7 @@ from .exam_loop import (
 from .inventory import _inventory_ocr
 from .drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
 from .hiro_runtime import hiro_module, hiro_ui_templates
-from .hiro_maa_exam import guarded_sample_retry, guarded_tower_result
+from .hiro_maa_exam import confirmed_tower_job, guarded_sample_retry, guarded_tower_result
 from .hif_card_retry import read_exam_hand_strip, same_readable_resources, read_exam_select_markers
 from .hif_entry_round import read_entry_turn
 from .hif_upstream_ui import HIF_SKIP_RECOGNITION, upstream_drink_actions
@@ -100,8 +100,10 @@ from .idol_road_navigation import (
     tower_exam_retry,
     next_unseen_floor,
     tower_date_button,
+    tower_entry_header,
     read_floor_overview,
     sample_retry_target,
+    tower_retry_selected,
     read_tower_navigation,
     tower_retry_dialog_roi,
     read_tower_clear_result,
@@ -168,6 +170,13 @@ class TowerScreen:
     boxes: tuple
     skip: tuple | None
     drinks: dict
+
+    @property
+    def visible_titles(self):
+        """Only an unobscured suffix can disprove a permanent formation plus."""
+        return frozenset(slot for slot, (left, _, width, _) in enumerate(self.boxes)
+                         if slot not in self.observation.estimated_upgrade_slots
+                         and (slot + 1 == len(self.boxes) or self.boxes[slot + 1][0] >= left + width - 4))
 
 
 @dataclass(frozen=True)
@@ -448,13 +457,14 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self.tower_navigation = True
         self.enter_idol_road(idol)
 
-    def enter_idol_road(self, idol):
-        from .idol_road_navigation import tower_entry_header
-
+    def enter_idol_road(self, idol, *, high_score=False):
+        dialog_header = tower_entry_header if high_score else _battle_dialog_header
         settle = hiro_module('runtime.tower_play').ACT_WAIT_S
 
         def read(image):
-            if tower_entry_header(image) is not None:
+            if dialog_header(image) is not None:
+                if high_score:
+                    raise ValueError('当前有弹窗或其他未完成的挑战，未自动确认')
                 # Maa owns the resume click. Other dialogs can cover live navigation buttons.
                 return ('resume', None) if self.recognition('IdolRoadResumeSaved', image) else None
             rows = self.ocr(image)
@@ -475,7 +485,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 branch = read(image)
                 return branch if branch is not None and branch[0] in destinations else None
 
-            self.click(point, purpose=purpose)
+            receipt = self.click(point, purpose=purpose)
+            if high_score:
+                confirmed_tower_job(receipt)
             try:
                 return self.poll(destination, after, duration=settle)
             except ExamNoProgress:
@@ -485,7 +497,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 if fresh is not None:
                     if fresh[0] in destinations:
                         return fresh
-                    if fresh[0] == page and all(abs(a - b) <= 24 for a, b in zip(point, fresh[1], strict=True)):
+                    if not high_score and fresh[0] == page and all(
+                            abs(a - b) <= 24 for a, b in zip(point, fresh[1], strict=True)):
                         self.click(fresh[1], purpose=purpose + '-retry')
                 return self.poll(destination, after)
 
@@ -519,6 +532,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def enter_challengeable_floor(self, tower_run=None, *, attempts=None, target_stars=3, requested_layer=None, idol=None):
         from .hiro_maa_device import held_swipe
 
+        if requested_layer is not None and (type(requested_layer) is not int or requested_layer < 0
+                                            or attempts is not None or tower_run is not None):
+            raise ValueError('指定楼层与自动爬塔不能同时使用')
         if attempts is not None:
             target_stars = attempts.target_stars
         gap = hiro_module('exec.exam').STABLE_GAP
@@ -527,7 +543,11 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
         def read(image):
             nonlocal previous
-            floor = read_floor_overview(image, self.ocr(image), self.target('IdolRoadStartFlag', image), idol=idol)
+            if requested_layer is not None and tower_entry_header(image) is not None:
+                previous = None
+                return None
+            args = (image, self.ocr(image), self.target('IdolRoadStartFlag', image))
+            floor = read_floor_overview(*args, idol=idol) if requested_layer is not None and idol else read_floor_overview(*args)
             if floor is None:
                 previous = None
                 return None
@@ -561,8 +581,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             if eligible and tower_run is not None:
                 eligible = tower_run.pick_layer([dict(layer=floor.number, stars=floor.stars, unlocked=True)]) is not None
             if eligible:
-                self.click(floor.challenge, purpose=f'floor-challenge-{floor.number}')
-                return
+                receipt = self.click(floor.challenge, purpose=f'floor-challenge-{floor.number}')
+                return receipt if requested_layer is not None else None
             inspected[floor.number] = floor
             target = requested_layer if requested_layer is not None else next_unseen_floor(origin, inspected)
             if target is None or moves == max_swipes:
@@ -666,13 +686,23 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self.algorithm = algorithm
         self.rust_stage = None
         hiro_tables = None
-        if algorithm == 'rust-gnrpa':
+        self._recorded_cards = None
+        if algorithm == 'recorded':
+            if cached is None or getattr(self, 'native_session', None) is not None:
+                raise ValueError('高分重放需要独立核对的编成')
+            hiro_tables = hiro_module('bench_bridge.tower')
+        elif algorithm == 'gakumas-engine':
+            from .idol_road_engine import require_public_engine
+            from .high_score.tower_gnrpa import load_native_tower
+
+            if not supports_native_policy(algorithm):
+                raise ValueError('idol_road_engine_unavailable')
+            require_public_engine()
+            _, hiro_tables = load_native_tower()
+        elif algorithm == 'rust-gnrpa':
             from .high_score.tower_gnrpa import load_rust_tower
 
             _, hiro_tables = load_rust_tower()
-        elif algorithm == 'recorded':
-            # Recorded runs only need the card catalog and screen reader.
-            hiro_tables = hiro_module('bench_bridge.tower')
         elif supports_native_policy(algorithm):
             from .high_score.tower_gnrpa import load_native_tower
 
@@ -698,7 +728,16 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             formation = first_page
             self.timeline = self.inspect_formation_effects(first_page, overview.layer)
 
-        if cached is None:
+        if algorithm == 'gakumas-engine':
+            from .idol_road_engine import EngineLoadout, read_engine_formation
+
+            self.loadout, self.timeline, item_ids, stage_id = (
+                read_engine_formation(self) if cached is None else cached)
+            if (not isinstance(self.loadout, EngineLoadout)
+                    or getattr(self, 'target_idol', '') not in ('', self.loadout.overview.idol_name)):
+                raise ValueError('idol_road_engine_formation_unverified')
+            stage = tower_stage_rules(self.loadout.overview.layer, stage_id)
+        elif cached is None:
             master = (hiro_tables or hiro_module('bench_bridge.tower')).master()
             idol_cards = {row['id']: row for row in master.rows('IdolCard')}
             initial_decks = master.rows('ExamInitialDeck')
@@ -744,13 +783,15 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             try:
                 binding = resolve_rust_tower_stage(hiro_tables, self.loadout, observed_stage=stage)
             except RustTowerStageBindingMissing as error:
+                if algorithm == 'gakumas-engine':
+                    raise ValueError('idol_road_engine_stage_unbound') from error
                 if algorithm == 'rust-gnrpa':
                     require_uinet21_resources()
                     self.algorithm = 'uinet-2.1'
                     self.log(dict(event='idol_road_policy_fallback', requested_algorithm=algorithm,
                                   algorithm=self.algorithm, reason=str(error)))
             else:
-                if algorithm == 'rust-gnrpa':
+                if algorithm in ('rust-gnrpa', 'gakumas-engine'):
                     self.rust_stage = binding
         plan = self.loadout.idol.plan
         if stage is not None:
@@ -763,7 +804,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             self.log(stage_event)
         cards = read_exam_card_catalog(plan, native=native)
         unread = [card for card in self.loadout.cards if card.card_id is None]
-        if unread and not native:
+        if unread and (not native or algorithm in ('recorded', 'gakumas-engine')):
             if cached is None:
                 self.restore_formation_error_view(self.loadout.overview, row=unread[0].row)
             raise ValueError('idol_road_formation_has_unread_or_unsupported_card')
@@ -774,7 +815,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         if native and (missing := set(formation_ids) - cards.keys()):
             cards = self.bind_native_formation_catalog(cards, missing, plan)
         kernel_type = PythonNiaProKernel
-        if stage is not None or has_tower_card_rules(formation_ids):
+        # The public engine uses Hiro's native state for all stage effects.
+        # Keep its public request in the exact StrategyState resume schema.
+        if algorithm != 'gakumas-engine' and (stage is not None or has_tower_card_rules(formation_ids)):
             if not native:
                 cards.update((cid, card) for cid, card in tower_card_definitions().items() if card.plan is plan)
             kernel_type = TowerCardKernel
@@ -807,13 +850,15 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         if algorithm == 'recorded':
             from .idol_road_native import TowerCardCatalog
 
-            self.native_rules = TowerCardCatalog(self.kernel)
+            # Never offer a read-only index to the native simulator or its restore path.
+            self.native_rules = None
+            self._recorded_cards = TowerCardCatalog(self.kernel)
         elif native:
             from .idol_road_native import NativeTowerRules
 
             self.native_rules = NativeTowerRules(self.kernel, stage, items=native_items)
         self.log(dict(event='idol_road_formation_items', items=self.item_uses))
-        inverse_forms = self.native_rules.cards if native else {}
+        inverse_forms = self.card_catalog.cards if native else {}
         if not native:
             for cid, definition in cards.items():
                 try:
@@ -838,8 +883,18 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self.multipliers = self.loadout.overview.multiplier_permils
         if not self.multipliers or not self.loadout.overview.max_stamina or not self.loadout.overview.turns:
             raise ValueError('idol_road_formation_turns_or_resources_unread')
-        if cached is None and remember is not None:
+        if algorithm == 'gakumas-engine':
+            from .idol_road_engine import bind_engine_deck
+
+            bind_engine_deck(self.native_rules, self.loadout, self.deck_ids, self.rust_stage)
+            if cached is None and remember is not None:
+                remember.save_engine(self.loadout)
+        elif cached is None and remember is not None:
             remember.save(self.loadout, self.timeline, item_ids, stage)
+
+    @property
+    def card_catalog(self):
+        return getattr(self, '_recorded_cards', None) or getattr(self, 'native_rules', None)
 
     def bind_native_formation_catalog(self, cards, missing, plan):
         # Keep the numeric IDs used by the artwork readers, with exactly one
@@ -871,8 +926,16 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             self.drink_reader, self.item_catalog, self.item_metadata, self.rust_stage, self.algorithm,
             self.item_uses, self.timeline, self.native_rules, self.unread_formation_cards)
 
-    def check_screen_retry_budget(self):
+    def check_screen_retry_budget(self, *, sample=False, reserve=False):
         cache = getattr(self, '_screen_attempt_cache', None)
+        if sample:
+            if (cache is None or getattr(self, 'algorithm', None) != 'recorded'
+                    or getattr(self, 'native_session', None) is not None or not getattr(self, 'loadout', None)):
+                raise ValueError('未绑定当前采样局的再挑战额度，未点击')
+            cache.check_sample_retry(self.loadout.overview.layer, self.loadout.idol.idol_card_id,
+                                     getattr(self, 'sample_id', None), getattr(self, '_screen_retry_limit', None),
+                                     reserve=reserve)
+            return
         if cache is not None and cache.screen_challenge(retry=True)['count'] >= self._screen_retry_limit:
             raise ValueError('idol_road_retry_limit_reached')
 
@@ -880,6 +943,11 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self.enter_formation_retry(rebuild=False)
 
     def retry_from_exam(self, remaining, *, rebuild, check):
+        check()
+        self.check_screen_retry_budget(sample=True)
+        if type(remaining) is not int or remaining <= 0 or type(rebuild) is not bool:
+            raise ValueError('未确认采样局回合或再挑战选项，未点击')
+
         def menu(image):
             point = tower_exam_menu(image)
             if point and self.current_skip(image, remaining) and self.recognition('ProduceRecognitionHealthFlag', image):
@@ -889,13 +957,15 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self._tower_retry_result = None
         point = self.poll(menu, 'tower-exam-menu')
         check()
-        self.click(point, purpose='tower-exam-menu')
+        menu_job = confirmed_tower_job(self.click(point, purpose='tower-exam-menu'))
         retry = self.poll(lambda image: tower_exam_retry(image, self.ocr), 'tower-exam-retry')
         check()
-        self.click(retry, purpose='tower-exam-retry')
-        self.confirm_sample_retry(rebuild=rebuild, check=check)
+        retry_job = confirmed_tower_job(self.click(retry, purpose='tower-exam-retry'))
+        if retry_job == menu_job:
+            raise ValueError('采样菜单与再挑战弹窗回执重复')
+        return self.confirm_sample_retry(rebuild=rebuild, check=check, menu_jobs=(menu_job, retry_job))
 
-    def confirm_sample_retry(self, *, rebuild, check):
+    def confirm_sample_retry(self, *, rebuild, check, menu_jobs=()):
         # Before every tap wait for the entire dialog to stop sliding.
         def stable_point(confirm):
             previous = None
@@ -912,16 +982,23 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return self.poll(read, f'tower-sample-retry-{stage}')
 
         with guarded_sample_retry(self, rebuild):
-            self.check_screen_retry_budget()
             label = stable_point(False)
             check()
-            self.click(label, purpose='retry-rebuild-formation' if rebuild else 'retry-same-formation')
+            self.check_screen_retry_budget(sample=True)
+            chosen = self.click(label, purpose='retry-rebuild-formation' if rebuild else 'retry-same-formation')
+            if chosen in menu_jobs:
+                raise ValueError('采样再挑战选项与菜单回执重复')
             ok = stable_point(True)
             check()
-            self.click(ok, purpose='retry-confirm')
+            # Reserve before OK. An interrupted or unacknowledged job cannot be retried blindly.
+            self.check_screen_retry_budget(sample=True, reserve=True)
+            submitted = self.click(ok, purpose='retry-confirm')
+            if submitted in menu_jobs:
+                raise ValueError('采样再挑战确认与菜单回执重复')
+            return submitted
 
     @guarded_tower_result
-    def enter_formation_retry(self, *, rebuild):
+    def enter_formation_retry(self, *, rebuild, reserve=None):
         tower_dialog = hiro_module('vision.tower').tower_dialog
         option = '編成して再挑戦' if rebuild else '同じ編成で再挑戦'
         name = 'rebuild-formation' if rebuild else 'same-formation'
@@ -976,9 +1053,23 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         label, _ = self.poll(retry_page, f'{name}-retry-dialog')
         self.check_screen_retry_budget()
         self._tower_retry_result = None
-        self.click(_center(label), purpose=f'retry-{name}')
-        _, ok = self.poll(dialog, f'{name}-retry-confirm')
-        self.click(_center(ok), purpose='retry-confirm')
+        option_job = self.click(_center(label), purpose=f'retry-{name}')
+        if reserve is None:
+            _, ok = self.poll(dialog, f'{name}-retry-confirm')
+            self.click(_center(ok), purpose='retry-confirm')
+            return
+
+        from .hiro_maa_exam import confirmed_tower_job
+
+        def selected(image):
+            choice = dialog(image)
+            return choice[1] if choice and tower_retry_selected(image, choice[0]) else None
+
+        option_job = confirmed_tower_job(option_job)
+        ok = self.poll(selected, f'{name}-retry-confirm')
+        reserve()
+        if confirmed_tower_job(self.click(_center(ok), purpose='retry-confirm')) == option_job:
+            raise ValueError('idol_road_engine_resume_unverified')
 
     def read_tower_opening(self, image):
         opening = self.observe_live(image)
@@ -1045,7 +1136,25 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         except ValueError:
             return None
 
+    def _move_thumbnail(self, image, box):
+        """Move lists have square cards and a right-hand badge, not a hand title strip."""
+        forms = getattr(self.card_catalog, 'cards', None)
+        if not forms or not isinstance(image, np.ndarray) or box[2] != box[3]:
+            return None
+        x, y, width, height = box
+        cell = image[y:y + height, x:x + width]
+        if cell.shape[:2] != (height, width):
+            return None
+        grade = hiro_module('vision.deck')._plus(cell)
+        if grade is None:
+            return None
+        wire = load_formation_thumbnail_matcher().identify_deck_family(cell)
+        ids = forms.get((wire, grade), ())
+        return ids[0] if len(ids) == 1 else None
+
     def choice_card_id(self, image, box, slot, possible_forms):
+        if (visible := self._move_thumbnail(image, box)) is not None:
+            return visible if visible in possible_forms else None
         card_id = self.card_id(image, box, slot)
         if card_id in possible_forms:
             return card_id
@@ -1056,8 +1165,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         return (matcher.identify_target(image, box, self.loadout.idol.plan, numeric_forms)
                 if numeric_forms else None)
 
-    def observed_move_choice(self, image, before, action, record):
-        """Bind cards revealed by the game's move list when the opening deck was unknown."""
+    def observed_move_choice(self, image, before, action, record, *, known_menu=None):
+        """Bind visible move-list cards or reconcile a known deck's in-exam grades."""
         from .hif_choice_panel import CHOICE_BOXES
         from .hif_choice_scroll import low_move_layout
 
@@ -1069,18 +1178,23 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return None
         if saved := pending.get('move_cards'):
             return self.native_session.bind_observed_move_cards(before, action, saved)
+        if known_menu is not None and pending.get('choice_progress'):
+            return None
 
         matcher = load_formation_thumbnail_matcher()
         plan = self.loadout.idol.plan
         found = {}
         offset = 0 if low_move_layout(image) else None
-        for slot in range(len(CHOICE_BOXES)):
+        count = len(known_menu.cards) if known_menu is not None else len(CHOICE_BOXES)
+        for slot in range(min(count, len(CHOICE_BOXES))):
             try:
                 box = hif_choice_grid(image, expected_count=len(CHOICE_BOXES), target_slot=slot,
                                       scroll_offset=offset)[slot]
             except ValueError:
                 break
-            if card := matcher.identify_visible_target(image, box, plan):
+            card = (self._move_thumbnail(image, box) if known_menu is not None
+                    else matcher.identify_visible_target(image, box, plan))
+            if card:
                 found[str(slot)] = card
         if not found:
             return None
@@ -1226,7 +1340,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
     def normalize_hand_title(self, text):
         return normalize_upgrade_title(compact_ocr_text(text).strip('[]'),
-                                       exact_grade=getattr(self, 'native_rules', None) is not None)
+                                       exact_grade=self.card_catalog is not None)
 
     def prefer_live_hand_title(self, artwork, title):
         if title is None or artwork is None or title == artwork:
@@ -1238,12 +1352,12 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         return title
 
     def hiro_visible_grade(self, image, box, slot, card):
-        if self.native_rules is None:
+        if self.card_catalog is None:
             return None
         row = read_hiro_hand_slot(image, box, slot, self.ocr)
         if not row or (grade := row.get('plus')) is None or row.get('upgrade') != grade:
             return None
-        return grade if card in self.native_rules.cards.get((row.get('card_id'), grade), ()) else None
+        return grade if card in self.card_catalog.cards.get((row.get('card_id'), grade), ()) else None
 
     def read_live_hand_form(self, image, box, slot, artwork, title):
         preferred = self.prefer_live_hand_title(artwork, title)
@@ -1259,7 +1373,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         identifier, grade = row['card_id'], row['upgrade']
         if row.get('plus') != grade:
             return None
-        forms = getattr(getattr(self, 'native_rules', None), 'cards', None)
+        forms = getattr(self.card_catalog, 'cards', None)
         if forms is None:
             # The Python policy uses the same master IDs but has no native inverse index.
             forms = {}
@@ -1291,7 +1405,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
     def estimate_occluded_upgrades(self, image, boxes, hand, turns):
         """Use Hiro's tracked-form fallback after the physical card family is read."""
-        rules = self.native_rules
+        rules = self.card_catalog
         if rules is None or None not in hand:
             return hand, frozenset()
         unknown = {}
@@ -1849,7 +1963,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def verified_hand_grades(self, image, fresh, prior):
         """Use Hiro's readable title grades on the same ordered hand."""
         frame = fresh.observation
-        if (self.native_rules is None or len(frame.hand) != len(prior.hand)
+        if (self.card_catalog is None or len(frame.hand) != len(prior.hand)
                 or (frame.turns, frame.attribute, frame.score, frame.stamina, frame.genki, frame.drinks) !=
                 (prior.turns, prior.attribute, prior.score, prior.stamina, prior.genki, prior.drinks)):
             return {}
@@ -1872,7 +1986,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         frame = fresh.observation
         if self.live_screen is not None:
             grades = self.verified_hand_grades(image, fresh, self.live_screen.observation)
-            if grades and (observed := self.native_session.observed_grades(request, frame, grades)) is not None:
+            if grades and (observed := self.native_session.observed_grades(
+                    request, frame, grades, visible_titles=fresh.visible_titles)) is not None:
                 self.log(dict(event='idol_road_observed_hand_grades', frame_id=frame.frame_id, slots=grades))
                 return observed, fresh
         observed = self.native_session.observed_position(request, frame)
@@ -2433,8 +2548,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                     screen_run.best[layer] = screen_run.best.pop(None)
             verdict = attempts.verdict(screen_run, layer, cleared, stars) if attempts else screen_run.after_result(
                 layer, cleared=cleared, stars=stars)
-        # A single recorded run ends by design, independently of the climb retry limit.
-        reported = 'complete' if verdict == 'stop' and getattr(self, 'algorithm', None) == 'recorded' else verdict
+        reported = 'complete' if verdict == 'stop' and not failed and getattr(self, 'algorithm', None) == 'recorded' else verdict
         self.log(dict(event='hiro_tower_result', layer=layer, rank=result.rank, score=result.score,
                       stars=stars, verdict=reported, failed=failed))
         if verdict == 'retry':
@@ -2495,6 +2609,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         local_choice_record = {'pending': {}}
 
         def native_choice(image, *, panel=False):
+            from agent.route.battle_policy import CHINAI_PROFILE
+
             record = getattr(self, 'pending_record', None)
             choice_record = record or local_choice_record
             if record and record['pending'].get('awaiting_choice_close'):
@@ -2504,6 +2620,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             menu = self.native_session.pending_choice(before, action)
             if menu is None and panel:
                 menu = self.observed_move_choice(image, before, action, choice_record)
+            elif (menu is not None and menu.effect_type == 9 and action.kind is ActionKind.USE_DRINK
+                  and getattr(self, 'algorithm', None) == CHINAI_PROFILE
+                  and self.native_session.unread_formation_cards == 0):
+                menu = self.observed_move_choice(image, before, action, choice_record, known_menu=menu) or menu
             if menu is None:
                 return None
             # Hiro's ProduceExamEffectType numeric values for the known Maa menus.
@@ -2698,6 +2818,17 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                                  confirmed_draw_cost_growth=None, confirmed_draw_status_slots=()):
         """Reconcile an already-dispatched action without issuing any input."""
         frame = fresh.observation
+        if (getattr(self, 'algorithm', None) == 'gakumas-engine'
+                and self.native_session.creation_receipt is not None):
+            # The missing random identity cannot be recovered by narrowing to
+            # the predicted hand. Require the latest capture and its own reading.
+            if not confirmed or image is None or image is not self.image or frame.frame_id != self.frame_id:
+                return None
+            step = self.native_session.observe_frame(before, action, frame, confirmed_card=True,
+                                                     previous_frame=previous_frame)
+            if step is not None:
+                self.accept_live_screen(fresh, step.request)
+            return step
         exam = getattr(self.native_session, 'exam', None) or {}
         confirmed_lesson = confirmed and action.kind is ActionKind.PLAY_CARD and exam.get('lesson')
         receipt = {'previous_frame': previous_frame} if action.kind is ActionKind.END_TURN else {}
@@ -2808,6 +2939,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return False
         try:
             self.client_size, self.algorithm = client_size, algorithm
+            if algorithm == 'gakumas-engine' and (
+                    not saved.get('receipt') or saved['receipt'] != cache.active_id()
+                    or saved.get('unknown_deck') != 0 or saved.get('algorithm') != algorithm):
+                raise ValueError('idol_road_engine_resume_unverified')
             self.prepare(algorithm, cached=cache.load(require_verified=True))
             fresh = self.observe_live(self.capture())
             if (self.native_rules is not None and fresh is not None and saved['algorithm'] == self.algorithm
@@ -2822,13 +2957,25 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 self._saved_exam_frame = frame.frame_id
                 return True
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
-            if isinstance(error, TowerDateChanged):
+            if isinstance(error, TowerDateChanged) or algorithm == 'gakumas-engine':
                 raise
             self.log(dict(event='idol_road_committed_position_unavailable', reason=str(error)))
+        if algorithm == 'gakumas-engine':
+            # A committed position supersedes the opening. Never erase it or
+            # reconstruct an older turn when a live comparison fails.
+            raise ValueError('idol_road_engine_resume_unverified')
         cache.record_position(None)
         return False
 
     def run(self, algorithm, *, client_size, retry=None, attempts=None, saved=None):
+        if algorithm == 'recorded':
+            raise ValueError('高分路线不能作为普通爬塔策略')
+        engine = algorithm == 'gakumas-engine'
+        if engine:
+            if retry is not None:
+                # A bare in-memory preparation has neither an active receipt nor a retry series.
+                raise ValueError('idol_road_engine_resume_unverified')
+            self.hiro_policy_route = True
         self.unplayable_drinks.clear()
         self.observed_types.clear()
         self.native_session = None
@@ -2856,20 +3003,51 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 self.__dict__.update(vars(retry))
             else:
                 self.prepare(algorithm, cached=saved[0].load(require_verified=True))
-            check_retry_budget()
-            if saved is not None:
-                saved[0].update_opening(None)
-            self.enter_same_formation_retry()
+            if engine:
+                if attempts is None:
+                    raise ValueError('idol_road_engine_resume_unverified')
+                cache = saved[0]
+                attempts.require_engine_retry(self.loadout, cache.retry_series_id(), cache.active_id())
+                self.enter_formation_retry(rebuild=False, reserve=lambda: cache.reserve_engine_retry(self.loadout, attempts))
+            else:
+                check_retry_budget()
+                if saved is not None:
+                    saved[0].update_opening(None)
+                self.enter_same_formation_retry()
             _, self.live_screen = self.poll(lambda image: self.after_retry(image, read_opening),
                                             'retry-opening-or-formation')
+            if engine and self.live_screen is None:
+                from agent.idol_road_search.formation import recheck_formation
+
+                recheck_formation(self, self.loadout.document, report=lambda message: self.log(
+                    dict(event='idol_road_engine_formation', message=message)))
         if self.live_screen is None:
             if not retrying:
                 if saved is None:
                     self.prepare(algorithm)
                 else:
                     self.prepare(algorithm, remember=saved[0])
-            target = self.poll(lambda image: self.target('IdolRoadStart', image), 'challenge')
-            self.click(_center(target), purpose='challenge')
+
+            def challenge_target(image):
+                target = self.target('IdolRoadStart', image)
+                if engine and target:
+                    overview = read_formation_overview(self.formation_ocr(image))
+                    if overview is None or overview.page != 2 or tower_entry_header(image) is not None:
+                        return None
+                    if overview.layer != self.loadout.overview.layer:
+                        raise ValueError('idol_road_engine_formation_unverified')
+                return target
+
+            target = self.poll(challenge_target, 'challenge')
+            if engine:
+                from .hiro_maa_exam import confirmed_tower_job
+                from .idol_road_navigation import tower_game_day
+
+                if self.loadout.day != tower_game_day():
+                    raise ValueError('idol_road_engine_formation_unverified')
+                confirmed_tower_job(self.click(_center(target), purpose='challenge'))
+            else:
+                self.click(_center(target), purpose='challenge')
             self.live_screen = self.poll(read_opening, 'opening-hud')
         if saved is not None and getattr(self, '_tower_opening_cache', None) is None:
             saved[0].update_opening(self.live_screen.observation)
@@ -2880,6 +3058,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                                   if getattr(self, 'hiro_policy_route', False) else None)
 
     def run_live_exam(self, *, attempts=None, exam=None, hiro_label=None, hiro_session=None):
+        if getattr(self, 'algorithm', None) == 'gakumas-engine' and (
+                self.native_rules is None or self.rust_stage is None or self.unread_formation_cards != 0):
+            raise ValueError('idol_road_engine_stage_unbound')
         restored = getattr(self, '_restored_exam_box', None)
         if restored is not None:
             from .hiro_maa_exam import run_maa_exam

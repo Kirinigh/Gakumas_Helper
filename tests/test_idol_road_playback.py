@@ -14,7 +14,9 @@ from agent.idol_road_search.live import Session
 from agent.idol_road_search.store import Archive
 from agent.idol_road_search.engine import Face, Move, Route, Position
 from agent.idol_road_search.options import Options
+from agent.live_decision.idol_road_maa import TowerScreen, IdolRoadMaaBattle
 from agent.live_decision.idol_road_native import NativeChoice
+from agent.live_decision.idol_road_runtime import TowerFrame
 from agent.live_decision.high_score.contracts import CardRef, ActionKind
 
 
@@ -56,8 +58,17 @@ RECORD = Route(50, 3, (Move(("play", 1)),) * 5)
 
 
 class Battle:
+    algorithm = "recorded"
+    native_rules = native_session = None
+    guard_tower_controls = True
+    same_live = staticmethod(IdolRoadMaaBattle.same_live)
+
+    @property
+    def frame_id(self):
+        return f"fixture-{self.state.index}"
+
     def __init__(self):
-        self.native_rules = SimpleNamespace(cards={("left", 1): ["a"], ("right", 1): ["b"]})
+        self.card_catalog = SimpleNamespace(cards={("left", 1): ["a"], ("right", 1): ["b"]})
         self.state = position(1, 0)
         self.events = []
         self.log = Mock()
@@ -83,10 +94,10 @@ class Battle:
 
     def observe_live(self, image):
         frame = image.frame
-        observation = SimpleNamespace(turns=image.remain_turn, attribute=("vocal", "dance", "visual")[
+        observation = TowerFrame(frame_id=self.frame_id, turns=image.remain_turn, attribute=("vocal", "dance", "visual")[
             ("Vo", "Da", "Vi").index(frame.attribute)], score=image.score, stamina=frame.stamina,
-            genki=0, hand=("a", "b"), playable=(0, 1))
-        return SimpleNamespace(observation=observation)
+            genki=0, hand=("a", "b"), drinks=(), playable=(0, 1))
+        return TowerScreen(observation, (), None, {})
 
     def current_skip(self, image, remaining):
         if image.remain_turn == remaining:
@@ -100,16 +111,21 @@ class Battle:
         return name == "ProduceRecognitionHealthFlag" and not image.ended
 
     def click(self, point, *, purpose):
-        self.events.append(purpose)
-        if purpose == "tower-sample-skip":
-            self.state = position(self.state.current_turn + 1, self.state.score)
+        if purpose == "confirm-card":
+            self.events.append("play")
+            self.state = position(self.state.current_turn + 1, self.state.score + 10)
         else:
-            assert purpose == "tower-enter-challenge"
+            self.events.append(purpose)
+            if purpose == "tower-sample-skip":
+                self.state = position(self.state.current_turn + 1, self.state.score)
+            else:
+                assert purpose == "tower-enter-challenge"
+        return len(self.events)
 
     def submit(self, before, action):
+        assert before == self.state and before.frame.remaining == self.live_screen.observation.turns
         assert action.card_instance_id == "right" and action.source_slot == 1
-        self.events.append("play")
-        self.state = position(self.state.current_turn + 1, self.state.score + 10)
+        self.click((450, 880), purpose="confirm-card")
 
     def read_hiro_tower_settlement(self, image):
         if image.ended:
@@ -124,6 +140,7 @@ class Battle:
         assert not self.state.ended and self.state.remain_turn == remaining
         self.events.extend(["menu", "retry", "rebuild" if rebuild else "same"])
         self.state = position(1, 0)
+        return len(self.events)
 
 
 @pytest.fixture
@@ -212,6 +229,7 @@ def test_changed_seed_never_replays_or_searches(session):
 
 
 def test_sample_search_retry_and_play_one_route(session):
+    session.options = Options("auto", relock=True)
     session._run("formation", {}, lambda: RECORD)
     assert session.battle.events == ["tower-enter-challenge"] + ["tower-sample-skip"] * 3 + ["menu", "retry", "same"] + ["play"] * 5 + ["stop"]
     assert session.store.pending("today") is None
@@ -274,8 +292,11 @@ def test_play_can_still_resume_a_previously_locked_sample(session):
     assert session.battle.events.count("same") == 1
 
 
-def test_input_with_missing_receipt_requires_matching_successor(session):
+def test_submitted_input_with_missing_observation_requires_matching_successor(session):
     session.store.lock(session.deck, "today", 123)
+    session._save("play", seed=123, route=RECORD.encode(), offset=0, in_flight=True,
+                  receipt=dict(frame="f0", action="PLAY_CARD", card="right", slot=1,
+                               taps=[dict(phase="confirm-card", frame="f0", job=42)]))
     session.battle.state = position(2, 10)
     session._perform(123, RECORD, offset=0, in_flight=True)
     assert session.battle.events == ["play"] * 4 + ["stop"]
@@ -319,7 +340,8 @@ def test_select_specific_copy_target_instead_of_first(monkeypatch, title, marker
         raise playback.ExamNoProgress(purpose)
 
     battle = SimpleNamespace(
-        frame_id="frame", client_size=(720, 1280), capture=lambda: image, click=Mock(return_value=3),
+        algorithm="recorded", frame_id="frame", client_size=(720, 1280), capture=lambda: image,
+        click=Mock(side_effect=[1, 3]),
         formation_matcher=SimpleNamespace(identify_visible_target=lambda frame, box, plan: "a" if box == boxes[0] else "b"),
         loadout=SimpleNamespace(idol=SimpleNamespace(plan="logic")),
         kernel=SimpleNamespace(cards={"b": SimpleNamespace(name="夢色リップ+")}),
@@ -337,6 +359,7 @@ def test_select_specific_copy_target_instead_of_first(monkeypatch, title, marker
         confirm=lambda frame: (460, 1080, 60, 30), requested=("second",),
     )
     assert receipt.slots == ((1, "second"),)
+    assert (receipt.frame_id, receipt.job_id) == ("frame", 3)
     assert battle.click.call_args_list[0].args == ((175, 335),)
     assert battle.click.call_args_list[1].kwargs["purpose"] == "confirm-recorded-copy"
     with pytest.raises(ValueError, match="ambiguous"):

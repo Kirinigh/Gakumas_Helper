@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
-REVISION = "3df9ba6a1ce951f8856c9273f8f7b35c35e0d4d2"
+REVISION = "b9d8a91a6326a56b91e7497f2e20f805179469fa"
 
 
 def sha256(path: Path) -> str:
@@ -23,10 +23,12 @@ def source(repo: Path, filename: str) -> str:
 
 def build_scanner(repo: Path, output: Path) -> None:
     base = "crates/engine-bench/src/seedlock"
-    tracker = source(repo, base + ".rs")
+    tracker = source(repo, base + "/scan.rs")
     opening = source(repo, base + "/opening.rs")
-    helpers = tracker[tracker.index("#[inline(always)]\nfn advance"):tracker.index("#[cfg(test)]")]
+    helpers = tracker[tracker.index("#[inline(always)]\npub(super) fn advance"):tracker.index("#[cfg(test)]")]
+    helpers = helpers.replace("pub(super) fn ", "fn ")
     kernel = opening[opening.index("const LANES:"):opening.index("#[cfg(test)]\nmod tests")]
+    # The standalone scanner needs only the ordinary hand filter.
     # Tower uses regular opening deals. Generated cards are checked during replay.
     kernel = kernel[:kernel.index("    pub(super) fn expanded")] + kernel[kernel.index("    fn build(mut remaining"):]
     kernel = "\n".join(line for line in kernel.splitlines()

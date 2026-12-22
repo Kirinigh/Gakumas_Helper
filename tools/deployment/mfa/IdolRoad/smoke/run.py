@@ -27,7 +27,9 @@ def check(client, sdk, loadout, nuget_config):
         # Do not copy config, logs, existing databases or the launcher.
         for folder in ("python", "agent", "data", "resource", "runtimes/win-x64/native", "tools/idol_road"):
             shutil.copytree(client / folder, sandbox / folder, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "plugins"))
+        # Keep the native loader on an empty local directory. UI tests need no device plugins.
+        (sandbox / "runtimes/win-x64/native/plugins").mkdir(exist_ok=True)
         if (client / ".local/card-art.txt").is_file():
             (sandbox / ".local").mkdir(exist_ok=True)
             shutil.copyfile(client / ".local/card-art.txt", sandbox / ".local/card-art.txt")

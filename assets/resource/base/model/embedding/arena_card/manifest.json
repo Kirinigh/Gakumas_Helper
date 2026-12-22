@@ -1,33 +1,33 @@
 {
   "build": {
-    "tool_contract": "task095-temporary-placeholder-append-v1",
-    "mode": "GALLERY_ONLY_NO_TRAINING",
-    "base_manifest_sha256": "CD318A49FB583CF33114324781543E7A875258F09446FC68DC4DA619F7630D1A",
-    "base_gallery_sha256": "8A6357EFB96381C737EFA0072F86AE3DB5B9E9BF5130933311316B6330FC1AF5",
-    "preserved_rows": 8561,
-    "appended_rows": 2,
-    "enabled_rows": 8561,
+    "appended_rows": 10,
+    "base_gallery_sha256": "F60C4D5646063EDC4AEEAEFB9ECC52B362FBE01E73429FC63754CA3179AC03D5",
+    "base_manifest_sha256": "CB42E00C3886FEB762D27CC66AAE645A8CCCFEBECF2F7827B58FD87707E49066",
+    "enabled_rows": 8563,
     "inherited_validation": {
+      "array_relation": "EXACT_PREFIX",
+      "gallery_sha256": "F60C4D5646063EDC4AEEAEFB9ECC52B362FBE01E73429FC63754CA3179AC03D5",
       "manifest_path": "inherited-manifest.json",
-      "manifest_sha256": "CD318A49FB583CF33114324781543E7A875258F09446FC68DC4DA619F7630D1A",
-      "gallery_sha256": "8A6357EFB96381C737EFA0072F86AE3DB5B9E9BF5130933311316B6330FC1AF5",
-      "row_count": 8561,
-      "scope": "enabled_original_rows_only",
-      "array_relation": "EXACT_PREFIX"
-    }
+      "manifest_sha256": "CB42E00C3886FEB762D27CC66AAE645A8CCCFEBECF2F7827B58FD87707E49066",
+      "row_count": 8563,
+      "scope": "enabled_original_rows_only"
+    },
+    "mode": "GALLERY_ONLY_NO_TRAINING",
+    "preserved_rows": 8563,
+    "tool_contract": "task095-temporary-placeholder-append-v1"
   },
   "component": "arena_custom_card_embedding",
   "gallery": {
-    "bytes": 2732487,
-    "class_table_bytes": 154293,
+    "bytes": 2733068,
+    "class_table_bytes": 154433,
     "class_table_path": "arena_card_embedding_classes.json",
-    "class_table_sha256": "0BBB906391194DE3221C0826B175265B795182A224583D3D2EB69EF38F961AE8",
+    "class_table_sha256": "A37B2B9AE3704A7353E71E34E1EDE4937D9120F675C42515A2410AAB51685D71",
     "distance": "cosine_similarity",
     "embedding_dim": 128,
     "path": "arena_card_embedding_gallery.npz",
-    "sha256": "DC59C4638D2E8811053B9C97EF8CC1BBB5B64CAB462FF83D2C0494C58E225D9A",
-    "reconstructed_sha256": "196E2F94454B2AB434E448D01948EAEEBF9C8886D3D2E6B8BA971DBAC2856262",
-    "upgrade_marker_table_sha256": "92B8A06B57BDF67CEE449CFC7A267B2FD4AEE23364873FC5D96CE5CF10E0B4AA"
+    "reconstructed_sha256": "D89715036457742F31B5400B74B53F293CAA24DECEC3042E3F94667034F616FF",
+    "sha256": "F4B6E29C8DAE7289A735D6DB3C17C976BF283C766079647E5E38EBEF5B925B01",
+    "upgrade_marker_table_sha256": "840A9D701F3E57831A6A0C0055F0972FAC8B12E11EEF620CF69B851418CB23D1"
   },
   "model": {
     "bytes": 441780,
@@ -37,26 +37,36 @@
     "sha256": "2D19B2BB64980094BC41725C6B586755D47AFA41D005877649BF26656A0F8404"
   },
   "production_handoff": {
-    "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-    "reason": "user authorized inactive catalog placeholders; no new recognition or real-sample acceptance claimed"
+    "reason": "user authorized inactive catalog placeholders; no new recognition or real-sample acceptance claimed",
+    "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
   },
   "runtime": {
     "acceptance_threshold": null,
     "minimum_margin": null,
     "note": "Only the customized-card visual family is trained here. Exact normal/+ ID and customizationId require clicked-detail confirmation; null thresholds forbid runtime acceptance before arena calibration.",
     "state": "ARENA_CALIBRATION_REQUIRED",
-    "upgrade_maximum_distance": 0.015,
-    "upgrade_minimum_margin": 0.015,
-    "temporary_reference_rule_version": "temporary-placeholder-reference-v1",
     "temporary_placeholder_business_ids": [
-      940,
-      941
-    ]
+      942,
+      943,
+      944,
+      945,
+      946,
+      947,
+      948,
+      949,
+      950,
+      951
+    ],
+    "temporary_reference_rule_version": "temporary-placeholder-reference-v1",
+    "upgrade_maximum_distance": 0.015,
+    "upgrade_minimum_margin": 0.015
   },
   "schema_version": 3,
   "source": {
-    "business_card_id_count": 941,
-    "business_card_id_set_sha256": "249A8F22F1F679E9081A51C7EF91E8E63DB1644A381D49C8D91DA229C155CC1F",
+    "business_card_id_count": 951,
+    "business_card_id_max": 951,
+    "business_card_id_min": 1,
+    "business_card_id_set_sha256": "86BF88C00102BB9077C6A56DFAF9C2804A3FECC0A808FFFF76AA1496368679C9",
     "business_card_ids": [
       1,
       2,
@@ -998,68 +1008,138 @@
       938,
       939,
       940,
+      941,
+      942,
+      943,
+      944,
+      945,
+      946,
+      947,
+      948,
+      949,
+      950,
+      951
+    ],
+    "dataset_id": "task095-skill-card-extension-pc-705100-0100-940-941-20261216",
+    "dataset_manifest_mode": "EXTENSION",
+    "dataset_manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
+    "dataset_revision": "pc-705100-0100-940-941-20261216",
+    "extension_business_card_id_count": 2,
+    "extension_business_card_ids": [
+      940,
       941
     ],
-    "dataset_id": "task095-skill-card-extension-pc-705100-0097-936-939-20261208",
-    "dataset_manifest_mode": "EXTENSION",
-    "dataset_manifest_sha256": "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172",
-    "dataset_revision": "pc-705100-0097-936-939-20261208",
-    "extension_business_card_id_count": 4,
-    "extension_business_card_ids": [
-      936,
-      937,
-      938,
-      939
-    ],
-    "image_class_count": 8563,
-    "source_domain": "OFFICIAL_RAW_CARD_ART_WITH_FROZEN_FULL_UI_REFERENCES_WITH_EXCLUDED_TEMPORARY_PLACEHOLDERS",
-    "training_target": "encoder unchanged; gallery reference augmentation only",
-    "visual_identity_count": 483,
+    "image_class_count": 8573,
     "inherited_source_domain": "OFFICIAL_RAW_CARD_ART_WITH_FROZEN_FULL_UI_REFERENCES",
-    "business_card_id_min": 1,
-    "business_card_id_max": 941,
+    "source_domain": "OFFICIAL_RAW_CARD_ART_WITH_FROZEN_FULL_UI_REFERENCES_WITH_EXCLUDED_TEMPORARY_PLACEHOLDERS",
     "temporary_placeholders": {
-      "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-      "source_kind": "USER_AUTHORIZED_NEUTRAL_PLACEHOLDER_ART",
-      "historical_provenance_scope": "inherited enabled rows only",
+      "business_ids": [
+        942,
+        943,
+        944,
+        945,
+        946,
+        947,
+        948,
+        949,
+        950,
+        951
+      ],
       "catalog": {
         "repository": "https://github.com/gakumas-tools/gakumas-tools",
-        "revision": "e186e9036362f913dc592f9628fcdb94b17bdb5f",
-        "sha256": "A31770094AB019711606222F0A6FFF9C9337B05D31F029506383D6A85CA90F2F"
+        "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
+        "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
       },
+      "historical_provenance_scope": "inherited enabled rows only",
       "image_path": "temporary-card.png",
       "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-      "business_ids": [
-        940,
-        941
-      ],
       "references": [
         {
-          "business_id": 940,
-          "name": "海底のゆりかご",
+          "business_id": 942,
+          "name": "未来に向かうために",
+          "reference_enabled": false,
           "upgraded": false,
-          "visual_group_id": "provisional:940",
-          "reference_enabled": false
+          "visual_group_id": "provisional:942"
         },
         {
-          "business_id": 941,
-          "name": "海底のゆりかご+",
+          "business_id": 943,
+          "name": "未来に向かうために+",
+          "reference_enabled": false,
           "upgraded": true,
-          "visual_group_id": "provisional:940",
-          "reference_enabled": false
+          "visual_group_id": "provisional:942"
+        },
+        {
+          "business_id": 944,
+          "name": "楽しさをみんなにも！",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:944"
+        },
+        {
+          "business_id": 945,
+          "name": "楽しさをみんなにも！+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:944"
+        },
+        {
+          "business_id": 946,
+          "name": "叶えた夢は、いまも",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:946"
+        },
+        {
+          "business_id": 947,
+          "name": "叶えた夢は、いまも+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:946"
+        },
+        {
+          "business_id": 948,
+          "name": "皆さんを夢中に",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:948"
+        },
+        {
+          "business_id": 949,
+          "name": "皆さんを夢中に+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:948"
+        },
+        {
+          "business_id": 950,
+          "name": "皆さんを夢中に（輝）",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:950"
+        },
+        {
+          "business_id": 951,
+          "name": "皆さんを夢中に（輝）+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:950"
         }
       ],
-      "replacement_required": "replace placeholders with verified actual card art and matching source identities; rebuild and validate after release"
-    }
+      "replacement_required": "replace placeholders with verified actual card art and matching source identities; rebuild and validate after release",
+      "source_kind": "USER_AUTHORIZED_NEUTRAL_PLACEHOLDER_ART",
+      "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
+    },
+    "training_target": "encoder unchanged; gallery reference augmentation only",
+    "visual_identity_count": 488
   },
   "validation": {
-    "state": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-    "preserved_active_reference_rows": "ARRAY_PREFIX_IDENTICAL",
-    "placeholder_recognition_acceptance": "NOT_APPLICABLE_DISABLED",
     "pending": [
       "verified_card_art_and_identities",
       "independent_live_recognition",
       "full_read_latency"
-    ]
+    ],
+    "placeholder_recognition_acceptance": "NOT_APPLICABLE_DISABLED",
+    "preserved_active_reference_rows": "ARRAY_PREFIX_IDENTICAL",
+    "state": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
   }
 }

@@ -20,12 +20,27 @@ def _read_ocr(context, image):
 
 
 def _read_hiro_memory(campaign, device):
+    from .prestart_memory import _CONFIRM_COLUMNS
+
     tools = hiro_module('tool_device')
     factory, system = tools.open_tool_device, campaign.sys
+    parse = campaign.parse_memory_img
+
+    def read_columns(image, boxes, ocr):
+        observed = parse(image, boxes, ocr)
+        if observed is not None:
+            return observed
+        # Full-frame recognition can merge adjacent attributes into one
+        # number. Give Hiro its three unlabeled regions on the same image.
+        # Only its icon crop and digit reader can supply the missing values.
+        regions = [('', 0., (left, 475, right, 510)) for left, right in _CONFIRM_COLUMNS]
+        return parse(image, regions, ocr)
+
     tools.open_tool_device = lambda: device
     campaign.sys = SimpleNamespace(path=sys.path[:])
     try:
-        return campaign.read_memory()
+        with _replace(campaign, 'parse_memory_img', read_columns):
+            return campaign.read_memory()
     finally:
         tools.open_tool_device, campaign.sys = factory, system
 
@@ -66,6 +81,15 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
 
     def segment(mode, trace, common, extra):
         memory = tuple(extra[1].split(',')) if extra else ()
+        eliminated = False
+
+        def record(data):
+            nonlocal eliminated
+            # Only Hiro's final exit counts. The earlier failed score can
+            # still be followed by a retry in the same qualifier.
+            if mode == 'qualify' and data['event'] == 'exam_failed':
+                eliminated = True
+            log(data)
 
         def setup(rt):
             try:
@@ -82,12 +106,15 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
         try:
             resuming = mode == resume_segment or (mode == 'qualify' and resume_qualifier)
             run_hiro_cultivation(device, read_ocr, mode=mode, skin=skin, main_attr=main_attr,
-                enter=None if resuming else setup, play_exam=play_exam, log=log, save_frame=save_frame,
+                enter=None if resuming else setup, play_exam=play_exam, log=record, save_frame=save_frame,
                 opening_submitted=(lambda: opening_submitted(mode)) if opening_submitted is not None else None,
                 reward_policy=reward_policy, resume_saved=resuming,
                 entered_save=entered_save and resuming, trace_root=trace_root)
         except (loop.ResumeBlocked, device_errors.DeviceError) as error:
             log(dict(event='hiro_hif_segment_stopped', mode=mode, reason=str(error)))
+            return 3
+        if eliminated:
+            log(dict(event='hiro_hif_segment_stopped', mode=mode, reason='qualifier_eliminated'))
             return 3
         return 0
 
@@ -102,8 +129,11 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
         return {'memory': memory}
 
     args = ['--idol', skin, '--no-settings-check']
-    if main_attr:
-        args.extend(('--main-attr', main_attr))
+    # Hiro parses a string here. Keep the resolver on segment() so the
+    # decider can see the attribute selected later by automatic formation.
+    initial_attr = main_attr() if callable(main_attr) else main_attr
+    if initial_attr:
+        args.extend(('--main-attr', initial_attr))
     with hiro_maa_route(device, read_ocr) as rt, ExitStack() as scope:
         if resume_qualifier:
             frame = rt.screen.shot()

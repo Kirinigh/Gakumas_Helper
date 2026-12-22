@@ -235,18 +235,25 @@ def tower_retry_selected(image, label):
 def sample_retry_target(image, ocr, *, rebuild, confirm, ok_box):
     """Recognize only the free in-exam restart sheet, including its discard warning."""
     roi = tower_retry_dialog_roi(image)
-    if roi is None or ok_box is None:
+    if roi is None or ok_box is None or type(rebuild) is not bool or type(confirm) is not bool:
+        return None
+    x, y, w, h = ok_box
+    ok_center = x + w // 2, y + h // 2
+    if not (380 <= ok_center[0] <= 630 and 1120 <= ok_center[1] <= 1200):
         return None
     # This exact warning refers to the current sample attempt. Other dialogs
     # mentioning discard, retirement or additional costs must never qualify.
     expected = {'再挑戦確認', 'ステージを再挑戦しますか?', '進行中のデータは破棄されます',
                 '編成して再挑戦', '同じ編成で再挑戦'}
     fields = {}
+    left_edge, top, width, height = roi
     for row in ocr(image, roi=roi):
         x, y, w, h = row.box
-        if y >= 1110:
+        if x + w <= left_edge or x >= left_edge + width or y + h <= top or y >= top + height:
             continue
-        text = ''.join(row.text.split()).replace('？', '?').lstrip('※')
+        text = ''.join((row.text or '').split()).replace('？', '?').lstrip('※')
+        if y >= 1110 and text in ('OK', 'キャンセル', '戻る'):
+            continue
         if text not in expected or text in fields:
             return None
         fields[text] = row.box
@@ -264,9 +271,7 @@ def sample_retry_target(image, ocr, *, rebuild, confirm, ok_box):
         return None
     if not tower_retry_selected(image, label) or tower_retry_selected(image, right if rebuild else left):
         return None
-    x, y, w, h = ok_box
-    center = x + w // 2, y + h // 2
-    return center if 380 <= center[0] <= 630 and 1120 <= center[1] <= 1200 else None
+    return ok_center
 
 
 def tower_retry_dialog_roi(image):
@@ -309,6 +314,27 @@ class TowerLoadoutCache:
             timeline=[asdict(row) for row in timeline.values()],
             items=list(item_ids), stage=stage.identity if stage else None))
 
+    def save_engine(self, loadout):
+        from route.ownership import write_hif_record
+
+        # Version 2 has no per-instance customization evidence.
+        write_hif_record(self.path, dict(version=3, day=loadout.day, formation=loadout.document))
+
+    def reserve_engine_retry(self, loadout, attempts):
+        # Consume this result before OK, even if its receipt is lost.
+        from route.ownership import write_hif_record, locked_hif_record
+
+        with locked_hif_record(self.path):
+            raw = json.loads(self.path.read_bytes())
+            if (raw.get('version') != 3 or raw.get('day') != loadout.day or loadout.day != tower_game_day()
+                    or raw.get('formation') != loadout.document or raw.get('retry_pending')):
+                raise ValueError('idol_road_engine_resume_unverified')
+            attempts.require_engine_retry(loadout, raw.get('retry_series'), raw.get('active'))
+            raw['retry_pending'] = True
+            raw.pop('opening', None)
+            raw.pop('committed_position', None)
+            write_hif_record(self.path, raw)
+
     @staticmethod
     def _opening_key(frame):
         return [frame.turns, frame.attribute, frame.score, frame.stamina, frame.genki,
@@ -325,7 +351,15 @@ class TowerLoadoutCache:
         return self.path.is_file() and json.loads(self.path.read_bytes()).get('opening') is not None
 
     def has_verified_formation(self):
-        return self.path.is_file() and json.loads(self.path.read_bytes()).get('version') == 2
+        return self.path.is_file() and json.loads(self.path.read_bytes()).get('version') in (2, 3)
+
+    def require_active_strategy(self, algorithm):
+        # Older native policies would drop the per-card evidence. Recommended
+        # play (no algorithm) would use an independent screen retry counter.
+        if algorithm != 'gakumas-engine' and self.path.is_file():
+            raw = json.loads(self.path.read_bytes())
+            if raw.get('version') == 3 and raw.get('active'):
+                raise ValueError('idol_road_engine_active_strategy_mismatch')
 
     def committed_position(self):
         if self.path.is_file():
@@ -343,6 +377,10 @@ class TowerLoadoutCache:
                 if raw.pop('committed_position', None) is None:
                     return
             elif raw.get('active'):
+                if raw.get('version') == 3 and position.get('algorithm') == 'gakumas-engine':
+                    if raw.get('retry_pending') or raw.get('day') != tower_game_day():
+                        raise ValueError('idol_road_engine_resume_unverified')
+                    position = dict(position, receipt=raw['active'])
                 raw['committed_position'] = position
             else:
                 return
@@ -382,8 +420,51 @@ class TowerLoadoutCache:
                 write_hif_record(self.path, raw)
         return progress
 
-    def start_screen_challenge(self, layer, idol=None):
-        self._edit_screen_challenge(lambda _: dict(layer=layer, idol=idol, count=0, best=0, result=None))
+    def start_screen_challenge(self, layer, idol=None, *, sample_id=None):
+        def start(prior):
+            current = dict(layer=layer, idol=idol, count=0, best=0, result=None)
+            if sample_id is None:
+                return current
+            if not isinstance(sample_id, str) or not sample_id or not idol or type(layer) is not int or layer <= 0:
+                raise ValueError('采样局身份不完整')
+            if prior is not None:
+                if (prior.get('sample_id'), prior.get('idol'), prior.get('layer')) != (sample_id, idol, layer):
+                    raise ValueError('当前挑战尚未结束，不能替换为采样局')
+                return prior
+            return {**current, 'sample_id': sample_id}
+
+        self._edit_screen_challenge(start)
+
+    @staticmethod
+    def _require_sample(prior, layer, idol, sample_id):
+        # _edit_screen_challenge has already excluded records from other game days.
+        if (not prior or type(layer) is not int or not isinstance(sample_id, str) or not sample_id
+                or prior.get('sample_id') != sample_id or not idol or prior.get('idol') != idol
+                or prior.get('layer') != layer or prior.get('result') is not None):
+            raise ValueError('采样局与当前挑战记录不符，未点击')
+
+    def check_sample_retry(self, layer, idol, sample_id, limit, *, reserve):
+        """Charge the sampling attempt once in the active game instance's retry ledger."""
+        def check(prior):
+            self._require_sample(prior, layer, idol, sample_id)
+            if prior.get('retry_pending'):
+                raise ValueError('采样再挑战已提交或待核对，未重复点击')
+            # The Maa limit includes the first attempt. A sample spends that attempt before restart.
+            if type(limit) is not int or type(prior.get('count')) is not int or not 0 <= prior['count'] < limit - 1:
+                raise ValueError('idol_road_retry_limit_reached')
+            return {**prior, 'count': prior['count'] + 1, 'retry_pending': True} if reserve else prior
+
+        self._edit_screen_challenge(check)
+
+    def finish_sample_challenge(self, layer, idol, sample_id):
+        """Release only the reserved sample after the caller has confirmed its destination."""
+        def finish(prior):
+            self._require_sample(prior, layer, idol, sample_id)
+            if prior.get('retry_pending') is not True:
+                raise ValueError('未预留采样再挑战，不能清除当前挑战')
+            return None
+
+        self._edit_screen_challenge(finish)
 
     def screen_challenge(self, *, retry=False):
         # A legitimate same-formation dialog implies one previous result,
@@ -437,6 +518,7 @@ class TowerLoadoutCache:
                     return
             else:
                 raw.pop('committed_position', None)
+                raw.pop('retry_pending', None)
                 raw['opening'] = self._opening_key(frame)
                 receipt = uuid4().hex
                 if not raw.get('active'):
@@ -464,6 +546,12 @@ class TowerLoadoutCache:
         if not self.path.is_file():
             raise ValueError('idol_road_retry_saved_formation_missing')
         raw = json.loads(self.path.read_bytes())
+        if raw.get('version') == 3:
+            from .idol_road_engine import engine_formation
+
+            if raw.get('retry_pending'):
+                raise ValueError('idol_road_engine_resume_unverified')
+            return engine_formation(raw['formation'], raw['day'])
         if raw.get('version') not in (1, 2) or (require_verified and raw['version'] != 2):
             raise ValueError('idol_road_retry_saved_formation_version')
         loadout = raw['loadout']
@@ -507,6 +595,14 @@ class TowerAttempts:
 
     def allowed(self, formation, *, series=None):
         return sum(row.get('series') == series for row in self._results(self._path(formation))) < self.limit
+
+    def require_engine_retry(self, formation, series, receipt):
+        results = self._results(self._path(formation))
+        if (not series or not receipt or not results or results[-1].get('receipt') != receipt
+                or results[-1].get('series') != series or results[-1].get('stars', 0) >= self.target_stars):
+            raise ValueError('idol_road_engine_resume_unverified')
+        if sum(row.get('series') == series for row in results) >= self.limit:
+            raise ValueError('idol_road_retry_limit_reached')
 
     def record(self, formation, result, *, series=None):
         from route.ownership import write_hif_record, locked_hif_record

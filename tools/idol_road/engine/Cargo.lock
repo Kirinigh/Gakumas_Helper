@@ -142,7 +142,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "engine-corpus"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "cap-std",
  "crossbeam-channel",

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseAppHost>false</UseAppHost>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="MFAAvalonia.Core" HintPath="$(CorePath)" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(LibDir)/Newtonsoft.Json.dll" />
+    <Reference Include="CommunityToolkit.Mvvm" HintPath="$(LibDir)/CommunityToolkit.Mvvm.dll" />
+    <Reference Include="Avalonia.Base" HintPath="$(LibDir)/Avalonia.Base.dll" />
+    <Reference Include="Avalonia.Controls" HintPath="$(LibDir)/Avalonia.Controls.dll" />
+    <Reference Include="MaaFramework.Binding" HintPath="$(LibDir)/MaaFramework.Binding.dll" />
+    <Reference Include="MaaFramework.Binding.Native" HintPath="$(LibDir)/MaaFramework.Binding.Native.dll" />
+    <Reference Include="Serilog" HintPath="$(LibDir)/Serilog.dll" />
+  </ItemGroup>
+</Project>

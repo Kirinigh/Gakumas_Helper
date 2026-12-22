@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -65,21 +66,85 @@ internal static class RoadControls
         }
     }
 
-    // Persisted indices 2 and 3 were read-only or sampling-only tasks.
-    // Do not silently promote them to automatic gameplay on upgrade.
+    private const string Retry = "偶像之路失败重试次数";
+    private static readonly string[] ClimbKeys =
+        ["偶像之路自动回忆", "偶像之路出牌策略", "偶像之路必须三星", Retry];
+
+    internal static bool IsClimbOption(Option option) => ClimbKeys.Contains(option.Name);
+
+    // TaskLoader only retains top-level names present in the new task. Work on
+    // its deep copy so a bad definition cannot partially rewrite a saved task.
+    internal static List<Option> MigrateClimb(MaaInterface? definitions, List<Option> saved)
+    {
+        var options = definitions?.Option;
+        if (options == null || !options.TryGetValue(TaskMode, out var modeDefinition)
+            || modeDefinition.DefaultCase != "climb" || modeDefinition.Cases?.FirstOrDefault()?.Name != "climb"
+            || modeDefinition.Cases[0].Option is not { } keys)
+            throw new InvalidDataException("偶像之路缺少默认爬塔选项，无法迁移旧设置。");
+
+        static Option? Find(List<Option> values, string name)
+        {
+            var matches = values.Where(item => item.Name == name).Take(2).ToArray();
+            if (matches.Length > 1)
+                throw new InvalidDataException($"偶像之路设置重复，无法确定要保留的值（{name}）。");
+            return matches.FirstOrDefault();
+        }
+
+        var mode = Find(saved, TaskMode);
+        if (mode == null)
+        {
+            mode = new Option { Name = TaskMode, Index = 0 };
+            saved.Add(mode);
+        }
+        mode.SubOptions ??= new List<Option>();
+        foreach (string key in ClimbKeys)
+        {
+            if (keys.Count(name => name == key) != 1 || !options.TryGetValue(key, out var definition))
+                throw new InvalidDataException($"爬塔选项定义不完整（{key}），无法迁移旧设置。");
+            var existing = Find(mode.SubOptions, key);
+            var old = Find(saved, key);
+            var value = existing ?? old;
+            if (value == null) continue; // TaskLoader fills missing defaults after migration.
+            if (key == Retry)
+            {
+                const string field = "idol_road_retry_times";
+                if (definition.Inputs?.Count(input => input.Name == field) != 1)
+                    throw new InvalidDataException("偶像之路重试次数的输入字段不匹配。");
+                if (old?.Data?.TryGetValue(field, out var original) == true)
+                {
+                    value.Data ??= new();
+                    value.Data.TryAdd(field, original);
+                }
+                if (value.Data?.TryGetValue(field, out var text) == true
+                    && (string.IsNullOrEmpty(text) || !definition.ValidateInput(field, text).IsValid))
+                    throw new InvalidDataException("旧版偶像之路重试次数无效，无法迁移。");
+            }
+            else
+            {
+                value.Index ??= old?.Index;
+                if (definition.Cases is not { Count: > 0 } cases
+                    || value.Index is int index && (index < 0 || index >= cases.Count))
+                    throw new InvalidDataException($"爬塔选项索引无效（{key}），无法迁移旧设置。");
+            }
+            if (existing == null) mode.SubOptions.Add(value);
+        }
+        saved.RemoveAll(IsClimbOption);
+        return saved;
+    }
+
+    // A legacy mode without an explicit operation must never opt into live
+    // replay or a new sampling battle. Keep its archive and search preferences.
     internal static void Migrate(Option option, MaaInterface.MaaInterfaceOption definition)
     {
-        if (option.Name != TaskMode || definition.Cases?.Count != 2 || option.Index is not (1 or 2 or 3 or 4 or 5))
+        if (option.Name != TaskMode || definition.Cases?.Count != 2 || option.Index is null or 0)
             return;
+        if (option.Index is < 0 or > 5)
+            throw new InvalidDataException("无法识别旧版偶像之路运行模式。");
         option.SubOptions ??= new List<Option>();
         if (option.Index == 1 && option.SubOptions.Any(o => o.Name == Operation)) return;
-        var index = option.Index switch { 1 => 2, 5 => 1, _ => 0 };
-        var previous = option.SubOptions.FirstOrDefault(o => o.Name == Relock);
         option.SubOptions.RemoveAll(item => item.Name is Operation or Relock);
-        var operation = new Option { Name = Operation, Index = index, SubOptions = new List<Option>() };
-        if (previous != null && index == 2) operation.SubOptions.Add(previous);
         option.Index = 1;
-        option.SubOptions.Add(operation);
+        option.SubOptions.Add(new Option { Name = Operation, Index = 0 });
     }
 
     internal static Control Actions(Option option, MaaInterface.MaaInterfaceOption definition,

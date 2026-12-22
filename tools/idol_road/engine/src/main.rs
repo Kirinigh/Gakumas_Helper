@@ -10,6 +10,7 @@ use std::sync::Arc;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 mod branches;
+mod public;
 mod replay;
 mod search;
 mod tower;
@@ -129,7 +130,18 @@ fn main() -> Result<()> {
         }
         [file] => {
             let master = Arc::new(Master::open(Path::new(file))?);
-            run(master, serde_json::from_reader(std::io::stdin().lock())?)?;
+            let input: serde_json::Value = serde_json::from_reader(std::io::stdin().lock())?;
+            match input["command"].as_str() {
+                Some("capabilities") => {
+                    tower::exam_settings(&master)?;
+                    if REQUIRED_TABLES.iter().any(|name| master.table(name).is_empty()) {
+                        return Err("塔引擎主表不完整".into());
+                    }
+                    println!("{}", json!({"public": true}));
+                }
+                Some("public") => println!("{}", public::decide(&master, input)?),
+                _ => run(master, serde_json::from_value(input)?)?,
+            }
         }
         _ => return Err("Expected a .gkmp path, tables or pack SOURCE TARGET".into()),
     }

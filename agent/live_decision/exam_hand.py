@@ -12,6 +12,10 @@ class ExamHandRow:
     score: float
 
 
+_EXAM_HALF_WIDTH = 96
+_TITLE_BORDER = 2
+
+
 def hand_row_ready(boxes):
     from .upstream_hif_card_ui import BattleRecognitionMixin
 
@@ -40,7 +44,8 @@ def _letter_hand(image, detected, detector):
     if (gaps and (min(gaps) < 100 or max(gaps) > 225 or max(gaps) - min(gaps) > 12)
             or max(tops) - min(tops) > 8):
         return None
-    boxes = tuple((x - 96, y - 200, 192, 248) for x, y in zip(centers, tops, strict=True))
+    boxes = tuple((x - _EXAM_HALF_WIDTH, y - 200, 2 * _EXAM_HALF_WIDTH, 248)
+                  for x, y in zip(centers, tops, strict=True))
     if not hand_row_ready(boxes) or boxes[0][0] < 0 or boxes[-1][0] + boxes[-1][2] > 720:
         return None
 
@@ -167,6 +172,22 @@ def exam_hand_title_crops(image, boxes):
             yield slot, crop
 
 
+def _visible_grade(hif, image, letter, next_center, row):
+    """A clipped '+' can leave enough ink for Hiro to report zero instead of unknown."""
+    if next_center is None or row.get('plus') != 0 or row.get('upgrade') != 0:
+        return row
+    cx = letter.x1 + letter.w // 2
+    # Use the actual exam card edge. The neighbouring two-pixel outline
+    # otherwise joins the last glyph in Hiro's centered-name calculation.
+    right = next_center - _EXAM_HALF_WIDTH - _TITLE_BORDER
+    if not cx < right < cx + 95:
+        return row
+    crop = hif._name_crop(image, letter, right + hif.CARD_HALF_W)
+    if hif.plus_count(crop, center_x=min(cx, 95)) is None:
+        return dict(row, plus=None, upgrade=None)
+    return row
+
+
 def read_hiro_hand_slot(image, box, slot, ocr):
     """Read one card using Hiro's original artwork and title reader."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
@@ -185,7 +206,7 @@ def read_hiro_hand_slot(image, box, slot, ocr):
             next_center = letters[index + 1].center.x if index + 1 < len(letters) else None
             with hiro_maa_vision(ocr):
                 hif = hiro_module('vision.hif')
-                row = hif._read_card(image, slot, letter, next_center)
+                row = _visible_grade(hif, image, letter, next_center, hif._read_card(image, slot, letter, next_center))
                 cx, top = letter.center.x, letter.y1
                 if next_center is None or row.get('card_id') or next_center - hif.CARD_HALF_W >= box[0] + box[2]:
                     return row
@@ -204,7 +225,7 @@ def read_hiro_hand_slot(image, box, slot, ocr):
                     image[upper:top, left:cx], (width, height), interpolation=cv2.INTER_AREA)
                 scaled = hif._read_card(sample, slot, letter, next_center)
                 if scaled.get('source') in ('art', 'art+name') and scaled['art_score'] >= hif.ART_SURE:
-                    return scaled
+                    return _visible_grade(hif, image, letter, next_center, scaled)
                 return row
     except (ImportError, FileNotFoundError):
         return None

@@ -11,6 +11,7 @@ from p_item_recognition import PItemReferenceError
 from .reader import ArenaReaderError
 from ._reader_visual import CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR
 from .badge_reference import BadgeReferenceError, stable_reference_business_candidates
+from ._reader_communication import confirm_reader_page, card_communication_pending
 
 
 class SourceRestoreSession:
@@ -197,7 +198,7 @@ class SourceRestoreSession:
 
         self.source_visual_group_authorized = bool(source_visual_group_allowed or single_family_detail_title_override_candidate)
 
-        deadline = self.clock.monotonic() + self.timeout_seconds
+        self.deadline = self.clock.monotonic() + self.timeout_seconds
 
         self.started = self.clock.perf_counter()
 
@@ -217,7 +218,7 @@ class SourceRestoreSession:
         self.non_target_guard_cache = None
         self.raster_return_frame = None
 
-        while self.clock.monotonic() < deadline:
+        while self.clock.monotonic() < self.deadline:
             if self._observe_frame():
                 return
             wait_seconds = self.backend._source_restore_poll_seconds
@@ -242,6 +243,10 @@ class SourceRestoreSession:
                 )
             self.previous_capture_started_at = capture_started_at
             self.image = self.backend._capture()
+            if card_communication_pending(self.backend, self.image, clock=self.clock, deadline=self.deadline):
+                self.reset_consecutive_evidence()
+                self.last_error = "communication dialog covers the source page"
+                return False
             # Both rows still validate independently, after the same guards;
             # only their raw detector boxes share this synchronous frame.
             self.backend._card_detection_observation = [self.image, None]
@@ -306,8 +311,12 @@ class SourceRestoreSession:
             if self.card_slot is not None and self.reads == 1:
                 self.backend._increment("skill_card_source_restore_first_read")
             self._publish_page_sources()
+            if self.source_guard_consecutive >= 2:
+                confirm_reader_page(getattr(self.backend, "_page_recovery_state", None), self.image)
             return True
         except ArenaReaderError as error:
+            if not error.retry_whole_read or error.code == "maa_click_failed":
+                raise
             self.reset_consecutive_evidence()
             self.last_error = str(error)
         except Exception:

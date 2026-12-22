@@ -101,13 +101,13 @@ internal static class Program
 
     private static void TestMigration(MaaInterface definitions)
     {
-        foreach (var (old, expected) in new[] { (1, 2), (2, 0), (3, 0), (4, 0), (5, 1) })
+        foreach (var old in new[] { 1, 2, 3, 4, 5 })
         {
             var legacy = new Option { Name = Mode, Index = old, SubOptions = [new Option { Name = Relock, Index = 0 }] };
             TaskLoader.SetDefaultOptionValue(definitions, legacy);
             var operation = legacy.SubOptions.Single(item => item.Name == Operation);
             var toggle = operation.SubOptions!.Single(item => item.Name == Relock);
-            if (legacy.Index != 1 || operation.Index != expected || toggle.Index != (old == 1 ? 0 : 1))
+            if (legacy.Index != 1 || operation.Index != 0 || toggle.Index != 1)
                 throw new InvalidOperationException($"Unexpected migration of {old}");
         }
     }
@@ -184,11 +184,11 @@ internal static class Program
         WaitFor(() => decks.ItemCount == 2, "Restore original profile");
         decks.SelectedIndex = 1;
         TestScan(mode, settings);
-        if (operation.Index != 2 || Controls<ToggleSwitch>(main).Single().IsChecked != false)
-            throw new InvalidOperationException("Expected search and replay without forced sampling");
+        if (operation.Index != 0 || Controls<ToggleSwitch>(main).Single().IsChecked != false)
+            throw new InvalidOperationException("Expected search only without forced sampling");
         Click(main, "仅搜索");
         CheckOfflineMode(mode, expected: true);
-        TestOfflineSearch();
+        TestOfflineSearch(SearchPipeline(mode, settings));
         Controls<ToggleSwitch>(main).Single().IsChecked = true;
         CheckOfflineMode(mode, expected: false);
         if (operation.Index != 0 || operation.SubOptions!.Single(o => o.Name == Relock).Index != 0)
@@ -229,20 +229,72 @@ internal static class Program
         var isLocal = OfflineSearch.GetMethod("IsLocal", BindingFlags.Static | BindingFlags.NonPublic)!;
         if ((bool)isLocal.Invoke(null, [task])! != expected)
             throw new InvalidOperationException("Incorrect controller requirement for the selected operation");
+        var onlyLocal = OfflineSearch.GetMethod("OnlyLocal", BindingFlags.Static | BindingFlags.NonPublic)!;
+        bool Offline(params MaaInterface.MaaInterfaceTask[] jobs) => (bool)onlyLocal.Invoke(null, [jobs])!;
+        var arena = new MaaInterface.MaaInterfaceTask { Entry = "Challenge", Option = [mode] };
+        if (Offline() || Offline(arena) || Offline(arena, task) || Offline(task, arena)
+            || Offline(task, task) != expected)
+            throw new InvalidOperationException("Empty, mixed and arena queues must retain device checks");
+        if (expected)
+        {
+            var invalid = new MaaInterface.MaaInterfaceTask { Entry = "IdolRoad", Option = [mode, mode] };
+            var climb = new MaaInterface.MaaInterfaceTask { Entry = "IdolRoad", Option = [new Option { Name = Mode, Index = 0 }] };
+            if (Offline(invalid) || Offline(climb) || Offline(climb, task))
+                throw new InvalidOperationException("Ambiguous modes and ordinary tower runs need a controller");
+        }
         task.Entry = "IdolRoadScanFormation";
         if ((bool)isLocal.Invoke(null, [task])!)
             throw new InvalidOperationException("A scan must still require a device");
     }
 
-    private static void TestOfflineSearch()
+    // Exercise the pinned MFA serializer and queue builder without registering a
+    // real processor. The queued script, connection and benchmark never run.
+    private static string SearchPipeline(Option mode, Option settings)
     {
-        const string pipeline = """
-            [{},{"IdolRoad":{"next":["IdolRoadSearch"]}},
-             {"IdolRoadSearchSettings":{"attach":{"layer":0,"deck":1,"profile":1,"seconds":1,"threads":1}}},
-             {"IdolRoadSearch":{"custom_action_param":{"mode":"search"}}},
-             {"IdolRoadSearchSettings":{"enabled":false}},
-             {"IdolRoadSearch":{"attach":{"objective":"score"}}}]
-            """;
+        var type = typeof(MaaProcessor);
+        var processor = RuntimeHelpers.GetUninitializedObject(type);
+        type.GetField("<InstanceId>k__BackingField", PrivateMember)!.SetValue(processor, "offline-test");
+        var queue = type.GetField("<TaskQueue>k__BackingField", PrivateMember)!;
+        var initialize = type.GetMethod("InitializeConnectionTasksAsync", PrivateMember)!;
+        var local = OfflineSearch.GetMethod("OnlyLocal", BindingFlags.Static | BindingFlags.NonPublic)!;
+        void CheckQueue(int expected, params MaaInterface.MaaInterfaceTask[] jobs)
+        {
+            var pending = Activator.CreateInstance(queue.FieldType)!;
+            queue.SetValue(processor, pending);
+            var offline = (bool)local.Invoke(null, [jobs])!;
+            initialize.Invoke(processor, [CancellationToken.None, offline]);
+            var count = (int)queue.FieldType.GetProperty("Count")!.GetValue(pending)!;
+            if (count != expected)
+                throw new InvalidOperationException($"Expected {expected} initialization jobs, got {count}");
+        }
+
+        var search = new MaaInterface.MaaInterfaceTask { Entry = "IdolRoad", Option = [mode] };
+        var arena = new MaaInterface.MaaInterfaceTask { Entry = "Challenge" };
+        CheckQueue(3, arena);
+        CheckQueue(3, arena, search);
+        CheckQueue(3, search, arena);
+        CheckQueue(1, search);
+        CheckQueue(1, search, search);
+
+        var fields = settings.Data!;
+        var seconds = fields["road_seconds"];
+        var threads = fields["road_threads"];
+        try
+        {
+            fields["road_seconds"] = fields["road_threads"] = "1";
+            object?[] args = [new MaaToken(), search.Option, null];
+            type.GetMethod("UpdateTaskDictionary", PrivateMember)!.Invoke(processor, args);
+            return args[0]!.ToString()!;
+        }
+        finally
+        {
+            fields["road_seconds"] = seconds;
+            fields["road_threads"] = threads;
+        }
+    }
+
+    private static void TestOfflineSearch(string pipeline)
+    {
         var run = OfflineSearch.GetMethod("RunAsync", BindingFlags.Static | BindingFlags.NonPublic)!;
         var messages = new List<string>();
         Action<string> log = messages.Add;

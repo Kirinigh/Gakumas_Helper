@@ -59,7 +59,7 @@ def test_conflicting_source_rejected():
 def test_complete_artifact_and_partitions():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     cards = {c["business_id"]: c for c in index["cards"]}
-    assert list(cards) == list(range(1, 942))
+    assert list(cards) == list(range(1, 952))
     for normal, family, owner, native_owner in (
         (936, 295, 169, "i_card-ttmr-3-019"),
         (938, 296, 170, "i_card-hrnm-3-019"),
@@ -71,6 +71,14 @@ def test_complete_artifact_and_partitions():
             assert card["upgraded"] is (bid != normal)
             assert card["source"]["catalog_p_idol_id"] == owner
             assert card["source"]["originIdolCardId"] == native_owner
+    for bid in (940, 941):
+        card = cards[bid]
+        assert card["name"] == "海底のゆりかご" + ("+" if bid == 941 else "")
+        assert card["internal_id"] == "p_card-02-ido-3_297"
+        assert card["asset_id"] == "img_general_skillcard_ido-3_297"
+        assert card["upgraded"] is (bid == 941)
+        assert card["source"]["catalog_p_idol_id"] == 171
+        assert card["source"]["originIdolCardId"] == "i_card-hmsz-3-022"
     for facet, groups in index["indexes"].items():
         assert sorted(i for ids in groups.values() for i in ids) == list(cards)
         for value, ids in groups.items():
@@ -89,7 +97,10 @@ def test_complete_artifact_and_partitions():
     pairs = {}
     for card in cards.values():
         labels = tuple(card[f] for f in BUILDER.FACETS)
-        assert pairs.setdefault(card["internal_id"], labels) == labels
+        family = card["internal_id"]
+        if family is None:
+            family = card["source"]["temporary_placeholder"]["provisional_family_id"]
+        assert pairs.setdefault(family, labels) == labels
     for bid in (887, 888):
         card = cards[bid]
         assert "temporary_placeholder" not in card["source"]
@@ -184,19 +195,25 @@ def test_complete_artifact_and_partitions():
             assert "temporary_placeholder" not in source
     assert cards[923]["name"] == "柔らかな光の中で"
     assert cards[923]["rarity"] != "L"  # The historical alternate label now has formal ID 935.
-    assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == [940, 941]
+    assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == list(range(942, 952))
     assert index["status"] == "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
-    for bid in (940, 941):
-        card = cards[bid]
-        source = card["source"]
-        assert card["name"] == "海底のゆりかご" + ("+" if bid == 941 else "")
-        assert card["upgraded"] is (bid == 941)
-        assert card["internal_id"] == "p_card-02-ido-3_297"
-        assert card["asset_id"] == "img_general_skillcard_ido-3_297"
-        assert source["catalog_p_idol_id"] == 171
-        assert source["originIdolCardId"] == "i_card-hmsz-3-022"
-        assert source["temporary_placeholder"]["reference_enabled"] is False
-        assert source["temporary_placeholder"]["catalog"] == index["sources"]["temporary_placeholder_catalog"]
+    for normal, name, owner in (
+        (942, "未来に向かうために", 172),
+        (944, "楽しさをみんなにも！", 172),
+        (946, "叶えた夢は、いまも", 173),
+        (948, "皆さんを夢中に", 173),
+        (950, "皆さんを夢中に（輝）", 173),
+    ):
+        for bid in (normal, normal + 1):
+            card = cards[bid]
+            assert card["name"] == name + ("+" if bid != normal else "")
+            assert card["upgraded"] is (bid != normal)
+            assert card["internal_id"] is None and card["asset_id"] is None
+            assert card["source"]["catalog_p_idol_id"] == owner
+            placeholder = card["source"]["temporary_placeholder"]
+            assert placeholder["reference_enabled"] is False
+            assert placeholder["catalog"] == index["sources"]["temporary_placeholder_catalog"]
+            assert placeholder["provisional_family_id"] == f"provisional:{normal}"
     for normal, name, plan, cards_in_family, source_type, owner, kind, card_type, native, origin_field, origin in (
         (929, "噛み合わない理屈", "sense", 2, "pIdol", 167, "p_idol", "mental", "01-ido-3_293",
          "originIdolCardId", "i_card-atbm-3-020"),
@@ -226,7 +243,7 @@ def test_filters_union_intersection_and_invalid_values():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     expected = [c["business_id"] for c in index["cards"] if c["plan"] in {"free", "sense"} and c["rarity"] == "L"]
     assert BUILDER.select_ids(index, plan=["free", "sense"], rarity="L") == expected
-    assert BUILDER.select_ids(index) == list(range(1, 942))
+    assert BUILDER.select_ids(index) == list(range(1, 952))
     assert BUILDER.select_ids(index, plan=[]) == []
     for filters in [dict(plan="unknown"), dict(unknown="sense")]:
         with pytest.raises(ValueError):

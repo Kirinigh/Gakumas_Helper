@@ -17,7 +17,7 @@ from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 
 from .grade import MemberSlotState, classify_member_slot, stage_member_slot_boxes, team_stage_total_anchors
 from .reader import ArenaPageState, ArenaReaderError, arena_page_allows_team_entry
-from .recovery import ARENA_LOADING_TEXT, error_retry_box
+from .recovery import ARENA_LOADING_TEXT, error_retry_box, retry_question_visible
 from ._reader_io import read_navigation_ocr
 from ._reader_visual import (
     _box,
@@ -29,11 +29,14 @@ from ._reader_visual import (
     _support_bonus_overlay_visible,
 )
 from ._preparation_page import preparation_start
+from ._reader_communication import confirm_reader_page
+
+MAX_READER_COMMUNICATION_RETRIES = 3
 
 
 @dataclass
 class SupportBonusToggle:
-    """A sent toggle is completed by observation, never by sending it again."""
+    """Outer recovery observes a sent toggle and never replays a close."""
 
     direction: str
     recovery_reads: int = 0
@@ -48,6 +51,7 @@ class PageRecoveryState:
     contest_details_close_attempts: int = 0
     last_retry_dialog_seen: bool = False
     support_bonus_toggle: SupportBonusToggle | None = None
+    communication_retry_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -355,6 +359,7 @@ class ArenaPageFlow:
                 state,
                 require_opponents=require_opponents,
             ) or (state is ArenaPageState.PREPARATION and not require_opponents):
+                confirm_reader_page(self.port.state, image, observation.items if observation is not None else items or ())
                 return
             if items is None:
                 items = self._read_recovery_screen(image) if observation is None else observation.items
@@ -566,14 +571,16 @@ class ArenaPageFlow:
         self.port.check_cancelled()
         check_game_session(items)
         retry_box = error_retry_box(items)
-        self.port.state.last_retry_dialog_seen = retry_box is not None
+        state = self.port.state
+        state.last_retry_dialog_seen = retry_box is not None or retry_question_visible(items)
         if retry_box is None:
-            return False
-        if self.port.state.communication_retry_attempted:
-            # The original deadline may still be observing the sent Retry's
-            # transition. Do not resend and do not extend that deadline.
+            return state.last_retry_dialog_seen
+        if state.communication_retry_attempted or state.communication_retry_count >= MAX_READER_COMMUNICATION_RETRIES:
+            # Only a proven usable page can retire the current question.
+            # Member cleanup and outer navigation share the same total cap.
             return True
-        self.port.state.communication_retry_attempted = True
+        state.communication_retry_attempted = True
+        state.communication_retry_count += 1
         started = self.clock.perf_counter()
         succeeded = False
         try:
@@ -583,6 +590,7 @@ class ArenaPageFlow:
         finally:
             self.logger.info(json.dumps({
                 "event": "arena_reader_recovery", "action": "communication_retry",
+                "reader_attempt": state.communication_retry_count,
                 "succeeded": succeeded, "extra_ocr": 0, "extra_clicks": 1,
                 "wall_seconds": round(self.clock.perf_counter() - started, 6),
             }, ensure_ascii=False, sort_keys=True))
@@ -681,6 +689,7 @@ class ArenaPageFlow:
             last_stage_count, last_total_count = len(stages), len(totals)
             communication_dialog = self.port.retry_transient_communication_items(items)
             if not communication_dialog and is_ready(image, items, stages, totals):
+                confirm_reader_page(self.port.state, image, items)
                 return
             last_was_loading = not communication_dialog and bool(self.port.matching_ocr_items(items, ARENA_LOADING_TEXT))
             self.port.sleep(0.25)

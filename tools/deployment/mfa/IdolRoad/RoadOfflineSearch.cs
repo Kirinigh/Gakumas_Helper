@@ -17,12 +17,29 @@ internal static class RoadOfflineSearch
 {
     private static string? Selected(List<Option>? options, string name, out Option? option)
     {
-        option = options?.FirstOrDefault(item => item.Name == name);
-        if (MaaProcessor.Interface?.Option?.TryGetValue(name, out var definition) != true)
+        option = null;
+        if (options == null || MaaProcessor.Interface?.Option?.TryGetValue(name, out var definition) != true)
             return null;
-        if (option?.Index is not int index)
-            return definition.DefaultCase;
+        foreach (var candidate in options)
+        {
+            if (candidate.Name != name) continue;
+            if (option != null) return null;
+            option = candidate;
+        }
+        if (option?.Index is not int index || index < 0) return null;
         return definition.Cases?.ElementAtOrDefault(index)?.Name;
+    }
+
+    // Inspect the requested queue without changing resource or controller support flags.
+    internal static bool OnlyLocal(IEnumerable<MaaInterface.MaaInterfaceTask?> tasks)
+    {
+        var found = false;
+        foreach (var task in tasks)
+        {
+            if (!IsLocal(task)) return false;
+            found = true;
+        }
+        return found;
     }
 
     internal static bool IsLocal(MaaInterface.MaaInterfaceTask? task)
@@ -92,7 +109,12 @@ internal static class RoadOfflineSearch
         finally
         {
             // A stopped search must also release the Rust worker and its threads.
-            if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+            if (!worker.HasExited)
+            {
+                try { worker.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) when (worker.HasExited) { }
+                await worker.WaitForExitAsync(CancellationToken.None);
+            }
         }
     }
 }

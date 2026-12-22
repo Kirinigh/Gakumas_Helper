@@ -4,9 +4,27 @@ import json
 from dataclasses import dataclass
 
 
+def _mapping(value):
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, dict):
+        raise ValueError("偶像之路任务参数格式错误")
+    return value
+
+
 def _parameters(node):
-    params = node.get("custom_action_param") or node.get("action", {}).get("param", {}).get("custom_action_param", {})
-    return json.loads(params) if isinstance(params, str) else params
+    params = node.get("custom_action_param")
+    if params is None and isinstance(node.get("action"), dict):
+        params = _mapping(node["action"].get("param", {})).get("custom_action_param")
+    return _mapping(params) if params is not None else {}
+
+
+def _number(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 9:
+        return int(value)
+    raise ValueError("请填写非负十进制整数")
 
 
 @dataclass(frozen=True)
@@ -22,6 +40,8 @@ class Options:
     relock: bool = False
 
     def __post_init__(self):
+        if not isinstance(self.idol, str) or (self.idol and not self.idol.strip()) or type(self.relock) is not bool:
+            raise ValueError("目标偶像或重新锁种参数无效")
         if self.mode not in ("read", "search", "play", "auto"):
             raise ValueError("请选择有效的偶像之路运行模式")
         if self.objective not in ("score", "stars"):
@@ -34,29 +54,28 @@ class Options:
 
     @classmethod
     def from_maa(cls, context, argv):
-        action = context.get_node_data("IdolRoadSearch") or {}
-        settings = context.get_node_data("IdolRoadSearchSettings") or {}
-        navigation = context.get_node_data("IdolRoadNavigate") or {}
-        args = argv.custom_action_param
-        if isinstance(args, str):
-            args = json.loads(args)
+        action = _mapping(context.get_node_data("IdolRoadSearch"))
+        settings = _mapping(context.get_node_data("IdolRoadSearchSettings"))
+        navigation = _mapping(context.get_node_data("IdolRoadNavigate") or {})
+        args = _mapping(argv.custom_action_param)
         return cls._from_nodes(args["mode"], action, settings, navigation)
 
     @classmethod
     def from_offline_task(cls, nodes):
-        action = nodes["IdolRoadSearch"]
-        settings = nodes["IdolRoadSearchSettings"]
-        if (_parameters(action).get("mode") != "search" or settings.get("enabled", False) is not False
-                or nodes["IdolRoad"].get("next") != ["IdolRoadSearch"]):
+        nodes = _mapping(nodes)
+        action = _mapping(nodes["IdolRoadSearch"])
+        settings = _mapping(nodes["IdolRoadSearchSettings"])
+        if (_parameters(action).get("mode") != "search" or settings.get("enabled") is not False
+                or _mapping(nodes["IdolRoad"]).get("next") != ["IdolRoadSearch"]):
             raise ValueError("离线任务只支持关闭重新锁种的「仅搜索」")
-        return cls._from_nodes("search", action, settings, nodes.get("IdolRoadNavigate", {}))
+        return cls._from_nodes("search", action, settings, _mapping(nodes.get("IdolRoadNavigate", {})))
 
     @classmethod
     def _from_nodes(cls, mode, action, settings, navigation):
-        inputs = settings["attach"]
+        inputs = _mapping(settings["attach"])
         return cls(
             mode=mode, idol=_parameters(navigation).get("idol", ""),
-            layer=int(inputs["layer"]), deck=int(inputs["deck"]), profile=int(inputs["profile"]),
-            seconds=int(inputs["seconds"]), threads=int(inputs["threads"]),
-            objective=action["attach"]["objective"], relock=settings.get("enabled", False) is True,
+            layer=_number(inputs["layer"]), deck=_number(inputs["deck"]), profile=_number(inputs["profile"]),
+            seconds=_number(inputs["seconds"]), threads=_number(inputs["threads"]),
+            objective=action["attach"]["objective"], relock=settings.get("enabled", False),
         )

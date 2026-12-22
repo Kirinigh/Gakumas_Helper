@@ -1,0 +1,422 @@
+"""Collect formation facts from the existing Hiro selection and inventory reads."""
+from __future__ import annotations
+
+import re
+import inspect
+from pathlib import Path
+from functools import cached_property
+from contextlib import ExitStack, contextmanager
+from collections import Counter, defaultdict
+
+from agent.live_decision.hiro_runtime import hiro_module
+
+
+@contextmanager
+def match_memory_banners():
+    """Keep Hiro's numeric sibling check, excluding a double-read of the HIF badge."""
+    from agent.route.hiro_cultivation import _replace
+
+    writer = hiro_module('produce.formation_writer')
+    read = writer._abilities_text
+
+    def text(key):
+        return re.sub(r'H\.I\.F[A-Za-z0-9]*(?=H\.I\.F専用重複発動不可)', '', read(key))
+
+    with _replace(writer, '_abilities_text', text):
+        yield
+
+
+def observe_picker(picker, advisor):
+    """Use the two images already read by Picker.read_selected, without extra swipes or OCR."""
+    from agent.route.hiro_cultivation import _replace
+
+    vision = hiro_module('vision.memory')
+    entry_key = hiro_module('produce.memory_picker').entry_key
+    read, flip = picker.read_selected, picker.to_page
+
+    def selected():
+        extra = {}
+
+        def observe(page, **kw):
+            img, boxes = flip(page, **kw)
+            try:
+                if page == 1:
+                    extra['customized'] = vision._customized(img)
+                else:
+                    details = vision.read_ability_page(img, [(text, box) for text, _, box in boxes])
+                    if details['ability']:
+                        extra.update(ability=details['ability'], ability_truncated=details['ability_truncated'])
+            except Exception as error:
+                advisor.issue('memory page', error)
+            return img, boxes
+
+        with _replace(picker, 'to_page', observe):
+            item = read()
+        if item.get('card') and extra:
+            # Preserve the upstream inventory/selection key. A fresh selection
+            # can supply the missing badge of an older cached inventory.
+            key = entry_key(item)
+            seen = advisor.formation.setdefault('observed', {})
+            if key in seen and seen[key] != extra:
+                seen[key] = None
+            else:
+                seen[key] = extra
+            item.update(extra)
+        return item
+
+    picker.read_selected = selected
+    return picker
+
+
+class MemoryBranches:
+    """Join Arena's printed effects to master branches, with no global numeric-ID assumption."""
+    def __init__(self, tracker):
+        from agent.route.customization import CustomizationCatalog
+        from agent.utils.runtime_paths import resolve_runtime_path
+
+        local = CustomizationCatalog.load(*(
+            resolve_runtime_path(Path('assets/data') / name, Path('data') / name)
+            for name in ('skill_cards.csv', 'customizations.json')))
+        self.catalog = local.identity_catalog
+        self.tracker = tracker
+        self.mapping = {}
+        signatures = defaultdict(set)
+        for row in tracker.db.rows('ProduceCard'):
+            options = row['produceCardCustomizeIds']
+            if row['upgradeCount'] != 1 or not options:
+                continue
+            try:
+                number = self.catalog.resolve_skill_card(row['name'], upgraded=True)
+            except ValueError:
+                continue
+            local_ids = self.catalog.available_customization_ids(number)
+            if len(local_ids) != len(options):
+                continue
+            # Both data sources expose the game's displayed left-to-right order.
+            # Check every price level, then rule out inconsistent translations
+            # of the same local effect across different cards and wrappers.
+            mapping = dict(zip(map(str, local_ids), options, strict=True))
+            paired = {}
+            for key, branch in mapping.items():
+                costs = tuple(map(int, str(local.options[key]['price']).split(',')))
+                steps = sorted(tracker.db.by_id('ProduceCardCustomize', branch), key=lambda r: r['customizeCount'])
+                if tuple(r['producePoint'] for r in steps) != costs:
+                    break
+                paired[key] = tuple(tuple(r['produceCardGrowEffectIds']) for r in steps)
+            else:
+                for key, signature in paired.items():
+                    signatures[key].add(signature)
+                self.mapping[row['id']] = (number, mapping)
+        self.ambiguous = {key for key, values in signatures.items() if len(values) != 1}
+
+    def _compare_print(self, key, effect):
+        from agent.route.chinai77_state_master import text_key
+
+        row = self.tracker._by_id('ProduceCard', key[0], upgradeCount=key[1])
+        lines = effect[1:] if effect[0].endswith('のみ') else effect
+        printed = text_key(''.join(lines)).replace('絕', '絶')
+        text = text_key(''.join(part['text'] for part in row['produceDescriptions']))
+        return row, printed, text
+
+    @cached_property
+    def _effect_text(self):
+        """Only reuse an added effect's text when all its printed forms agree."""
+        from agent.route.chinai77_state_master import text_key
+
+        variants = defaultdict(set)
+        for row in self.tracker.db.rows('ProduceCard'):
+            pieces = defaultdict(list)
+            for part in row['produceDescriptions']:
+                effect = part.get('originProduceExamEffectId')
+                if effect:
+                    pieces[effect].append(part['text'])
+            for effect, words in pieces.items():
+                variants[effect].add(text_key(''.join(words)))
+        return {effect: next(iter(forms)) for effect, forms in variants.items() if len(forms) == 1}
+
+    def _visible_additions(self, row, text, branches):
+        """Prove every single alteration changes the visible body before the footer."""
+        from agent.route.chinai77_state_master import text_key
+
+        if not text.endswith('重複不可') or row['maxCustomizeCount'] != 1:
+            return {}
+        cost = text_key(''.join(p['text'] for p in row['produceDescriptions'] if p['isCost']))
+        reduce_cost = 'ProduceCardGrowEffectType_Cost' + row['costType'].removeprefix('ExamCostType_Exam') + 'Reduce'
+        additions = {}
+        for branch in branches:
+            ids = self.tracker._by_id('ProduceCardCustomize', branch, customizeCount=1)['produceCardGrowEffectIds']
+            if len(ids) != 1:
+                return {}
+            grow = self.tracker._by_id('ProduceCardGrowEffect', ids[0])
+            if (grow['effectType'] == reduce_cost and 0 < grow['value'] <= row['costValue']
+                    and cost and cost.endswith(str(row['costValue'])) and cost in text):
+                continue
+            if grow['effectType'] != 'ProduceCardGrowEffectType_EffectAdd':
+                return {}
+            body = self._effect_text.get(grow['playProduceExamEffectId'])
+            if not body or body in text:
+                return {}
+            additions[branch] = body
+        return additions
+
+    def _printed_form(self, key, effect, branches):
+        """Compare the picker's green badge against this form's printed effects."""
+        from agent.route.chinai77_state_master import text_key
+
+        row, printed, text = self._compare_print(key, effect)
+        if not branches and key[1] == 0:
+            # Green artwork can overlap Hiro's badge crop. Only accept the
+            # entire unmodified description of a form with no custom slots.
+            return {} if text and printed == text else None
+        if row['maxCustomizeCount'] != 1 or not row['costValue'] or not text.endswith('レッスン中1回'):
+            return None
+        # Some cards offer either a printed cost reduction or removal of the
+        # once-only limit. Require positive evidence of the *unchanged* cost.
+        cost = text_key(''.join(p['text'] for p in row['produceDescriptions'] if p['isCost']))
+        body = text.removesuffix('レッスン中1回')
+        if not cost or cost not in body or printed != body:
+            return None
+        reduce_cost = 'ProduceCardGrowEffectType_Cost' + row['costType'].removeprefix('ExamCostType_Exam') + 'Reduce'
+        remove_limit = []
+        for branch in branches:
+            ids = self.tracker._by_id('ProduceCardCustomize', branch, customizeCount=1)['produceCardGrowEffectIds']
+            if len(ids) != 1:
+                return None
+            grow = self.tracker._by_id('ProduceCardGrowEffect', ids[0])
+            if (grow['effectType'] == 'ProduceCardGrowEffectType_PlayMovePositionTypeChange'
+                    and grow['playMovePositionType'] == 'ProduceCardMovePositionType_Grave'):
+                remove_limit.append(branch)
+            elif grow['effectType'] != reduce_cost or grow['value'] <= 0:
+                return None
+        return {remove_limit[0]: 1} if len(remove_limit) == 1 else None
+
+    def resolve(self, card, badge, effect):
+        key = (card['card_id'], card['upgrade'])
+        cap, branches = self.tracker.cards[key]
+        if badge is False or not branches and badge is None:
+            return {}
+        if badge is True and effect and (not branches or cap == 1):
+            printed = self._printed_form(key, effect, branches)
+            if printed is not None:
+                return printed
+        if key[1] != 1 or key[0] not in self.mapping or not effect:
+            return None
+        number, mapping = self.mapping[key[0]]
+        text = '\n'.join([self.catalog.skill_card_title(number), *effect])
+        if badge is True and cap == 1:
+            # Never force a positive branch from green artwork. The effect
+            # interpreter must also distinguish zero from all positive counts.
+            row, printed, original = self._compare_print(key, effect)
+            additions = self._visible_additions(row, original, branches)
+            if original and printed == original:
+                # A green illustration can trip the badge. The arena parser
+                # cannot always distinguish "extra play" from "upgrade hand".
+                if additions:
+                    return {}
+                levels = self.catalog.resolve_effective_customizations_unconstrained(number, text)
+                return None if levels else {}
+            resolve = self.catalog.resolve_effective_customizations
+            # The installed strict-only reader has no completion switch.
+            options = {'allow_positive_completion': False} if 'allow_positive_completion' in inspect.signature(
+                resolve).parameters else {}
+            from agent.arena_winrate.catalog import ArenaCatalogError
+            try:
+                levels = resolve(number, text, expected_count=1, **options)
+            except ArenaCatalogError:
+                # A non-unique result from the installed strict reader is unknown.
+                return None
+            if any(mapping[k] in additions and additions[mapping[k]] not in printed for k in levels):
+                return None
+        elif badge is True:
+            levels = self.catalog.resolve_effective_customizations_without_badge_count(number, text)
+        else:
+            levels = self.catalog.resolve_effective_customizations_unconstrained(number, text)
+        if levels.keys() & self.ambiguous or sum(levels.values()) > cap:
+            return None
+        return {mapping[k]: v for k, v in levels.items()}
+
+
+def memory_abilities(item, advisor):
+    if item.get('ability_truncated'):
+        body = advisor.tracker.displayed_memory_ability(item.get('ability')) if advisor is not None else None
+        return [body] if body else None
+    # Detail keeps the HIF banner intact. The ordinary picker can split
+    # that same banner across the two stat columns.
+    return [item['ability']] if item.get('ability') else item.get('abilities')
+
+
+def selected_memories(plan, inventory, advisor=None):
+    """Match detailed inventory rows before the planner drops disabled/custom flags."""
+    chosen = (plan.get('memory') or {}).get('chosen') or []
+    if not chosen:
+        return None
+    entries = inventory.get('entries', ()) if isinstance(inventory, dict) else inventory
+    by_key = {}
+    if entries:
+        key_for = hiro_module('produce.memory_picker').entry_key
+        for item in entries:
+            if item.get('card') and isinstance(item.get('stats'), dict):
+                by_key.setdefault(key_for(item), []).append(item)
+    result, resolver = [], None
+    for pick in chosen:
+        matches = by_key.get(pick.get('key'), [])
+        if len(matches) > 1:
+            matches = [m for m in matches if m.get('slice') == pick.get('slice')
+                       and list(m.get('cell') or ()) == pick.get('cell')]
+        if len(matches) != 1:
+            if pick.get('key'):
+                raise ValueError('memory inventory key not unique')
+            result.append(pick)
+            continue
+        item, = matches
+        if advisor is not None and (fresh := advisor.formation.get('observed', {}).get(pick.get('key'))):
+            item = {**item, **fresh}
+        if (item['card']['card_id'], item['card']['upgrade']) != (pick['card_id'], pick['upgrade']):
+            raise ValueError('memory identity mismatch')
+        abilities = memory_abilities(item, advisor)
+        card = dict(item['card'])
+        for key in ('customize', 'cz', 'customizes'):
+            if item.get(key):
+                card[key] = item[key]
+        badge = item.get('customized')
+        if (advisor is not None and badge is not False
+                and not any(card.get(k) for k in ('customize', 'cz', 'customizes'))):
+            try:
+                if resolver is None:
+                    resolver = MemoryBranches(advisor.tracker)
+                levels = resolver.resolve(card, badge, item.get('effect'))
+                if levels is not None:
+                    card['customize'] = levels
+                    badge = bool(levels)
+            except (KeyError, TypeError, ValueError, OSError) as error:
+                advisor.issue('memory customization', error)
+        result.append(dict(card=card, timing=item.get('timing'), abilities=abilities, customized=badge))
+    return result
+
+
+def _memories_verified(expected, seen, written):
+    # Hiro's write_memory returns after reading the whole set back. Only
+    # corroborate a low-margin icon with the same slot written on this run.
+    slots = {row['slot']: row['to'] for row in written
+             if not row.get('dry_run') and row.get('slot') is not None and row.get('to')}
+    cards = Counter(row['card'] for row in seen if row.get('card') and not row.get('plan_mismatch')
+                    and (row.get('known') or slots.get(row.get('slot')) == row['card']))
+    return bool(expected) and cards == Counter(expected)
+
+
+def _team(support, actual, borrowed):
+    own = support.get('own') or []
+    known = {row['support_card_id']: row.get('level_now') or row.get('level') for row in own}
+    slots = actual.get('slots') or []
+    rental = borrowed or (actual.get('rental') or {}).get('tile')
+    # The recommendation for the sixth slot is often an estimated max-level
+    # card. Only the chosen rental or an occupied slot is a real observation.
+    if not rental:
+        raise ValueError('missing actual rental')
+    if not slots:
+        raise ValueError('no observed support slots')
+    verified = []
+    for slot in [*slots, rental]:
+        key = slot.get('support_card_id')
+        level = slot.get('level') or known.get(key)
+        if not key or type(level) is not int:
+            raise ValueError('unidentified support or level')
+        verified.append({'support_card_id': key, 'level': level})
+    if len(verified) != 6 or len({c['support_card_id'] for c in verified}) != 6:
+        raise ValueError('incomplete support team')
+    return verified
+
+
+@contextmanager
+def watch_formation(advisor, plan):
+    """Observe the normal step-2/3 checks without touching the click path."""
+    from agent.route.hiro_cultivation import _replace
+
+    steps = hiro_module('produce.formation_steps')
+    screens = hiro_module('vision.support_screens')
+    icons = hiro_module('vision.memory_icons')
+    rental = hiro_module('produce.rental')
+    opening = hiro_module('runtime.opening')
+    advance = opening._tap_next_once
+    check_support, read_support = steps.check_support, screens.read_support_formation
+    read_icons, confirm = icons.read_step3_icons, rental._tap_and_decide
+    data = {}
+    plan = plan or {}
+
+    def formation(image, *args, **kw):
+        observed = read_support(image, *args, **kw)
+        if observed and observed.get('view') == 'step2':
+            data['support'] = observed
+        return observed
+
+    def checked(image, *args, **kw):
+        outcome = check_support(image, *args, **kw)
+        try:
+            if 'support' not in data:
+                formation(image)
+            texts = hiro_module('vision.ocr').screen_texts(image)
+            observed = advisor.tracker.visible_account(texts)
+            advisor.tracker.update(**observed)
+        except Exception as error:
+            advisor.issue('formation', error)
+        return outcome
+
+    def selected(row, ctrl):
+        ok = confirm(row, ctrl)
+        if ok:
+            data['rental'] = row.get('card')
+        return ok
+
+    def next_once(rt, frame, indicator, match, step):
+        sent = advance(rt, frame, indicator, match, step)
+        if sent and step == 2:
+            # check_support runs *before* the rental. The existing next-button
+            # frame shows the selected team, even when the list row was partial.
+            try:
+                final = read_support(frame.img)
+                if final and final.get('view') == 'step2':
+                    data['final_team'] = _team(plan.get('support') or {}, final, None)
+            except (LookupError, TypeError, ValueError):
+                pass  # The observed own slots and rental remain available.
+        return sent
+
+    def memories(*args, **kwargs):
+        result = read_icons(*args, **kwargs)
+        data['memories'] = result
+        return result
+
+    with ExitStack() as scope:
+        if (plan.get('support') or {}).get('method') == 'chinai77':
+            from .chinai77_lineup import prefer_rental
+
+            select = hiro_module('brain.support_select')
+            original = select.rental_scorer
+
+            def reference_scorer(own, main, plan, *, any_attr):
+                return prefer_rental(original(own, main, plan, any_attr=True))
+
+            scope.enter_context(_replace(select, 'rental_scorer', reference_scorer))
+        scope.enter_context(_replace(screens, 'read_support_formation', formation))
+        scope.enter_context(_replace(steps, 'check_support', checked))
+        scope.enter_context(_replace(icons, 'read_step3_icons', memories))
+        scope.enter_context(_replace(rental, '_tap_and_decide', selected))
+        scope.enter_context(_replace(opening, '_tap_next_once', next_once))
+        yield
+
+    try:
+        rows = data.get('final_team') or _team(plan.get('support') or {}, data.get('support') or {}, data.get('rental'))
+        advisor.tracker.bind_formation({'supports': rows})
+    except (LookupError, TypeError, ValueError) as error:
+        advisor.issue('support', error)
+    try:
+        inventory = advisor.formation.get('memories')
+        seen = data.get('memories') or []
+        expected = (plan.get('memory') or {}).get('cards') or []
+        if not _memories_verified([icons.card_key(k) for k in expected], seen, advisor.formation.get('written', ())):
+            raise ValueError('selected memories not verified')
+        if not inventory or any(row.get('abilities') is None for row in inventory):
+            raise ValueError('memory abilities unavailable')
+        advisor.tracker.bind_formation({'memories': inventory})
+    except (LookupError, TypeError, ValueError) as error:
+        advisor.issue('memory', error)
+    advisor.save(flush=True)

@@ -264,7 +264,7 @@ def observe_inventory_ordinary_plus(bundle, detail, *, catalog):
             raise ValueError('ordinary plus detail complete registered effects changed')
         catalog.confirm_clicked_skill_card(text, predicted_card_id=int(visible.card_id))
         if catalog.resolve_effective_customizations(int(visible.card_id), text,
-                expected_count=0, allow_positive_completion=False) != {}:
+                expected_count=0) != {}:
             raise ValueError('ordinary plus detail does not match zero customization')
     return dict(source='hif_inventory_ordinary_plus_v1', run_id=bundle.run_id,
         revision=bundle.revision, observed_turn=bundle.state.turn, card_instance_id=refs[0].instance_id,

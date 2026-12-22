@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from collections import Counter
 from collections.abc import Mapping, Sequence
 
@@ -17,16 +17,19 @@ from .catalog import (
     _NUMERIC_EFFECT_LABELS,
     _ADDED_NUMERIC_EFFECT_MARKERS,
     ArenaCatalogError,
+    ConflictingEffectTiers,
     _normalise_effect_text,
 )
 from ._reader_errors import ArenaReaderError
 from ._reader_visual import _box, _text
 from ._detail_text_layout import NUMERIC_TOKEN_BOUNDARY
-from ._effect_tier_evidence import TierDispute, tier_dispute, split_tier_conflict, possible_split_tiers
+from ._effect_tier_evidence import TierDispute, tier_dispute, _same_position, split_tier_conflict, possible_split_tiers
 from ._detail_capture_evidence import _FullFrameOcrEvidence
 from ._skill_card_effect_recovery import (
     _VALUE_LABELS,
     EffectBodyRecovery,
+    cleared_growth_row,
+    touches_numeric_suffix,
     superseded_effect_anchors,
     assemble_wrapped_target_growth,
     separate_cross_column_target_growth,
@@ -187,7 +190,7 @@ def numeric_fragment_pairs(items: Sequence[Any]) -> tuple[tuple[Any, Any], ...]:
         ), None)
         if numeric_effect is None and growth is None:
             continue
-        x, y, width, height = _box(item)
+        box = _box(item)
         for other, fragment in atoms:
             if other is item:
                 continue
@@ -197,11 +200,9 @@ def numeric_fragment_pairs(items: Sequence[Any]) -> tuple[tuple[Any, Any], ...]:
                 extended = _TARGET_GROWTH_FIELD.match(compact + _normalise_operand_atom(fragment), growth.start())
                 if extended is None or extended.end("amount") <= len(compact):
                     continue
-            a, b, _, h = _box(other)
-            scale = min(height, h)
-            overlap = min(y + height, b + h) - max(y, b)
-            if (scale > 0 and max(height, h) <= 1.7 * scale
-                    and overlap >= 0.5 * scale and 0 <= a - x - width <= 0.75 * scale):
+            other_box = _box(other)
+            if (max(box[3], other_box[3]) <= 1.7 * min(box[3], other_box[3])
+                    and touches_numeric_suffix(box, other_box)):
                 pairs.append((item, other))
     return tuple(pairs)
 
@@ -402,6 +403,45 @@ def _captured_atoms(port, image):
     return ()
 
 
+class GrowthObservation(NamedTuple):
+    """Provenance retained only while confirming a missing growth amount."""
+
+    image: Any
+    sources: tuple[Any, ...]
+    contacts: int
+    captured: float
+    title: tuple[int, int, int, int]
+
+    @classmethod
+    def current(cls, port, key, image, card_id, token, released, captured, *, binding=None):
+        snapshot = current_detail_sources(port, image)
+        contacts = getattr(port, "_card_transaction_contact_counts", {}).get(key)
+        if (snapshot is None or snapshot[:3] != (key, token, card_id) or contacts not in (1, 2)
+                or released is None or captured is None or captured <= released
+                or getattr(port, "_card_detail_last_contact_released_at", {}).get(key) != released
+                or getattr(port, "_card_detail_capture_started_at", {}).get(key) != captured):
+            return None
+        sources = snapshot[3]
+        if binding is not None and (
+            binding.detail_image is not image or (binding.key, binding.transaction_token, binding.card_id) != snapshot[:3]
+            or len(binding.source_frames) != len(sources)
+            or any(a is not b for a, b in zip(binding.source_frames, sources, strict=True))
+        ):
+            return None
+        name = port.catalog.skill_card_title(card_id)
+        titles = [box for text, box in _captured_atoms(port, image) if text.strip() == name]
+        if len(titles) != 1:
+            return None
+        return cls(image, sources, contacts, captured, titles[0])
+
+    def confirms(self, previous: GrowthObservation) -> bool:
+        return (
+            self.image is not previous.image and self.captured > previous.captured
+            and self.contacts == previous.contacts and _same_position(self.title, previous.title)
+            and all(a is b for a, b in zip(self.sources, previous.sources, strict=True))
+        )
+
+
 class TierConflict(ArenaReaderError):
     """A single exposure can be discarded, but never used as an independent vote."""
 
@@ -452,7 +492,15 @@ def refreshable_tier_conflict(port, error, image, card_id, title, roi, native, p
     source = _tier_source(port, image, card_id, raw)
     if source is None:
         return None
-    dispute = tier_dispute(raw, _atoms(projected), (_text(title), _box(title)), roi, port.catalog, card_id)
+    cause = error.__cause__
+    growth_conflict = (
+        isinstance(cause, ConflictingEffectTiers) and cause.customization_id is not None
+        and cause.customization_id in port.catalog.independent_growth_targets(card_id).values()
+    )
+    dispute = tier_dispute(
+        raw, _atoms(projected), (_text(title), _box(title)), roi, port.catalog, card_id,
+        growth_clearance=cleared_growth_row if growth_conflict else None,
+    )
     if dispute is None:
         return None
     if dispute.exterior is not None:

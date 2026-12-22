@@ -47,12 +47,12 @@ def visible_grades(deck, hand):
 def scanner_path():
     path = resolve_packaged_runtime_path(".local/idol-road/bin/seedlock_fast.exe", "data/idol_road/seedlock_fast.exe")
     if not path.is_file():
-        raise ValueError("缺少 seedlock-fast 扫描组件，请安装带偶像之路搜索的版本")
+        raise ValueError("缺少偶像之路采样组件 seedlock_fast.exe，无法重新锁种")
     return path
 
 
 def thread_count(requested):
-    if not 0 <= requested <= 64:
+    if type(requested) is not int or not 0 <= requested <= 64:
         raise ValueError("线程数超出范围")
     return requested or min(16, max(1, (os.cpu_count() or 2) - 1))
 

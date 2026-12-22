@@ -255,6 +255,42 @@
               }
             }
           }
+        },
+        {
+          "name": "HIF ChinAI 77",
+          "label": "$HIF 千奈本战",
+          "description": "$HIF 千奈本战说明",
+          "option": [
+            "Hiro 开局方式",
+            "HIF 千奈资料",
+            "HIF 千奈出牌方式",
+            "Hiro 培育演出",
+            "使用体力药",
+            "使用道具"
+          ],
+          "pipeline_override": {
+            "LocalDataConfigureProduce": {
+              "next": [
+                "ProduceHiroCampaignEntry"
+              ]
+            },
+            "ProduceHiroCampaignEntry": {
+              "custom_action_param": {
+                "hif": true,
+                "hif_segment": "main"
+              }
+            },
+            "ProduceHiroRewardSettings": {
+              "attach": {
+                "policy": "hiro"
+              }
+            },
+            "ProduceHiroHifFinalsSettings": {
+              "attach": {
+                "battle_policy": "chinai-77"
+              }
+            }
+          }
         }
       ]
     },
@@ -675,10 +711,8 @@
           "option": [
             "Hiro 开局方式",
             "HIF 编成方式",
-            "Hiro 培育选卡",
+            "HIF 全程方案",
             "Hiro 培育演出",
-            "HIF 选拔出牌策略",
-            "HIF Hiro 本战策略",
             "使用体力药",
             "使用道具",
             "本地画面采集"
@@ -6512,6 +6546,143 @@
           }
         }
       ]
+    },
+    "HIF 全程方案": {
+      "type": "select",
+      "label": "$HIF 全程方案",
+      "default_case": "custom",
+      "cases": [
+        {
+          "name": "custom",
+          "label": "$HIF 分项设置",
+          "option": [
+            "Hiro 培育选卡",
+            "HIF 选拔出牌策略",
+            "HIF Hiro 本战策略"
+          ]
+        },
+        {
+          "name": "chinai-77",
+          "label": "$HIF 千奈全程",
+          "description": "$HIF 千奈全程说明",
+          "option": [
+            "HIF 千奈资料",
+            "HIF 千奈出牌方式"
+          ],
+          "pipeline_override": {
+            "ProduceHiroRewardSettings": {
+              "attach": {
+                "policy": "hiro"
+              }
+            },
+            "ProduceHifQualifierBattleSettings": {
+              "attach": {
+                "algorithm": "chinai-77"
+              }
+            },
+            "ProduceHiroHifFinalsSettings": {
+              "attach": {
+                "battle_policy": "chinai-77"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 千奈出牌方式": {
+      "type": "select",
+      "label": "$HIF 千奈出牌方式",
+      "description": "$HIF 千奈出牌方式说明",
+      "default_case": "solver",
+      "cases": [
+        {
+          "name": "solver",
+          "label": "$HIF 千奈规则搜索",
+          "pipeline_override": {
+            "ProduceChinaiBattleSettings": {
+              "attach": {
+                "engine": "solver"
+              }
+            }
+          }
+        },
+        {
+          "name": "v2",
+          "label": "$HIF 千奈小模型",
+          "pipeline_override": {
+            "ProduceChinaiBattleSettings": {
+              "attach": {
+                "engine": "v2"
+              }
+            }
+          }
+        },
+        {
+          "name": "hybrid",
+          "label": "$HIF 千奈联动",
+          "pipeline_override": {
+            "ProduceChinaiBattleSettings": {
+              "attach": {
+                "engine": "hybrid"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 千奈资料": {
+      "type": "input",
+      "label": "$HIF 千奈资料",
+      "description": "$HIF 千奈资料说明",
+      "inputs": [
+        {
+          "name": "limit_rank",
+          "label": "$千奈特训阶段",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[0-6]?$"
+        },
+        {
+          "name": "potential_rank",
+          "label": "$千奈才能开花",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[0-4]?$"
+        },
+        {
+          "name": "dearness_level",
+          "label": "$千奈亲爱度",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^([1-9]|[12][0-9]|3[0-7])?$"
+        },
+        {
+          "name": "panel_04",
+          "label": "$千奈SP面板",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[0-5]?$"
+        },
+        {
+          "name": "panel_06",
+          "label": "$千奈上限面板",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[0-6]?$"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHiroHifFinalsSettings": {
+          "attach": {
+            "battle_policy": "chinai-77",
+            "chinai_dearness_level": "{dearness_level}",
+            "chinai_level_limit_rank": "{limit_rank}",
+            "chinai_potential_rank": "{potential_rank}",
+            "chinai_panel_04": "{panel_04}",
+            "chinai_panel_06": "{panel_06}"
+          }
+        }
+      }
     }
   }
 }

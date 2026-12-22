@@ -19,7 +19,13 @@ internal sealed class FormationClient(int profile) : IDisposable
         if (profile is < 1 or > 999999)
             throw new InvalidOperationException("请先在任务设置里填写有效的档案编号。");
         var folder = AppPaths.InstallRoot;
-        var start = new ProcessStartInfo(Path.Combine(folder, "python", "python.exe"))
+        var python = Path.Combine(folder, "python", "python.exe");
+        var scripts = Path.Combine(folder, "tools", "idol_road");
+        var bridge = Path.Combine(scripts, "library_bridge.py");
+        foreach (var path in new[] { python, bridge, Path.Combine(scripts, "manage.py"), Path.Combine(scripts, "route_import.py") })
+            if (!File.Exists(path))
+                throw new FileNotFoundException($"编成管理缺少文件 {Path.GetRelativePath(folder, path)}。", path);
+        var start = new ProcessStartInfo(python)
         {
             WorkingDirectory = folder,
             UseShellExecute = false,
@@ -31,7 +37,7 @@ internal sealed class FormationClient(int profile) : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
-        foreach (var arg in new[] { "-B", "-X", "utf8", Path.Combine(folder, "tools", "idol_road", "library_bridge.py") })
+        foreach (var arg in new[] { "-B", "-X", "utf8", bridge })
             start.ArgumentList.Add(arg);
         var worker = Process.Start(start) ?? throw new IOException("无法启动编成管理。");
         worker.ErrorDataReceived += (_, e) =>
@@ -58,10 +64,14 @@ internal sealed class FormationClient(int profile) : IDisposable
         await worker.StandardInput.WriteLineAsync(line.AsMemory(), timer.Token);
         var response = await worker.StandardOutput.ReadLineAsync(timer.Token);
         if (string.IsNullOrEmpty(response))
-            throw new IOException("编成库进程已退出。请检查开发版文件是否完整。");
+            throw new IOException("编成管理进程已退出，请刷新后再核对本地档案。");
         var result = JObject.Parse(response);
         if (result.Value<string>("error") is string error)
             throw new InvalidOperationException(error);
+        if (result["decks"] is not JArray || !result.ContainsKey("active")
+            || (action == "choices" && result["layers"] is not JArray)
+            || (action == "open" && (result["cards"] is not JArray || result["items"] is not JArray)))
+            throw new IOException("编成管理返回的档案不完整，请检查界面与脚本版本。");
         return result;
     }
 

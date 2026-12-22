@@ -117,3 +117,49 @@ def test_timer_mapping_only_changes_exam_entry():
 @pytest.mark.parametrize("token", [("play", 0), ("drink", 2), ("end",)])
 def test_action_codes_round_trip(token):
     assert action_token(action_index(token)) == token
+
+
+def test_preview_replays_exact_instances_and_enforces_the_terminal_score(native, monkeypatch):
+    from agent.idol_road_search.search import preview
+
+    game, _ = native
+    monkeypatch.setattr(game, "name", lambda face: face[0])
+    saved = game.from_commands(12, [dict(action=1, selects=[[1]])])
+    assert preview(game, 12, saved) == ["01  T1 Vi  模拟手牌 2 · copy → lip  50 → 200"]
+    with pytest.raises(ValueError, match="存档不符"):
+        preview(game, 12, Route(5000, 3, saved.moves))
+
+
+@pytest.mark.parametrize("seed", [0, -1, 2 ** 32, True, 0.5])
+def test_invalid_synthetic_seed_never_reaches_native_search(seed, monkeypatch):
+    monkeypatch.setattr(worker, "events", Mock(side_effect=AssertionError("Invalid seed sent to native search")))
+    with pytest.raises(ValueError, match="种子"):
+        search(Mock(), seed, "score", 1, 1, previous=None, publish=Mock(), check=Mock(), report=Mock())
+
+
+def test_simulate_file_opens_no_local_archive(tmp_path, monkeypatch):
+    import sys
+    import json
+
+    from tools.idol_road import manage
+
+    doc = {"idol_card_id": "demo"}
+    path = tmp_path / "deck.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(manage, "Archive", Mock(side_effect=AssertionError("Must not touch the daily record")))
+    simulate = Mock()
+    monkeypatch.setattr(manage, "simulate", simulate)
+    monkeypatch.setattr(sys, "argv", ["manage", "--formation", str(path), "--simulate", "45", "--seconds", "4"])
+    manage.main()
+    simulate.assert_called_once_with(doc, 45, 4, 0, "score")
+
+
+@pytest.mark.parametrize("action", [-66, 64, False, 1.0])
+def test_malformed_worker_commands_are_not_mapped_to_live_actions(action):
+    with pytest.raises(ValueError, match="动作编号"):
+        action_token(action)
+
+
+def test_invalid_attribute_cannot_wrap_to_visual():
+    with pytest.raises(ValueError, match="回合属性"):
+        engine.Position.decode(100, 0, dict(frame(False), attribute=0))

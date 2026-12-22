@@ -146,7 +146,7 @@ impl Planner<'_> {
                             .map(|(action, selects)| Move { action, selects }),
                     );
                     let line = self.verified(&path)?;
-                    if line.rank.1 != rank.score {
+                    if line.rank != (rank.tower_stars, rank.score) {
                         return None;
                     }
                     return Some((index, line, rollouts));
@@ -263,7 +263,10 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
         .num_threads(options.workers)
         .stack_size(16 * 1024 * 1024)
         .build_global()?;
-    let root: FastEngine = tower.start()?;
+    let mut root: FastEngine = tower.start()?;
+    if options.stars {
+        tower.objective.enable_stars(&mut root);
+    }
     let turns = root.limit_turn();
     let tail_start = turns - (turns / 4 + 1).clamp(2, 6) + 1;
     let mut planner = Planner {

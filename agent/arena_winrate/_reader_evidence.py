@@ -26,6 +26,7 @@ class _PItemOcrObservation(NamedTuple):
     anchors_visible: bool
     panel_rows: tuple[_PItemPanelRow, ...]
     background_rows: tuple[_PItemPanelRow, ...] = ()
+    disputed_variant_title: str = ""
     all_items: tuple[Any, ...] = ()
 
 

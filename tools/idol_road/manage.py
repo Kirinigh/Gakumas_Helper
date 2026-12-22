@@ -16,7 +16,7 @@ if (ROOT / "runtimes/win-x64/native").is_dir():
 from agent.idol_road_search.store import Archive
 from tools.idol_road.route_import import convert_route
 from agent.idol_road_search.engine import TowerEngine
-from agent.idol_road_search.search import search
+from agent.idol_road_search.search import search, preview
 
 
 def show_decks(store):
@@ -126,6 +126,43 @@ def search_saved(store, deck_id, seconds, threads, goal):
     return search(engine, seed, goal, seconds, threads, previous=previous, publish=save, check=check, report=print)
 
 
+def show_route(engine, seed, route):
+    lines = preview(engine, seed, route)
+    print(f"路线预览，共 {len(lines)} 步，预计 {route.score:,} 分，{route.stars} 星")
+    print(*lines, sep="\n")
+
+
+def preview_saved(store, deck, goal):
+    day = store.clock()
+    seed = store.seed(deck, day)
+    route = store.best(deck, day, seed, goal)
+    if route is None:
+        raise ValueError("当前编成和目标没有今日路线")
+    show_route(TowerEngine(deck.document), seed, route)
+
+
+def simulate(document, seed, seconds, threads, goal):
+    """Try a hypothetical deal without attaching a controller or writing a daily record."""
+    engine = TowerEngine(document)
+    print(f"离线假设局，种子 {seed}。仅供比较，不写入今日记录，不能直接用于实机。")
+    route = search(engine, seed, goal, seconds, threads, previous=None, publish=lambda result: result,
+                   check=lambda: None, report=print)
+    show_route(engine, seed, route)
+    return route
+
+
+def review_pending(store):
+    snapshot = store.checkpoint_info()
+    if not snapshot:
+        print("没有待核对的操作。")
+        return
+    deck_id, day, version, progress = snapshot
+    print(f"{day}  {store.get(deck_id).name}  {progress.get('phase')}  版本 {version}")
+    print("请先停止相关任务，并人工确认游戏中没有待处理的点击或挑战。清除进度不会退回游戏或重试次数。")
+    if input("确认已核对并放弃该进度请输入 CLEAR > ").strip() == "CLEAR":
+        store.clear_reviewed(snapshot)
+
+
 def file_input(message):
     return Path(input(message).strip().strip('"')).expanduser()
 
@@ -134,7 +171,8 @@ def manage(store):
     while True:
         show_decks(store)
         print("\n1 查看   2 选用   3 取消选用   4 改名   5 另存为   6 删除")
-        print("7 导入   8 导出 JSON   9 从 JSON 修改   10 离线搜索   11 复核旧纪录   0 退出")
+        print("7 导入   8 导出 JSON   9 从 JSON 修改   10 离线搜索   11 复核旧纪录")
+        print("12 预览今日路线   13 试算假设局   14 核对未确认操作   0 退出")
         command = input("操作编号 > ").strip()
         try:
             if command == "0":
@@ -149,7 +187,10 @@ def manage(store):
             if command == "11":
                 import_records(store, file_input("原助手 formations.sqlite3 路径 > "))
                 continue
-            if command not in {"1", "2", "4", "5", "6", "8", "9", "10"}:
+            if command == "14":
+                review_pending(store)
+                continue
+            if command not in {"1", "2", "4", "5", "6", "8", "9", "10", "12", "13"}:
                 continue
             deck = store.by_number(int(input("编成编号（回车使用当前） > ").strip() or 0))
             if command == "1":
@@ -171,6 +212,13 @@ def manage(store):
                 content = verified_document(json.loads(file_input("编辑后的 JSON 路径 > ").read_bytes()))
                 if input("更改编成内容会使今日记录失效，输入 YES 确认 > ") == "YES":
                     store.edit(deck.id, document=content)
+            elif command == "12":
+                goal = "stars" if input("三星优先请输入 1，回车使用最高分 > ") == "1" else "score"
+                preview_saved(store, deck, goal)
+            elif command == "13":
+                seed = int(input("假设种子（默认 1） > ") or 1)
+                seconds = int(input("试算秒数（默认 5） > ") or 5)
+                simulate(deck.document, seed, seconds, 0, "score")
             elif command == "10":
                 seconds = int(input("搜索秒数（默认 300） > ") or 300)
                 goal = "stars" if input("三星优先请输入 1，回车使用最高分 > ") == "1" else "score"
@@ -204,10 +252,25 @@ def main():
     actions.add_argument("--import-file", type=Path)
     actions.add_argument("--import-records", type=Path)
     actions.add_argument("--search", type=int, metavar="SECONDS")
+    actions.add_argument("--preview", action="store_true", help="预览当前目标的今日路线")
+    actions.add_argument("--simulate", type=int, metavar="SEED", help="离线试算，不写入今日记录")
+    parser.add_argument("--formation", type=Path, help="配合 --simulate 直接读取 JSON，不打开本地档案")
+    parser.add_argument("--seconds", type=int, help="离线试算时长（默认 5 秒）")
     actions.add_argument("--task-search", action="store_true", help="从标准输入读取 Maa 离线搜索参数")
     args = parser.parse_args()
     if args.task_search:
+        if len(sys.argv) != 2:
+            parser.error("--task-search 仅从标准输入读取完整任务配置")
         run_offline_task()
+        return
+    if args.simulate is None and (args.formation is not None or args.seconds is not None):
+        parser.error("--formation 和 --seconds 仅用于 --simulate")
+    seconds = 5 if args.seconds is None else args.seconds
+    if args.formation is not None:
+        if args.deck:
+            parser.error("请在 --formation 与 --deck 之间选择一项")
+        document = json.loads(args.formation.read_bytes())
+        simulate(document, args.simulate, seconds, args.threads, args.objective)
         return
     with closing(Archive(args.profile)) as store:
         if args.import_file:
@@ -217,6 +280,10 @@ def main():
             import_records(store, args.import_records)
         elif args.list:
             show_decks(store)
+        elif args.preview:
+            preview_saved(store, store.by_number(args.deck), args.objective)
+        elif args.simulate is not None:
+            simulate(store.by_number(args.deck).document, args.simulate, seconds, args.threads, args.objective)
         elif args.search is not None:
             search_saved(store, store.by_number(args.deck).id, args.search, args.threads, args.objective)
         else:
@@ -224,4 +291,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (LookupError, TypeError, ValueError, OSError, RuntimeError, sqlite3.Error) as error:
+        raise SystemExit(f"无法完成操作。{error}") from error
