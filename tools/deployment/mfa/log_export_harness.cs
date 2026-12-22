@@ -88,8 +88,9 @@ internal static class Program
     private static async Task WithUnreadableDirectory(string path, Func<Task> test)
     {
         var directory = Directory.CreateDirectory(path);
-        var original = directory.GetAccessControl(AccessControlSections.Access);
-        var denied = directory.GetAccessControl(AccessControlSections.Access);
+        const AccessControlSections access = AccessControlSections.Access;
+        var denied = directory.GetAccessControl(access);
+        var original = denied.GetSecurityDescriptorBinaryForm();
         var user = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException("Missing test user SID");
         denied.AddAccessRule(new FileSystemAccessRule(user,
             FileSystemRights.ListDirectory | FileSystemRights.ReadAttributes, AccessControlType.Deny));
@@ -98,7 +99,35 @@ internal static class Program
             directory.SetAccessControl(denied);
             await test();
         }
-        finally { directory.SetAccessControl(original); }
+        finally
+        {
+            // Persist only the DACL. Passing an unmodified snapshot to
+            // SetAccessControl can skip writing the access rules entirely.
+            var restore = new DirectorySecurity();
+            restore.SetSecurityDescriptorBinaryForm(original, access);
+            directory.SetAccessControl(restore);
+            var actual = directory.GetAccessControl(access).GetSecurityDescriptorBinaryForm();
+            Assert(original.SequenceEqual(actual), "Test directory permissions were not restored");
+            _ = Directory.GetFileSystemEntries(directory.FullName);
+        }
+    }
+
+    private static async Task CheckExceptionalFixtureCleanup()
+    {
+        var path = Path.Combine(_root, "exceptional_fixture_cleanup");
+        var directory = Directory.CreateDirectory(path);
+        var before = directory.GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
+        var expected = new InvalidOperationException("deliberate fixture error");
+        try
+        {
+            await WithUnreadableDirectory(path, () => Task.FromException(expected));
+            throw new InvalidOperationException("Fixture swallowed the test failure");
+        }
+        catch (InvalidOperationException ex) when (ReferenceEquals(ex, expected)) { }
+        var after = directory.GetAccessControl(AccessControlSections.Access).GetSecurityDescriptorBinaryForm();
+        Assert(before.SequenceEqual(after), "Exceptional exit leaked a deny rule");
+        Directory.Delete(path);
+        Console.WriteLine("PASS exceptional fixture cleanup");
     }
 
     private static async Task<(ExportLogResult Result, Dictionary<string, byte[]> Entries)> Export(
@@ -152,6 +181,7 @@ internal static class Program
     {
         _root = args.Single();
         Directory.CreateDirectory(_root);
+        await CheckExceptionalFixtureCleanup();
         await Case("rotated_log_round_trip", async input =>
         {
             const string rel = "debug/maafw.bak.2026.12.15-01.02.03.4.log";
