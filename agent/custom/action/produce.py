@@ -1536,24 +1536,50 @@ def _tower_target_stars(context):
     return 1 if settings.get('require_three_stars') is False else 3
 
 
+def _tower_action_params(node):
+    # Maa expands a short-form action into action.param in Context.get_node_data().
+    if node is None:
+        return {}
+    if not isinstance(node, dict):
+        raise ValueError('idol_road_action_params_invalid')
+    action = node.get('action')
+    nested = action.get('param', {}) if isinstance(action, dict) else {}
+    if not isinstance(nested, dict):
+        raise ValueError('idol_road_action_params_invalid')
+    values = []
+    for source in (node, nested):
+        if 'custom_action_param' in source:
+            value = source['custom_action_param']
+            value = json.loads(value) if isinstance(value, str) else value
+            if value is not None and not isinstance(value, dict):
+                raise ValueError('idol_road_action_params_invalid')
+            values.append(value)
+    if len(values) == 2 and json.dumps(values[0], sort_keys=True) != json.dumps(values[1], sort_keys=True):
+        raise ValueError('idol_road_action_params_conflict')
+    return values[0] if values and values[0] is not None else {}
+
+
+def _tower_attempt_limit(context):
+    get_node = getattr(context, 'get_node_data', lambda _: None)
+    budget = (get_node('IdolRoadRetryConfirm') or {}).get('max_hit')
+    # Maa returns UINT32_MAX when no max_hit was set, including the score task.
+    return budget + 1 if type(budget) is int and 0 <= budget < 0xFFFFFFFF else None
+
+
 def _tower_attempts(context):
     from utils.local_data import DEFAULT_RUNTIME_ROOT
 
     from agent.live_decision.hiro_runtime import hiro_module
     from agent.live_decision.idol_road_navigation import TowerAttempts
 
-    get_node = getattr(context, 'get_node_data', lambda _: None)
-    budget = (get_node('IdolRoadRetryConfirm') or {}).get('max_hit')
-    limit = budget + 1 if type(budget) is int and budget >= 0 else hiro_module('runtime.tower').MAX_TRIES
+    limit = _tower_attempt_limit(context) or hiro_module('runtime.tower').MAX_TRIES
     return TowerAttempts(DEFAULT_RUNTIME_ROOT / 'idol-road', limit, target_stars=_tower_target_stars(context))
 
 
 def _advance_tower_floor(context, layer, day):
     from agent.live_decision.idol_road_navigation import tower_game_day
 
-    start = context.get_node_data('IdolRoadFloorOverview') or {}
-    prior = start.get('custom_action_param') or {}
-    prior = json.loads(prior) if isinstance(prior, str) else prior
+    prior = _tower_action_params(context.get_node_data('IdolRoadFloorOverview'))
     current_day = tower_game_day()
     advanced = set(prior.get('advanced_floors', ())) if prior.get('progress_day', day) == current_day else set()
     if layer is not None:
@@ -1690,16 +1716,26 @@ class IdolRoadNavigate(CustomAction):
 
 
 def _tower_engine_target(context):
-    node = (getattr(context, 'get_node_data', lambda _: None)('IdolRoadNavigate') or {})
-    params = node.get('custom_action_param') or {}
-    params = json.loads(params) if isinstance(params, str) else params
-    return params.get('idol', '').strip()
+    node = getattr(context, 'get_node_data', lambda _: None)('IdolRoadNavigate')
+    idol = _tower_action_params(node).get('idol')
+    # The explicit "current" choice disables navigation and keeps an empty target.
+    if not isinstance(idol, str) or (idol and not idol.strip()) or node.get('enabled', bool(idol)) is not bool(idol):
+        raise ValueError('idol_road_engine_target_unverified')
+    return idol.strip()
 
 
 def _tower_resume_options(context):
-    node = getattr(context, 'get_node_data', lambda _: None)('IdolRoadResumeBattle') or {}
-    params = node.get('custom_action_param') or {}
-    return json.loads(params) if isinstance(params, str) else params
+    node = getattr(context, 'get_node_data', lambda _: None)('IdolRoadResumeBattle')
+    params = _tower_action_params(node)
+    # Old recommended-play pipelines have no strategy options. An active
+    # engine receipt still requires the matching strategy at the call site.
+    if not params:
+        return {}
+    algorithm = params.get('algorithm')
+    if (params.get('resume') is not True
+            or (algorithm is not None and (not isinstance(algorithm, str) or not algorithm.strip()))):
+        raise ValueError('idol_road_engine_resume_unverified')
+    return params
 
 
 def _prepare_engine_resume(context, battle, cache):
@@ -1798,12 +1834,8 @@ class IdolRoadPolicyBattle(CustomAction):
                         layer = (battle.last_settled_layer if screen_mode else battle.loadout.overview.layer)
                         return _advance_tower_floor(context, layer, day)
                     is_retry = True
-            attempts = None
-            get_node = getattr(context, 'get_node_data', None)
-            if get_node is not None:
-                retry_limit = (get_node('IdolRoadRetryConfirm') or {}).get('max_hit')
-                if type(retry_limit) is int and retry_limit >= 0:
-                    attempts = TowerAttempts(directory, retry_limit + 1)
+            limit = _tower_attempt_limit(context)
+            attempts = TowerAttempts(directory, limit) if limit is not None else None
             result = battle.run(algorithm, client_size=client_size, attempts=attempts, saved=(cache, is_retry))
             _report_idol_road(dict(event='idol_road_battle_finished', algorithm=battle.algorithm,
                                    rank=result.rank, score=result.score))
@@ -1828,19 +1860,18 @@ def _resume_idol_road_after_date(context, node, battle, interrupted_day):
     count = state.get('date_changes', 0)
     if count >= hiro_module('runtime.play').MAX_DATE_CHANGES:
         raise ValueError('idol_road_date_recovery_exhausted')
-    configured = (context.get_node_data('IdolRoadNavigate') or {}).get('custom_action_param') or {}
-    configured = json.loads(configured) if isinstance(configured, str) else configured
+    start = _tower_action_params(context.get_node_data('IdolRoadFloorOverview'))
     overview = getattr(getattr(battle, 'loadout', None), 'overview', None)
-    battle.resume_tower_after_date(getattr(overview, 'idol_name', None)
-                                  or getattr(battle, 'screen_idol_name', None) or configured.get('idol', ''))
+    target = getattr(overview, 'idol_name', None) or getattr(battle, 'screen_idol_name', None)
+    if not target:
+        target = _tower_action_params(context.get_node_data('IdolRoadNavigate')).get('idol', '').strip()
+    battle.resume_tower_after_date(target)
     resumed = ('IdolRoadResumeDate', 'IdolRoadResumeSaved', 'IdolRoadResumeBattle', 'IdolRoadFloorOverview',
                'IdolRoadFormationPage')
     override = {
         'IdolRoad': {'attach': dict(state, date_changes=count + 1)},
         node: {'next': list(dict.fromkeys((*resumed, *maa_next_nodes(context, node))))},
     }
-    start = (context.get_node_data('IdolRoadFloorOverview') or {}).get('custom_action_param') or {}
-    start = json.loads(start) if isinstance(start, str) else start
     if tower_game_day() != start.get('progress_day', interrupted_day):
         override['IdolRoadFloorOverview'] = {'custom_action_param': dict(start, advanced_floors=[])}
     return context.override_pipeline(override)
@@ -1883,10 +1914,7 @@ class IdolRoadResultContinue(CustomAction):
         if node not in ('IdolRoadAutoNext', 'IdolRoadRetry', 'IdolRoadResumeRanking', 'IdolRoadResumeFailedRanking',
                         'IdolRoadResumeClearRetry', 'IdolRoadResumeClear'):
             return False
-        get_node = getattr(context, 'get_node_data', lambda _: None)
-        floor = get_node('IdolRoadFloorOverview') or {}
-        config = floor.get('custom_action_param') or {}
-        config = json.loads(config) if isinstance(config, str) else config
+        config = _tower_action_params(context.get_node_data('IdolRoadFloorOverview'))
         attempts = _tower_attempts(context)
         battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
         battle.hiro_policy_route = True

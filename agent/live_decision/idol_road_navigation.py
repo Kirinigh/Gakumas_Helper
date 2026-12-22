@@ -318,7 +318,8 @@ class TowerLoadoutCache:
         from route.ownership import write_hif_record
 
         # Version 2 has no per-instance customization evidence.
-        write_hif_record(self.path, dict(version=3, day=loadout.day, formation=loadout.document))
+        write_hif_record(self.path, dict(version=3, day=loadout.day, formation=loadout.document,
+                                         observed_formation=loadout.observed))
 
     def reserve_engine_retry(self, loadout, attempts):
         # Consume this result before OK, even if its receipt is lost.
@@ -420,20 +421,33 @@ class TowerLoadoutCache:
                 write_hif_record(self.path, raw)
         return progress
 
-    def start_screen_challenge(self, layer, idol=None, *, sample_id=None):
+    def start_screen_challenge(self, layer, idol=None, *, sample_id=None, require_new=False):
         def start(prior):
             current = dict(layer=layer, idol=idol, count=0, best=0, result=None)
-            if sample_id is None:
+            if sample_id is None and not require_new:
                 return current
             if not isinstance(sample_id, str) or not sample_id or not idol or type(layer) is not int or layer <= 0:
                 raise ValueError('采样局身份不完整')
             if prior is not None:
-                if (prior.get('sample_id'), prior.get('idol'), prior.get('layer')) != (sample_id, idol, layer):
+                identity = prior.get('sample_id'), prior.get('idol'), prior.get('layer')
+                if require_new or identity != (sample_id, idol, layer):
                     raise ValueError('当前挑战尚未结束，不能替换为采样局')
                 return prior
             return {**current, 'sample_id': sample_id}
 
-        self._edit_screen_challenge(start)
+        progress = self._edit_screen_challenge(start)
+        if require_new:
+            return progress
+
+    def cancel_sample_start(self, reserved):
+        """Release only the unchanged, newly claimed sample before its first dispatch."""
+        def cancel(prior):
+            if (not prior or prior != reserved or not prior.get('sample_id') or prior.get('count') != 0
+                    or prior.get('result') is not None or prior.get('retry_pending')):
+                raise ValueError('采样局预留已变化，未清除挑战记录')
+            return None
+
+        self._edit_screen_challenge(cancel)
 
     @staticmethod
     def _require_sample(prior, layer, idol, sample_id):
@@ -551,7 +565,9 @@ class TowerLoadoutCache:
 
             if raw.get('retry_pending'):
                 raise ValueError('idol_road_engine_resume_unverified')
-            return engine_formation(raw['formation'], raw['day'])
+            # An imported or finished formation cannot stand in for a live reading.
+            observed = raw.get('observed_formation') if raw.get('active') else None
+            return engine_formation(raw['formation'], raw['day'], observed=tuple(observed) if observed else None)
         if raw.get('version') not in (1, 2) or (require_verified and raw['version'] != 2):
             raise ValueError('idol_road_retry_saved_formation_version')
         loadout = raw['loadout']

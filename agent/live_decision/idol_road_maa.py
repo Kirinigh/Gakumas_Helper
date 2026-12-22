@@ -784,8 +784,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 binding = resolve_rust_tower_stage(hiro_tables, self.loadout, observed_stage=stage)
             except RustTowerStageBindingMissing as error:
                 if algorithm == 'gakumas-engine':
-                    raise ValueError('idol_road_engine_stage_unbound') from error
-                if algorithm == 'rust-gnrpa':
+                    from .idol_road_engine import observed_engine_binding
+
+                    self.rust_stage = observed_engine_binding(self.loadout)
+                elif algorithm == 'rust-gnrpa':
                     require_uinet21_resources()
                     self.algorithm = 'uinet-2.1'
                     self.log(dict(event='idol_road_policy_fallback', requested_algorithm=algorithm,
@@ -3130,6 +3132,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
         def legal(request):
             nonlocal last_item_observation
+            if getattr(self, 'algorithm', None) == 'gakumas-engine':
+                self.loadout.check_visible_instances(request.card_slots)
             observed = self.live_screen.observation
             if last_item_observation != request.snapshot_id:
                 last_item_observation = request.snapshot_id

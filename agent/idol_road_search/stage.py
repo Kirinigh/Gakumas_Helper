@@ -154,16 +154,25 @@ class StageCatalog:
             raise ValueError("对手组与当前楼层绑定不符")
         if known.get("produce_item_ids") is not None and Counter(known["produce_item_ids"]) != Counter(fixed):
             raise ValueError("固定道具与当前楼层绑定不符")
-        # A rule-derived or partial record can describe an offline scenario, but
-        # cannot certify a concrete configuration for the live workflow.
+        # This flag describes the fixed Hiro record only. A current formation
+        # can resolve the missing fields independently of that record.
         complete = all(known.get(key) is not None for key in (
             "produce_exam_battle_config_id", "produce_exam_gimmick_effect_group_id",
             "produce_exam_battle_npc_group_id", "produce_item_ids", "exam_effect_type",
         ))
         return Stage(tower, layer, mechanic, effect, config, gimmick, npc_group, tuple(fixed), complete)
 
+    def observed_binding(self, stage: Stage):
+        """Fill Hiro's rule-derived fields from an already observed, resolved stage."""
+        row = self.tables.layer_exam(stage.tower_id, stage.layer, stage.mechanic)
+        if not row or not row.get("rivals"):
+            return None
+        config = self.master.battle_config(stage.config)
+        return dict(row, exam=stage.exam(), turns=config["turn"], source="formation",
+                    criteria=[config[key] for key in self.tables.COLUMNS])
+
     def validate(self, document) -> Stage:
-        """Validate the archive and expose incomplete bindings to the offline-only gate."""
+        """Check a loadout against the master. A document alone is not an observation."""
         if (document.get("produce_id") != "tower" or document.get("schema") != "gkms.exam_loadout.v1"
                 or type(document["layer"]) is not int):
             raise ValueError("仅支持偶像之路编成 JSON")

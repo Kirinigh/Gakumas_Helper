@@ -7,7 +7,6 @@ import time
 import unicodedata
 from types import SimpleNamespace
 from functools import lru_cache
-from itertools import permutations
 from collections import defaultdict
 
 import cv2
@@ -127,93 +126,197 @@ def _cost_values(business_id, frames, box):
     return tuple(row.value if row.status == "MEASURED" else None for row in readings)
 
 
+@lru_cache(maxsize=None)
+def _master_rows(table):
+    return {row["id"]: row for row in catalog().master.rows(table)}
+
+
+@lru_cache(maxsize=1)
+def _growth_steps():
+    grows = _master_rows("ProduceCardGrowEffect")
+    rows = catalog().master.rows("ProduceCardCustomize")
+    labels = {r["id"]: r["description"].replace(r"\n", "") for r in rows if r["customizeCount"] == 1}
+    # The first effect names the branch. setup._card applies every effect at
+    # the chosen tier, including compound edits and both ticks of a timer.
+    return {(row["id"], row["customizeCount"]): (labels.get(row["id"]), grows[ids[0]])
+            for row in rows if (ids := row["produceCardGrowEffectIds"]) and ids[0] in grows}
+
+
+# These are the same growth fields in the local effect DSL and in Hiro's master.
+_GROWTH_FIELDS = {
+    "LessonAdd": "score", "LessonCountAdd": "scoreTimes", "BlockAdd": "genki",
+    "ParameterBuffTurnAdd": "goodConditionTurns", "LessonBuffAdd": "concentration",
+    "ReviewAdd": "goodImpressionTurns", "AggressiveAdd": "motivation", "FullPowerPointAdd": "fullPowerCharge",
+    "ParameterBuffMultiplePerTurnAdd": "perfectConditionTurns", "StaminaConsumptionDownTurnAdd": "halfCostTurns",
+    "LessonDependExamReviewAdd": "scoreByGoodImpressionTurns", "LessonDependBlockAdd": "scoreByGenki",
+    "LessonDependExamCardPlayAggressiveAdd": "scoreByMotivation", "CostReduce": "cost",
+}
+_CHANGE_TYPES = {
+    "PlayTriggerChange": "条件変更", "PlayEffectTriggerChange": "条件変更",
+    "EffectAdd": "効果追加", "EffectChange": "効果変更", "CardStatusEnchantChange": "成長変更",
+    "PlayMovePositionTypeChange": "レッスン中1回の制限削除",
+}
+
+
+def _matches_growth(option, level, description, grow):
+    kind = grow["effectType"].removeprefix("ProduceCardGrowEffectType_")
+    field = _GROWTH_FIELDS.get(kind)
+    if field is None and kind.startswith("Cost") and kind.endswith("Reduce"):
+        field = "typedCost"
+    if field:
+        values = re.findall(rf"g\.{field}\+=([\d.]+)", option["effects"])
+        scale = 1000 if field.startswith("scoreBy") else 1
+        return level <= len(values) and float(values[level - 1]) * scale == grow["value"]
+    if kind == "InitialAdd":
+        return option["forceInitialHand"]
+    label = description or _CHANGE_TYPES.get(kind)
+    if not label or _compact(label) != _compact(option["name"]):
+        return False
+    if kind == "EffectAdd":
+        action = option["actions"] or option["effects"]
+        effect = _master_rows("ProduceExamEffect")[grow["playProduceExamEffectId"]]
+        if action.startswith("at:turn ") != (effect["effectType"] == "ProduceExamEffectType_ExamEffectTimer"):
+            return False
+        if "target:held" in action or "target:hand" in action:
+            zone = "hold" if "target:held" in action else "hand"
+            return effect["produceCardSearchId"] == "p_card_search-" + zone
+    return True
+
+
+def _official_branch(card, option, level):
+    # Prices can change without changing the applied effect. Only the selected
+    # level and this card's offered branches participate in the join.
+    matches = [branch for branch in card["produceCardCustomizeIds"]
+               if (step := _growth_steps().get((branch, level))) and _matches_growth(option, level, *step)]
+    if len(matches) != 1:
+        raise ValueError("技能卡定制分支与主数据未唯一对应")
+    return matches[0]
+
+
+_TRIGGER_PATTERNS = {
+    "LessonBuffUp": r"集中が(\d+)以上", "ParameterBuffUp": r"好調が(\d+)ターン以上",
+    "ReviewUp": r"好印象が(\d+)以上", "BlockUp": r"元気が(\d+)以上",
+}
+
+
+def _visible_value(effect_id):
+    effects = _master_rows("ProduceExamEffect")
+    effect = effects.get(effect_id)
+    if not effect:
+        return None
+    if effect["produceExamStatusEnchantId"]:
+        enchant = _master_rows("ProduceExamStatusEnchant").get(effect["produceExamStatusEnchantId"])
+        if not enchant or len(enchant["produceExamEffectIds"]) != 1:
+            return None
+        effect = effects[enchant["produceExamEffectIds"][0]]
+    if effect["effectType"] == "ProduceExamEffectType_ExamLessonDependExamReview":
+        return r"好印象の(\d+)%分", effect["effectValue1"] / 10
+    return None
+
+
+def _visible_change(grow):
+    """Derive the unchanged and final numbers from the actual master targets."""
+    if grow["effectType"] == "ProduceCardGrowEffectType_EffectChange":
+        targets = grow["targetPlayProduceExamEffectIds"]
+        if len(targets) != 1:
+            return None
+        old, new = _visible_value(targets[0]), _visible_value(grow["playProduceExamEffectId"])
+        if old and new and old[0] == new[0]:
+            return old[0], old[1], new[1]
+    targets = grow["targetPlayEffectProduceExamTriggerIds"]
+    if len(targets) == 1:
+        triggers = _master_rows("ProduceExamTrigger")
+        before = triggers[targets[0]]
+        after = triggers.get(grow["playProduceExamTriggerId"] or grow["playEffectProduceExamTriggerId"])
+        kinds = before["fieldStatusTypes"]
+        if after and len(kinds) == 1 and kinds == after["fieldStatusTypes"]:
+            pattern = _TRIGGER_PATTERNS.get(kinds[0].removeprefix("ProduceExamFieldStatusType_"))
+            if pattern and len(before["fieldStatusValues"]) == len(after["fieldStatusValues"]) == 1:
+                return pattern, before["fieldStatusValues"][0], after["fieldStatusValues"][0]
+    return None
+
+
+def _exclusive_change(card, text, count):
+    """Resolve single-choice threshold/effect changes even on older shared readers."""
+    if card["maxCustomizeCount"] != 1 or len(card["produceCardCustomizeIds"]) < 2:
+        return None
+    changes = {}
+    for branch in card["produceCardCustomizeIds"]:
+        step = _growth_steps().get((branch, 1))
+        change = _visible_change(step[1]) if step else None
+        if not change:
+            return None
+        changes[branch] = change
+    compact = _compact(text)
+    selected = []
+    for branch, (pattern, old, new) in changes.items():
+        values = {int(value) for value in re.findall(pattern, compact)}
+        # One confirmed badge and one exact changed value identify the edit.
+        # An omitted unchanged line is not a contradiction or a positive match.
+        if not values and count == 1:
+            continue
+        if values == {new}:
+            selected.append(branch)
+        elif values != {old}:
+            raise ValueError("卡片定制数值缺失或冲突")
+    if len(selected) != 1:
+        raise ValueError("无法唯一核对卡片详情中的定制数值")
+    return selected[0]
+
+
+def _detail_catalog(business_id, card):
+    """Use the master amount for direct numeric additions in this tooltip only."""
+    local = _customization_catalog()
+    options = [local.options[str(key)] for key in local.identity_catalog.available_customization_ids(business_id)]
+    edits = {}
+    for branch in card["produceCardCustomizeIds"]:
+        step = _growth_steps().get((branch, 1))
+        if not step or step[1]["effectType"] != "ProduceCardGrowEffectType_EffectAdd":
+            continue
+        label, grow = step
+        effect = _master_rows("ProduceExamEffect").get(grow["playProduceExamEffectId"])
+        if not effect or not effect["effectValue1"]:
+            continue
+        # Only a plain addition has the same semantics as a scalar DSL increment.
+        kind = effect["effectType"].removeprefix("ProduceExamEffectType_Exam")
+        field = _GROWTH_FIELDS.get(kind + "Add")
+        if not field:
+            continue
+        for option in options:
+            if option["name"] == label and re.fullmatch(rf"{field}\+=\d+", option["actions"]):
+                action = f'{field}+={effect["effectValue1"]}'
+                if action != option["actions"]:
+                    edits[option["id"]] = dict(option, actions=action)
+    if not edits:
+        return local
+    # Keep the shared reader and its other cards untouched.
+    return CustomizationCatalog([local.cards[str(business_id)]], [edits.get(o["id"], o) for o in options])
+
+
 def resolve_customizations(business_id, card, text, count, cost_values=None):
     if _compact(card["name"]) not in {_compact(line) for line in text.splitlines()}:
         raise ValueError(f"卡片标题与 {card['name']} 不符")
-    # Tower evidence requires all three frames. The arena reader permits a majority.
-    if cost_values is not None and (
-        len(cost_values) != 3 or any(type(value) is not int or value < 0 for value in cost_values)
-        or len(set(cost_values)) != 1
-    ):
-        raise ArenaCatalogError("卡面消耗需要三帧有效且一致")
-    resolver = customizations()
+    choice = _exclusive_change(card, text, count)
+    if choice:
+        if count not in (1, None):
+            raise ValueError("技能卡定制次数与主数据不一致")
+        return [{"id": choice, "customize_count": 1}]
+    local = _detail_catalog(business_id, card)
+    resolver = local.identity_catalog
     if count is None and cost_values is not None:
         resolved = resolver.resolve_effective_customizations_with_generic_cost_evidence(
             business_id, text, generic_cost_frame_values=cost_values)
     elif count is None:
         resolved = resolver.resolve_effective_customizations_without_badge_count(business_id, text)
     else:
-        resolved = resolver.resolve_effective_customizations(
-            business_id, text, expected_count=count)
+        resolved = resolver.resolve_effective_customizations(business_id, text, expected_count=count)
     if cost_values is not None:
-        # A missed optional effect line can otherwise falsely select a cost reduction.
         resolver.certify_card_face_generic_cost(business_id, resolved=resolved, frame_values=cost_values)
     total = sum(resolved.values())
     if not resolved or total > (card["maxCustomizeCount"] or 1) or (count is not None and total != count):
         raise ValueError("技能卡定制次数与主数据不一致")
-    key = (business_id, card["id"], card["upgradeCount"])
-    mapping = _customization_bindings().get(key, {})
-    if not resolved.keys() <= mapping.keys():
-        raise ValueError("技能卡定制分支与主数据未唯一对应")
-    return [{"id": mapping[option], "customize_count": level} for option, level in resolved.items()]
-
-
-@lru_cache(maxsize=1)
-def _customization_bindings():
-    """Join local options to master effects without assuming both lists use the same order."""
-    steps = defaultdict(list)
-    for row in catalog().master.rows("ProduceCardCustomize"):
-        steps[row["id"]].append((row["customizeCount"], row["producePoint"], tuple(row["produceCardGrowEffectIds"])))
-    # Distinct wrapper IDs can carry the same growth effects. Compare every level.
-    profiles = {branch: tuple(sorted(rows)) for branch, rows in steps.items()}
-    local = _customization_catalog()
-    faces = {cid: face for plan in _PLANS.values() for cid, face in gallery_faces(plan).items()}
-    candidates = []
-    effects_by_option = defaultdict(list)
-    options_by_effect = defaultdict(list)
-    for cid, face in faces.items():
-        branches = official_cards()[face]["produceCardCustomizeIds"]
-        if not branches or len(set(branches)) != len(branches):
-            continue
-        try:
-            rules = local.rules(str(cid))
-        except ValueError:
-            continue
-        prices = {key: tuple(enumerate(levels, 1)) for key, (_, levels) in rules.items()}
-        costs = {b: tuple((n, price) for n, price, _ in profiles.get(b, ())) for b in branches}
-        if len(prices) != len(costs):
-            continue
-        # Check each set of equally priced options separately. A disputed effect
-        # at a different price cannot silently replace the branch on this card.
-        for levels in set(prices.values()):
-            keys = tuple(k for k in rules if prices[k] == levels)
-            group = tuple(b for b in branches if costs[b] == levels)
-            if len(keys) != len(group):
-                continue
-            for key in keys:
-                effects_by_option[key].append({profiles[b] for b in group})
-            for b in group:
-                options_by_effect[profiles[b]].append(set(keys))
-            candidates.append(((cid, *face), keys, group))
-
-    # Equal prices alone cannot distinguish e.g. 好印象 from やる気. Require
-    # agreement across cards in at least one direction, with no contrary evidence.
-    forward = {key: set.intersection(*sets) for key, sets in effects_by_option.items()}
-    reverse = {effect: set.intersection(*sets) for effect, sets in options_by_effect.items()}
-
-    def compatible(key, branch):
-        effect = profiles[branch]
-        options, effects = reverse[effect], forward[key]
-        return bool(options or effects) and (not options or key in options) and (not effects or effect in effects)
-
-    result = defaultdict(dict)
-    for identity, keys, group in candidates:
-        # A card offers at most three branches. Only keep a unique one-to-one assignment.
-        matches = [dict(zip(keys, order, strict=True)) for order in permutations(group)
-                   if all(compatible(k, b) for k, b in zip(keys, order, strict=True))]
-        if len(matches) == 1:
-            result[identity].update(matches[0])
-    return result
+    return [{"id": _official_branch(card, local.options[key], level), "customize_count": level}
+            for key, level in resolved.items()]
 
 
 def _badge_digit(image, box):
@@ -343,8 +446,6 @@ def read_cards(battle, image, plan, *, fourth, bottom, report):
         entry = {"id": face[0], "upgrade_count": face[1]}
         count = badge_count(frames, box)
         if count != 0:
-            if (business_id, *face) not in _customization_bindings():
-                raise ValueError(f"暂无可核对的「{row['name']}」定制数据，已停止挑战")
             report(f"核对第 {card.row + 1} 行第 {card.column + 1} 张卡 {row['name']} 的定制")
             costs = _cost_values(business_id, frames, box)
             entry["customizes"] = read_detail(battle, image, box, business_id, row, count, costs)

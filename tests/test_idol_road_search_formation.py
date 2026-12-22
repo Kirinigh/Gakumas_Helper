@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from agent.live_decision import hiro_runtime, idol_road_maa
-from agent.idol_road_search import formation, navigation
+from agent.idol_road_search import setup, formation, navigation
 from agent.idol_road_search.stage import StageReading
 from agent.idol_road_search.store import fingerprint
 from agent.idol_road_search.engine import TowerEngine
@@ -209,15 +209,18 @@ def test_same_art_keeps_separate_customizations_and_needs_consistent_grade(monke
         formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
     assert len(host.jobs) == 4
     image[400:408, 180:188] = (0, 0, 255)
-    monkeypatch.setattr(formation, "_customization_bindings", lambda: {})
-    with pytest.raises(ValueError, match="暂无可核对"):
+    # A missing branch must not pre-empt reading the actual tooltip.
+    monkeypatch.setattr(formation, "_growth_steps", lambda: {})
+    host.ocr = lambda frame, **_: ocr(frame)
+    host.recognition = lambda *_: SimpleNamespace(filtered_results=ocr(tooltip))
+    with pytest.raises(ValueError, match="无法确认"):
         formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
-    assert len(host.jobs) == 4
+    assert host.jobs == ["tower-card-detail", "tower-close-card-detail"] * 3
     # An uncustomized copy needs only an exact grade and identity.
     monkeypatch.setattr(formation, "badge_count", lambda frames, box: 0)
     plain = formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
     assert len(plain) == 2 and all("customizes" not in card for card in plain)
-    assert len(host.jobs) == 4
+    assert len(host.jobs) == 6
 
 
 @pytest.mark.parametrize(("cid", "plan", "body", "cost", "effect"), [
@@ -229,14 +232,27 @@ def test_same_art_keeps_separate_customizations_and_needs_consistent_grade(monke
     (339, PlanType.LOGIC, "好印象の230%分パラメータ上昇\n元気の70%分パラメータ上昇", None,
      "lesson_depend_exam_review_add-800"),
     (393, PlanType.ANOMALY, "元気+10", 0, "cost_reduce-2"),
+    (113, PlanType.SENSE, "好調7ターン\nパラメータ+6", 3, "exam_lesson-0006-01"),
+    (173, PlanType.LOGIC, "好印象+7\n好印象の60%分パラメータ上昇", None, "exam_lesson_depend_exam_review-0600"),
+    (259, PlanType.LOGIC, "好印象+5\nやる気+7", None, "aggressive_add-3"),
+    (297, PlanType.LOGIC, "やる気+4\n好印象+8", None, "review_add-3"),
+    (339, PlanType.LOGIC, "好印象の150%分パラメータ上昇\n元気の110%分パラメータ上昇", None,
+     "lesson_depend_block_add-400"),
+    (393, PlanType.ANOMALY, "元気+14", 2, "block_add-4"),
+    (393, PlanType.ANOMALY, "元気+10\n保留のスコア値増加+3", 2, "search-hold-all-0_0-g_effect-lesson_add-3"),
     (35, PlanType.SENSE, "パラメータ+29", 4, "lesson_add-6"),
+    (35, PlanType.SENSE, "パラメータ+23\n元気+9", 4, "exam_block-0009"),
+    (219, PlanType.SENSE, "パラメータ+48\nターン追加+1", None, "exam_extra_turn"),
+    (219, PlanType.SENSE, "パラメータ+48\nスキルカード使用数追加+1", None, "exam_playable_value_add-01"),
+    (499, PlanType.ANOMALY, "全力値+3\n消費体力減少2ターン", None, "exam_stamina_consumption_down-02"),
 ])
 def test_effect_mapping_survives_reordered_local_branches(cid, plan, body, cost, effect):
     card = formation.official_cards()[formation.gallery_faces(plan)[cid]]
     costs = (cost,) * 3 if cost is not None else None
     resolved = formation.resolve_customizations(cid, card, card["name"] + "\n" + body, 1, costs)
     assert len(resolved) == 1 and resolved[0]["customize_count"] == 1
-    assert effect in resolved[0]["id"]
+    instance, _ = setup._card(0, dict(id=card["id"], upgrade_count=1, customizes=resolved))
+    assert effect in instance["customizeGrowEffectIds"][0]
 
 
 def test_customization_requires_exact_title_verified_cost_and_consistent_branch():
@@ -244,15 +260,140 @@ def test_customization_requires_exact_title_verified_cost_and_consistent_branch(
     with pytest.raises(ValueError, match="标题"):
         formation.resolve_customizations(113, card, "始まりの合図++\n好調8ターン", 1, (3, 3, 3))
     with pytest.raises(ValueError):
-        formation.resolve_customizations(113, card, "始まりの合図+\n好調7ターン", 1, (1, 3, 1))
+        formation.resolve_customizations(113, card, "始まりの合図+\n好調7ターン", 1, (1, 3, None))
+    with pytest.raises(ValueError):
+        formation.resolve_customizations(113, card, "始まりの合図+\n好調7ターン", 1, (3, 3, 3))
     with pytest.raises(ValueError, match="定制次数"):
         formation.resolve_customizations(113, dict(card, maxCustomizeCount=1), "始まりの合図+\n好調10ターン", 2, (3,) * 3)
+    # The local price is 70, the master price 100. The visible growth is the same.
     changed = formation.official_cards()[formation.gallery_faces(PlanType.LOGIC)[153]]
+    branch, = formation.resolve_customizations(153, changed, "届いて！+\n元気の500%分パラメータ上昇\n体力消費1", 1)
+    assert "lesson_depend_block_add-1000" in branch["id"]
+
+
+@pytest.mark.parametrize("accept_majority", [False, True])
+def test_tower_uses_the_installed_cost_reader_verdict(monkeypatch, accept_majority):
+    # The development catalog needs three equal values. The shipped catalog
+    # accepts two equal values. The tower must pass all frames through unchanged.
+    card = formation.official_cards()[formation.gallery_faces(PlanType.SENSE)[113]]
+    reader = formation.customizations()
+    check = Mock(side_effect=None if accept_majority else formation.ArenaCatalogError("disagreed"))
+    monkeypatch.setattr(reader, "certify_card_face_generic_cost", check)
+    args = 113, card, "始まりの合図+\n好調7ターン", 1, (1, 3, 1)
+    if accept_majority:
+        branch, = formation.resolve_customizations(*args)
+        assert "cost_reduce-2" in branch["id"]
+    else:
+        with pytest.raises(formation.ArenaCatalogError, match="disagreed"):
+            formation.resolve_customizations(*args)
+    check.assert_called_once_with(113, resolved={"29": 1}, frame_values=args[-1])
+
+
+def test_master_amount_stays_local_to_the_card_with_a_different_effect():
+    shared = formation._customization_catalog()
+    card = formation.official_cards()[formation.gallery_faces(PlanType.SENSE)[35]]
+    with pytest.raises(ValueError):
+        formation.resolve_customizations(35, card, "ハイタッチ+\nパラメータ+23\n元気+4", 1, (4,) * 3)
+    assert shared.options["27"]["actions"] == "genki+=4"
+
+
+def test_unrelated_branch_conflict_cannot_block_a_selected_growth():
+    card = formation.official_cards()[formation.gallery_faces(PlanType.LOGIC)[47]]
+    options = formation._customization_catalog().options
+    # Local generic cost -2 is not master stamina cost -1.
     with pytest.raises(ValueError, match="分支"):
-        formation.resolve_customizations(153, changed, "届いて！+\n元気の500%分パラメータ上昇\n体力消費1", 1)
-    # Two same-price one-off effects have no independent correspondence.
-    key = (778, *formation.gallery_faces(PlanType.LOGIC)[778])
-    assert key not in formation._customization_bindings()
+        formation._official_branch(card, options["29"], 1)
+    assert "lesson_depend_block_add" in formation._official_branch(card, options["67"], 1)
+
+
+def test_repeated_growth_labels_use_their_actual_target_and_tier():
+    card = formation.official_cards()[formation.gallery_faces(PlanType.ANOMALY)[425]]
+    options = formation._customization_catalog().options
+    assert "search-hold" in formation._official_branch(card, options["44"], 1)
+    assert "search-hand" in formation._official_branch(card, options["45"], 1)
+    card = formation.official_cards()[formation.gallery_faces(PlanType.ANOMALY)[393]]
+    key = formation._official_branch(card, options["77"], 3)
+    instance, _ = setup._card(0, dict(id=card["id"], upgrade_count=1,
+        customizes=[{"id": key, "customize_count": 3}]))
+    assert instance["customizeGrowEffectIds"][0].endswith("g_effect-lesson_add-11")
+
+
+@pytest.mark.parametrize(("cid", "plan", "detail", "effect"), [
+    (778, PlanType.LOGIC, "好印象が6以上の場合、使用可\n好印象強化+200%（4ターン）\n好印象の100%分パラメータ上昇",
+     "g_effect-play_trigger_change-e_trigger-none-review_up-10-e_trigger-none-review_up-6"),
+    (778, PlanType.LOGIC, "好印象が10以上の場合、使用可\n直接効果で好印象が増加後、好印象の１３０％分\nパラメータ上昇",
+     "g_effect-p_card-02-act-3_187-enc_1"),
+    (625, PlanType.SENSE, "集中が10以上の場合、次のターン\n好調が12ターン以上の場合、2ターン後",
+     "g_effect-play_effect_trigger_change-e_trigger-none-lesson_buff_up-15-e_trigger-none-lesson_buff_up-10"),
+    (625, PlanType.SENSE, "集中が15以上の場合、次のターン\n好調が8ターン以上の場合、2ターン後",
+     "g_effect-play_effect_trigger_change-e_trigger-none-parameter_buff_up-12-e_trigger-none-parameter_buff_up-8"),
+])
+def test_same_price_detail_reaches_the_intended_engine_effect(monkeypatch, cid, plan, detail, effect):
+    face = formation.gallery_faces(plan)[cid]
+    card = formation.official_cards()[face]
+    # Change only the master branch order. Both the scan and the recheck must
+    # identify the effect even when the badge digit was obscured.
+    monkeypatch.setitem(card, "produceCardCustomizeIds", list(reversed(card["produceCardCustomizeIds"])))
+    for count in (1, None):
+        custom = formation.resolve_customizations(cid, card, card["name"] + "\n" + detail, count)
+        instance, _ = setup._card(0, dict(id=face[0], upgrade_count=face[1], customizes=custom))
+        assert instance["customizeCount"] == 1
+        assert instance["customizeGrowEffectIds"] == [effect]
+
+
+@pytest.mark.parametrize("detail", [
+    "好印象が10以上\n好印象の100%分パラメータ上昇",
+    "好印象が6以上\n好印象の130%分パラメータ上昇",
+    "好印象が10以上\n好印象の30%分パラメータ上昇",
+    "好印象が6以上\n好印象が10以上\n好印象の100%分パラメータ上昇",
+    "好印象が6以上\n好印象の135%分パラメータ上昇",
+    "好印象強化+200%（4ターン）",
+])
+def test_tied_branches_reject_stale_cut_off_or_conflicting_evidence(detail):
+    card = formation.official_cards()[formation.gallery_faces(PlanType.LOGIC)[778]]
+    with pytest.raises(ValueError):
+        formation.resolve_customizations(778, card, card["name"] + "\n" + detail, 1)
+
+
+def test_unknown_equal_price_growth_never_defaults_to_list_order(monkeypatch):
+    card = formation.official_cards()[formation.gallery_faces(PlanType.LOGIC)[778]]
+    effect = formation._master_rows("ProduceExamEffect")["e_effect-exam_lesson_depend_exam_review-1300-01"]
+    monkeypatch.setitem(effect, "effectValue1", 1200)
+    with pytest.raises(ValueError, match="数值"):
+        formation.resolve_customizations(778, card, card["name"] + "\n好印象が10以上\n好印象の130%分", 1)
+    branch, = formation.resolve_customizations(778, card, card["name"] + "\n好印象が10以上\n好印象の120%分", 1)
+    assert branch["id"] == card["produceCardCustomizeIds"][1]
+
+
+def test_equal_price_with_conflicting_timing_stays_unbound():
+    # The local option says next turn. The offered master effect fires immediately.
+    card = formation.official_cards()[formation.gallery_faces(PlanType.ANOMALY)[499]]
+    with pytest.raises(ValueError, match="分支"):
+        formation.resolve_customizations(499, card, card["name"] + "\n全力値+3\n次のターン、温存に変更", 1)
+
+
+@pytest.mark.parametrize("detail", [
+    "集中が10以上\n好調が8ターン以上", "集中が15以上\n好調が12ターン以上", "集中が15以上",
+])
+def test_conditional_pair_needs_one_visible_change(detail):
+    card = formation.official_cards()[formation.gallery_faces(PlanType.SENSE)[625]]
+    with pytest.raises(ValueError):
+        formation.resolve_customizations(625, card, card["name"] + "\n" + detail, 1)
+
+
+@pytest.mark.parametrize(("cid", "plan", "detail", "growth"), [
+    (778, PlanType.LOGIC, "好印象が6以上の場合、使用可", "review_up-6"),
+    (778, PlanType.LOGIC, "好印象の130%分パラメータ上昇", "enc_1"),
+    (625, PlanType.SENSE, "集中が10以上", "lesson_buff_up-10"),
+])
+def test_confirmed_badge_and_positive_value_survive_a_missing_unchanged_line(cid, plan, detail, growth):
+    card = formation.official_cards()[formation.gallery_faces(plan)[cid]]
+    text = card["name"] + "\n" + detail
+    custom = formation.resolve_customizations(cid, card, text, 1)
+    instance, _ = setup._card(0, dict(id=card["id"], upgrade_count=1, customizes=custom))
+    assert instance["customizeGrowEffectIds"][0].endswith(growth)
+    with pytest.raises(ValueError):
+        formation.resolve_customizations(cid, card, text, None)
 
 
 def test_gallery_crosswalk_uses_plan_grade_and_asset_for_each_card(monkeypatch):
@@ -296,7 +437,7 @@ def test_scrolled_rows_without_lower_border_need_two_distinct_edges():
 
 @pytest.mark.parametrize("missing", ["produce_exam_gimmick_effect_group_id", "produce_exam_battle_npc_group_id",
                                      "produce_item_ids", "exam_effect_type"])
-def test_incomplete_hiro_binding_remains_offline(monkeypatch, missing):
+def test_incomplete_hiro_binding_is_not_a_fixed_record(monkeypatch, missing):
     host = formation_host(monkeypatch)
     doc = formation.read_formation(host, target="", layer=8, report=Mock())
     db = formation.catalog()
