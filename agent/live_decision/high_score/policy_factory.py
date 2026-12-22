@@ -7,9 +7,9 @@ from collections.abc import Callable
 from .contracts import BattleStrategy, DecisionRequest
 
 if __package__.startswith('agent.'):
-    from ...route.battle_policy import FAST_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
+    from ...route.battle_policy import FAST_PROFILE, CHINAI_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
 else:
-    from route.battle_policy import FAST_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
+    from route.battle_policy import FAST_PROFILE, CHINAI_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
 
 def _hif_network(profile, *, context, event, catalog_path):
     from .hif_fast_native import HifFastNativePolicy, observed_exam_context
@@ -167,6 +167,7 @@ class NativePolicy:
     observation_version: int | None
     open_search: Callable | None = None
     open_strategy: Callable[[DecisionRequest], BattleStrategy] | None = None
+    open_session_strategy: Callable | None = None
 
 
 def _native_network(profile, *, model=None, exam=None):
@@ -175,6 +176,20 @@ def _native_network(profile, *, model=None, exam=None):
     v2 = profile in ('uinet-2.1', UINET21_PROFILE)
     loader = load_uinet21 if v2 else load_model
     return NativePolicy(loader(native_rules=True) if model is None else model, 2 if v2 else 1)
+
+
+def _native_chinai(_profile, *, model=None, exam=None):
+    from agent.route.chinai77 import current_campaign
+    from agent.route.chinai77_policy import IDOL
+
+    campaign = current_campaign()
+    if (campaign is None or not isinstance(exam, dict) or exam.get('idol') != IDOL
+            or exam.get('produce') not in ('produce-007', 'produce-008') or exam.get('lesson')):
+        raise ValueError('chinai77_requires_active_hif_exam')
+    if getattr(campaign, 'strict', False):
+        return NativePolicy(None, 2, open_session_strategy=campaign.open_battle)
+    fallback = _native_network('uinet-2.1', model=model, exam=exam)
+    return NativePolicy(fallback.model, fallback.observation_version, open_session_strategy=campaign.open_battle)
 
 
 def _native_rust(_profile, *, model=None, exam=None):
@@ -220,6 +235,7 @@ def _hif_joint_search(_profile, *, context, event, catalog_path):
 
 
 _PROVIDERS = {
+    CHINAI_PROFILE: {'native': _native_chinai},
     'uinet-1.1': {'python': _python_network, 'native': _native_network},
     'uinet-2.1': {'python': _python_network, 'native': _native_network},
     'strong': {'python': _python_strong},
@@ -244,6 +260,8 @@ def shared_policy_builder(profile):
 def supports_native_policy(profile, *, cultivation=False):
     if not isinstance(profile, str):
         return False
+    if profile == CHINAI_PROFILE:
+        return cultivation
     providers = _PROVIDERS.get(profile, {})
     return ('native' in providers or 'shared' in providers) and (not cultivation or profile != 'rust-gnrpa')
 

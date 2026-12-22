@@ -93,6 +93,9 @@ class NativeTowerRules:
         self.master = _master()
         self.uiobs = uiobs
         self.new_exam = new_exam
+        self.start_enchants = None
+        self.prepare_opening_deck = None
+        self.opening_hand_bases = {}
         self.to_native = to_native
         self.parse_deck_entry = parse_deck_entry
         self.stage = stage
@@ -171,6 +174,8 @@ class NativeTowerRules:
             raise ValueError(error)
         bound = set()
         deck = []
+        slots = dict(opening.card_slots)
+        hand_upgrades = {}
         for ref in initial.deck.all_cards:
             identifier, up, custom = self.parse_deck_entry(_deck_entry(ref, self.kernel, native=True))
             form = identifier, up
@@ -182,16 +187,24 @@ class NativeTowerRules:
                     raise ValueError(error)
                 custom = attested
                 bound.add(form)
+            base = self.opening_hand_bases.get(slots.get(ref.instance_id))
+            if base is not None:
+                if base[0] != identifier or base[1] >= up:
+                    raise ValueError('opening support upgrade does not match the hand slot')
+                hand_upgrades[ref.instance_id], up = up, base[1]
             card = ExamCard(self.master, identifier, up, guid=ref.instance_id)
             card.custom_override = [{'id': cid, 'count': count} for cid, count in custom.items()] or None
             deck.append(card)
         if bound != customizations.keys():
             raise ValueError(error)
+        if self.prepare_opening_deck is not None and initial.deck.knowledge == DeckKnowledge.KNOWN_COMPOSITION:
+            self.prepare_opening_deck(self, deck)
         attributes = [ATTRIBUTES.index(attr) + 1 for attr in initial.turn_attributes]
         exam = self.new_exam(None, self.master, 0, deck=deck, max_stamina=initial.max_stamina,
             stamina=initial.max_stamina, plan_type=PLAN_CODES[opening.plan_type.value],
             turn_types=attributes, bonus_permil=dict(enumerate(loadout.overview.multiplier_permils, 1)),
-            items=[wire for _, wire in self.items], gimmicks=[self.stage.identity] if self.stage else (),
+            items=[wire for _, wire in self.items], start_enchants=self.start_enchants,
+            gimmicks=[self.stage.identity] if self.stage else (),
             drinks=[self.drink_forms[cid] for cid in initial.drinks], exam_type=getattr(loadout, 'exam_type', 1))
         for local_id, wire_id in self.items:
             scheduled = [effect for effect in exam.status.effects
@@ -209,6 +222,10 @@ class NativeTowerRules:
             pool.remove(guid)
         native.set_zone('hand', hand)
         native.set_zone('deck', pool)
+        # Hiro sim.track._order_hand uses set_card_upgrade for the observed
+        # total. The native engine clears the support bonus on leaving hand.
+        for guid, total in hand_upgrades.items():
+            native.set_card_upgrade(guid, total)
         _read_resources(native, initial.score, initial.stamina, initial.genki, dict(statuses), status_slots=status_slots)
         return NativeTowerSession(self, native, model, loadout, observed_types)
 
@@ -441,12 +458,54 @@ class NativeTowerSession:
         trial = self._fork(before, action, None)
         return trial if isinstance(trial, NativeChoice) else None
 
+    def _observed_move_grades(self, before, action, cards_by_slot):
+        """Reconcile an observed grade difference without allocating or moving cards."""
+        menu = self.pending_choice(before, action)
+        if (menu is None or menu.effect_type != 9 or menu.destination != 1
+                or len(menu.cards) != len(cards_by_slot)):
+            return None
+        visible = Counter(cards_by_slot.values())
+        predicted = Counter(c.card_id for c in menu.cards)
+        if visible == predicted:
+            return None
+        forms = {cid: key for key, ids in self.rules.cards.items() for cid in ids}
+        if any(cid not in forms for cid in visible.keys() | predicted.keys()):
+            return None
+        # The game can show the same card twice, once permanently upgraded and
+        # once with a randomly projected upgrade. Hiro's mutator cannot lower
+        # the permanent copy. Only accept a uniquely reversible correction.
+        native = self.native.clone()
+        surplus = predicted - visible
+        for cid in (visible - predicted).elements():
+            wire, grade = forms[cid]
+            candidates = []
+            for card in menu.cards:
+                guid = card.instance_id
+                if not surplus[card.card_id] or forms[card.card_id][0] != wire:
+                    continue
+                trial = native.clone()
+                if trial.set_card_upgrade(guid, grade) and trial.card_info(guid)[:2] == (wire, grade):
+                    candidates.append((card.card_id, trial))
+            if len(candidates) != 1:
+                return None
+            old, native = candidates[0]
+            surplus[old] -= 1
+        physical = {int(slot): cid for slot, cid in cards_by_slot.items()}
+        self.move_deck = ObservedMoveDeck(before.snapshot_id, action, menu.effect, native, {}, physical)
+        actual = self.pending_choice(before, action)
+        if actual is None or actual.effect != menu.effect or Counter(c.card_id for c in actual.cards) != visible:
+            self.move_deck = None
+            return None
+        return actual
+
     def bind_observed_move_cards(self, before, action, cards_by_slot):
-        """Supply visible cards missing from an incomplete deck before replaying the drink."""
-        if (not cards_by_slot or self.unread_formation_cards == 0 or self.choice_receipts
+        """Supply visible cards or grades before simulating an already consumed drink."""
+        if (not cards_by_slot or self.choice_receipts
                 or action.kind is not ActionKind.USE_DRINK
                 or getattr(self, 'confirmed_drink', None) != (before.snapshot_id, action)):
             return self.pending_choice(before, action)
+        if self.unread_formation_cards == 0:
+            return self._observed_move_grades(before, action, cards_by_slot)
         master = self.rules.master
         drink = master.drink(self.rules.drink_forms[action.drink_id])
         effects = [master.effect(effect) for key in drink['produceDrinkEffectIds']
@@ -1997,16 +2056,28 @@ class NativeTowerSession:
         if not missing or missing - explicit:
             return None
 
-        # Upgrade surviving instances only when the whole hand still agrees by
-        # card family. Do not infer an upgrade across a draw or a duplicate.
+        # Synchronize instances only when the hand agrees by family.
         families = Counter(self._base_card_id(cid) for cid in frame.hand)
         if families != Counter(self._base_card_id(refs[guid].card_id) for guid in hand):
             return None
         survivors = set(self.native.zone('hand')) & set(hand)
         retained = [card for card in before.state.deck.hand if card.instance_id != played]
-        stable_survivors = (hand == [card.instance_id for card in retained]
-                            and tuple(self._base_card_id(card.card_id) for card in retained) ==
-                            tuple(self._base_card_id(cid) for cid in frame.hand))
+        kept = len(retained)
+        stable_prefix = (hand[:kept] == [card.instance_id for card in retained]
+                         and tuple(self._base_card_id(card.card_id) for card in retained) ==
+                         tuple(self._base_card_id(cid) for cid in frame.hand[:kept]))
+        stable_survivors = stable_prefix and kept == len(hand)
+        # The same action may draw and upgrade a card. _observed_draw_prefix
+        # has already selected the original instances, including base grades.
+        drawn = (stable_prefix and kept < len(hand) and self.exam.get('produce') in ('produce-007', 'produce-008')
+                 and set(hand[kept:]) <= set(self.native.zone('deck')))
+        if stable_survivors or drawn:
+            # Use Hiro's _order_hand, never infer a covered sibling's grade.
+            siblings = {base for cid in missing if families[base := self._base_card_id(cid)] > 1}
+            if (drawn or siblings) and all(
+                    slot in frame.explicit_upgrade_slots and slot not in frame.estimated_upgrade_slots
+                    for slot, cid in enumerate(frame.hand) if self._base_card_id(cid) in siblings):
+                return self._match_hif_turn_hand(before, action, frame, predicted, set(), allow_swaps=False)
         if not stable_survivors and not self._confirmed_same_turn_play(before, action, frame, predicted, previous_frame):
             return None
         old_grave = set(self.native.zone('grave')) & set(predicted.zone('grave'))
@@ -2024,7 +2095,13 @@ class NativeTowerSession:
 
     def _upgrade_observed_card(self, trial, guid, cid):
         wire, current = trial.card_info(guid)[:2]
-        grade = current + 1
+        # Hiro sim.track._order_hand uses the total visible grade. Multiple
+        # support triggers can raise a retained + directly to +++ in one play.
+        grades = [level for (key, level), options in self.rules.cards.items()
+                  if key == wire and level > current and cid in options]
+        if len(grades) != 1:
+            return False
+        grade, = grades
         upgrade = getattr(trial, 'set_card_upgrade', None)
         return (tuple(self.rules.cards.get((wire, grade), ())) == (cid,) and upgrade is not None
                 and upgrade(guid, grade) and trial.card_info(guid)[:2] == (wire, grade))
@@ -2093,9 +2170,11 @@ class NativeTowerSession:
         # against the confirmation. Do not invent a second form on that pass.
         covered_draw = (self.exam['produce'] == 'produce-008' and same_turn
                         and len(frame.hand) >= len(predicted_hand) and frame.estimated_upgrade_slots)
-        if (self.exam['produce'] == 'tower' and (same_turn or confirmed_draw)) or covered_draw:
+        hif_draw = self.exam['produce'] in ('produce-007', 'produce-008') and confirmed_draw and limit == 0
+        if (self.exam['produce'] == 'tower' and (same_turn or confirmed_draw)) or covered_draw or hif_draw:
             old_hand = set(self.native.zone('hand')) if same_turn else set()
-            tracked = {refs[guid].card_id for guid in predicted_hand if guid in old_hand} if same_turn else known
+            tracked = (known if not same_turn or hif_draw else
+                       {refs[guid].card_id for guid in predicted_hand if guid in old_hand})
             families = {self._base_card_id(cid) for cid in tracked}
             if any(self._base_card_id(cid) in families for cid in missing.keys() - known):
                 # A known card with a different grade must be rebound to its
@@ -2129,8 +2208,45 @@ class NativeTowerSession:
             predicted.set_zone('deck', pool)
         return learned
 
+    def _match_hif_turn_hand(self, before, action, frame, predicted, eligible_grave, *, allow_swaps=True):
+        """Let Hiro match by official ID and then adjust the dealt copies' support grades."""
+        from types import SimpleNamespace
+
+        track = hiro_module('sim.track')
+        forms = {cid: form for form, ids in self.rules.cards.items() for cid in ids}
+        if any(cid not in forms for cid in frame.hand):
+            return None
+        visible = [(forms[cid][0], forms[cid][1] if slot not in frame.estimated_upgrade_slots
+                    and (not forms[cid][1] or slot in frame.explicit_upgrade_slots) else None)
+                   for slot, cid in enumerate(frame.hand)]
+        trial = predicted.clone()
+        grave = trial.zone('grave')
+        zones = {'hand': trial.zone('hand'), 'deck': trial.zone('deck'),
+                 'grave': [guid for guid in grave if guid in eligible_grave]}
+        env = SimpleNamespace(rx=trial, zones=zones,
+                              cards={guid: f'{wire}@{up}' for guid, wire, up, _ in trial.cards_info()})
+        notes = []
+        if not track._match(env, visible):
+            if not allow_swaps:
+                return None
+            # Mirror SimTracker._advance: try the draw pile before discards,
+            # keeping the just-played instance outside the swap pool.
+            if track._swap_in(env, [wire for wire, _ in visible], notes) is None:
+                return None
+            swapped = iter(zones['grave'])
+            trial.set_zone('grave', [next(swapped) if g in eligible_grave else g for g in grave])
+            trial.set_zone('deck', zones['deck'])
+            trial.set_zone('hand', zones['hand'])
+        track._order_hand(env, visible, notes)
+        trial.set_zone('hand', zones['hand'])
+        step = self._match(before, action, frame, trial)
+        if step is not None:
+            self.observed_delta['hand_rebound'] = 1
+        return step
+
     def _match_confirmed_turn_draw(self, before, action, frame, predicted, previous_frame, confirmed_card):
-        if (self.exam['produce'] != 'tower' or predicted.ended or not frame.end_available or not frame.hand
+        if (self.exam['produce'] not in ('tower', 'produce-007', 'produce-008')
+                or predicted.ended or not frame.end_available or not frame.hand
                 or previous_frame is None or previous_frame.frame_id != before.snapshot_id
                 or frame.frame_id == previous_frame.frame_id
                 or frame.turns != previous_frame.turns - 1 or frame.turns != before.state.turns_remaining - 1
@@ -2150,6 +2266,8 @@ class NativeTowerSession:
         new_discards = sorted((guid for guid in grave if guid != played and (guid in old_hand or guid not in old_ids)),
                               key=lambda guid: guid not in old_ids)
         eligible_grave = (set(grave) & set(self.native.zone('grave'))).union(new_discards)
+        if self.exam['produce'] in ('produce-007', 'produce-008'):
+            return self._match_hif_turn_hand(before, action, frame, predicted, eligible_grave)
         pool = hand + predicted.zone('deck') + sorted(eligible_grave)
         refs = self._cards(predicted, before.state, frame.hand)
         visible = Counter(frame.hand)
@@ -2185,7 +2303,7 @@ class NativeTowerSession:
             # A complete HIF turn can show the normal three cards even when
             # a projected extra draw did not fire. Follow Hiro's visible draw
             # and return unobserved instances to the deck below.
-            full_hif_draw = (self.exam['produce'] == 'produce-008' and len(frame.hand) >= 3
+            full_hif_draw = (self.exam['produce'] in ('produce-007', 'produce-008') and len(frame.hand) >= 3
                              and frame.frame_id != before.snapshot_id
                              and frame.turns == before.state.turns_remaining - 1)
             if shortfall > 0 and not full_hif_draw:
@@ -2317,7 +2435,7 @@ class NativeTowerSession:
         trial = type(trial)(master_path(self.rules.master), json.dumps(snapshot))
         return self._match(before, action, frame, trial)
 
-    def observed_grades(self, before, frame, grades):
+    def observed_grades(self, before, frame, grades, *, visible_titles):
         """Correct visible grades without replacing the physical card instances."""
         from gakumas_exam.native import master_path
 
@@ -2335,15 +2453,21 @@ class NativeTowerSession:
             if (difference := grade - rx.card_info(guid)[1]) != 0:
                 corrections[guid] = difference
         if corrections:
-            if self.unread_formation_cards == 0:
-                return None
-            # Hiro's mutator never changes base upgrades. A card learned from
-            # the screen can have been registered with the wrong base grade.
+            # Hiro's mutator only changes support grades. A red illustration
+            # in an acquisition grid can be mistaken for a permanent plus.
+            visible_bases = {slots[i] for i in visible_titles if grades.get(i) == 0}
             state = json.loads(rx.export_json())
             for card in state['cards']:
                 if (difference := corrections.get(card['guid'])) is None:
                     continue
-                if not card['guid'].startswith('gen-') or card['play_count'] or card['base_upgrade'] + difference < 0:
+                learned = self.unread_formation_cards != 0 and card['guid'].startswith('gen-')
+                base_misread = (
+                    self.exam.get('produce') in ('produce-007', 'produce-008')
+                    and card['guid'] in visible_bases
+                    and card['guid'].startswith('formation:') and card['base_upgrade'] == 1 and difference == -1
+                    and not (card['tmp_upgrade'] or card['support_upgrades'] or card['custom_override']
+                             or card['customize_counts']))
+                if (not (learned or base_misread) or card['play_count'] or card['base_upgrade'] + difference < 0):
                     return None
                 card['base_upgrade'] += difference
             rx = type(rx)(master_path(self.rules.master), json.dumps(state))

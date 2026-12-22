@@ -552,7 +552,7 @@ def run_native_qualifier(context, argv, options):
     from live_decision.hif_capture_adapter import adapt_hif_context
 
     from .hiro_hif import finish_hiro_qualifier
-    from .bootstrap import _endpoint, _product_paths, _instance_endpoint
+    from .bootstrap import _endpoint, _PinnedContext, _product_paths, _instance_endpoint
     from .ownership import write_hif_record, locked_hif_record
     from .hiro_product import prepare_auto_qualifier
     from .hiro_formation import auto_formation_selected
@@ -589,6 +589,10 @@ def run_native_qualifier(context, argv, options):
     value = FormationValue.load(os.path.expandvars(value_path), plan['attribute']) if value_path else None
     path, runtime, maa = _product_paths()
     task_id = argv.task_detail.task_id
+    # As in the full campaign, borrow one Maa controller for the whole task.
+    # Re-fetching it during authorisation can invalidate the capture adapter's
+    # handle. Endpoint metadata and task status are still read on every call.
+    context = _PinnedContext(context)
     endpoint = _instance_endpoint(_endpoint(context, expected_maa=maa))
 
     def authorised():

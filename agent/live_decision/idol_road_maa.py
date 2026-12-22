@@ -166,6 +166,13 @@ class TowerScreen:
     skip: tuple | None
     drinks: dict
 
+    @property
+    def visible_titles(self):
+        """Only an unobscured suffix can disprove a permanent formation plus."""
+        return frozenset(slot for slot, (left, _, width, _) in enumerate(self.boxes)
+                         if slot not in self.observation.estimated_upgrade_slots
+                         and (slot + 1 == len(self.boxes) or self.boxes[slot + 1][0] >= left + width - 4))
+
 
 @dataclass(frozen=True)
 class TowerPreparation:
@@ -978,7 +985,25 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         except ValueError:
             return None
 
+    def _move_thumbnail(self, image, box):
+        """Move lists have square cards and a right-hand badge, not a hand title strip."""
+        forms = getattr(getattr(self, 'native_rules', None), 'cards', None)
+        if not forms or not isinstance(image, np.ndarray) or box[2] != box[3]:
+            return None
+        x, y, width, height = box
+        cell = image[y:y + height, x:x + width]
+        if cell.shape[:2] != (height, width):
+            return None
+        grade = hiro_module('vision.deck')._plus(cell)
+        if grade is None:
+            return None
+        wire = load_formation_thumbnail_matcher().identify_deck_family(cell)
+        ids = forms.get((wire, grade), ())
+        return ids[0] if len(ids) == 1 else None
+
     def choice_card_id(self, image, box, slot, possible_forms):
+        if (visible := self._move_thumbnail(image, box)) is not None:
+            return visible if visible in possible_forms else None
         card_id = self.card_id(image, box, slot)
         if card_id in possible_forms:
             return card_id
@@ -989,8 +1014,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         return (matcher.identify_target(image, box, self.loadout.idol.plan, numeric_forms)
                 if numeric_forms else None)
 
-    def observed_move_choice(self, image, before, action, record):
-        """Bind cards revealed by the game's move list when the opening deck was unknown."""
+    def observed_move_choice(self, image, before, action, record, *, known_menu=None):
+        """Bind visible move-list cards or reconcile a known deck's in-exam grades."""
         from .hif_choice_panel import CHOICE_BOXES
         from .hif_choice_scroll import low_move_layout
 
@@ -1002,18 +1027,23 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return None
         if saved := pending.get('move_cards'):
             return self.native_session.bind_observed_move_cards(before, action, saved)
+        if known_menu is not None and pending.get('choice_progress'):
+            return None
 
         matcher = load_formation_thumbnail_matcher()
         plan = self.loadout.idol.plan
         found = {}
         offset = 0 if low_move_layout(image) else None
-        for slot in range(len(CHOICE_BOXES)):
+        count = len(known_menu.cards) if known_menu is not None else len(CHOICE_BOXES)
+        for slot in range(min(count, len(CHOICE_BOXES))):
             try:
                 box = hif_choice_grid(image, expected_count=len(CHOICE_BOXES), target_slot=slot,
                                       scroll_offset=offset)[slot]
             except ValueError:
                 break
-            if card := matcher.identify_visible_target(image, box, plan):
+            card = (self._move_thumbnail(image, box) if known_menu is not None
+                    else matcher.identify_visible_target(image, box, plan))
+            if card:
                 found[str(slot)] = card
         if not found:
             return None
@@ -1805,7 +1835,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         frame = fresh.observation
         if self.live_screen is not None:
             grades = self.verified_hand_grades(image, fresh, self.live_screen.observation)
-            if grades and (observed := self.native_session.observed_grades(request, frame, grades)) is not None:
+            if grades and (observed := self.native_session.observed_grades(
+                    request, frame, grades, visible_titles=fresh.visible_titles)) is not None:
                 self.log(dict(event='idol_road_observed_hand_grades', frame_id=frame.frame_id, slots=grades))
                 return observed, fresh
         observed = self.native_session.observed_position(request, frame)
@@ -2426,6 +2457,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         local_choice_record = {'pending': {}}
 
         def native_choice(image, *, panel=False):
+            from agent.route.battle_policy import CHINAI_PROFILE
+
             record = getattr(self, 'pending_record', None)
             choice_record = record or local_choice_record
             if record and record['pending'].get('awaiting_choice_close'):
@@ -2435,6 +2468,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             menu = self.native_session.pending_choice(before, action)
             if menu is None and panel:
                 menu = self.observed_move_choice(image, before, action, choice_record)
+            elif (menu is not None and menu.effect_type == 9 and action.kind is ActionKind.USE_DRINK
+                  and getattr(self, 'algorithm', None) == CHINAI_PROFILE
+                  and self.native_session.unread_formation_cards == 0):
+                menu = self.observed_move_choice(image, before, action, choice_record, known_menu=menu) or menu
             if menu is None:
                 return None
             # Hiro's ProduceExamEffectType numeric values for the known Maa menus.

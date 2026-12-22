@@ -37,6 +37,34 @@ def _confirmed_deck(session):
     return (session.state.produce or {}).get('deck')
 
 
+def _qualifier_ranking(image, vision):
+    """Keep Hiro's moving player frame. Use its finals vote if the outlined font is noisy."""
+    from agent.live_decision.hiro_runtime import _RUNTIME_OWNER
+
+    from .hiro_cultivation import _replace
+
+    def read(frame, box):
+        score, info = original(frame, box)
+        if score is not None:
+            return score, info
+        x, y, right, bottom = box
+        # Unlike the HUD, the first/last glyph may touch the white border.
+        # Keep the complete glyph string and use the existing Maa reader as
+        # the third vote when ddddocr is not installed.
+        text, _ = hiro_module('vision.digits').read_text(frame, box)
+        glyphs = int(text) if text.isdecimal() else None
+        outlined = read_ranking_digits(frame, (x, y, right - x, bottom - y))
+        value, votes = vision.vote_truncated([vision._ocr_int(frame, box), glyphs, outlined])
+        if votes < 2:
+            return score, info
+        return value, dict(method='vote', confidence=round(votes / 3, 2), note=None)
+
+    with _RUNTIME_OWNER:
+        original = vision.read_score
+        with _replace(vision, 'read_score', read):
+            return vision.read_ranking(image)
+
+
 def finals_opening_round(image):
     """Identify a visible finals opening without relying on a rival's OCR score."""
     vision = hiro_module('vision.hif')
@@ -271,8 +299,7 @@ class HifMaaExam(CultivationMaaExam):
             self.session.state.exam_session.label = corrected
         super().apply_opening_schedule(panel)
 
-    def _read_opening_bonus(self, image):
-        hud = hiro_module('vision.hif').read_hif_hud(image)
+    def _opening_stamina(self, image, hud):
         if self.entry.max_stamina is None:
             full = dict(HIF_SKIP_RECOGNITION, template=['produce/skip_round_3.png'])
             if self.target('ProduceRecognitionSkipRound', image, full):
@@ -285,6 +312,10 @@ class HifMaaExam(CultivationMaaExam):
                     state.produce = {**(state.produce or {}), 'max_stamina': value}
         if self.entry.max_stamina is None:
             raise ValueError('cultivation_exam_max_stamina_unread')
+
+    def _read_opening_bonus(self, image):
+        hud = hiro_module('vision.hif').read_hif_hud(image)
+        self._opening_stamina(image, hud)
         panel = self.probe_opening_schedule(image, hud['remaining_turns'], reader=_read_hif_schedule_panel)
         if panel.get('current_turn') != 1 or self.opening_bonus is None:
             raise ValueError('cultivation_exam_audition_configuration_unread')
@@ -293,7 +324,23 @@ class HifMaaExam(CultivationMaaExam):
         return self.capture()
 
     def bind_opening(self, image):
-        if self.label in ('r1', 'r2') and self.opening_bonus is None and (
+        from .battle_policy import CHINAI_PROFILE
+
+        chinai = getattr(self, 'algorithm', None) == CHINAI_PROFILE
+        fresh = (chinai and getattr(self, 'recovered_position', None) is None
+                 and getattr(self, 'opening_panel', None) is None)
+        if fresh and self.label in ('r1', 'r2') and self.entry.max_stamina is None:
+            if not self._visible_opening(image):
+                return None
+            self._opening_stamina(image, hiro_module('vision.hif').read_hif_hud(image))
+        if (fresh and self.label not in hiro_module('exec.exam').SCHEDULE_PROBED
+                and hiro_module('exec.schedule_probe').should_probe(self.label)):
+            turns = self.remaining_turns(image)
+            if turns is None:
+                return None
+            self.probe_opening_schedule(image, turns, reader=_read_hif_schedule_panel)
+            image = self.capture()
+        if not chinai and self.label in ('r1', 'r2') and self.opening_bonus is None and (
                 self.entry.parameters is None or self.entry.max_stamina is None):
             if not self._visible_opening(image):
                 return None
@@ -307,14 +354,76 @@ class HifMaaExam(CultivationMaaExam):
             if len(candidates) == 1:
                 local.append(candidates[0])
         self.deck_ids = tuple(local)
+        if chinai:
+            from .chinai77_review import opening_review
+
+            self._opening_review = opening_review(self)
         return exam
+
+    def run_live_exam(self, **kwargs):
+        if (review := getattr(self, '_opening_review', None)) is not None:
+            self._opening_review = None
+            review.apply(self)
+        elif getattr(self, '_restored_exam_box', None) is not None:
+            from .battle_policy import CHINAI_PROFILE
+
+            if self.algorithm == CHINAI_PROFILE:
+                from .chinai77_review import review_unplayed_opening
+
+                review_unplayed_opening(self)
+        return super().run_live_exam(**kwargs)
+
+    def native_legal_reader(self):
+        from .battle_policy import CHINAI_PROFILE
+
+        read = super().native_legal_reader()
+        if self.algorithm != CHINAI_PROFILE:
+            return read
+        from agent.live_decision.high_score.chinai77_battle import sync_observed_customizations
+
+        from .chinai77_review import hand_badge
+
+        def legal(request):
+            changed = sync_observed_customizations(self.native_session, request,
+                                                   lambda slot: hand_badge(self, request, slot))
+            if changed:
+                self.log(dict(event='chinai77_observed_customizations', frame_id=self.frame_id, copies=changed))
+            return read(request)
+
+        return legal
+
+    def configure_resources(self, image, plan, turns, bonus, gimmick):
+        from .battle_policy import CHINAI_PROFILE
+
+        super().configure_resources(image, plan, turns, bonus, gimmick)
+        if self.algorithm == CHINAI_PROFILE:
+            # Both normal entry and committed-position recovery pass here.
+            # Numeric model IDs alone lose customization and copy identity.
+            from .chinai77 import current_campaign
+
+            rows = _confirmed_deck(self.session) or ()
+            advisor = current_campaign()
+            if advisor is not None:
+                from agent.live_decision.high_score.chinai77_battle import prepare_opening_deck
+
+                self.native_rules.start_enchants = advisor.tracker.start_enchants
+                self.native_rules.prepare_opening_deck = prepare_opening_deck
+            self.native_rules.chinai77_deck = tuple(advisor.tracker.confirmed_deck(rows) if advisor
+                                                    else (dict(c) for c in rows))
 
     def read_lesson_goal(self, image):
         return None
 
     def bind_audition_opening(self, image, turns, tables, upstream, audition_row):
+        from .chinai77 import current_campaign
+        from .battle_policy import CHINAI_PROFILE
+
         if (recovered := getattr(self, 'recovered_position', None)) is not None:
             turns = json.loads(recovered['position']['native'])['limit_turn']
+        elif getattr(self, 'algorithm', None) == CHINAI_PROFILE and (advisor := current_campaign()) is not None:
+            from .chinai77_briefing import opening_inputs
+
+            opening_inputs(self, advisor)
         exam, bonus, row = bind_audition(self.entry, turns, tables, upstream.master(), audition_row,
                                         upstream.score_bonus_permils, observed_bonus=self.opening_bonus)
         # R2 uses the final master row, while both UINet encoders use Hiro's
@@ -346,7 +455,7 @@ class HifMaaExam(CultivationMaaExam):
 
     def read_exam_position(self, image):
         vision = hiro_module('vision.hif')
-        bars = vision.read_ranking(image)
+        bars = _qualifier_ranking(image, vision) if self.label.startswith('qualify-') else vision.read_ranking(image)
         score = bars.get('my_score')
         if score is None and self.label in ('r1', 'r2') and bars.get('my_rank_index') is not None:
             left = vision._finals_me_left(image)
@@ -431,6 +540,10 @@ def play_hif_exam(context, idol, *, log, play_finals=None, qualifier_policy='uin
         log(dict(event='hiro_exam_deck', label=label, segment=session.trace.mode,
                  through_step=session.trace.seq, cards=deepcopy(_confirmed_deck(session))))
         if label.startswith('lesson-'):
+            from .chinai77 import current_campaign
+
+            if getattr(advisor := current_campaign(), 'strict', False):
+                advisor.blocked(label, '当前千奈模型没有课程出牌输入，未使用游戏推荐')
             return lesson(rt, label, session, ended)
         battle = finals if label in ('r1', 'r2') else qualifier
         return battle(rt, label, session, ended)

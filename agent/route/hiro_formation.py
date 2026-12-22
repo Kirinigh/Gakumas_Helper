@@ -521,10 +521,19 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
     nav = hiro_module('runtime.nav')
     dev = _formation_device(rt)
 
+    from agent.route.chinai77 import current_campaign
+
+    advisor = current_campaign() if mode == 'hif' else None
+
     def make_picker():
-        return picker.Picker(dev.shoot, dev.click,
+        reader = picker.Picker(dev.shoot, dev.click,
             lambda *points: dev.swipe(*points, duration=picker.SWIPE_DURATION, hold=picker.SWIPE_HOLD),
             ocr=dev.ocr, clock=rt.clock, sleep=rt.sleep)
+        if advisor is not None:
+            from agent.route.chinai77_formation import observe_picker
+
+            observe_picker(reader, advisor)
+        return reader
 
     menu = menu_module.Menu(dev)
     account = formation_account(rt)
@@ -608,6 +617,10 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
         memory_inventory=memories,
         support_set=slots.get('support'), memory_set=slots.get('memory'),
         main_attr=main_attr, fixed_main=not auto_main_attr, mode=produce)
+    if advisor is not None:
+        from agent.route.chinai77_lineup import apply_reference
+
+        apply_reference(plan, supports, memories, advisor)
     for kind in what:
         if plan[kind].get('error'):
             raise ValueError(f"无法生成自动编成：{plan[kind]['error']}")
@@ -615,10 +628,23 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
         if kind not in what:
             plan.pop(kind, None)
     report['formation_plan'] = plan
-    changes = menu_module.run(dev, plan, mode, what=what, make_picker=make_picker,
-        read_formation=screens.read_support_formation, read_list=screens.read_support_list, blank_only=blank_only)
+    with ExitStack() as matching:
+        if advisor is not None and 'memory' in what:
+            from agent.route.chinai77_formation import match_memory_banners
+
+            matching.enter_context(match_memory_banners())
+        changes = menu_module.run(dev, plan, mode, what=what, make_picker=make_picker,
+            read_formation=screens.read_support_formation, read_list=screens.read_support_list, blank_only=blank_only)
     if slot_root and (written := {kind: slots[kind] for kind in slots if changes.get(kind)}):
         planner.record_slots(slot_root, mode, written)
     report['formation_changes'] = changes
+    if advisor is not None and 'memory' in what:
+        from agent.route.chinai77_formation import selected_memories
+
+        advisor.formation['written'] = changes.get('memory') or []
+        try:
+            advisor.formation['memories'] = selected_memories(plan, memories, advisor)
+        except (LookupError, TypeError, ValueError) as error:
+            advisor.issue('memory inventory', error)
     nav.goto_home(rt)
     return plan

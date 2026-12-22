@@ -588,6 +588,10 @@ class MaaExam:
             if (self.settlement is not None or screen is None or screen.observation.turns != turns
                     or self.refresh_live(live_frame, idle=True) is None):
                 return
+            from agent.route.chinai77 import current_campaign
+
+            if getattr(advisor := current_campaign(), 'strict', False):
+                advisor.blocked('exam', '连续无进展，未替 ChinAI 强制跳过')
             request = self.box.request
             legal = self.legal(request)
             skip = next((a for a in legal if a.kind is ActionKind.END_TURN), None)

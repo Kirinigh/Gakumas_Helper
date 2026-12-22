@@ -25,13 +25,15 @@ def open_native_decision_box(algorithm, rules, opening, loadout, observed_types,
         session.exam = exam
     if observed_opening is not None:
         frame, grades = observed_opening
-        effective = session.observed_grades(opening, frame, grades)
+        effective = session.observed_grades(opening, frame, grades, visible_titles=())
         if effective is None:
             raise ValueError('cultivation_hajime_opening_support_upgrade_unverified')
         session.reobserve(effective)
         opening = effective
     if policy.open_search is not None:
         session.search = policy.open_search(rules, loadout, opening.state, rust_stage)
+    if (open_session := getattr(policy, 'open_session_strategy', None)) is not None:
+        return DecisionBox(open_session(session), opening, rules=session), session
     if policy.open_strategy is None:
         return DecisionBox(session, opening), session
     return DecisionBox(policy.open_strategy(opening), opening, rules=session), session

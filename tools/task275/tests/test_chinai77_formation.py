@@ -1,0 +1,287 @@
+"""Hiro picker surfaces and the local Arena effect interpreter, without a controller."""
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from agent.route.chinai77_state import ChinaiState
+from agent.route.chinai77_formation import MemoryBranches, observe_picker, watch_formation, selected_memories
+from agent.live_decision.hiro_runtime import hiro_module
+
+
+@pytest.fixture(scope='module')
+def tracker():
+    hiro_module('sim')
+    from gakumas_exam.master import Master
+    master = Master()
+    try:
+        yield ChinaiState(master)
+    finally:
+        master.catalog.db.close()
+
+
+def _entry(card_id, text, badge, index):
+    return dict(card=dict(card_id=card_id, upgrade=1), cell=[0, index], timing='mid',
+                stats=dict(Vo=1, Da=2, Vi=3, hp=4), abilities=[dict(text='初期ボーカル上昇+20')],
+                customized=badge, effect=[text])
+
+
+def _plan(entries):
+    key = hiro_module('produce.memory_picker').entry_key
+    return dict(memory=dict(
+        chosen=[dict(**item['card'], key=key(item), cell=item['cell']) for item in entries],
+        cards=[item['card']['card_id'] for item in entries]))
+
+
+def test_reference_cards_become_real_picker_keys_and_grants(tracker):
+    from agent.route.chinai77_lineup import prefer_rental, apply_reference
+
+    tracker = ChinaiState(tracker.master)
+    advisor = NS(tracker=tracker, details={}, formation={}, strict=True, issue=lambda *args: pytest.fail(str(args)))
+    plan = dict(main_attr='Da', profile='sense_spotlight', idol=dict(plan='ProducePlanType_Plan1'),
+                support=dict(set=2), memory=dict(set=3), guide_check={'old': True})
+    inventory = dict(cards={sid: dict(level=lv) for sid, lv in zip(
+        ['s_card-3-0030', 's_card-3-0069', 's_card-2-0007', 's_card-3-0070', 's_card-3-0099'],
+        [60, 55, 50, 50, 45], strict=True)})
+    cards = ['p_card-01-men-1_025', 'p_card-01-men-2_011', 'p_card-01-act-2_001', 'p_card-01-act-2_059']
+    entries = [dict(_entry(key, '', False, i), slot=i, abilities=[], timing='start' if i == 0 else 'mid')
+               for i, key in enumerate([*cards, 'p_card-01-act-3_185', cards[1]])]
+    kk = 'p_card_custom-040_070-g_effect-parameter_buff_turn_add-1-g_effect-parameter_buff_turn_add-3'
+    entries[1].update(cz=[[kk, 2]], customized=True, stats=dict(Vo=10, Da=20, Vi=30, hp=4))
+    entries[2].update(cz=[['p_card_custom-040-g_effect-cost_lesson_buff_reduce-1', 1]], customized=True)
+    apply_reference(plan, inventory, entries, advisor)
+    assert plan['memory']['cards'] == cards
+    assert [r['cell'] for r in plan['memory']['chosen']] == [[0, i] for i in range(4)]
+    assert not plan['memory']['chosen'][1]['core_unique']
+    assert plan['memory']['set'] == 3 and plan['support']['set'] == 2
+    assert [row['level'] for row in plan['support']['own']] == [60, 55, 50, 50, 45]
+    assert plan['support']['rental_estimated']
+    assert plan['support']['reference']['s_card-3-0070']['expected_level'] == 55
+    assert not advisor.details['lineup']['memory'][3]['matched']['phase']
+    resolved = selected_memories(plan, entries, advisor)
+    tracker.bind_formation(dict(memories=resolved))
+    granted = tracker.export_state()['facts']['memory_cards']
+    assert [r['id'] for r in granted['1']] == cards[:1]
+    assert [r['id'] for r in granted['2']] == cards[1:]
+    assert granted['2'][0]['cz'] == [[kk, 2]]
+    score = prefer_rental(lambda row: row['score'])
+    rental = dict(card=dict(support_card_id='s_card-3-0064'))
+    assert score(dict(rental, score=10)) > score(dict(card={}, score=400))
+    assert score(dict(rental, score=None)) is None
+
+
+def test_hiro_sibling_check_ignores_only_the_duplicate_hif_badge():
+    from agent.route.chinai77_formation import match_memory_banners
+
+    writer = hiro_module('produce.formation_writer')
+    original = writer._abilities_text
+
+    def key(label, bonus):
+        row = _entry('p_card-01-act-3_185', '', True, 0)
+        row['abilities'] = [dict(text=label), dict(text=f'ボーカルパラメータボーナス+{bonus}%')]
+        return hiro_module('produce.memory_picker').entry_key(row)
+
+    cached = key('H.I.F5H.I.F専用重複発動不可', '2.8')
+    live = key('H.I.FaH.I.F専用重複発動不可', '2.8')
+    assert writer._numbers(original(cached)) != writer._numbers(original(live))
+    with match_memory_banners():
+        assert writer._abilities_text(cached) == writer._abilities_text(live)
+        other = key('H.I.FaH.I.F専用重複発動不可', '2.1')
+        assert writer._numbers(writer._abilities_text(live)) != writer._numbers(writer._abilities_text(other))
+        split = key('H.I.F試験ごとに、以降2回までH.I.F専用重複発動不可', '2.8')
+        assert writer._abilities_text(split) == original(split)
+    assert writer._abilities_text is original
+
+
+def test_two_pending_memory_branches_are_identified_from_same_card_effects(tracker):
+    examples = [
+        _entry('p_card-01-act-2_001', '集中消費1 パラメータ+6 好調3ターン スキルカード使用数追加+1', True, 0),
+        _entry('p_card-01-men-2_011', '体力消費3 元気+9 好調9ターン 次のターン、スキルカードを2枚引く 次の次のターン、スキルカードを1枚引く', True, 1)]
+    data = selected_memories(_plan(examples), dict(entries=examples), NS(tracker=tracker, formation={}))
+    tracker.bind_formation(dict(memories=data))
+    pending = tracker.export_state()['facts']['memory_cards']['2']
+    assert pending[0]['cz'] == [['p_card_custom-040-g_effect-cost_lesson_buff_reduce-1', 1]]
+    assert pending[1]['cz'] == [['p_card_custom-040_070-g_effect-parameter_buff_turn_add-1-g_effect-parameter_buff_turn_add-3', 2]]
+    assert all('customize' not in row['card'] for row in examples)
+
+
+def test_green_artwork_and_removed_limit_are_checked_against_actual_printed_form(tracker):
+    resolver = MemoryBranches(tracker)
+    normal = dict(card_id='p_card-01-act-2_059', upgrade=0)
+    effect = ['センスのみ', '集中消費3', '元気+15', 'パラメータ+30（', '好調効果を2倍適用)', '元気増加無効2ターン', 'レッスン中1回']
+    assert resolver.resolve(normal, True, effect) == {}
+    assert resolver.resolve(normal, True, effect[:-1]) is None
+
+    enhanced = dict(card_id='p_card-01-act-3_184', upgrade=1)
+    removed = ['センスのみ', '絕好調消費1', '好調が8ターン以上の場合、使用可', 'パラメータ+50（',
+               '好調効果を2.5倍適用）', 'パラメータ上昇量増加30%（1ターン)', '重複不可']
+    assert resolver.resolve(enhanced, True, removed) == {'p_card_custom-wrapper-p_card-01-act-3_184-b-01': 1}
+    key = enhanced['card_id'], enhanced['upgrade']
+    assert resolver._printed_form(key, removed[2:], tracker.cards[key][1]) is None
+    assert resolver._printed_form(key, [*removed, 'レッスン中1回'], tracker.cards[key][1]) is None
+
+
+def test_unknown_is_not_uncustomized_and_ambiguous_inventory_has_no_guessed_key(tracker):
+    resolver = MemoryBranches(tracker)
+    card = dict(card_id='p_card-01-act-2_001', upgrade=1)
+    assert resolver.resolve(card, None, []) is None
+    assert resolver.resolve(card, False, []) == {}
+    assert resolver.resolve(dict(card, upgrade=0), None, []) == {}
+    assert resolver.resolve(card, True, []) is None
+    item = _entry(card['card_id'], '', None, 0)
+    plan = _plan([item])
+    with pytest.raises(ValueError, match='unique'):
+        selected_memories(plan, [item, item])
+    plan['memory']['chosen'][0]['upgrade'] = 0
+    with pytest.raises(ValueError, match='identity'):
+        selected_memories(plan, [item])
+
+
+def test_picker_supports_strict_catalog_and_does_not_force_green_badge(tracker, monkeypatch):
+    resolver = MemoryBranches(tracker)
+    card = dict(card_id='p_card-01-act-2_001', upgrade=1)
+    calls = []
+
+    def strict(number, text, *, expected_count):
+        calls.append(expected_count)
+        return {next(iter(resolver.mapping[card['card_id']][1])): 1}
+
+    monkeypatch.setattr(resolver.catalog, 'resolve_effective_customizations', strict)
+    monkeypatch.setattr(resolver.catalog, 'resolve_effective_customizations_unconstrained', lambda *_: {})
+    effect = ['センスのみ', '集中消費2', 'パラメータ+6', '好調3ターン', 'スキルカード使用数追加+1', '重複不可']
+    assert resolver.resolve(card, True, effect) == {}
+    assert not calls
+    assert resolver.resolve(card, True, [effect[0], '集中消費1', *effect[2:]])
+    assert calls == [1]
+
+
+def test_low_margin_memory_requires_its_own_verified_write_and_same_icon():
+    from agent.route.chinai77_formation import _memories_verified
+
+    seen = [dict(slot=0, known=True, card='men-2_037'), dict(slot=3, known=False, card='men-2_012')]
+    expected = ['men-2_037', 'men-2_012']
+    receipt = dict(slot=3, to='men-2_012')
+    assert _memories_verified(expected, seen, [receipt])
+    for wrong in ([], [dict(receipt, slot=2)], [dict(receipt, dry_run=True)], [dict(receipt, to='men-2_075')]):
+        assert not _memories_verified(expected, seen, wrong)
+    assert not _memories_verified(expected, [seen[0], dict(seen[1], plan_mismatch=True)], [receipt])
+
+
+def test_existing_picker_two_images_supply_badge_and_banner_without_extra_reads(monkeypatch):
+    calls = []
+    class Picker:
+        def to_page(self, page, **kw):
+            calls.append(page)
+            return np.zeros((1280, 720, 3), np.uint8), [('x', 1., [0, 1, 2, 3])]
+        def read_selected(self):
+            self.to_page(2)
+            self.to_page(1, img=None)
+            return _entry('p_card-01-act-2_001', '', None, 0)
+    vision = hiro_module('vision.memory')
+    monkeypatch.setattr(vision, '_customized', lambda im: True)
+    monkeypatch.setattr(vision, 'read_ability_page', lambda im, boxes: dict(ability='text', ability_truncated=True))
+    advisor = NS(formation={})
+    picker = observe_picker(Picker(), advisor)
+    original = picker.to_page
+    result = picker.read_selected()
+    assert calls == [2, 1] and picker.to_page == original
+    assert result['customized'] is True and result['ability_truncated']
+    assert len(advisor.formation['observed']) == 1
+    assert selected_memories(_plan([result]), [result])[0]['abilities'] is None
+
+
+def test_more_button_can_hide_only_badges_but_must_not_infer_a_missing_effect(tracker, monkeypatch):
+    text = '試験ごとに、以降1回まで、安定感使用後、スキルカード使用数追加+1・スキルカードを引く'
+    advisor = NS(formation={}, tracker=tracker)
+    row = dict(_entry('p_card-01-act-2_001', '', False, 0), ability_truncated=True)
+
+    def observed(banner):
+        entry = dict(row, ability=banner)
+        return selected_memories(_plan([entry]), [entry], advisor)[0]['abilities']
+
+    for dots in ('…', '...', '….'):
+        assert tracker.memory_enchants(observed(text + dots)) == ['enchant-p_ef-hif_memory-p_card-01-men-1_091-enc02']
+    assert observed(text.split('・')[0] + '…') is None
+    assert observed(None) is None
+    monkeypatch.setitem(tracker._memory_text, text + '追加効果', {'other'})
+    assert observed(text + '…') is None
+
+
+@pytest.mark.parametrize('mode', ['hif', 'nia'])
+def test_account_slices_reuse_hif_details_only_in_active_profile(monkeypatch, tmp_path, mode):
+    from agent.route import chinai77, hiro_inventory_memories
+
+    scanner = hiro_module('memory_scan')
+    pickers = hiro_module('produce.memory_picker')
+    seen = []
+    ctrl = NS(clock=lambda: 0, sleep=lambda _: None, shoot=None, click=None, ocr=lambda _: [])
+    store = NS(unlocks=dict, latest=lambda _: (None, []))
+    monkeypatch.setattr(chinai77, 'current_campaign', lambda: NS(formation={}))
+    monkeypatch.setattr(hiro_module('produce.formation_menu'), 'open_picker', lambda *a, **kw: {})
+    monkeypatch.setattr(hiro_module('runtime.nav'), 'goto_home', lambda rt: None)
+    monkeypatch.setattr(hiro_module('cli.cmd_info'), 'import_inventory', lambda *a, **kw: {})
+    monkeypatch.setattr(scanner, 'split_locked', lambda keys, _: (keys, []))
+    monkeypatch.setattr(scanner, 'scan_context', lambda *a: {'empty': True})
+    monkeypatch.setattr(scanner, 'make_reopen', lambda *a, **kw: None)
+    monkeypatch.setattr(pickers.Picker, 'to_page', lambda self, page: (None, []))
+    monkeypatch.setattr(hiro_module('vision.memory'), '_customized', lambda _: True)
+
+    def read(self):
+        self.to_page(1)
+        item = _entry('p_card-01-act-2_001', '', None, 0)
+        del item['customized']
+        return item
+
+    def scan(picker, keys, *a, **kw):
+        seen.append(picker.read_selected())
+        return dict(complete=True, slices=[dict(key=keys[0], complete=True)])
+
+    monkeypatch.setattr(pickers.Picker, 'read_selected', read)
+    monkeypatch.setattr(scanner, 'scan_slices', scan)
+    result = hiro_inventory_memories._scan(ctrl, ctrl, store, tmp_path, ['logic'], incremental=True,
+                                          budget=None, memory_slot=(mode, 2))
+    assert result['complete']
+    assert [s.get('customized') for s in seen] == [True if mode == 'hif' else None]
+
+
+@pytest.mark.parametrize('advance', [None, False, True])
+def test_observed_support_and_rental_precede_planner_estimate(monkeypatch, advance):
+    reads = []
+    steps = hiro_module('produce.formation_steps')
+    screens = hiro_module('vision.support_screens')
+    icons = hiro_module('vision.memory_icons')
+    rental = hiro_module('produce.rental')
+    own = [dict(support_card_id=f's{i}', level=45) for i in range(5)]
+    opening = hiro_module('runtime.opening')
+    actual = dict(view='step2', slots=own, rental=dict(tile=dict(support_card_id='actual', level=60)))
+    monkeypatch.setattr(screens, 'read_support_formation', lambda img: actual if img == 'final' else dict(view='step2', slots=own))
+    sent = []
+
+    def tapped(rt, frame, indicator, match, step):
+        sent.append((frame.img, step))
+        return advance
+
+    monkeypatch.setattr(opening, '_tap_next_once', tapped)
+    monkeypatch.setattr(steps, 'check_support', lambda img: screens.read_support_formation(img))
+    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda img: [NS(text='親愛度37')])
+    monkeypatch.setattr(rental, '_tap_and_decide', lambda row, ctrl: True)
+    monkeypatch.setattr(icons, 'read_step3_icons', lambda img: [dict(known=True, card='men-1_025')])
+    tracker = NS(bind_formation=reads.append, visible_account=ChinaiState.visible_account,
+                 update=lambda **data: reads.append(data))
+    inventory = [dict(card=dict(card_id='p_card-01-men-1_025', upgrade=1), abilities=[], timing='start')]
+    advisor = NS(tracker=tracker, formation={'memories': inventory}, save=lambda **kw: None,
+                 issue=lambda *msg: pytest.fail(str(msg)))
+    plan = dict(memory=dict(cards=['p_card-01-men-1_025']), support=dict(
+        rental=dict(support_card_id='guess', level=60), rental_estimated=True))
+    with watch_formation(advisor, plan):
+        steps.check_support(None)
+        candidate = dict(support_card_id='observed', level=51) if not advance else dict(level=60)
+        assert rental._tap_and_decide(dict(card=candidate), {})
+        if advance is not None:
+            assert opening._tap_next_once(None, NS(img='final'), 'indicator', None, 2) is advance
+            assert sent == [('final', 2)]
+        icons.read_step3_icons(None)
+    assert opening._tap_next_once is tapped
+    assert reads[0] == {'dearness_level': 37}
+    assert reads[1]['supports'] == [*own, actual['rental']['tile'] if advance else candidate]
+    assert reads[2] == {'memories': inventory}

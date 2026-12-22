@@ -174,6 +174,12 @@ def product_formation(rt, segment, context, device, settings, report, *, skin, f
                     inventory_options=options, deferred_memory=deferred_memory)
         elif segment == 'qualify':
             scope.enter_context(qualifier_formation(rt, settings, context, device, report))
+        from agent.route.chinai77 import current_campaign
+
+        if segment == 'qualify' and (advisor := current_campaign()) is not None:
+            from agent.route.chinai77_formation import watch_formation
+
+            scope.enter_context(watch_formation(advisor, plan))
         yield plan
 
 
@@ -265,19 +271,25 @@ def select_finals_memory(rt, master, expected):
             raise blocked('选拔回忆列表已返回开始确认页。')
         return observed
 
+    def visible_rows(frame):
+        # The finals list starts above the ordinary formation list. A clipped
+        # row at either edge is not one of the fully visible slots.
+        with _replace(picker, 'GRID_Y', (433, 840)):
+            return picker.page_rows(frame.img)
+
     def click(x, y):
         nonlocal observed
         if (x, y) in memory.MEMORY_CELLS:
             frame = list_frame()
-            # The finals list starts higher than Hiro's ordinary memory picker.
-            with _replace(picker, 'GRID_Y', (405, 840)):
-                cells = picker.grid_cells(frame.img)
-            for cell in cells:
-                left, top, width, height = cell['rect']
-                if left <= x < left + width and top <= y < top + height:
-                    if picker.cell_selected(frame.img, cell):
-                        return  # A second tap on the selection would confirm it.
-                    break
+            rows = visible_rows(frame)
+            if rows:
+                # select_memory enumerates nominal slots. Swiping can leave
+                # those y coordinates in the gutters or on a different row.
+                index = divmod(memory.MEMORY_CELLS.index((x, y)), len(picker.COL_X))
+                cell = next((c for row in rows for c in row if (c['row'], c['col']) == index), None)
+                if cell is None or picker.cell_selected(frame.img, cell):
+                    return  # A second tap on the selection would confirm it.
+                x, y = cell['center']
         # The list's OK overlaps the paid start on the underlying confirmation page.
         if (x, y) == memory.MEMORY_OK_BTN:
             frame = rt.screen.shot()
@@ -293,8 +305,15 @@ def select_finals_memory(rt, master, expected):
 
     def swipe(x1, y1, x2, y2, duration):
         nonlocal observed
-        list_frame()
+        rows = visible_rows(list_frame())
         observed = None
+        if rows:
+            # Keep the last complete row as Hiro's overlap anchor. The
+            # floating sort controls cover the bottom of this shorter list.
+            with _replace(picker, 'SCROLL_TOP_TARGET', 449):
+                distance = picker.page_scroll_px(rows)
+            return rt.device.swipe(x1, 800, x2, 800 - distance,
+                                   duration=picker.SWIPE_DURATION, hold=picker.SWIPE_HOLD)
         return rt.device.swipe(x1, y1, x2, y2, duration=duration)
 
     found = memory.select_memory(
@@ -312,6 +331,28 @@ def _review_hif_resume_deck(device, ocr, capture_dir, plan_type):
 
     with hiro_maa_route(device, ocr) as rt:
         return review_combat_deck(rt, plan_type, capture_dir=capture_dir)
+
+
+def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe):
+    """Use the caller's active Maa route for both a fresh opening and a manual review."""
+    from .hiro_exam_deck import finish_exam_deck, read_exam_deck_page, exam_deck_card_reader
+
+    review = hiro_module('produce.deck_review')
+    ops = hiro_module('produce.ops')
+    deck = hiro_module('vision.deck')
+    counts = {}
+
+    def read_page(image):
+        return read_exam_deck_page(image, counts)
+
+    with (_replace(review, 'SAVE_DIR', capture_dir),
+          _replace(deck, 'match_grid_card', exam_deck_card_reader(deck.match_grid_card, plan_type)),
+          _replace(deck, 'read_deck_list', read_page), _replace(deck, 'merge_deck_list', finish_exam_deck)):
+        def texts(image):
+            return [(text, ((x1 + x2) // 2, (y1 + y2) // 2))
+                    for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)]
+
+        return review.review_deck(shoot=shoot, click=click, swipe=swipe, ocr_texts=texts)
 
 
 def _read_hif_resume_position(runtime, game, idol, profile):
@@ -415,6 +456,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             raise ValueError('cultivation_legend_resume_unverified')
     path, runtime, maa = _product_paths()
     profile = None
+    config = {}
     inherit_policy = False
     qualifier_policy = 'uinet-2.1'
     if campaign and hif_segment != 'main':
@@ -447,6 +489,16 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
 
     if not inherit_policy:
         prepare_profile()
+    from agent.route.chinai77 import PROFILE as chinai_profile
+    from agent.route.chinai77 import prepare as prepare_chinai
+
+    adviser_source = qualifier_policy if campaign else algorithm
+    if profile == chinai_profile:
+        options = (context.get_node_data('ProduceChinaiBattleSettings') or {}).get('attach') or {}
+        config = dict(config, chinai_opening=options.get('engine', 'solver'),
+                      chinai_strict=options.get('strict') is True)
+    advisor = prepare_chinai(full=campaign and hif_segment is None, idol=idol,
+        qualifier=None if hif_segment == 'main' else adviser_source, finals=profile, settings=config)
     prices = {row['id']: row['actionPointQuantity'] for row in master.rows('Produce')}
     costs = {mode: prices[produce]}
     if campaign and hif_segment is None:
@@ -465,7 +517,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     formation.update(note_boost=bool((context.get_node_data('ProduceUseNote') or {}).get('enabled', False)),
         pt_boost=bool((context.get_node_data('ProduceUsePt') or {}).get('enabled', False)))
     refill = 'ProduceLackAPRestore' in maa_next_nodes(context, 'ProduceLackAP')
-    reward = selected_reward_policy(context)
+    reward = 'hiro' if advisor is not None else selected_reward_policy(context)
     performance = selected_hiro_live_mode(context)
     retry = True
     if not campaign:
@@ -488,9 +540,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         return info['hwnd'], verified
 
     hwnd, endpoint = current_endpoint()
-    # A finals win rotates this same game window for the performance. Reuse
-    # the frame-bound viewport checks, keeping calibrated HIF sessions pinned.
-    follow_window = not campaign or (hif_segment == 'main' and not inherit_policy and not uses_hif_transaction(profile))
+    # The same window can resize as early as the selection inventory. Use
+    # Hiro's frame-bound viewport for the entire native campaign, keeping
+    # calibrated HIF transactions and inherited sessions pinned.
+    follow_window = not campaign or (profile is not None and not inherit_policy and not uses_hif_transaction(profile))
     identity = _endpoint_identity(hwnd, endpoint, follow_window=follow_window)
     game = endpoint['game']
     if cli_resume and str(game['pid']) != os.environ.get('GKH_HIF_RESUME_GAME_PID'):
@@ -546,6 +599,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         if data['event'] == 'hiro_hif_selected_qualifier_memory' and data.get('memory'):
             report['qualifier_memory'] = list(data['memory'])
             write_hif_record(record_file, report)
+        if advisor is not None and data['event'] == 'cultivation_exam_result':
+            advisor.note_result(data)
 
     def authorize():
         current = context.get_task_job()
@@ -559,6 +614,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         write_hif_record(record_file, report)
 
     with ExitStack() as scope:
+        if advisor is not None:
+            scope.callback(advisor.tracker.master.catalog.db.close)
         lock = scope.enter_context(ExitStack())
         lock.enter_context(locked_hif_record(path))
         scope.enter_context(hiro_live_mode(performance, log=report_event))
@@ -597,6 +654,9 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         if 'inherited_round' in report:
             legacy_round = report['inherited_round']['round_number']
         trace_root = runtime / report['trace_run']
+        if advisor is not None:
+            scope.enter_context(advisor.bind(report, prior[1] if prior else None,
+                                             lambda: write_hif_record(record_file, report)))
         write_hif_record(record_file, report, create=True)
         try:
             authorize()
@@ -652,6 +712,12 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 if not ready:
                     hiro_module('runtime.finish').finish_produce_end(rt, go_home=True)
 
+                inventory = None
+                if advisor is not None and hif_segment == 'main' and not ready:
+                    from .chinai77_finals import account_memories
+
+                    inventory = account_memories(rt, skin)
+
                 def setup(runtime):
                     return product_formation(runtime, segment, context, device, settings, report,
                                              skin=skin, formation=formation, deferred_memory=deferred_memory)
@@ -659,10 +725,22 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 def verify_idol(frame):
                     return verify_finals_idol(frame, master, idol)
 
+                def selected_memory(runtime):
+                    select_finals_memory(runtime, master, idol)
+                    if advisor is not None:
+                        from .chinai77_finals import collect_selected
+
+                        try:
+                            verify_idol(runtime.screen.shot())
+                        except ValueError as error:
+                            # The actual charged button still has its own fresh identity check.
+                            advisor.issue('selected memory', error)
+                            return
+                        collect_selected(runtime, advisor, inventory)
+
                 opening.enter(rt, segment, skin=skin, difficulty=difficulty, memory=memory, formation=formation,
                               setup=setup, verify_idol=verify_idol if hif_segment == 'main' else None,
-                              select_memory=(lambda runtime: select_finals_memory(runtime, master, idol))
-                              if hif_segment == 'main' else None)
+                              select_memory=selected_memory if hif_segment == 'main' else None)
 
             def ocr(image):
                 return _read_ocr(context, image)

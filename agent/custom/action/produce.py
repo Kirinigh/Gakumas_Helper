@@ -89,6 +89,7 @@ _CULTIVATION_STOP_REASONS = {
     'failed': '未通过考试。',
     'exam_scene_unresolved': '无法确认当前选拔画面。',
     'qualifier_memory_unread': '无法读取选拔回忆。',
+    'qualifier_eliminated': '选拔未通过，本次未获得可接入本战的选拔回忆。',
     'exam_no_progress': '游戏画面未继续推进。',
     'cultivation_unsettled_hif_segment:main': '本战仍有未结算的考试记录，请从本战入口继续。',
     'cultivation_unsettled_hif_segment:qualify': '选拔仍有未结算的考试记录，请从选拔入口继续。',

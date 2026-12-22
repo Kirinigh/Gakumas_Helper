@@ -14,6 +14,33 @@ def _center(box):
     return x + width // 2, y + height // 2
 
 
+def _chinai_targets(battle, menu):
+    from agent.route.battle_policy import CHINAI_PROFILE
+
+    if getattr(battle, 'algorithm', None) != CHINAI_PROFILE or len(menu.cards) <= max(1, menu.minimum):
+        return None
+    from agent.route.chinai77 import current_campaign
+
+    campaign = current_campaign()
+    if campaign is None:
+        return None
+    policy = campaign.battle
+    if not campaign.strict and not (campaign.hybrid or policy and policy.progress.get('retrieval')):
+        return None
+    if policy is None or policy.session is not battle.native_session:
+        campaign.blocked('exam choice', 'inactive_choice_policy')
+    try:
+        selected = policy.select_cards(menu)
+    except (ValueError, KeyError, TypeError, IndexError, RuntimeError, OSError) as error:
+        if not campaign.strict:
+            campaign.issue('exam choice', error)
+            return None
+        campaign.blocked('exam choice', str(error)[:160])
+    battle.log(dict(event='chinai77_exam_choice', source=policy.choice_source, effect=menu.effect,
+                    candidates=len(menu.cards), selected=selected))
+    return campaign, selected
+
+
 def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=None):
     """Bind the visible slots and return the job that confirmed their selection."""
     by_id = defaultdict(list)
@@ -51,6 +78,14 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         if targets:
             count = max(count, max(slot for slot, _, _ in targets) + 1)
     else:
+        selection = _chinai_targets(battle, menu)
+        to_bind = equivalent
+        if selection is not None:
+            campaign, guids_to_select = selection
+            wanted = len(guids_to_select)
+            # Keep the full gallery for recognition. Narrowing the recognizer to
+            # a chosen ID could turn an unrelated slot into the requested card.
+            to_bind = {cid: [guid for guid in guids_to_select if guid in guids] for cid, guids in equivalent.items()}
         if low and scrolls:
             # Target binding was interrupted while reading the list. Return
             # to its first slot using the recorded physical viewport.
@@ -63,18 +98,22 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
             for slot, box in cells:
                 if slots is not None and slot not in slots:
                     continue
+                if selection is not None and any(slot == bound[0] for bound in targets):
+                    continue
                 try:
                     hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset)
                 except ValueError:
                     continue
                 card_id = battle.choice_card_id(frame, box, slot, equivalent)
-                guids = equivalent.get(card_id)
+                guids = to_bind.get(card_id)
                 if guids:
                     targets.append((slot, card_id, guids.pop(0)))
                 if len(targets) == wanted:
                     break
             if len(targets) == wanted:
                 break
+        if selection is not None and len(targets) != wanted:
+            campaign.blocked('exam choice', 'idol_road_native_choice_targets_unbound')
         if len(targets) < menu.minimum:
             raise ValueError('idol_road_native_choice_targets_unbound')
         progress = dict(effect=menu.effect, targets=targets, steps={})
