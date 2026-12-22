@@ -11,7 +11,7 @@ from agent.live_decision.exam_loop import ExamNoProgress, ExamReobserved
 from agent.live_decision.hiro_maa_exam import _perception, confirmed_tower_job
 from agent.live_decision.idol_road_maa import _CHOICE_CONFIRMS, _NATIVE_TARGET_EFFECTS, _center
 from agent.live_decision.hif_choice_panel import hif_choice_grid, _choice_selected_slot
-from agent.live_decision.idol_road_choice import execute_native_choice
+from agent.live_decision.idol_road_choice import RecordedCopyMenu, execute_native_choice
 from agent.live_decision.idol_road_native import NativeChoice
 from agent.live_decision.high_score.contracts import CardRef, ActionKind, GameAction
 from agent.live_decision.high_score.gkms_master_forms import drink_id
@@ -46,6 +46,13 @@ def choose_slot(expected, observed, slot):
     if Counter(expected) != Counter(observed) or expected.count(expected[slot]) != 1:
         raise ValueError("手牌发生变化，无法唯一定位所选卡牌")
     return observed.index(expected[slot])
+
+
+def _same_hand_effect(hand, guids):
+    """The replay worker exports form, grade, customization count, growth history and panic cost."""
+    first = hand.get(guids[0])
+    return bool(first and len(first) >= 5 and all(value is not None for value in first)
+                and all(hand.get(guid) == first for guid in guids[1:]))
 
 
 class Playback:
@@ -90,7 +97,7 @@ class Playback:
         if self.on_receipt is not None:
             self.on_receipt(deepcopy(self.receipt))
 
-    def _click(self, dispatch, point, *, purpose):
+    def _click(self, dispatch, point, *, purpose, choice=False):
         # Preserve Maa's authorized controller, tap guard and original job. No synthetic
         # success on a missing return, and no dispatch through a replacement controller.
         self._check_host()
@@ -111,15 +118,18 @@ class Playback:
         step["job"] = job
         if purpose in _SUBMITS[self.pending_action.kind]:
             self.receipt["action"] = self.pending_action.kind.value
-        self._save_receipt()
+        # For a selection, tap() persists the job and the corresponding panel
+        # step together. Do not publish an intermediate contradictory checkpoint.
+        if not choice:
+            self._save_receipt()
         return job
 
     @contextmanager
-    def _track_clicks(self):
+    def _track_clicks(self, *, choice=False):
         dispatch = self.battle.click
 
         def click(point, *, purpose):
-            return self._click(dispatch, point, purpose=purpose)
+            return self._click(dispatch, point, purpose=purpose, choice=choice)
 
         providers = {"click": click}
         # The shared Maa reader may rebind a uniquely moved card immediately
@@ -130,7 +140,10 @@ class Playback:
                 target = locate(image, first, slot)
                 if target is not None:
                     fresh, actual, _ = target
-                    if fresh.observation.hand[actual] != first.observation.hand[slot]:
+                    binding = self.receipt.get("card_binding")
+                    if (fresh.observation.hand[actual] != first.observation.hand[slot]
+                            or (binding and binding["source"] == "route_slot" and
+                                (actual != slot or fresh.observation.hand != first.observation.hand))):
                         raise ValueError("当前出牌目标已变化")
                     self.receipt["slot"] = actual
                 return target
@@ -281,7 +294,8 @@ class Playback:
         return screen
 
     def skip(self, screen):
-        if screen is not self.battle.live_screen:
+        current = self.battle.live_screen
+        if current is None or screen.observation != current.observation:
             raise ValueError("跳过所依据的画面已变化")
         return self.skip_current(screen.observation.turns)
 
@@ -313,16 +327,25 @@ class Playback:
                 raise ValueError("选择面板卡牌无法映射")
             candidates[guid] = ids[0]
             cards.append(CardRef(guid, ids[0], bool(level)))
+        args = (effect, effect_type, destination, minimum, maximum, tuple(cards),
+                tuple(option[3] for option in options))
         for guid in selection.targets:
             if guid not in candidates:
                 raise ValueError("选择面板缺少路线指定的实例")
-            twins = [other for other, face in candidates.items() if face == candidates[guid]]
-            if len(twins) != 1:
+            twins = tuple(other for other, face in candidates.items() if face == candidates[guid])
+            if len(twins) == 1:
+                continue
+            # The order of a thumbnail menu is independent of the hand. Only
+            # copying equal sources leaves both original instances in place.
+            if effect_type not in (21, 30) or maximum != 1 or not _same_hand_effect(before.hand, twins):
                 if any(before.hand.get(other) != before.hand.get(guid) for other in twins):
                     raise ValueError("存在同名异定制卡，无法安全选择目标")
                 raise ValueError("选择面板的同面实例无法区分")
-        return NativeChoice(effect, effect_type, destination, minimum, maximum, tuple(cards),
-                            tuple(option[3] for option in options))
+            if any((zone or "").lower() != "hand" or before.hand[other][:2] != (cid, grade)
+                   for other, cid, grade, zone in options if other in twins):
+                raise ValueError("选择面板的同面实例来源或形态不符")
+            return RecordedCopyMenu(*args, twins)
+        return NativeChoice(*args)
 
     def resume_choice(self, before, menus, choices):
         """Only the same in-memory dispatch can resume a known panel."""
@@ -405,7 +428,7 @@ class Playback:
             if not verified(step.get("frame"), step.get("job"), phases.get(key.partition("-")[0])):
                 raise ValueError("选牌任务与原动作回执不符")
         image = None if "confirm" in prior else battle.poll(visible, "tower-choice")
-        with self._track_clicks():
+        with self._track_clicks(choice=True):
             result = execute_native_choice(
                 battle, image, data, kind, confirm=confirm, requested=selection.targets,
                 replay_record=(progress, self._save_receipt),
@@ -419,7 +442,7 @@ class Playback:
         battle.poll(lambda frame: True if not battle_choice_buttons(frame) and not confirm(frame) else None,
                     "tower-choice-closed")
 
-    def _action(self, before, move, screen):
+    def _action(self, before, move, screen, *, binding=None):
         frame, obs = before.frame, screen.observation
         if not self.matches(screen, frame):
             raise ValueError("出牌前画面与路线不符")
@@ -438,16 +461,24 @@ class Playback:
                 raise ValueError("目标牌的强化形态尚未绑定")
             if slot not in obs.playable or frame.actions <= 0:
                 raise ValueError("当前卡牌不可用，已停止")
-            if len(frame.instances) != len(frame.hand) or tuple(before.hand) != frame.instances:
+            if len(frame.instances) != len(frame.hand) or Counter(frame.instances) != Counter(before.hand.keys()):
                 raise ValueError("路线手牌实例顺序不符")
             guid = frame.instances[source]
-            if not guid or before.hand[guid][:2] != frame.hand[source]:
+            twins = [key for key, face in zip(frame.instances, frame.hand, strict=True) if face == frame.hand[source]]
+            if any(not key or before.hand[key][:2] != frame.hand[source] for key in twins):
                 raise ValueError("路线手牌与实例不符")
-            if frame.hand.count(frame.hand[source]) > 1:
-                # Equal faces can carry different permanent edits, growth or current costs.
-                if any(before.hand[other] != before.hand[guid] for other, face in zip(
-                        frame.instances, frame.hand, strict=True) if face == frame.hand[source]):
+            if len(twins) > 1:
+                # A play token addresses an ordered hand slot, unlike a menu thumbnail.
+                # Non-equivalent edits need the actual verified step, never a face-only rebind.
+                same = _same_hand_effect(before.hand, twins)
+                trace = getattr(self.engine, "trace", None)
+                if not same and (trace is None or not 0 <= before.index < len(trace.moves)
+                                 or trace.positions[before.index] != before or trace.moves[before.index] != move
+                                 or slot != source or self.hand(screen) != frame.hand):
                     raise ValueError("无法按图像区分同名异定制或成长卡")
+                if binding is not None:
+                    binding.update(source="equivalent" if same else "route_slot", requested=guid,
+                                   observed_guid=None, candidates=twins)
             return GameAction(ActionKind.PLAY_CARD, card_instance_id=guid, source_slot=slot)
         slot = move.token[1]
         items = [item for position, item in obs.drinks if position == slot]
@@ -462,12 +493,15 @@ class Playback:
     def dispatch(self, before, move, menus, screen):
         self.check()
         self._check_host()
-        action = self._action(before, move, screen)
+        binding = {}
+        action = self._action(before, move, screen, binding=binding)
         # Reject unknown or ambiguous selections before committing the parent action.
         pairs = tuple(zip(menus, move.choices, strict=True))
         for menu, selection in pairs:
             self._bind_menu(menu, selection, before)
         self._begin(screen, action)
+        if binding:
+            self.receipt["card_binding"] = binding
         self.before_position = before
         with self._track_clicks():
             try:

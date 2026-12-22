@@ -2,10 +2,11 @@
 
 import unicodedata
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 from .exam_hud import battle_choice_buttons
 from .hif_choice_panel import CHOICE_BOXES, hif_choice_grid, _choice_selected_slot, _choice_selected_title_rows
-from .idol_road_native import ChoiceReceipt
+from .idol_road_native import NativeChoice, ChoiceReceipt
 from .hif_choice_scroll import low_move_layout, scan_move_viewports
 from .high_score.contracts import ActionKind
 
@@ -29,13 +30,27 @@ def _copy_grid(battle, frame, menu):
     return boxes, ids
 
 
+@dataclass(frozen=True)
+class RecordedCopyMenu(NativeChoice):
+    """Only Playback can compare the complete pre-action edits of these candidates."""
+    copy_group: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class RecordedCopyReceipt(ChoiceReceipt):
+    """slots maps a route request to a tap. The thumbnail cannot identify a hidden GUID."""
+    binding: dict
+
+
 def _recorded_targets(menu, requested, equivalent):
     if not menu.minimum <= len(requested) <= menu.maximum or len(set(requested)) != len(requested):
         raise ValueError('idol_road_recorded_choice_count')
-    # A face-only grid cannot prove which copy is a requested GUID, even
-    # when the engine currently gives the two copies equal modifiers.
-    eligible = {cid: [ids[0]] for cid, ids in equivalent.items()
-                if len(ids) == 1 and ids[0] in requested}
+    # Only a non-consuming, single copy can use any member of a proven group.
+    # Moving/playing/editing one of them could instead change the remaining zones.
+    group = (menu.copy_group if isinstance(menu, RecordedCopyMenu)
+             and menu.effect_type in (21, 30) and menu.maximum == 1 else ())
+    eligible = {cid: [guid] for cid, ids in equivalent.items() if len(ids) == 1 or tuple(ids) == group
+                for guid in requested if guid in ids}
     if Counter(ids[0] for ids in eligible.values()) != Counter(requested):
         raise ValueError('idol_road_recorded_choice_ambiguous')
     return eligible
@@ -215,8 +230,17 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
             raise ValueError('idol_road_native_choice_targets_unbound')
         if recorded:
             targets.sort(key=lambda item: requested.index(item[2]))
+    binding = None
+    if copy and isinstance(menu, RecordedCopyMenu):
+        (slot, card_id, requested_guid), = targets
+        binding = dict(slot=slot, card_id=card_id, observed_guid=None, requested=requested_guid,
+                       candidates=sorted(menu.copy_group))
+    if recorded and progress is not None and progress.get('binding') != binding:
+        raise ValueError('idol_road_native_choice_receipt_mismatch')
     if progress is None:
         progress = dict(effect=menu.effect, targets=targets, steps={})
+        if binding:
+            progress['binding'] = binding
         if record:
             record['pending']['choice_progress'] = progress
 
@@ -249,11 +273,19 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         return sent(key) if recorded else step
 
     picked = tuple((slot, guid) for slot, _, guid in targets)
+
+    def confirmed(step):
+        args = (menu.effect, picked, step['frame'], step['job'], step.get('owner'))
+        return RecordedCopyReceipt(*args, binding=binding) if binding else ChoiceReceipt(*args)
+
     if completed := sent('confirm'):
-        return ChoiceReceipt(menu.effect, picked, completed['frame'], completed['job'], completed.get('owner'))
+        return confirmed(completed)
     if copy:
         (slot, card_id, _), = targets
         preview = f'preview-{slot}'
+        if any(key != preview for key in progress['steps']):
+            # A preview of another physical slot is not an unused click.
+            raise ValueError('idol_road_native_choice_receipt_mismatch')
         if not sent(preview):
             if copy_boxes is None:
                 copy_boxes, current_slot = _copy_target(battle, menu, card_id)
@@ -262,7 +294,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
             tap(preview, _center(copy_boxes[slot]), 'preview-recorded-copy')
         button = _confirm_copy(battle, menu, slot, card_id, confirm)
         committed = tap('confirm', _center(button), 'confirm-recorded-copy')
-        return ChoiceReceipt(menu.effect, picked, committed['frame'], committed['job'], committed['owner'])
+        return confirmed(committed)
     if not targets:
         buttons = battle_choice_buttons(image)
         if (recorded and not buttons) or (buttons is not None and buttons[0] is None):

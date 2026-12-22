@@ -180,3 +180,10 @@ def test_optional_empty_choice_requires_visible_cancel(panel, monkeypatch):
     with pytest.raises(ValueError, match="targets_unbound"):
         panel.run(menu, ())
     assert not panel.events
+
+
+def test_saved_preview_on_another_slot_is_not_an_unused_click(panel):
+    panel.pending["choice_progress"] = receipt({"preview-1": sent(76)}, slot=0)
+    with pytest.raises(ValueError, match="receipt_mismatch"):
+        panel.run()
+    assert not panel.events and not panel.saved
