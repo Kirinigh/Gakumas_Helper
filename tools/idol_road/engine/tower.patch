@@ -1,0 +1,340 @@
+--- a/crates/engine-core/src/bootstrap.rs
++++ b/crates/engine-core/src/bootstrap.rs
+@@ -786,7 +786,13 @@
+                 }
+                 _ => continue,
+             };
+-            self.apply_status_enchant("", value, turn, kind, snap)?;
++            // A status granted after this turn started must keep its first
++            // full turn. Restoring it as an opening status expires it early.
++            if self.config.hosted_audition && se["isPassingTurnStart"] == false {
++                self.apply_status_enchant("", value, turn, kind, &data!({"snapshot":true}))?;
++            } else {
++                self.apply_status_enchant("", value, turn, kind, snap)?;
++            }
+         }
+         Ok(())
+     }
+--- a/crates/engine-core/src/master_views.rs
++++ b/crates/engine-core/src/master_views.rs
+@@ -413,11 +413,13 @@
+         if !norm_eq(&row["costType"], &m["costType"]) {
+             return false;
+         }
+-        let cost = n(&m[if unset(&row["costType"]) {
+-            "stamina"
++        let cost = if unset(&row["costType"]) {
++            // Tower filters original stamina, including fixed (penetrating) costs.
++            let fixed = n(&m["forceStamina"]);
++            if fixed > 0 { fixed } else { n(&m["stamina"]) }
+         } else {
+-            "costValue"
+-        }]);
++            n(&m["costValue"])
++        };
+         let min = n(&row["staminaMin"]);
+         let max = n(&row["staminaMax"]);
+         if norm_ends(&mm, b"MINMAX") {
+@@ -478,11 +480,13 @@
+         if !norm_eq(&row["costType"], &m["costType"]) {
+             return Ok(false);
+         }
+-        let cost = n(&m[if unset(&row["costType"]) {
+-            "stamina"
++        let cost = if unset(&row["costType"]) {
++            // Tower filters original stamina, including fixed (penetrating) costs.
++            let fixed = n(&m["forceStamina"]);
++            if fixed > 0 { fixed } else { n(&m["stamina"]) }
+         } else {
+-            "costValue"
+-        }]);
++            n(&m["costValue"])
++        };
+         let min = n(&row["staminaMin"]);
+         let max = n(&row["staminaMax"]);
+         if norm_ends(&mm, b"MINMAX") {
+--- a/crates/engine-core/src/search/open.rs
++++ b/crates/engine-core/src/search/open.rs
+@@ -1795,6 +1795,12 @@
+             "capture": capture,
+             "strict": false,
+         });
++        if self.produce_id == "tower" {
++            // Resume the observed turn under the same rules as a fresh tower exam.
++            board_json["hostedAudition"] = json!(true);
++            board_json["parameterRouting"] = json!("turn");
++            board_json["strict"] = json!(true);
++        }
+         if self.status_effects_captured || has_native_triggers {
+             board_json
+                 .as_object_mut()
+--- a/crates/engine-core/src/sim/exec/accessors.rs
++++ b/crates/engine-core/src/sim/exec/accessors.rs
+@@ -7,6 +7,64 @@
+ use crate::s;
+
+ impl<O: SimObserver, S: SelectDriver> SimCore<O, S> {
++    // Restoring a turn also requires the prior play count and the last
++    // physical card for PlayCardLesson / PlayCardSkill subscriptions.
++    pub fn restore_tower_plays(&mut self, board: &crate::Engine, plays: &[String]) -> Result<(), String> {
++        if plays.len() < self.st.play_count as usize || plays.len() > 512 {
++            return Err("invalid tower play count".into());
++        }
++        let last = match plays.last() {
++            None => NONE16,
++            Some(guid) => board.cards.iter().position(|c| c.guid_str() == Some(guid.as_str()))
++                .ok_or("unbound previous tower card")? as u16,
++        };
++        self.st.played_len = plays.len() as u16;
++        self.set_last_played(last);
++        Ok(())
++    }
++
++    // Attach the goal to this round only. All simulation forks and strict
++    // selection replays share it, while score-only searches keep None.
++    pub fn set_tower_goal(&mut self, rivals: &[i32], lost_ssr_max: Option<usize>, debuffs_min: Option<usize>) {
++        std::sync::Arc::make_mut(&mut self.round).tower_goal = Some(TowerGoal {
++            rivals: rivals.to_vec(), lost_ssr_max, debuffs_min,
++        });
++    }
++
++    pub fn tower_stars(&self, rivals: &[i32], lost_ssr_max: Option<usize>, debuffs_min: Option<usize>) -> u8 {
++        let ahead = rivals.iter().filter(|&&score| score >= self.score_of()).count();
++        if ahead > 0 {
++            return 3usize.saturating_sub(ahead) as u8;
++        }
++        if lost_ssr_max.is_some_and(|limit| self.tower_lost_ssr() > limit)
++            || debuffs_min.is_some_and(|minimum| self.tower_debuff_count() < minimum)
++        {
++            return 2;
++        }
++        3
++    }
++
++    pub fn tower_debuff_count(&self) -> usize {
++        (0..self.layer_count()).filter(|&i| {
++            StatusKind::from_u8(self.layer_ref(i).kind).is_some_and(|kind| kind.is_debuff())
++        }).count()
++    }
++
++    pub fn tower_lost_ssr(&self) -> usize {
++        (0..self.lost_len()).filter(|&i| {
++            let card = self.pool_card_at(3, i);
++            let row = self.master.card(self.card_id_of(card), self.card_up_of(card));
++            row["rarity"].as_str() == Some("ProduceCardRarity_Ssr")
++        }).count()
++    }
++
++    pub fn tower_panic_cost(&self, slot: usize) -> i32 {
++        let card = self.hand_card_handle(slot);
++        self.overflow.as_deref()
++            .and_then(|ov| ov.panic_costs.iter().find(|(c, _)| *c == card))
++            .map_or(0, |(_, cost)| *cost)
++    }
++
+     // ------------------------------------------------------------------
+     // Read-only accessors for GKNet (`nn.rs`) & search integration
+     // ------------------------------------------------------------------
+@@ -313,10 +371,26 @@
+     /// Run audition exam-entry pipeline: ExamStartExam enchants -> Initial-aware opening deal
+     /// -> support-card upgrades -> StartPlay (if hosted) -> ExamStartTurn / ExamTurnTimer / StartExamPlay.
+     pub fn fire_opening_audition_entry(&mut self) -> FR {
++        self.fire_opening_entry(false)
++    }
++
++    pub fn fire_opening_tower_entry(&mut self) -> FR {
++        self.fire_opening_entry(true)
++    }
++
++    fn fire_opening_entry(&mut self, tower: bool) -> FR {
+         self.st.in_turn_start = true;
+         let res = (|| -> FR {
+             self.fire_phase(PhaseKind::ExamStartExam, EVT_NONE)?;
+-            let count = self.st.draw_per_turn.max(1) as usize;
++            // from_opening_cell already applied T1 floor effects.
++            if tower {
++                self.fire_phase(PhaseKind::ExamStartTurn, EVT_NONE)?;
++            }
++            let count = if tower {
++                (self.st.draw_per_turn - self.layer_val(StatusKind::drawDown)).max(0) as usize
++            } else {
++                self.st.draw_per_turn.max(1) as usize
++            };
+             let deck_len = self.deck_len();
+             // Seed recovery can deal the same template millions of times.
+             // Keep both partitions inline on ordinary boards, including the
+@@ -336,7 +410,15 @@
+                 }
+             }
+             order.as_mut_slice().reverse();
++            // Guaranteed cards are limited by hand capacity, not by the normal draw count.
++            let count = if tower {
++                count.max(order.as_slice().len()).min(self.hand_limit() as usize)
++            } else { count };
++            let overflow = order.as_slice().len().saturating_sub(count);
+             for &c in rest.as_slice() { order.push(c); }
++            if tower && overflow > 0 {
++                order.as_mut_slice()[count..].rotate_left(overflow);
++            }
+             let (hand, new_deck) = order.as_slice().split_at(count.min(deck_len));
+             if self.has_pool_overflow()
+                 || hand.len() > self.st.hand.len()
+@@ -378,7 +460,7 @@
+             let ne = self.enchant_count();
+             for i in 0..ne {
+                 let ph = self.enchant_ref(i).phase;
+-                let pk = if ph == PhaseKind::ExamStartTurn as u8 {
++                let pk = if !tower && ph == PhaseKind::ExamStartTurn as u8 {
+                     PhaseKind::ExamStartTurn
+                 } else if ph == PhaseKind::ExamTurnTimer as u8 {
+                     PhaseKind::ExamTurnTimer
+--- a/crates/engine-core/src/sim/exec/effects.rs
++++ b/crates/engine-core/src/sim/exec/effects.rs
+@@ -428,6 +428,7 @@
+             EffectOp::ExamGimmickParameterDebuff => self.apply_status(StatusKind::parameterDebuff, 0, turns, e.status_val_fallback, e.status_turn_fallback, 0, NONE16),
+             EffectOp::ExamGimmickSlump => self.apply_status(StatusKind::slump, 0, turns, e.status_val_fallback, e.status_turn_fallback, 0, NONE16),
+             EffectOp::ExamGimmickLessonDebuff => self.apply_status(StatusKind::lessonDebuff, e.v1, turns, e.status_val_fallback, e.status_turn_fallback, 0, NONE16),
++            EffectOp::ExamGimmickSleepy => self.apply_status(StatusKind::blockAddDownFix, e.v1, 999, 0, 0, 0, NONE16),
+             EffectOp::ExamGimmickStartTurnCardDrawDown => self.apply_status(StatusKind::drawDown, e.v1, nz(turns, 1), e.status_val_fallback, e.status_turn_fallback, 0, NONE16),
+             EffectOp::ExamLessonValueMultipleDependReviewOrAggressive => {
+                 let t = nz(turns, 5);
+--- a/crates/engine-core/src/sim/exec/enchants.rs
++++ b/crates/engine-core/src/sim/exec/enchants.rs
+@@ -784,7 +784,10 @@
+             per_turn_limit: if per_turn > 0 { per_turn } else { def.per_turn_limit },
+             charges,
+             count: 0,
+-            reg_turn: self.st.turn as i16,
++            // Floor StartPlay hooks are installed before the deal. They may fire
++            // this turn, unlike a hook gained by playing a card during the turn.
++            reg_turn: (self.st.turn - i32::from(self.round.hosted_audition
++                && self.st.in_gimmick && def.phase == PhaseKind::StartPlay)) as i16,
+             fired_turn: -1,
+             fired_this_turn: 0,
+             count_turn: -1,
+--- a/crates/engine-core/src/sim/exec/gauges.rs
++++ b/crates/engine-core/src/sim/exec/gauges.rs
+@@ -474,7 +474,7 @@
+                     }
+                 }
+             }
+-            StatusKind::enthusiasticAddFix | StatusKind::fullPowerPointAdditive => {
++            StatusKind::blockAddDownFix | StatusKind::enthusiasticAddFix | StatusKind::fullPowerPointAdditive => {
+                 if self.has_layer(kind) {
+                     for i in 0..self.layer_count() {
+                         let l = self.layer_mut(i);
+@@ -748,7 +748,8 @@
+         if add > 0 && !self.has_layer(StatusKind::blockAddDownRestriction) {
+             let down = self.round.settings.block_add_down_permil;
+             if down != 0 && self.has_layer(StatusKind::blockAddDown) {
+-                add -= (add as f32 * ((1000.0 - down as f32) / 1000.0) + EPS).floor() as i32;
++                // The reduction is rounded up, then the fixed Sleepy penalty is applied.
++                add -= ceil_f32(add as f32 * p(1000 - down) - EPS);
+             }
+             add -= self.layer_val(StatusKind::blockAddDownFix).max(0);
+         }
+--- a/crates/engine-core/src/sim/exec/search_match.rs
++++ b/crates/engine-core/src/sim/exec/search_match.rs
+@@ -705,7 +705,11 @@
+                 }
+             }
+         }
+-        let (listed, final_cost) = if (lm & STAM_FIX_MASK) == 0 {
++        // A tower status cost remains a status cost even when customization
++        // reduces it to zero. Floor stamina modifiers apply only to stamina.
++        let (listed, final_cost) = if self.round.hosted_audition && !is_stamina {
++            (0, 0)
++        } else if (lm & STAM_FIX_MASK) == 0 {
+             let listed = listed_raw.max(0);
+             let final_cost = if fixed_by != NONE16 {
+                 self.layer_ref(fixed_by as usize).value.max(0)
+--- a/crates/engine-core/src/sim/exec/turn.rs
++++ b/crates/engine-core/src/sim/exec/turn.rs
+@@ -1066,14 +1066,7 @@
+             ClauseKind::ConditionThresholdMultiple => self.score_of() as f64,
+             ClauseKind::PlayCardLesson => self.last_play_has_flag(FORM_IS_ACT) as i32 as f64,
+             ClauseKind::PlayCardSkill => self.last_play_has_flag(FORM_IS_MEN) as i32 as f64,
+-            ClauseKind::DebuffCountUp => {
+-                let mut cnt = 0;
+-                for j in 0..self.layer_count() {
+-                    let k: StatusKind = unsafe { std::mem::transmute(self.layer_ref(j).kind) };
+-                    if k.is_debuff() { cnt += 1; }
+-                }
+-                cnt as f64
+-            }
++            ClauseKind::DebuffCountUp => self.tower_debuff_count() as f64,
+             ClauseKind::StanceChangeCountUp => self.st.stance_counts[4] as f64,
+             ClauseKind::ConcentrationChangeCountUp => self.st.stance_counts[0] as f64,
+             ClauseKind::PreservationChangeCountUp => self.st.stance_counts[1] as f64,
+--- a/crates/engine-core/src/sim/gnrpa.rs
++++ b/crates/engine-core/src/sim/gnrpa.rs
+@@ -129,6 +129,9 @@
+
+ #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+ pub struct FastRank {
++    // MaxScore with no border uses derived Ord. Compare stars before raw
++    // points for tower goals, including the inner policy adaptation.
++    pub tower_stars: u8,
+     pub score: i32,
+     pub capped: bool,
+     pub drinks_remaining: i32,
+@@ -138,6 +141,7 @@
+
+ impl FastRank {
+     pub const MIN: Self = Self {
++        tower_stars: 0,
+         score: i32::MIN,
+         capped: false,
+         drinks_remaining: i32::MIN,
+@@ -220,6 +224,9 @@
+             }
+         }
+         Self {
++            tower_stars: e.round.tower_goal.as_ref().map_or(0, |goal| {
++                e.tower_stars(&goal.rivals, goal.lost_ssr_max, goal.debuffs_min)
++            }),
+             score,
+             capped,
+             drinks_remaining: dr,
+--- a/crates/engine-core/src/sim/master.rs
++++ b/crates/engine-core/src/sim/master.rs
+@@ -241,6 +241,7 @@
+     ExamGimmickParameterDebuff,
+     ExamGimmickSlump,
+     ExamGimmickLessonDebuff,
++    ExamGimmickSleepy,
+     ExamGimmickStartTurnCardDrawDown,
+     ExamLessonValueMultipleDependReviewOrAggressive,
+     ExamSearchPlayCardStaminaConsumptionChange,
+@@ -372,6 +373,7 @@
+             "ExamGimmickParameterDebuff" => Self::ExamGimmickParameterDebuff,
+             "ExamGimmickSlump" => Self::ExamGimmickSlump,
+             "ExamGimmickLessonDebuff" => Self::ExamGimmickLessonDebuff,
++            "ExamGimmickSleepy" => Self::ExamGimmickSleepy,
+             "ExamGimmickStartTurnCardDrawDown" => Self::ExamGimmickStartTurnCardDrawDown,
+             "ExamLessonValueMultipleDependReviewOrAggressive" => Self::ExamLessonValueMultipleDependReviewOrAggressive,
+             "ExamSearchPlayCardStaminaConsumptionChange" => Self::ExamSearchPlayCardStaminaConsumptionChange,
+@@ -908,7 +910,15 @@
+ }
+
+ #[derive(Clone)]
++pub(crate) struct TowerGoal {
++    pub rivals: Vec<i32>,
++    pub lost_ssr_max: Option<usize>,
++    pub debuffs_min: Option<usize>,
++}
++
++#[derive(Clone)]
+ pub(crate) struct FastRound {
++    pub tower_goal: Option<TowerGoal>,
+     pub settings: Settings,
+     pub strict: bool,
+     pub turn_end_recovery: i32,
+@@ -2364,6 +2374,7 @@
+             reset_aggressive: cfg.reset_aggressive,
+             no_draw: cfg.no_draw,
+             hosted_audition: cfg.hosted_audition,
++            tower_goal: None,
+             select_menu_limit: cfg.select_menu_limit,
+             extend_last_target: cfg.extend_last_target,
+             delay_mode,

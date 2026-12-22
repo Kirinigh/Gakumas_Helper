@@ -26,3 +26,7 @@ assets/resource/base/model/detect/arena_cards_*.onnx -text
 assets/data/p_item_detail_text.json -text whitespace=cr-at-eol
 
 *.onnx binary
+
+# These patches are applied to LF-only source archives, including on Windows.
+tools/deployment/mfa/IdolRoad/integration.patch text eol=lf
+tools/idol_road/engine/tower.patch text eol=lf
