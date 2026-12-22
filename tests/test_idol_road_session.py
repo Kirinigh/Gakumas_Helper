@@ -1,5 +1,6 @@
 """Interrupted tower jobs must have both a real submission and a distinct successor."""
 
+import json
 from types import SimpleNamespace
 from itertools import count
 from contextlib import closing, nullcontext
@@ -9,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 from test_idol_road_playback import RECORD, Battle, Engine, position
 
-from agent.idol_road_search import live, playback
+from agent.idol_road_search import live, playback, workflow, formation
 from agent.idol_road_search.live import Session
 from agent.idol_road_search.store import Archive
 from agent.idol_road_search.engine import Move, Selection
@@ -22,7 +23,6 @@ from agent.live_decision.idol_road_navigation import TowerLoadoutCache
 def run(tmp_path, monkeypatch):
     ticks = count()
     monkeypatch.setattr(playback, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(live, "catalog", lambda: SimpleNamespace(validate=lambda _: SimpleNamespace(config_bound=True)))
     monkeypatch.setattr(live, "hiro_maa_vision", lambda _: nullcontext())
     monkeypatch.setattr(live, "read_formation_overview", lambda rows: SimpleNamespace(layer=1))
     monkeypatch.setattr(live, "recheck_formation", Mock())
@@ -147,6 +147,18 @@ def test_unexpected_result_is_recorded_once_and_blocks_automatic_restart(run):
     assert run.store.db.execute("SELECT expected, actual, stars FROM results").fetchall() == [(50, 48, 3)]
 
 
+def test_actual_stars_override_a_prediction_without_leaving_an_unfinished_job(run):
+    def settlement(result, attempts):
+        attempts.hiro_result(None, result, stars=2, receipt=None, series=None)
+
+    run.battle.settle_hiro_tower = settlement
+    run.run("formation", None, lambda: RECORD)
+    assert run.store.db.execute("SELECT expected, actual, stars FROM results").fetchall() == [(50, 50, 2)]
+    assert run.store.checkpoint_info() is None
+    assert run.battle.events.count("tower-enter-challenge") == 1
+    assert any("2 星" in call.args[0] and "3 星" in call.args[0] for call in run.report.call_args_list)
+
+
 def test_unsubmitted_move_never_accepts_a_coincidental_successor(run):
     run.battle.state = position(2, 10)
     with pytest.raises(ValueError, match="回执"):
@@ -208,7 +220,265 @@ def test_sample_never_consumes_another_run_or_overwrites_a_pending_retry(sample)
     with pytest.raises(ValueError, match="尚未结束"):
         sample.run("formation", None, Mock())
     assert cache.path.read_bytes() == original
+    assert sample.store.checkpoint_info() is None
     assert not sample.battle.events
+
+
+@pytest.mark.parametrize("has_seed", [False, True])
+def test_auto_samples_only_when_the_current_formation_has_no_daily_seed(sample, has_seed):
+    sample.options = Options("auto")
+    if not has_seed:
+        sample.store.db.execute("DELETE FROM seeds")
+    sample.run("formation", None, lambda: RECORD)
+    assert sample.battle.events.count("tower-enter-challenge") == 1
+    assert sample.battle.events.count("tower-sample-skip") == (0 if has_seed else 3)
+    assert sample.battle.events.count("same") == (0 if has_seed else 1)
+    assert sample.battle.events.count("play") == 5
+    assert sample.store.seed(sample.deck, sample.day) == 123
+    assert sample.store.checkpoint_info() is None
+
+
+def test_initial_sampling_still_respects_a_zero_retry_budget(sample):
+    sample.options = Options("auto")
+    sample.store.db.execute("DELETE FROM seeds")
+    sample.battle._screen_retry_limit = 1
+    with pytest.raises(ValueError, match="重试次数"):
+        sample.run("formation", None, lambda: RECORD)
+    assert not sample.battle.events
+    assert sample.store.checkpoint_info() is None
+    assert not sample.battle._screen_attempt_cache.path.exists()
+
+
+@pytest.fixture
+def auto_task(sample, monkeypatch):
+    task = SimpleNamespace(document=sample.deck.document, scan=Mock(), report=Mock())
+    partial = SimpleNamespace(validate=lambda _: SimpleNamespace(config_bound=False))
+    monkeypatch.setattr(workflow, "Archive", lambda _: sample.store)
+    monkeypatch.setattr(workflow, "tower_game_day", lambda: sample.day)
+    monkeypatch.setattr(workflow, "catalog", lambda: partial)
+    monkeypatch.setattr(workflow, "engine_paths", Mock())
+    monkeypatch.setattr(workflow, "scanner_path", task.scan)
+    monkeypatch.setattr(workflow, "target_name", lambda _: "")
+    monkeypatch.setattr(workflow, "navigate", lambda *_: "formation")
+    monkeypatch.setattr(workflow, "visible_page", lambda *_: ("exam", None))
+    monkeypatch.setattr(workflow, "TowerEngine", lambda _: sample.engine)
+    monkeypatch.setattr(workflow, "_plan", lambda *_: RECORD)
+    monkeypatch.setattr(sample.engine, "open", lambda seed: position(1, 0))
+
+    def observe(host, **_):
+        host._observed_formation = (sample.day, workflow.fingerprint(task.document))
+        return task.document
+
+    def prepare(host, engine):
+        if getattr(host, "_observed_formation", None) != (sample.day, workflow.fingerprint(task.document)):
+            raise ValueError("未实读当前编成")
+        assert engine is sample.engine
+
+    monkeypatch.setattr(formation, "read_formation", observe)
+    monkeypatch.setattr(formation, "prepare_battle", prepare)
+    return task
+
+
+@pytest.mark.parametrize("saved", ["new", "specified", "other", "seeded"])
+def test_automatic_workflow_rechecks_an_observed_unbound_floor(sample, auto_task, saved):
+    battle = sample.battle
+    if saved == "specified":
+        sample.store.db.execute("DELETE FROM seeds")
+    if saved == "new":
+        sample.store.delete(sample.deck.id)
+    if saved == "other":
+        auto_task.document = dict(auto_task.document, max_stamina=75)
+    options = Options("auto", deck=sample.deck.id if saved == "specified" else 0)
+    workflow.run_task(options, lambda: battle, lambda: False, auto_task.report)
+    live.recheck_formation.assert_called_once_with(battle, auto_task.document, report=auto_task.report)
+    assert auto_task.scan.call_count == (0 if saved == "seeded" else 1)
+    assert battle.events.count("tower-enter-challenge") == 1
+    assert battle.events.count("same") == (0 if saved == "seeded" else 1)
+    assert battle.events.count("play") == 5
+
+
+@pytest.mark.parametrize("reason", ["missing scanner", "wrong deck", "replay"])
+def test_fresh_sampling_never_overrides_a_specific_request_or_missing_worker(sample, auto_task, reason):
+    auto_task.document = dict(auto_task.document, max_stamina=75)
+    auto_task.scan.side_effect = ValueError("missing scanner")
+    mode = "play" if reason == "replay" else "auto"
+    options = Options(mode, deck=sample.deck.id if reason == "wrong deck" else 0)
+    error = {"missing scanner": "missing scanner", "replay": "请先搜索", "wrong deck": "当前编成匹配不到"}
+    with pytest.raises(ValueError, match=error[reason]):
+        workflow.run_task(options, lambda: sample.battle, lambda: False, auto_task.report)
+    assert not sample.battle.events
+    assert auto_task.scan.call_count == (1 if reason == "missing scanner" else 0)
+    live.recheck_formation.assert_not_called()
+
+
+@pytest.mark.parametrize("condition", ["confirmed", "different", "no job", "new process", "archive only"])
+def test_only_the_same_live_exam_can_resume_observed_formation(sample, auto_task, condition):
+    sample.options = Options("auto")
+    battle = sample.battle
+    battle._observed_formation = (sample.day, sample.deck.fingerprint)
+    click = battle.submit
+
+    def interrupted(before, action):
+        click(before, action)
+        raise InterruptedError("receipt saved")
+
+    battle.submit = interrupted
+    with pytest.raises(InterruptedError, match="receipt saved"):
+        sample.run("formation", None, lambda: RECORD)
+    battle.submit = click
+    state = sample.store.pending(sample.day)[1]
+    assert state["observed_formation"] == sample.deck.fingerprint
+    del battle._observed_formation
+    changed = dict(state)
+    if condition == "different":
+        changed["observed_formation"] = "another deck"
+    if condition == "no job":
+        changed["entry_job"] = None
+    if condition == "archive only":
+        del changed["observed_formation"]
+    if condition == "new process":
+        cache = battle._screen_attempt_cache
+        battle._screen_attempt_cache = replace(cache, game_created_at=cache.game_created_at + 1)
+    if state != changed:
+        sample.store.checkpoint(sample.deck, sample.day, changed, previous=state)
+    if condition == "confirmed":
+        workflow.run_task(sample.options, lambda: battle, lambda: False, auto_task.report)
+    else:
+        with pytest.raises(ValueError, match="实读|回执|进程"):
+            workflow.run_task(sample.options, lambda: battle, lambda: False, auto_task.report)
+    assert battle.events.count("tower-enter-challenge") == 1
+    assert battle.events.count("play") == (5 if condition == "confirmed" else 1)
+    auto_task.scan.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["search", "play"])
+def test_missing_challenge_button_does_not_claim_a_start_or_block_a_fresh_run(sample, mode):
+    sample.options = Options(mode, relock=mode == "search")
+    battle = sample.battle
+    target = battle.target
+    battle.target = lambda *_: None
+    with pytest.raises(playback.ExamNoProgress, match="tower-challenge"):
+        sample.run("formation", None, lambda: RECORD)
+    assert not battle.events and sample.store.checkpoint_info() is None
+    assert not battle._screen_attempt_cache.path.exists()
+    battle.target = target
+    reopen(sample).run("formation", None, lambda: RECORD)
+    assert battle.events.count("tower-enter-challenge") == 1
+    assert sample.store.checkpoint_info() is None
+
+
+@pytest.mark.parametrize("prior", ["ordinary", "same-id"])
+def test_sample_start_never_claims_an_existing_screen_challenge(sample, prior):
+    cache = sample.battle._screen_attempt_cache
+    cache.start_screen_challenge(1, "test", sample_id=None if prior == "ordinary" else sample.run_id)
+    original = cache.path.read_bytes()
+    with pytest.raises(ValueError, match="尚未结束"):
+        sample.run("formation", None, Mock())
+    assert not sample.battle.events and sample.store.checkpoint_info() is None
+    assert cache.path.read_bytes() == original
+
+
+def test_rejected_retry_limit_never_claims_the_sample(sample):
+    sample.battle._screen_retry_limit = 1
+    with pytest.raises(ValueError, match="未授权重试"):
+        sample.run("formation", None, Mock())
+    assert not sample.battle.events and sample.store.checkpoint_info() is None
+    assert not sample.battle._screen_attempt_cache.path.exists()
+
+
+def test_sample_without_a_confirmed_reservation_cannot_enter_or_release_an_unknown_claim(sample):
+    cache = Mock(game_created_at=314)
+    cache.start_screen_challenge.return_value = None
+    sample.battle._screen_attempt_cache = cache
+    with pytest.raises(ValueError, match="无法确认新采样局"):
+        sample.run("formation", None, Mock())
+    assert not sample.battle.events and sample.store.checkpoint_info() is None
+    cache.cancel_sample_start.assert_not_called()
+
+
+@pytest.mark.parametrize("stop_at", ["button", "reservation", "starting"])
+def test_stop_before_dispatch_releases_only_the_new_unsubmitted_start(sample, stop_at):
+    battle = sample.battle
+    cache = battle._screen_attempt_cache
+    target = Mock(wraps=battle.target)
+    battle.target = target
+
+    def stop():
+        if ((stop_at == "button" and target.called) or (stop_at == "reservation" and cache.path.exists())
+                or (stop_at == "starting" and sample.store.checkpoint_info())):
+            raise InterruptedError("用户已停止")
+
+    sample._stop_check = stop
+    with pytest.raises(InterruptedError, match="用户已停止"):
+        sample.run("formation", None, Mock())
+    assert not battle.events and sample.store.checkpoint_info() is None
+    if stop_at == "button":
+        assert not cache.path.exists()
+    else:
+        assert "screen_challenge" not in json.loads(cache.path.read_bytes())
+    reopen(sample).run("formation", None, lambda: RECORD)
+    assert battle.events.count("tower-enter-challenge") == 1
+
+
+def test_sample_budget_rejection_releases_only_the_fresh_reservation(sample):
+    battle = sample.battle
+    cache = battle._screen_attempt_cache
+    battle.loadout.overview.layer = 2
+    with pytest.raises(ValueError, match="采样局与当前挑战记录不符"):
+        sample.run("formation", None, Mock())
+    assert not battle.events and sample.store.checkpoint_info() is None
+    assert "screen_challenge" not in json.loads(cache.path.read_bytes())
+
+
+def test_stopping_cannot_release_a_sample_whose_retry_advanced(sample):
+    cache = sample.battle._screen_attempt_cache
+
+    def stop():
+        if sample.store.checkpoint_info():
+            cache.check_sample_retry(1, "test", sample.run_id, 2, reserve=True)
+            raise InterruptedError
+
+    sample._stop_check = stop
+    with pytest.raises(ValueError, match="预留已变化"):
+        sample.run("formation", None, Mock())
+    assert not sample.battle.events
+    assert cache.screen_challenge()["retry_pending"] is True
+
+
+def test_stopping_cannot_clear_a_changed_start_checkpoint_or_its_sample(sample):
+    def stop():
+        if sample.previous is not None:
+            updated = dict(sample.previous, revision=2, entry_job=10, phase="sample")
+            sample.store.checkpoint(sample.deck, sample.day, updated, previous=sample.previous)
+            raise InterruptedError
+
+    sample._stop_check = stop
+    with pytest.raises(ValueError, match="待核对进度已变化"):
+        sample.run("formation", None, Mock())
+    assert not sample.battle.events and sample.store.pending(sample.day)[1]["entry_job"] == 10
+    assert sample.battle._screen_attempt_cache.screen_challenge()["sample_id"] == sample.run_id
+
+
+@pytest.mark.parametrize("raised", [False, True])
+def test_sample_click_with_unknown_receipt_keeps_both_records(sample, raised):
+    battle = sample.battle
+    submit = battle.click
+
+    def lost(point, *, purpose):
+        submit(point, purpose=purpose)
+        if raised:
+            raise InterruptedError("提交后中断")
+        return None
+
+    battle.click = lost
+    with pytest.raises(InterruptedError if raised else ValueError, match="提交后中断" if raised else "回执"):
+        sample.run("formation", None, Mock())
+    state = sample.store.pending(sample.day)[1]
+    assert state["phase"] == "starting" and state["entry_job"] is None
+    assert battle._screen_attempt_cache.screen_challenge()["sample_id"] == state["run_id"]
+    with pytest.raises(ValueError, match="未完成"):
+        reopen(sample).run("exam", state, Mock())
+    assert battle.events == ["tower-enter-challenge"]
 
 
 def test_sample_abort_after_reserved_ok_holds_both_records_for_review(sample):

@@ -327,7 +327,9 @@ class Archive:
                 raise ValueError("结算记录与当前任务不一致")
             self.db.execute("INSERT INTO results(deck, day, seed, expected, actual, stars) VALUES(?,?,?,?,?,?)",
                             (deck.id, day, seed, route.score, score, stars))
-            if previous is not None and (score != route.score or stars != route.stars):
+            # Observed stars are authoritative. A prediction error alone does
+            # not leave an unacknowledged input or an unfinished battle.
+            if previous is not None and score != route.score:
                 review = dict(previous, phase="review", stars=stars)
                 self.db.execute("UPDATE checkpoint SET state=? WHERE slot=1", (canonical(review),))
             else:

@@ -98,8 +98,7 @@ def run_task(options, connect, stopping, report):
         if chosen:
             _check_target(chosen, options)
 
-        # Without an explicit sampling request we may only use a verified seed.
-        # Replay-only must also have its route before any live navigation.
+        # Replay needs a route. Auto can also start from a freshly read formation.
         candidates = []
         if options.mode == "play" or (options.mode == "auto" and not options.relock):
             for candidate in [chosen] if chosen else store.list_decks():
@@ -111,16 +110,17 @@ def run_task(options, connect, stopping, report):
                 if options.mode == "play" and not store.best(candidate, day, seed, options.objective):
                     continue
                 candidates.append(candidate)
-            if not candidates:
-                if options.mode == "play":
-                    raise ValueError("未找到对应目标的今日最高分打法，请先搜索")
-                raise ValueError("当前编成没有今日种子。请明确选择重新锁种后再进入挑战")
+            if options.mode == "play" and not candidates:
+                raise ValueError("未找到对应目标的今日最高分打法，请先搜索")
+        sampling = options.relock or (options.mode == "auto" and not candidates)
         if options.mode != "read":
             engine_paths()
-            if options.relock:
+            if sampling and (not resume or resume["phase"] != "play"):
                 scanner_path()
-            if chosen and not catalog().validate(chosen.document).config_bound:
-                raise ValueError("当前楼层缺少明确配置绑定，仅支持保存编成和离线模拟")
+            if chosen:
+                # Reject contradictions now. Missing master rows can be resolved
+                # by read_formation and are checked again by prepare_battle.
+                catalog().validate(chosen.document)
             if chosen and candidates:
                 # Reject corrupted cached commands and missing master data before input.
                 probe = TowerEngine(chosen.document)
@@ -144,9 +144,16 @@ def run_task(options, connect, stopping, report):
             page, _ = battle.poll(lambda frame: visible_page(battle, frame, target), "tower-resume-page")
             if page != "exam":
                 raise ValueError("当前页面与未完成的考试不符，未自动操作")
+            if resume.get("observed_formation") == deck.fingerprint:
+                # Only a checkpoint of this same running exam can carry the
+                # verified two-page observation across a host restart.
+                from agent.live_decision.hiro_maa_exam import confirmed_tower_job
+
+                confirmed_tower_job(resume.get("entry_job"))
+                battle._observed_formation = (day, deck.fingerprint)
             engine = TowerEngine(deck.document)
         else:
-            if options.relock and options.mode != "read":
+            if options.mode != "read" and sampling:
                 limit = battle._screen_retry_limit
                 if type(limit) is not int or limit <= 1:
                     raise ValueError("未授权重试次数，无法开始采样")
@@ -159,17 +166,20 @@ def run_task(options, connect, stopping, report):
             if not matches_target(document, target, layer):
                 raise ValueError("识别的编成与任务目标不符")
             engine = TowerEngine(document)
-            if options.mode != "read" and not catalog().validate(document).config_bound:
-                raise ValueError("当前楼层缺少明确配置绑定，请单独保存编成并离线模拟")
             specified = options.deck
             if candidates:
-                matches = [d.id for d in candidates if d.fingerprint == fingerprint(document)]
-                if store.selected() in matches:
-                    specified = store.selected()
+                observed = fingerprint(document)
+                matches = [d.id for d in candidates if d.fingerprint == observed]
+                selected = store.selected()
+                if selected in matches:
+                    specified = selected
                 elif len(matches) == 1:
                     specified = matches[0]
-                else:
+                elif matches or options.mode == "play" or specified:
                     raise ValueError("当前编成匹配不到唯一的今日记录，请明确选择编成编号")
+                else:
+                    # The saved seed belongs to another formation in this profile.
+                    scanner_path()
             deck = store.save(document, specified=specified)
             report(f"已保存并选用编成 {deck.number}，共 {len(engine.faces)} 张技能卡")
             if options.mode == "read":

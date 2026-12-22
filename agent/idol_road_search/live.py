@@ -9,7 +9,7 @@ from agent.live_decision.idol_road_maa import _center
 from agent.live_decision.hiro_maa_device import hiro_maa_vision
 from agent.live_decision.idol_road_formation import read_formation_overview
 
-from .stage import catalog
+from .store import VERSION
 from .engine import Move, Route
 from .playback import ATTRS, Playback, submitted_action
 from .seedlock import Observation, MoreEvidence, confirm, check_opening
@@ -55,6 +55,8 @@ class Session:
         state.update(phase=phase, revision=revision, run_id=self.run_id, objective=self.options.objective,
                      mode=self.options.mode, game=self.cache.game_created_at if self.cache is not None else None,
                      entry_job=self.entry_job)
+        if getattr(self.battle, "_observed_formation", None) == (self.day, self.deck.fingerprint):
+            state["observed_formation"] = self.deck.fingerprint
         self.previous = self.store.checkpoint(self.deck, self.day, state, previous=self.previous)
 
     def _record_input(self, receipt):
@@ -124,13 +126,34 @@ class Session:
 
         if self.cache is not None:
             self._recheck_formation()
-        self._save("starting", target_phase=phase, **state)
-        if self.cache is not None and phase == "sample":
-            doc = self.deck.document
-            self.cache.start_screen_challenge(doc["layer"], doc["idol_card_id"], sample_id=self.run_id)
-            self.battle.check_screen_retry_budget(sample=True)
         point = self.battle.poll(ready, "tower-challenge")
         self.check()
+        if self.previous is not None:
+            raise ValueError("已有任务进度，不能重新入场")
+        reserved = None
+        if self.cache is not None and phase == "sample":
+            limit = getattr(self.battle, "_screen_retry_limit", None)
+            if type(limit) is not int or limit <= 1:
+                raise ValueError("未授权重试次数，无法开始采样")
+            doc = self.deck.document
+            reserved = self.cache.start_screen_challenge(
+                doc["layer"], doc["idol_card_id"], sample_id=self.run_id, require_new=True)
+            if not reserved or reserved.get("sample_id") != self.run_id:
+                raise ValueError("无法确认新采样局的预留，未点击")
+        try:
+            if reserved is not None:
+                self.battle.check_screen_retry_budget(sample=True)
+            self._save("starting", target_phase=phase, **state)
+            self.check()
+        except BaseException:
+            # No call to click yet. Each release compares the exact snapshot we wrote.
+            if self.previous is not None:
+                self.store.clear_reviewed((self.deck.id, self.day, VERSION, self.previous))
+                self.previous = None
+            if reserved is not None:
+                self.cache.cancel_sample_start(reserved)
+            raise
+        # A raised dispatch can still mean Maa accepted the job. Keep both records.
         self.entry_job = confirmed_tower_job(self.battle.click(point, purpose="tower-enter-challenge"))
         self._save(phase, **state)
 
@@ -273,13 +296,12 @@ class Session:
             raise ValueError("结算楼层或星级不能确认，请核对实际结果")
         self.store.finish(self.deck, self.day, seed, route, result.score, settlement.stars, previous=self.previous)
         self.previous = None
-        self.report(f"第 {self.deck.document['layer']} 层完成，预计 {route.score:,}，实机 {result.score:,}，{settlement.stars} 星")
-        if result.score != route.score or settlement.stars != route.stars:
-            raise ValueError("实机终分或星级与路线不一致，已单独记录，请核对后再挑战")
+        self.report(f"第 {self.deck.document['layer']} 层完成，预计 {route.score:,} 分 {route.stars} 星，"
+                    f"实机 {result.score:,} 分 {settlement.stars} 星")
+        if result.score != route.score:
+            raise ValueError("实机终分与路线不一致，已单独记录，请核对后再挑战")
 
     def run(self, page, resume, plan):
-        if not catalog().validate(self.deck.document).config_bound:
-            raise ValueError("缺少明确的楼层配置绑定，仅支持保存编成和离线模拟")
         self.cache = self.battle._screen_attempt_cache
         if self.cache is None or not self.cache.game_created_at:
             raise ValueError("无法确认游戏进程，本次未入场")
@@ -315,6 +337,7 @@ class Session:
         if phase in ("retry", "settlement"):
             raise ValueError("再挑战进度无法唯一确认，请核对当前游戏页面")
         mode = self.options.mode
+        first_sample = mode == "auto" and seed is None
         if mode == "play" and phase == "sample" and not self.options.relock:
             raise ValueError("上次采样尚未完成，仅重放不会继续采样")
         if mode == "play" and self.options.relock:
@@ -328,10 +351,12 @@ class Session:
             old = [Observation.decode(row) for row in resume["rows"]]
             self._read_sample(old, False)
             turns_done = len(old) - 1
-        elif phase == "sample" or self.options.relock:
-            if not self.options.relock:
+        elif phase == "sample" or self.options.relock or first_sample:
+            if not self.options.relock and not first_sample:
                 raise ValueError("采样尚未结束，请明确选择重新锁种后继续")
             if page == "formation":
+                if first_sample:
+                    self.report("当前编成首次锁种，将跳过多个回合采样，再用同一编成免费再挑战")
                 self._challenge("sample", rows=[], waiting=False)
             previous_seed = seed
             seed, rows = self._sample(resume)
@@ -346,7 +371,7 @@ class Session:
             self.check()
             return
         if seed is None:
-            raise ValueError("尚无今日种子，未明确选择重新锁种，未进入挑战")
+            raise ValueError("尚无今日种子，未进入挑战")
         route = plan()
         self.engine.verify(seed, route)
         self.check()

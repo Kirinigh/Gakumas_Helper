@@ -152,7 +152,6 @@ def test_offline_search_does_not_connect(monkeypatch, store, document):
 
 @pytest.mark.parametrize(("mode", "relock", "message"), [
     ("search", False, "重新锁种"),
-    ("auto", False, "重新锁种"),
     ("play", False, "请先搜索"),
     ("play", True, "请先搜索"),
 ])
@@ -511,15 +510,17 @@ def test_uncertain_retry_cannot_be_replaced_by_starting_at_formation(store, docu
     connect.assert_not_called()
 
 
-def test_incomplete_tower_binding_stops_before_navigation(store, document, monkeypatch):
+def test_contradictory_tower_binding_stops_before_navigation(store, document, monkeypatch):
     store.clock = tower_game_day
     deck = store.save(document)
     monkeypatch.setattr(workflow, "Archive", lambda _: store)
     monkeypatch.setattr(workflow, "engine_paths", Mock())
     monkeypatch.setattr(workflow, "scanner_path", Mock())
-    monkeypatch.setattr(workflow, "catalog", lambda: SimpleNamespace(validate=lambda _: SimpleNamespace(config_bound=False)))
+    invalid = Mock(side_effect=ValueError("存档与已知楼层绑定不符"))
+    monkeypatch.setattr(workflow, "catalog", lambda: SimpleNamespace(validate=invalid))
     with pytest.raises(ValueError, match="绑定"):
         workflow.run_task(Options("auto", deck=deck.id, relock=True), Mock(side_effect=AssertionError), lambda: False, Mock())
+    invalid.assert_called_once_with(document)
 
 
 def test_saved_job_cannot_navigate_away_from_a_different_page(store, document, monkeypatch):
