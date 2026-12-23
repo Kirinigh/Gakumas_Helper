@@ -38,6 +38,18 @@ def replay(setup, *actions):
     return worker.request("replay", setup, SEED, moves=[dict(action=i) for i in actions])
 
 
+@pytest.mark.parametrize(("seed", "sleep_slot"), [(SEED, 1), (1, 0)])
+def test_tower_random_insert_can_land_on_either_side_of_last_card(seed, sleep_slot):
+    # Deal two, then 冒険心+ draws one before inserting 眠気 into the one-card deck.
+    setup = setup_for(DEBUFF, "p_card-02-men-2_101", 1)
+    setup["opening"]["deck"] = setup["opening"]["deck"][:4]
+    moves = [dict(action=0), dict(action=-1)]
+    first, after, second = worker.request("replay", setup, seed, moves=moves)["frames"]
+    assert len(first["hand"]) == len(after["hand"]) == 2
+    assert second["hand"][sleep_slot][1] == "p_card-00-acc-0_002"
+    assert second["hand"][1 - sleep_slot][1] == "p_card-02-men-2_101"
+
+
 def test_opening_deal_applies_turn_start_once_and_keeps_all_initials():
     setup = setup_for("exam_parameter_buff-0002-stage_009")
     assert len(replay(setup)["frames"][0]["hand"]) == 4

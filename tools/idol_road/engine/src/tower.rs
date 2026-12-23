@@ -75,6 +75,11 @@ impl Setup {
             return Err("关卡回合配置或开局规则无效".into());
         }
         let settings = exam_settings(master)?;
+        self.opening["examType"] = json!("Tower");
+        let random_position = "fixMoveCardDeckRandomPositionEnable";
+        if let Some(enabled) = settings[random_position].as_bool() {
+            self.opening["rules"][random_position] = json!(enabled);
+        }
         self.opening["rules"]["produceExamPanicStaminaCandidates"] =
             json!(settings["produceExamPanicStaminaCandidates"]);
         self.opening["turnGimmicks"] = Value::Array(effects);

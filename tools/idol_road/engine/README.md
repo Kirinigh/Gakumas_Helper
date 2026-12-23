@@ -60,4 +60,8 @@ python tools/idol_road/manage.py --profile 1 --deck 2 --preview --objective star
 
 开考触发的延迟效果从 T0 计时。打包脚本只给这类触发器生成校正后的效果副本，保留普通出牌和跳过触发器的延迟。0.6.0 已提供恐慌随机费用、已结束回合数门槛和条件检索。塔补丁负责开局效果与减抽、固定体力消耗、状态费用、眠气与元气减益、终局负面状态及已除外 SSR 计数。续战时还原上一张牌、累计出牌数和状态生效时点。当前塔机关中的卡牌搜索条件全部对应已除外 SSR。如果出现其他搜索条件，打包会停止并提示适配。
 
+塔内向牌堆随机插牌时，剩余 N 张牌共有 N+1 个插入位置，包括最后一张之后。普通塔和高分塔共用引擎的插牌逻辑，其他托管考试的规则不变。固定的 [11 月 27 日主表](https://github.com/vertesan/gakumasu-diff/blob/928da0de728506cac1e90deeffd4e0f9aa56fa27/ExamSetting.yaml)缺少 `fixMoveCardDeckRandomPositionEnable`，塔按 [12 月 15 日的设置](https://github.com/vertesan/gakumasu-diff/blob/146d0c031b582da049c3b1ef6d7bf48aadcffaa0/ExamSetting.yaml#L81)补为开启。主表有明确值时优先使用该值。
+
+规则版本 `tower-4` 沿用原有的存档失效机制。首次打开档案会清除旧规则的种子、路线和断点，保留编成及结算记录。请在本局结束后升级，重新锁种和搜索，再使用重放。
+
 更换上游版本时需要重新核对随机数顺序、效果来源、复制实例编号、额外回合属性和特殊选牌。对未绑定楼层的合成测试仅验证引擎及控制流程。实机仍需核对编成和机关。

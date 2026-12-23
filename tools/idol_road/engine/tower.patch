@@ -15,6 +15,29 @@
          }
          Ok(())
      }
+--- a/crates/engine-core/src/config.rs
++++ b/crates/engine-core/src/config.rs
+@@ -121,7 +121,8 @@
+             fire_dealt_hand_effects: contest,
+             direct_lesson_count_only: contest,
+             queue_repeats_before_triggers: contest,
+-            allow_deck_append: native && settings.random_position_end != 0,
++            // Tower uses hosted timing but follows the master's DeckRandom switch.
++            allow_deck_append: (native || exam == "Tower") && settings.random_position_end != 0,
+         };
+         (rules, context)
+     }
+@@ -166,6 +167,10 @@
+     pub(crate) fn new(defaults: &Cell, opts: &mut Cell) -> Self {
+         let overrides = &opts["rules"];
+         let mut settings = Settings::default();
++        // Backfill the Dec 15 tower rule for the pinned Nov 27 master only when absent.
++        if opts["examType"] == "Tower" {
++            settings.random_position_end = 1;
++        }
+         settings.apply(defaults);
+         settings.apply(overrides);
+         let (exam_rules, context) = ExamRules::resolve(opts, &settings);
 --- a/crates/engine-core/src/master_views.rs
 +++ b/crates/engine-core/src/master_views.rs
 @@ -413,11 +413,13 @@
@@ -55,13 +78,14 @@
          if norm_ends(&mm, b"MINMAX") {
 --- a/crates/engine-core/src/search/open.rs
 +++ b/crates/engine-core/src/search/open.rs
-@@ -1795,6 +1795,12 @@
+@@ -1795,6 +1795,13 @@
              "capture": capture,
              "strict": false,
          });
 +        if self.produce_id == "tower" {
 +            // Resume the observed turn under the same rules as a fresh tower exam.
 +            board_json["hostedAudition"] = json!(true);
++            board_json["examType"] = json!("Tower");
 +            board_json["parameterRouting"] = json!("turn");
 +            board_json["strict"] = json!(true);
 +        }

@@ -15,7 +15,7 @@ from agent.live_decision.idol_road_navigation import tower_game_day
 
 from .engine import Route, require_seed
 
-VERSION = f"{HIRO_REVISION}/{HIRO_MASTER_REVISION}/gakumas-b9d8a91a/tower-3"
+VERSION = f"{HIRO_REVISION}/{HIRO_MASTER_REVISION}/gakumas-b9d8a91a/tower-4"
 ROOT = DEFAULT_RUNTIME_ROOT / "idol-road-search"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS decks (
