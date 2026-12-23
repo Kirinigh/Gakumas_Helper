@@ -20,11 +20,12 @@ from .types import (
     PItemPrediction,
     ResolvedPItemIdentity,
 )
+from .identity import PLAN_ITEM_IDS
 from .preprocess import focus_p_item_art, extract_p_item_upgrade_marker
 
-VALID_PLAN_TYPES = frozenset(("sense", "logic", "anomaly"))
-PLAN_AMBIGUITY_IDS = frozenset(("406", "407", "408"))
-PLAN_AMBIGUITY_MAPPING = {"sense": "406", "logic": "407", "anomaly": "408"}
+VALID_PLAN_TYPES = frozenset(PLAN_ITEM_IDS)
+PLAN_AMBIGUITY_MAPPING = {plan: str(key) for plan, key in PLAN_ITEM_IDS.items()}
+PLAN_AMBIGUITY_IDS = frozenset(PLAN_AMBIGUITY_MAPPING.values())
 
 
 def resolve_p_item_identity(

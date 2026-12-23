@@ -11,6 +11,8 @@ from collections.abc import Mapping, Callable, Sequence
 
 import numpy as np
 
+from .identity import PLAN_ITEM_IDS
+
 
 class PItemReferenceError(RuntimeError):
     """Raised when the fixed rendered-reference runtime is unavailable or invalid."""
@@ -301,11 +303,7 @@ def measure_p_item_completeness(
 class PItemRenderedReferenceGallery:
     """Exact rendered-domain P-item matcher with fail-closed completeness gates."""
 
-    PLAN_AMBIGUITY = {
-        "sense": 406,
-        "logic": 407,
-        "anomaly": 408,
-    }
+    PLAN_AMBIGUITY = PLAN_ITEM_IDS
     PLAN_AMBIGUOUS_IDS = frozenset(PLAN_AMBIGUITY.values())
 
     def __init__(

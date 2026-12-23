@@ -17,6 +17,12 @@ import numpy as np
 
 from agent.utils.runtime_paths import resolve_runtime_path
 from agent.card_selection.embedding import EmbeddingCardRecognizer
+from agent.p_item_recognition.identity import (
+    stage_item_forms,
+    local_counter_keys,
+    stage_item_aliases,
+    stage_item_compatible,
+)
 from agent.arena_winrate.badge_reference import BadgeReferenceGallery
 
 from .item_hud import rank_icons, load_hud_references
@@ -180,10 +186,21 @@ def _active_formation_cell(cell):
     return high - low > 8 or (interior[..., 1] > 12).mean() >= .02
 
 
-def _thumbnail_upgraded(hsv_patch):
+def _thumbnail_red(hsv_patch):
     hue, saturation, value = hsv_patch.transpose(2, 0, 1)
-    red = ((hue <= 8) | (hue >= 172)) & (saturation >= 150) & (value >= 170)
-    return bool(np.count_nonzero(red) >= 15)
+    return ((hue <= 8) | (hue >= 172)) & (saturation >= 150) & (value >= 170)
+
+
+def _thumbnail_upgraded(hsv_patch):
+    return bool(np.count_nonzero(_thumbnail_red(hsv_patch)) >= 15)
+
+
+def _item_upgrade(hsv_patch):
+    """A partial red badge above the artwork cannot prove a normal item."""
+    red = _thumbnail_red(hsv_patch)
+    if np.count_nonzero(red) >= 15:
+        return True
+    return None if np.count_nonzero(red[:6]) >= 4 else False
 
 
 def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=False):
@@ -260,31 +277,42 @@ def _formation_item_asset(image, directory, left, top, size, *, compatible_asset
         library, min_score, min_margin = _formation_memory_icon_library(directory, size)
     except (ImportError, FileNotFoundError):
         return None
+    gallery = load_hud_references(directory, frozenset(), (size,))[0][size] if size == 44 else None
     crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5, 2)
              for x in range(left - 4, left + 5, 2)]
-    (score, asset), (other, _) = max(library.match_many(crops), key=lambda ranked: ranked[0][0])
+    index, ((score, asset), (other, _)) = max(enumerate(library.match_many(crops)), key=lambda row: row[1][0][0])
     if score >= min_score and score - other >= min_margin:
-        return asset
-    if not compatible_assets:
-        return None
+        if gallery is not None and gallery.is_transition(crops[index], asset):
+            return None
+        return asset if compatible_assets is None or asset in compatible_assets else None
 
-    # Memory tiles can sit between coarse-grid samples. Use the same Hiro
+    # Formation tiles can sit between coarse-grid samples. Use the same Hiro
     # matcher at single-pixel offsets, and confirm the full-library winner first.
     crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5)
              for x in range(left - 4, left + 5)]
-    index, ((score, asset), (other, _)) = max(enumerate(library.match_many(crops)), key=lambda row: row[1][0][0])
-    if score < min_score or asset not in compatible_assets:
+    index, ((score, asset), (other, rival)) = max(enumerate(library.match_many(crops)), key=lambda row: row[1][0][0])
+    if not score >= min_score or not score > other or (compatible_assets is not None and asset not in compatible_assets):
+        return None
+    if gallery is not None and gallery.is_transition(crops[index], asset):
         return None
     if score - other >= min_margin:
         return asset
 
-    # A different Plan can explain the low margin, but it cannot make a
-    # weaker match win. Keep both upgrade forms eligible until the badge check.
-    indices = [i for i, key in enumerate(library.keys) if key in compatible_assets]
-    restricted = replace(library, keys=[library.keys[i] for i in indices], templates=library.templates[indices],
-                         masks=library.masks[indices], counts=library.counts[indices])
-    (score, compatible), (other, _) = restricted.match(crops[index])
-    return asset if compatible == asset and score >= min_score and score - other >= min_margin else None
+    if compatible_assets is not None:
+        # A different Plan can explain the low margin, but it cannot make a
+        # weaker match win. Keep both upgrade forms eligible until the badge check.
+        indices = [i for i, key in enumerate(library.keys) if key in compatible_assets]
+        restricted = replace(library, keys=[library.keys[i] for i in indices], templates=library.templates[indices],
+                             masks=library.masks[indices], counts=library.counts[indices])
+        (score, compatible), (other, _) = restricted.match(crops[index])
+        if compatible != asset or not score >= min_score or not score > other:
+            return None
+        if score - other >= min_margin:
+            return asset
+
+    # Only an independent, full-colour comparison of the same aligned crop
+    # can corroborate the full-library leader when high-pass scores are close.
+    return asset if gallery is not None and gallery.confirms_colour(crops[index], asset, rival) else None
 
 
 def read_formation_fixed_item_assets(image, directory):
@@ -320,11 +348,13 @@ def read_formation_fixed_item_assets(image, directory):
             raise ValueError('idol_road_formation_fixed_items_unread')
         # Keep the existing match for artwork that Hiro's icon pack cannot resolve.
         references, _ = load_hud_references(directory, frozenset(), (size,))
-        (score, local, _), (other, _, _) = rank_icons(image, references[size], *top, size)
-        (fixed_score, local_fixed, _), (fixed_other, _, _) = rank_icons(image, references[size], *fixed, size)
+        (score, local, box), (other, _, _) = rank_icons(image, references[size], *top, size)
+        (fixed_score, local_fixed, fixed_box), (fixed_other, _, _) = rank_icons(image, references[size], *fixed, size)
         if (local != local_fixed or min(score, fixed_score) < .50
                 or score + fixed_score - other - fixed_other < .15
-                or (asset or fixed_asset or local) != local):
+                or (asset or fixed_asset or local) != local
+                or any(references[size].is_transition(image[y:y+h, x:x+w], local)
+                       for x, y, w, h in (box, fixed_box))):
             raise ValueError('idol_road_formation_fixed_items_unread')
         assets.append(local)
     return tuple(assets)
@@ -337,32 +367,13 @@ def formation_item_metadata(path):
 
 
 def _formation_item_catalog(directory, metadata, plan):
-    forms = tuple((row['id'], row['plan'], row['upgraded'] == 'TRUE') for row in metadata)
-    return _memory_item_ids(directory, plan, forms)
+    return _memory_item_ids(directory, plan, stage_item_forms(metadata))
 
 
 @lru_cache(maxsize=3)
 def _memory_item_ids(directory, plan, forms):
-    """Join each memory alias to Hiro by artwork, compatible plan and exact grade."""
-    by_asset = defaultdict(set)
-    for row in hiro_module('bench_bridge.tower').master().rows('ProduceItem'):
-        if row['id'].startswith('pitem_tower_'):
-            continue
-        if row['planType'] == 'ProducePlanType_Common' or _PLANS.get(row['planType']) == plan:
-            by_asset[row['assetId'], row['isUpgraded']].add(row['id'])
-
-    metadata = {key: (kind, grade) for key, kind, grade in forms}
-    aliases = {}
-    for row in json.loads((directory / 'crosswalk.json').read_bytes()):
-        key = str(row['business_id'])
-        if 'plan' in row:
-            metadata.setdefault(key, (row['plan'], row['upgraded']))
-        kind, grade = metadata.get(key, (None, None))
-        if kind not in ('free', plan.value.lower()):
-            continue
-        options = by_asset[row['asset_name'], grade]
-        aliases[key] = _only(options if key.isdecimal() else options & {key})
-    return metadata, aliases
+    master = hiro_module('bench_bridge.tower').master()
+    return stage_item_aliases(directory, forms, plan, master.rows('ProduceItem'), _PLANS)
 
 
 def local_formation_items(directory, metadata, plan, item_ids):
@@ -370,10 +381,8 @@ def local_formation_items(directory, metadata, plan, item_ids):
     if not item_ids:
         return
     _, aliases = _formation_item_catalog(directory, metadata, plan)
-    numbers = defaultdict(list)
-    for key, wire in aliases.items():
-        if key.isdecimal() and wire:
-            numbers[wire].append(key)
+    numbers = local_counter_keys(aliases)
+    known = set(aliases.values())
     for key in item_ids:
         if key.isdecimal():
             wire = aliases.get(key)
@@ -381,7 +390,14 @@ def local_formation_items(directory, metadata, plan, item_ids):
                 raise ValueError(f'idol_road_formation_item_identity_unread:{key}')
             yield key, wire
         else:
-            yield _only(numbers.get(key, ())) or key, key
+            # Official saves can predate the local artwork index. Check the
+            # plan against the master before retaining such an unindexed key.
+            if key.startswith('pitem_') and not key.startswith('pitem_tower_') and key not in known:
+                master = hiro_module('bench_bridge.tower').master()
+                if not any(row['id'] == key and stage_item_compatible(row, plan, _PLANS)
+                           for row in master.rows('ProduceItem')):
+                    raise ValueError(f'idol_road_formation_item_identity_unread:{key}')
+            yield numbers.get(key, key), key
 
 
 def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
@@ -410,12 +426,16 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
                 cell = hsv[y + 6:y + 57, x + 6:x + 57]
                 if not np.any(cell[:, :, 1] >= 100):
                     continue
-                (score, best, _), (other, _, _) = rank_icons(image, references[size], x + 9, y + 9, size)
-                asset = best if score >= .50 and score - other >= .15 else None
+                (score, best, box), (other, _, _) = rank_icons(image, references[size], x + 9, y + 9, size)
+                left, top, w, h = box
+                asset = best if (score >= .50 and score - other >= .15
+                                 and not references[size].is_transition(image[top:top+h, left:left+w], best)) else None
             if asset is None:
                 raise ValueError(f'idol_road_formation_item_icon_unread:{x},{y}')
             # The red top of the plus lies above the art. Its lower arm overlaps red illustrations.
-            upgraded = _thumbnail_upgraded(hsv[y + 3:y + 12, x + 44:x + 58])
+            upgraded = _item_upgrade(hsv[y + 3:y + 12, x + 44:x + 58])
+            if upgraded is None:
+                raise ValueError(f'idol_road_formation_item_identity_unread:{asset}')
             # Unmapped evidence must stay in the set: a known alias cannot hide a conflict.
             identity = _only(aliases[key] for key in crosswalk.get(asset, ())
                              if key in aliases and metadata_by_id[key][1] == upgraded)

@@ -1,16 +1,20 @@
 """Single-frame item sidebar observation and reconciliation with the detail panel."""
 
-import re
-import json
 import math
 import time
 import logging
-import zipfile
 from functools import lru_cache
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+if __package__.startswith('agent.'):
+    from agent.p_item_recognition.icons import highpass, icon_templates
+    from agent.p_item_recognition.identity import item_crosswalk
+else:
+    from p_item_recognition.icons import highpass, icon_templates
+    from p_item_recognition.identity import item_crosswalk
 
 from .inventory import _inventory_ocr
 from .item_panel import resolve_item_descriptions, observe_item_description_transaction
@@ -37,11 +41,6 @@ class ItemHudCatalogCoverageError(ValueError):
     """The icon index does not cover the requested item catalog."""
 
 
-def highpass(pixels):
-    image = pixels.astype(np.float32)
-    return image - cv2.GaussianBlur(image, (0, 0), 3)
-
-
 def rank_icons(image, references, left, top, size):
     pad = 4
     search = highpass(image[top-pad:top+size+pad, left-pad:left+size+pad])
@@ -52,6 +51,43 @@ def rank_icons(image, references, left, top, size):
         _, score, _, (x, y) = cv2.minMaxLoc(values)
         scores.append((float(score), asset, (left-pad+x, top-pad+y, size, size)))
     return sorted(scores, reverse=True)[:2]
+
+
+def _confirmed_icon(frame, templates, ranked, *, bound=False, unbadged=False):
+    """Return the supported asset; leave identity, grade and uses to the caller."""
+    score, asset, box = ranked[0]
+    if not .50 <= score <= 1:
+        return None
+    other, rival, rival_box = ranked[1] if len(ranked) > 1 else (-1, None, None)
+    if not -1 <= other < score:
+        return None
+    if not hasattr(templates, "confirms_colour"):
+        return asset if score - other >= .15 else None
+    if not box:
+        return None
+    x, y, width, height = box
+    crop = frame[y:y+height, x:x+width]
+    if templates.is_transition(crop, asset):
+        return None
+    if score - other >= .15:
+        # A small part of an unrelated icon can match the only bound
+        # template. A restricted ranking must agree with the full gallery.
+        if bound and not templates.supports_bound_icon(crop, asset):
+            return None
+        return asset
+    # When the same rim and badge skew both high-pass scores, require a
+    # separate strong interior match and full-gallery colour agreement.
+    same_outline = rival in templates.siblings[asset] and box == rival_box and other >= .50
+    if same_outline:
+        leader = templates.interior_leader(crop, asset)
+        if (unbadged and not bound and leader in (None, asset)
+                and templates.confirms_translucent(crop, asset)):
+            return asset
+        if leader not in (asset, rival):
+            return None
+        if leader == rival:
+            asset, rival = rival, asset
+    return asset if templates.confirms_colour(crop, asset, rival, interior_confirmed=same_outline) else None
 
 
 def _badge_rim_contrasts(gray, x, y):
@@ -107,14 +143,18 @@ def observe_frame(context, frame, layout, references, crosswalk):
     for ordinal in range(layout.slots):
         shift = round(layout.pitch * ordinal)
         ranked = rank_icons(frame, references[layout.icon_size], layout.left, layout.top + shift, layout.icon_size)
-        (score, asset, box), (second, _, _) = ranked
-        anchor = score >= .50 and score - second >= .15
-        ids = crosswalk.get(asset, ())
-        item_id = ids[0] if anchor and len(ids) == 1 else None
+        (score, first, box), (second, _, _) = ranked
         badge = read_badge(context, frame, gray, layout.top + 2 + shift)
-        rows.append(dict(slot=ordinal + 1, slot_evidence=anchor or badge["value"] is not None,
-            icon_box=box, top_assets=ranked, candidates=ids, accepted_asset=asset if anchor else None,
-            p_item_id=item_id, remaining_uses=badge["value"], badge=badge))
+        unbadged = badge["value"] is None and badge.get("edge_support", 99) <= 4 and not badge.get("reads")
+        asset = _confirmed_icon(frame, references[layout.icon_size], ranked, unbadged=unbadged)
+        ids = crosswalk.get(asset or first, ())
+        # A colour corroboration may locate the artwork, but the direct
+        # inventory path still needs its original margin and counter.
+        artwork_only = asset is not None and score - second < .15
+        item_id = ids[0] if asset and not artwork_only and len(ids) == 1 else None
+        rows.append(dict(slot=ordinal + 1, slot_evidence=asset is not None or badge["value"] is not None,
+            icon_box=box, top_assets=ranked, candidates=ids, accepted_asset=asset,
+            artwork_only=artwork_only, p_item_id=item_id, remaining_uses=badge["value"], badge=badge))
     return rows
 
 
@@ -127,14 +167,19 @@ def read_bound_item_uses(context, frame, directory, limited, *, layouts=(REGULAR
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     counts = {}
     for layout in layouts:
-        templates = [row for row in references[layout.icon_size] if row[0] in assets]
+        gallery = references[layout.icon_size]
+        siblings = getattr(gallery, "siblings", {})
+        competitors = set(assets)
+        for asset in assets:
+            competitors.update(siblings.get(asset, ()))
+        templates = [row for row in gallery if row[0] in competitors]
         if not templates:
             continue
         for ordinal in range(layout.slots):
             shift = round(layout.pitch * ordinal)
             ranked = rank_icons(frame, templates, layout.left, layout.top + shift, layout.icon_size)
-            score, asset, _ = ranked[0]
-            if score < .50 or (len(ranked) > 1 and score - ranked[1][0] < .15):
+            asset = _confirmed_icon(frame, gallery, ranked, bound=True)
+            if asset not in assets:
                 continue
             value = read_badge(context, frame, gray, layout.top + 2 + shift)['value']
             if value is not None:
@@ -144,60 +189,34 @@ def read_bound_item_uses(context, frame, directory, limited, *, layouts=(REGULAR
 
 
 @lru_cache(maxsize=2)
-def load_hud_references(directory, required_ids, sizes=(REGULAR.icon_size, COMPACT.icon_size)):
-    """Read the Live icon source, including produce items and shared art."""
+def _hud_source(directory):
+    """Share the same pixels across scene-specific catalog coverage checks."""
     crosswalk = {}
     mapped_ids = set()
-    entries = json.loads((directory / "crosswalk.json").read_bytes())
-    if not isinstance(entries, list):
-        raise ValueError("invalid Live item crosswalk")
-    for entry in entries:
-        if not isinstance(entry, dict):
-            raise ValueError("invalid Live item crosswalk entry")
-        item_id, asset = str(entry.get("business_id")), entry.get("asset_name")
-        if (not re.fullmatch(r"(?:[0-9]+|pitem_[0-9]{2}-[0-3]-[0-9]{3}-[0-9](?:-[0-9]{3})?)", item_id)
-                or item_id in mapped_ids
-                or not isinstance(asset, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", asset)):
-            raise ValueError("ambiguous Live item crosswalk entry")
+    for entry in item_crosswalk(directory):
+        item_id, asset = str(entry["business_id"]), entry["asset_name"]
         mapped_ids.add(item_id)
         crosswalk.setdefault(asset, []).append(item_id)
+
+    @lru_cache(maxsize=3)
+    def views(sizes):
+        references = icon_templates(directory, sizes)
+        if any(not crosswalk.keys() <= templates.by_asset.keys() for templates in references.values()):
+            raise ValueError("Live item icon source is incomplete")
+        return references, crosswalk
+
+    return mapped_ids, views
+
+
+def load_hud_references(directory, required_ids, sizes=(REGULAR.icon_size, COMPACT.icon_size)):
+    """Read the Live icon source, including produce items and shared art."""
+    mapped_ids, views = _hud_source(directory)
     if not required_ids <= mapped_ids:
         raise ItemHudCatalogCoverageError("Live item crosswalk does not cover the current stage catalog")
+    return views(sizes)
 
-    references = {size: [] for size in sizes}
-    for path in sorted((directory / "official-art").glob("*.webp")):
-        pixels = cv2.imdecode(np.frombuffer(path.read_bytes(), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-        if pixels is None or pixels.ndim != 3 or pixels.shape[2] != 4:
-            raise ValueError("Live item source must contain transparent art")
-        for size, templates in references.items():
-            resized = cv2.resize(pixels, (size, size), interpolation=cv2.INTER_AREA)
-            mask = cv2.erode((resized[:, :, 3] > 180).astype(np.uint8), np.ones((3, 3), np.uint8))
-            if mask.sum() >= 20:
-                templates.append((path.stem, highpass(resized[:, :, :3]), mask))
-    bank = directory / "hud.library"
-    if bank.is_file():
-        with zipfile.ZipFile(bank) as archive:
-            order = json.loads(archive.read("order.json"))
-            if not order or len(set(order)) != len(order):
-                raise ValueError("Invalid item template index")
-            for size, templates in references.items():
-                raw = {row[0] for row in templates}
-                for key in order:
-                    if key in raw:
-                        continue
-                    encoded = archive.read(f"{size}/{key}")
-                    image = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_UNCHANGED)
-                    if image is None or image.shape != (size, size, 4):
-                        raise ValueError("Invalid item template")
-                    # These masks already include the HUD erosion.
-                    mask = image[:, :, 3] // 255
-                    if mask.sum() >= 20:
-                        templates.append((key, highpass(image[:, :, :3]), mask))
-                templates.sort(key=lambda row: (row[0] + ".webp").casefold())
-    if any(len(templates) < 2 or not crosswalk.keys() <= {row[0] for row in templates}
-           for templates in references.values()):
-        raise ValueError("Live item icon source is incomplete")
-    return references, crosswalk
+
+load_hud_references.cache_clear = _hud_source.cache_clear
 
 
 def observe_default_item_slots(context, frame, *, directory, metadata):

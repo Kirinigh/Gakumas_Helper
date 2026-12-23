@@ -15,6 +15,13 @@ from dataclasses import asdict, replace, dataclass
 
 import cv2
 
+from agent.p_item_recognition.identity import (
+    stage_item_forms,
+    local_counter_keys,
+    stage_item_aliases,
+    stage_item_compatible,
+)
+
 from .upgrade import compact_ocr_text
 from .exam_hud import valid_stamina, read_lesson_goal, read_exam_ranking, exam_failed_header, lesson_turns_shown
 from .item_hud import COMPACT, REGULAR, HAJIME_LESSON_LAYOUTS, observe_frame, load_hud_references, read_bound_item_uses
@@ -568,9 +575,13 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         self.pending_record = None
         stage = self.native_rules.stage
         if recovered := getattr(self.native_session, 'recovered_item_uses', None):
+            # Recovered items join the rules after the initial counter binding.
+            numbers = local_counter_keys(self._item_form_wires)
             for key, wire in self.native_rules.items:
                 if wire in recovered:
                     self.item_uses.setdefault(key, recovered[wire])
+                    if wire in numbers:
+                        self._counter_keys[numbers[wire]] = key
             self._lesson_opening_items = {}
         binding = dict(exam=self.native_session.exam, plan=self.loadout.idol.plan.value,
                        turns=self.loadout.overview.turns, multipliers=self.multipliers,
@@ -1910,42 +1921,54 @@ class CultivationMaaExam(IdolRoadMaaBattle):
     def _produce_item_forms(self, plan, items_path):
         _, upstream = load_native_tower()
         official = {row['id']: row for row in upstream.master().rows('ProduceItem')
-                    if not row['id'].startswith('pitem_tower_')}
-        by_name = defaultdict(list)
-        for wire, row in official.items():
-            by_name[row['name'].removesuffix('+'), row.get('isUpgraded', False)].append(wire)
-        forms = {row['id']: wires[0] for row in self._csv(items_path) if row['mode'] == 'stage'
-                 and row['plan'] in {'free', plan.value.lower()}
-                 and len(wires := by_name[row['name'].removesuffix('+'), row['upgraded'] == 'TRUE']) == 1}
-        return official, forms
+                    if stage_item_compatible(row, plan, _PLANS)}
+        local = stage_item_forms(row for row in self._csv(items_path) if row['mode'] == 'stage')
+        _, aliases = stage_item_aliases(_data('hif_item_icons'), local, plan, official.values(), _PLANS)
+        return official, aliases
 
     def _native_item_bindings(self, image, plan, items_path):
-        official, forms = self._produce_item_forms(plan, items_path)
+        official, aliases = self._produce_item_forms(plan, items_path)
+        forms = {key: wire for key, wire in aliases.items() if key.isdecimal()}
         self._item_form_wires = forms
+        numbers = local_counter_keys(forms)
         if image is not None:
             state = getattr(getattr(self, 'session', None), 'state', None)
             produce = getattr(state, 'produce', None) or {}
             owned = ()
-            if produce and produce.get('mode', self.entry.produce) == self.entry.produce:
+            if (produce.get('mode') == self.entry.produce
+                    and produce.get('idol_card_id') in (None, self.entry.idol)):
                 loadout, _ = hiro_module('search.loadout').run_loadout(produce, None)
                 owned = tuple(wire for wire in loadout['items'] if wire in official)
-            self._items(image, forms, owned)
+            # An owned master-only item can carry its own counter. Do not
+            # present an additional alias for an already mapped numeric key.
+            extra = {wire: wire for wire in owned if aliases.get(wire) == wire and wire not in forms.values()}
+            self._items(image, forms | extra, owned)
             visible_wires = {forms.get(cid, cid) for cid in self.item_uses}
             for wire in owned:
                 if wire not in visible_wires:
-                    ids = [cid for cid, form in forms.items() if form == wire]
-                    self.item_uses[ids[0] if len(ids) == 1 else wire] = None  # use the Rust master limit
+                    self.item_uses[numbers.get(wire, wire)] = None  # use the Rust master limit
                     visible_wires.add(wire)
         # A checkpoint's item keys belong to that exam. Bind them without importing new acquisitions.
-        return {cid: forms.get(cid, cid) for cid in self.item_uses}
+        bindings = {cid: forms.get(cid) if cid.isdecimal() else cid for cid in self.item_uses}
+        if any(wire not in official for wire in bindings.values()) or len(set(bindings.values())) != len(bindings):
+            raise ValueError('cultivation_item_identity_unread')
+        # Only a validated artwork alias can supply a badge. Keep the original
+        # checkpoint keys even if a master ID is drawn under its local number.
+        self._counter_keys = {numbers.get(wire, key): key for key, wire in bindings.items()
+                              if wire in numbers or aliases.get(key) == wire}
+        return bindings
 
     def _items(self, image, metadata, owned=()):
         lesson = getattr(self, 'lesson', None) is not None and self.entry.produce in _HAJIME_MODES
         layouts = HAJIME_LESSON_LAYOUTS if lesson else (REGULAR, COMPACT)
         for row in _observe_item_rail(self.context, image, layouts):
             found = set(row['candidates']) & metadata.keys()
-            if len(found) > 1 and (same_run := {cid for cid in found if metadata[cid] in owned}):
-                found = same_run
+            if any(metadata[cid] is None for cid in found):
+                continue
+            # A colour-only confirmation can locate an item already owned.
+            # It cannot introduce a new item, even when only one ID fits.
+            if len(found) > 1 or row.get('artwork_only'):
+                found = {cid for cid in found if metadata[cid] in owned}
             if row['accepted_asset'] and len(found) == 1:
                 cid, = found
                 self.item_uses[cid] = row['remaining_uses']
@@ -1960,9 +1983,9 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         for row in _observe_item_rail(self.context, image, HAJIME_LESSON_LAYOUTS):
             asset, count = row['accepted_asset'], row['remaining_uses']
             wires = {self._item_form_wires.get(key, key) for key in row['candidates']}
-            if asset and type(count) is int and count > 0 and len(wires) == 1:
+            if asset and not row.get('artwork_only') and type(count) is int and count > 0 and len(wires) == 1:
                 wire, = wires
-                if wire in official and wire not in bound and row['top_assets'][0][0] >= .80:
+                if wire and wire in official and wire not in bound and row['top_assets'][0][0] >= .80:
                     result[wire] = (row['slot'], asset, count)
         return result
 
@@ -1971,7 +1994,8 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         result = {}
         for wire, (slot, asset, before) in self._lesson_opening_items.items():
             row = observed.get(slot)
-            if (row is None or row['accepted_asset'] != asset or row['top_assets'][0][0] < .80):
+            if (row is None or row.get('artwork_only') or row['accepted_asset'] != asset
+                    or row['top_assets'][0][0] < .80):
                 return None
             after = row['remaining_uses']
             if after is None and row['badge']['edge_support'] <= 2 and not row['badge']['reads']:
@@ -1984,13 +2008,17 @@ class CultivationMaaExam(IdolRoadMaaBattle):
 
     def observed_item_uses(self):
         image = getattr(self, 'image', None)
-        if not self._uses_lesson_hud(image):
-            return super().observed_item_uses()
-        limited = {key for key, uses in self.item_uses.items() if uses is not None}
-        aliases = {alias: wire for alias, wire in self._item_form_wires.items() if wire in limited}
-        reads = read_bound_item_uses(self.context, image, _data('hif_item_icons'), limited | aliases.keys(),
-                                     layouts=HAJIME_LESSON_LAYOUTS)
-        return {aliases.get(key, key): count for key, count in reads.items()}
+        keys = self._counter_keys
+        if not any(self.item_uses.get(key) is not None for key in keys.values()):
+            return {}
+        # Both grades sharing one picture must compete even when only one
+        # of their counters has a known limit.
+        layouts = HAJIME_LESSON_LAYOUTS if self._uses_lesson_hud(image) else (REGULAR, COMPACT)
+        try:
+            reads = read_bound_item_uses(self.context, image, _data('hif_item_icons'), set(keys), layouts=layouts)
+        except (OSError, ValueError, cv2.error):
+            return {}
+        return {keys[key]: count for key, count in reads.items() if self.item_uses.get(keys[key]) is not None}
 
     def _audition_attribute(self, image):
         return self.read_audition_attribute(image, (95, 38, 172, 62))
