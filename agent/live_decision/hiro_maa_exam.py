@@ -1,5 +1,6 @@
 """Bridge Hiro's exam driver to Maa perception, dispatch and the strategy factory."""
 
+import re
 import time
 from types import SimpleNamespace
 from pathlib import Path
@@ -94,10 +95,10 @@ def _check_sample_retry(host, frame, point, *, rebuild, confirm):
     guard = hiro_module('runtime.guard')
     warning = '進行中のデータは破棄されます'
     body = ''.join((dialog.get('body') or '').split())
-    forbidden = (*guard.HARD_WORDS, *tower.DIALOG_WORDS)
+    forbidden = (*guard.HARD_WORDS, *tower.DIALOG_WORDS, 'コイン')
 
     def check_text(text):
-        if any(guard.contains(text, word) for word in forbidden):
+        if any(guard.contains(text, word) for word in forbidden) or re.search(r'\dpt|[×x]\d', text, re.IGNORECASE):
             raise ValueError('再挑战包含消耗或其他危险操作，未点击')
 
     if body.count(warning) != 1:

@@ -12,7 +12,7 @@ from agent.idol_road_search.engine import Move, TowerEngine
 from tools.idol_road.tests.test_stages import synthetic_formations
 
 
-def test_archive_labels_do_not_trust_the_classification_export_or_local_branch_order():
+def test_archive_uses_short_labels_in_master_order():
     data = library_bridge.definitions()
     cards = {(card["id"], card["grade"]): card for card in data["cards"]}
     master = catalog().master
@@ -22,12 +22,16 @@ def test_archive_labels_do_not_trust_the_classification_export_or_local_branch_o
         choices = cards[card["id"], card["upgradeCount"]]["choices"]
         assert [choice["id"] for choice in choices] == card["produceCardCustomizeIds"]
         assert len({choice["name"] for choice in choices}) == len(choices)
+        assert all(" pt" not in choice["name"] and not choice["name"].startswith("定制 ") for choice in choices)
     ordered = cards["p_card-01-men-2_036", 1]["choices"]
-    assert ordered[0]["name"].startswith("减费 2")
-    assert ordered[1]["name"].startswith("好调回合增加")
+    assert [choice["name"] for choice in ordered] == ["コスト値-", "好調+", "パラメータ追加"]
     equal = cards["p_card-02-men-3_004", 1]["choices"]
-    assert equal[0]["name"].startswith("好印象增加 3")
-    assert equal[1]["name"].startswith("好印象分パラメータ追加")
+    assert [choice["name"] for choice in equal] == ["好印象+", "好印象分パラメータ追加"]
+    review = cards["p_card-02-men-2_056", 1]["choices"]
+    assert [choice["name"] for choice in review] == ["やる気+", "好印象+"]
+    assert review[1]["id"].endswith("review_add-3")
+    for grade in (2, 3):
+        assert cards["p_card-02-men-2_056", grade]["choices"] == review
     twins = next(card for card in data["cards"] if card["name"] == "切磋琢磨+")
     assert "保留" in twins["choices"][0]["name"] and "手牌" in twins["choices"][1]["name"]
 

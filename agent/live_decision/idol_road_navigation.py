@@ -235,25 +235,18 @@ def tower_retry_selected(image, label):
 def sample_retry_target(image, ocr, *, rebuild, confirm, ok_box):
     """Recognize only the free in-exam restart sheet, including its discard warning."""
     roi = tower_retry_dialog_roi(image)
-    if roi is None or ok_box is None or type(rebuild) is not bool or type(confirm) is not bool:
-        return None
-    x, y, w, h = ok_box
-    ok_center = x + w // 2, y + h // 2
-    if not (380 <= ok_center[0] <= 630 and 1120 <= ok_center[1] <= 1200):
+    if roi is None or ok_box is None:
         return None
     # This exact warning refers to the current sample attempt. Other dialogs
     # mentioning discard, retirement or additional costs must never qualify.
     expected = {'再挑戦確認', 'ステージを再挑戦しますか?', '進行中のデータは破棄されます',
                 '編成して再挑戦', '同じ編成で再挑戦'}
     fields = {}
-    left_edge, top, width, height = roi
     for row in ocr(image, roi=roi):
         x, y, w, h = row.box
-        if x + w <= left_edge or x >= left_edge + width or y + h <= top or y >= top + height:
+        if y >= 1110:
             continue
-        text = ''.join((row.text or '').split()).replace('？', '?').lstrip('※')
-        if y >= 1110 and text in ('OK', 'キャンセル', '戻る'):
-            continue
+        text = ''.join(row.text.split()).replace('？', '?').lstrip('※')
         if text not in expected or text in fields:
             return None
         fields[text] = row.box
@@ -271,7 +264,9 @@ def sample_retry_target(image, ocr, *, rebuild, confirm, ok_box):
         return None
     if not tower_retry_selected(image, label) or tower_retry_selected(image, right if rebuild else left):
         return None
-    return ok_center
+    x, y, w, h = ok_box
+    center = x + w // 2, y + h // 2
+    return center if 380 <= center[0] <= 630 and 1120 <= center[1] <= 1200 else None
 
 
 def tower_retry_dialog_roi(image):

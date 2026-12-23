@@ -38,7 +38,7 @@ from agent.live_decision.idol_road_formation import (
 from agent.live_decision.idol_road_card_rules import bind_tower_stage
 from agent.live_decision.idol_road_navigation import tower_game_day
 
-from .setup import official_cards
+from .setup import branch_order, official_cards
 from .stage import StageReading, catalog, read_parameters
 from .store import fingerprint
 
@@ -117,37 +117,10 @@ def _cost_values(business_id, frames, box):
     return tuple(row.value if row.status == "MEASURED" else None for row in readings)
 
 
-@lru_cache(maxsize=1)
-def _branch_labels():
-    """Use master descriptions, or the equivalent local label for numeric growth."""
-    names = {
-        "ParameterBuffTurnAdd": "好調+", "BlockAdd": "元気+", "CostReduce": "コスト値-",
-        "ReviewAdd": "好印象+", "AggressiveAdd": "やる気+",
-        "LessonDependBlockAdd": "元気分パラメータ+", "LessonDependExamReviewAdd": "好印象分パラメータ+",
-    }
-    master = catalog().master
-    grows = {row["id"]: row["effectType"].removeprefix("ProduceCardGrowEffectType_")
-             for row in master.rows("ProduceCardGrowEffect")}
-    labels = {}
-    for row in master.rows("ProduceCardCustomize"):
-        if row["customizeCount"] != 1:
-            continue
-        effects = row["produceCardGrowEffectIds"]
-        kind = grows.get(effects[0]) if effects else None
-        labels[row["id"]] = row["description"] or names.get(kind)
-    return labels
-
-
 def _branch_mapping(available, official):
-    # Correct a permutation only when every option on this card has a unique
-    # counterpart. Missing or repeated labels leave the original order intact.
     options = _customization_catalog().options
     local = [options[str(key)]["name"] for key in available]
-    labels = [_branch_labels().get(key) for key in official]
-    if len(set(local)) == len(local) and set(local) == set(labels):
-        by_label = dict(zip(labels, official, strict=True))
-        official = [by_label[name] for name in local]
-    return dict(zip(available, official, strict=True))
+    return dict(zip(available, branch_order(local, official), strict=True))
 
 
 def resolve_customizations(business_id, card, text, count, cost_values=None):

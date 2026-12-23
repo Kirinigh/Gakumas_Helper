@@ -12,6 +12,40 @@ def official_cards():
 
 
 @cache
+def branch_labels():
+    """Use master descriptions, or the equivalent local label for numeric growth."""
+    names = {
+        "ParameterBuffTurnAdd": "好調+", "BlockAdd": "元気+", "CostReduce": "コスト値-",
+        "ReviewAdd": "好印象+", "AggressiveAdd": "やる気+",
+        "LessonAdd": "パラメータ+", "StaminaConsumptionDownTurnAdd": "消費軽減+",
+        "LessonBuffAdd": "集中+", "LessonCountAdd": "パラメータ上昇回数+", "FullPowerPointAdd": "全力値+",
+        "CostLessonBuffReduce": "集中コスト値-", "CostPenetrateReduce": "体力消費コスト値-", "EffectChange": "効果変更",
+        "LessonDependBlockAdd": "元気分パラメータ+", "LessonDependExamReviewAdd": "好印象分パラメータ+",
+    }
+    master = catalog().master
+    grows = {row["id"]: row["effectType"].removeprefix("ProduceCardGrowEffectType_")
+             for row in master.rows("ProduceCardGrowEffect")}
+    labels = {}
+    for row in master.rows("ProduceCardCustomize"):
+        if row["customizeCount"] != 1:
+            continue
+        effects = row["produceCardGrowEffectIds"]
+        kind = grows.get(effects[0]) if effects else None
+        labels[row["id"]] = row["description"] or names.get(kind)
+    return labels
+
+
+def branch_order(local, official):
+    # Correct a permutation only when every option on this card has a unique
+    # counterpart. Missing or repeated labels leave the original order intact.
+    labels = [branch_labels().get(key) for key in official]
+    if len(set(local)) == len(local) and set(local) == set(labels):
+        by_label = dict(zip(labels, official, strict=True))
+        official = [by_label[name] for name in local]
+    return official
+
+
+@cache
 def _customizations():
     return {(row["id"], row["customizeCount"]): row["produceCardGrowEffectIds"]
             for row in catalog().master.rows("ProduceCardCustomize")}

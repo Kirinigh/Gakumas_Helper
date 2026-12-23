@@ -1,6 +1,7 @@
 """Local JSON-lines interface to the same archive used by the Maa action."""
 
 import os
+import csv
 import sys
 import json
 import sqlite3
@@ -14,60 +15,58 @@ if (ROOT / "runtimes/win-x64/native").is_dir():
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "runtimes/win-x64/native")
 
 from tools.idol_road.manage import import_file, verified_document
+from agent.utils.runtime_paths import resolve_runtime_path
+from agent.idol_road_search.setup import branch_order, branch_labels, official_cards
 from agent.idol_road_search.stage import catalog
 from agent.idol_road_search.store import Archive
 
-# The release-only classifier maps card art, not customization ordering.
-# Read each branch by its exact master id, including equal-price branches.
-_GROW_LABELS = {
-    "AggressiveAdd": "干劲增加", "BlockAdd": "元气增加", "CostReduce": "减费",
-    "FullPowerPointAdd": "全力值增加", "InitialAdd": "初始手牌", "LessonAdd": "参数增加",
-    "LessonBuffAdd": "集中增加", "LessonCountAdd": "参数次数增加",
-    "ParameterBuffTurnAdd": "好调回合增加", "ParameterBuffMultiplePerTurnAdd": "绝好调回合增加",
-    "ReviewAdd": "好印象增加", "StaminaConsumptionDownTurnAdd": "体力消耗减少回合增加",
-}
 
-
-def _branch_label(levels, effects, positions):
-    def describe(row):
-        result = []
-        for key in row["produceCardGrowEffectIds"]:
-            effect = effects[key]
-            label = _GROW_LABELS.get(effect["effectType"].removeprefix("ProduceCardGrowEffectType_"))
-            if not label:
-                result.append(key.removeprefix("g_effect-"))
-            else:
-                result.append(f"{label} {effect['value']}" if effect["value"] else label)
-        return "、".join(result)
-
-    rows = sorted(levels, key=lambda row: row["customizeCount"])
-    names = list(dict.fromkeys(row["description"] or describe(row) for row in rows))
-    zones = {positions.get(effects[key]["playProduceExamEffectId"])
-             for row in rows for key in row["produceCardGrowEffectIds"]}
-    zone = next(iter(zones)) if len(zones) == 1 else None
-    suffix = f"（{zone}）" if zone else ""
-    costs = "/".join(str(row["producePoint"]) for row in rows)
-    return f"{' / '.join(names)}{suffix} · {costs} pt"
+def _data(name):
+    return resolve_runtime_path("assets/data/" + name, "data/" + name)
 
 
 @cache
 def definitions():
     master = catalog().master
-    effects = {row["id"]: row for row in master.rows("ProduceCardGrowEffect")}
+    path = _data("skill_card_classification.json")
+    mapping = json.loads(path.read_bytes())["cards"] if path.is_file() else []
+    local = {(item["internal_id"], int(item["upgraded"])): item["business_id"] for item in mapping}
+    with _data("skill_cards.csv").open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    options = {int(row["id"]): row["availableCustomizations"].split(",") for row in rows}
+    # Source checkouts may lack the generated classifier.
+    if not mapping:
+        by_name = {row["name"]: int(row["id"]) for row in rows if row["availableCustomizations"]}
+        local = {key: by_name.get(card["name"]) for key, card in official_cards().items()}
+    names = {str(row["id"]): row["name"] for row in json.loads(_data("customizations.json").read_bytes())}
+    effects = {row["id"]: row["playProduceExamEffectId"] for row in master.rows("ProduceCardGrowEffect")}
     zones = {"p_card_search-hold": "保留", "p_card_search-hand": "手牌"}
     positions = {row["id"]: zones.get(row["produceCardSearchId"]) for row in master.rows("ProduceExamEffect")}
     levels = {}
     for row in master.rows("ProduceCardCustomize"):
-        levels.setdefault(row["id"], []).append(row)
-    branches = {
-        key: dict(id=key, name=_branch_label(rows, effects, positions), maximum=max(row["customizeCount"] for row in rows))
-        for key, rows in levels.items()
-    }
+        entry = levels.setdefault(row["id"], {"max": 0})
+        entry["max"] = max(entry["max"], row["customizeCount"])
+        if row["customizeCount"] == 1:
+            targets = {positions.get(effects[key]) for key in row["produceCardGrowEffectIds"]}
+            entry["zone"] = next(iter(targets)) if len(targets) == 1 else None
     cards = []
-    for row in master.rows("ProduceCard"):
+    for row in official_cards().values():
         cid, up = row["id"], row["upgradeCount"]
         custom = row["produceCardCustomizeIds"]
-        choices = [branches[key] for key in custom]
+        # Higher grades may share the upgraded card's exact set of options.
+        upgraded = official_cards().get((cid, 1))
+        same = up > 1 and upgraded and custom == upgraded["produceCardCustomizeIds"]
+        codes = options.get(local.get((cid, 1 if same else up)), [])
+        short = [names.get(code) for code in codes] if len(codes) == len(custom) else []
+        labels = dict(zip(branch_order(short, custom), short, strict=True)) if short else {}
+        choices = []
+        for i, key in enumerate(custom):
+            name = labels.get(key) or branch_labels().get(key) or f"定制 {i + 1}"
+            choices.append(dict(id=key, name=name, maximum=levels[key]["max"]))
+        if len({choice["name"] for choice in choices}) != len(choices):
+            for choice in choices:
+                if zone := levels[choice["id"]].get("zone"):
+                    choice["name"] += f"（{zone}）"
         cards.append(dict(id=cid, grade=up, name=row["name"], plan=row["planType"], rarity=row["rarity"].split("_")[-1].upper(),
                           category=row["category"].split("_")[-1], asset=row["assetId"], character=row["isCharacterAsset"],
                           hidden=row["libraryHidden"], choices=choices))

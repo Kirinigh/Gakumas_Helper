@@ -257,14 +257,39 @@ def test_missing_or_reused_retry_receipt_stops_the_current_action(battle, monkey
     assert battle.click.call_count == 2
 
 
-def test_sample_retry_ignores_only_background_rewards():
+@pytest.mark.parametrize("footer", [
+    [("×キャンセル", (111, 1141, 202, 36))],
+    [("X", (115, 1145, 36, 28)), ("キャンセル", (149, 1145, 162, 30))],
+])
+def test_sample_retry_uses_the_options_not_the_cancel_icon(footer):
+    frame, rows = sample_dialog()
+    rows[-2].box = (103, 1025, 170, 24)
+    rows[-1].box = (375, 1023, 230, 26)
+    rows.extend(SimpleNamespace(text=text, box=box) for text, box in footer)
+    ocr = Mock(return_value=rows)
+    ok = (388, 1142, 173, 40)
+    assert sample_retry_target(frame, ocr, rebuild=False, confirm=False, ok_box=ok) == (505, 1036)
+    assert sample_retry_target(frame, ocr, rebuild=True, confirm=False, ok_box=ok) == (187, 1037)
+    assert sample_retry_target(frame, ocr, rebuild=False, confirm=True, ok_box=ok) is None
+    assert sample_retry_target(frame, ocr, rebuild=True, confirm=True, ok_box=ok) == (474, 1162)
+
+
+def test_sample_retry_ignores_only_background_rewards(monkeypatch):
+    from agent.live_decision.hiro_maa_exam import _check_sample_retry
+
     frame, contents = sample_dialog()
-    kwargs = dict(rebuild=True, confirm=True, ok_box=(388, 1142, 173, 40))
+    dialog = dict(kind="retry_confirm", title="再挑戦確認", body="ステージを再挑戦しますか？進行中のデータは破棄されます")
+    screen = SimpleNamespace(img=frame, dialog=dialog)
+    monkeypatch.setattr(hiro_runtime.hiro_module("runtime.guard"), "word_at", lambda *_: "OK")
     extra = SimpleNamespace(text="チケットを消費", box=(112, 750, 166, 24))
-    ocr = Mock(return_value=[*contents, extra])
-    assert sample_retry_target(frame, ocr, **kwargs) == (474, 1162)
+    host = SimpleNamespace(algorithm="recorded", target=Mock(return_value=(388, 1142, 173, 40)),
+                           ocr=Mock(return_value=[*contents, extra]))
+    _check_sample_retry(host, screen, (474, 1162), rebuild=True, confirm=True)
     extra.box = (112, 1112, 166, 24)
-    assert sample_retry_target(frame, ocr, **kwargs) is None
+    for text in ("チケットを消費", "コイン 10", "10 pt", "×150", "× １５０"):
+        extra.text = text
+        with pytest.raises(ValueError, match="消耗"):
+            _check_sample_retry(host, screen, (474, 1162), rebuild=True, confirm=True)
 
 
 @pytest.mark.parametrize("jobs", [(True,), (None,), (11, 11), (11, 0), (11, False)])
