@@ -143,7 +143,7 @@ class Playback:
                 return None
             now = time.monotonic()
             key = (obs.turns, obs.attribute, obs.hand, obs.score, obs.stamina, obs.genki, obs.playable)
-            last = f"剩余 {obs.turns} 回合，{obs.score} 分，体力 {obs.stamina}，手牌 {obs.hand}"
+            last = obs
             if expected and not any(self.matches(screen, frame) for frame in expected):
                 previous = None
                 return None
@@ -162,13 +162,19 @@ class Playback:
         try:
             screen = battle.poll(read, purpose, duration=duration)
         except ExamNoProgress as error:
-            if last:
+            if last is not None:
                 detail = "未取得连续一致的识别结果"
                 if expected:
                     frame = expected[0]
                     detail = (f"预计剩余 {frame.remaining} 回合，{frame.score} 分，体力 {frame.stamina}，"
                               f"元气 {frame.block}，手牌 {[self.engine.name(card) for card in frame.hand]}")
-                raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。画面为{last}") from error
+                try:
+                    cards = [self.engine.name(self.faces[cid]) for cid in last.hand]
+                except KeyError:
+                    cards = last.hand
+                actual = (f"实读剩余 {last.turns} 回合，{last.score} 分，体力 {last.stamina}，"
+                          f"元气 {last.genki}，手牌 {cards}")
+                raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。{actual}") from error
             raise
         self.pending_action = None
         if hasattr(screen, "observation"):

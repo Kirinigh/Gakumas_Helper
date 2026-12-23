@@ -156,6 +156,17 @@ def session(tmp_path, monkeypatch):
         yield Session(Battle(), store, deck, Engine(), "today", Options("auto"), Mock(), Mock())
 
 
+def test_feedback_mismatch_shows_both_card_names_and_stays_paused():
+    battle = Battle()
+    player = playback.Playback(battle, Engine(), Mock(), Mock())
+    player.faces["b"] = Face("アイドル宣言+", 1)
+    frame = replace(battle.state.frame, hand=(Face("left", 1), Face("眠気", 0)))
+    with pytest.raises(ValueError, match="第 19 步反馈.*眠気.*アイドル宣言") as error:
+        player.wait("第 19 步反馈", expected=[frame])
+    assert "已暂停" in str(error.value)
+    assert not battle.events
+
+
 def test_search_after_relock_returns_to_formation_before_search(session):
     session.options = Options("search", relock=True)
     expected = ["tower-enter-challenge"] + ["tower-sample-skip"] * 3 + ["menu", "retry", "rebuild"]

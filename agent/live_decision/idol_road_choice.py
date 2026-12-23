@@ -68,11 +68,17 @@ def _copy_target(battle, menu, card_id):
     return battle.poll(stable_grid, 'recorded-copy-grid')
 
 
-def _confirm_copy(battle, menu, slot, card_id, confirm):
+def _confirm_copy(battle, menu, slot, card_id, confirm, *, bound_boxes):
     title = _normalized_title(battle.kernel.cards[card_id].name)
 
     def verified_button(frame):
-        boxes = hif_choice_grid(frame, expected_count=len(menu.cards))
+        # The pressed thumbnail can shrink. Reuse the two matching pre-tap grids.
+        boxes = bound_boxes
+        if boxes is None:  # Resuming from a preview receipt without the original frame.
+            try:
+                boxes = hif_choice_grid(frame, expected_count=len(menu.cards))
+            except ValueError:
+                return None
         if _choice_selected_slot(frame, boxes) != slot:
             return None
         rows = _choice_selected_title_rows(battle.context, frame)
@@ -260,7 +266,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                 if slot != current_slot:
                     raise ValueError('idol_road_native_choice_slot_changed')
             tap(preview, _center(copy_boxes[slot]), 'preview-recorded-copy')
-        button = _confirm_copy(battle, menu, slot, card_id, confirm)
+        button = _confirm_copy(battle, menu, slot, card_id, confirm, bound_boxes=copy_boxes)
         committed = tap('confirm', _center(button), 'confirm-recorded-copy')
         return ChoiceReceipt(menu.effect, picked, committed['frame'], committed['job'], committed['owner'])
     if not targets:

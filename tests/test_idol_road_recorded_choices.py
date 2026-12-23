@@ -144,6 +144,38 @@ def test_copy_binds_unique_physical_thumbnail_and_records_both_jobs(panel):
     assert len(panel.events) == 2 and len(panel.saved) == 4
 
 
+@pytest.mark.parametrize("effect", [21, 30])
+def test_copy_uses_the_bound_grid_while_last_card_shrinks(panel, monkeypatch, effect):
+    # The last thumbnail shrinks on touch. Its border no longer proves grid length.
+    grid = Mock(side_effect=[BOXES, BOXES, ValueError("HIF choice visible grid differs")])
+    monkeypatch.setattr(choice, "hif_choice_grid", grid)
+    markers = iter((None, None, 1))
+    monkeypatch.setattr(choice, "_choice_selected_slot", lambda *_: next(markers))
+    result = panel.run(replace(COPY, effect_type=effect), requested=("a",))
+    assert result.slots == ((1, "a"),) and result.job_id == 102
+    assert grid.call_count == 2
+    assert panel.events == [("preview-recorded-copy", (125, 230)), ("confirm-recorded-copy", (465, 1110))]
+
+
+def test_resume_copy_waits_for_grid_without_tapping_again(panel, monkeypatch):
+    panel.pending["choice_progress"] = receipt({"preview-0": sent(76)})
+    panel.state.update(selection=0, name="B＋")
+    grid = Mock(side_effect=[ValueError("HIF choice visible grid differs"), BOXES])
+    monkeypatch.setattr(choice, "hif_choice_grid", grid)
+    assert panel.run().job_id == 101
+    assert grid.call_count == 2
+    assert panel.events == [("confirm-recorded-copy", (465, 1110))]
+
+
+def test_resume_copy_needs_a_complete_grid_before_confirming(panel, monkeypatch):
+    panel.pending["choice_progress"] = receipt({"preview-0": sent(76)})
+    panel.state.update(selection=0, name="B＋")
+    monkeypatch.setattr(choice, "hif_choice_grid", Mock(side_effect=ValueError("incomplete grid")))
+    with pytest.raises(TimeoutError, match="copy-title"):
+        panel.run()
+    assert not panel.events and not panel.saved
+
+
 def test_duplicate_physical_card_cannot_substitute_for_missing_candidate(panel):
     panel.battle.formation_matcher.identify_visible_target.side_effect = lambda *_: "222"
     with pytest.raises(TimeoutError, match="copy-grid"):
