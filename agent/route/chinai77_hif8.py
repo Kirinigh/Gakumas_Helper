@@ -97,7 +97,10 @@ class Hif8Menu:
                     for x, y in zip(result['logits'], expected['logits'], strict=True))):
                 raise ValueError('HIF8 菜单模型自测失败')
             worker = Path(__file__).with_name('chinai77_hif8_worker.py')
-            self.encoder = _Stream([sys.executable, '-I', '-B', '-S', '-X', 'utf8', '-u', str(worker), '--jsonl'], root)
+            # The embedded host's _pth may force site even with -S. Keep the
+            # encoder site-free by using the selected HIF8 environment.
+            command = [str(self.python), '-I', '-B', '-S', '-X', 'utf8', '-u', str(worker), '--jsonl']
+            self.encoder = _Stream(command, root)
             if self.encoder.receive() != dict(ready=True):
                 raise ValueError('HIF8 编码器未就绪')
             if self.data['calls']:

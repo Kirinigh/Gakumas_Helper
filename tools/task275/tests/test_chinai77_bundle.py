@@ -282,3 +282,45 @@ def test_restored_v3_drink_requires_a_complete_panel_before_selecting(runtime, c
     assert stats['progress']['choice_proposals'] == dict(opening_v3_retrieval=1)
     assert stats['progress']['choice_receipts'] == stats['progress']['dispatched'] == 1
     assert not stats['progress'].get('observed_transitions')
+
+
+def test_hif8_uses_the_selected_model_interpreter_for_a_site_free_encoder(tmp_path, monkeypatch):
+    from agent.route import chinai77_hif8 as host
+    from agent.route.chinai77_bundle import replay_menu
+
+    # The embedded runtime's _pth can force site loading even with -S.
+    # The selected HIF8 virtual environment must serve both encoder entry points.
+    python = tmp_path / 'model interpreter' / 'python.exe'
+    calls = []
+
+    def stream(argv, cwd):
+        assert cwd == tmp_path
+        calls.append(argv)
+        return SimpleNamespace(send=None, receive=lambda: dict(ready=True), close=lambda: None)
+
+    def encode(argv, request):
+        calls.append(argv)
+        return dict(slots=request[0]['slots'])
+
+    monkeypatch.setattr(host, '_Stream', stream)
+    (tmp_path / 'policy').mkdir()
+    example = (tmp_path / 'policy' / 'hif8_example.json')
+    example.write_text('{}', encoding='utf-8')
+    result = dict(slot=2, logits=[1.0])
+    example.with_name('hif8_example_expected.json').write_text(json.dumps(result), encoding='utf-8')
+    bundle = SimpleNamespace(root=tmp_path, menu=lambda *a, **kw: result, _call=encode)
+    actor = object.__new__(host.Hif8Menu)
+    actor.actor = actor.encoder = None
+    actor.python, actor.bundle = python, bundle
+    actor.bind(SimpleNamespace(details={}))
+    actor.close()
+    assert len(calls) == 2
+    assert all(argv[0] == str(python) for argv in calls)
+    assert calls[1][1:4] == ['-I', '-B', '-S']
+    state = dict(step=1, formation={}, at_start={}, rest_up=0, lesson_pp_up=0, log=[], event_up={})
+    history = [dict(stage='selection', state=state, slots=[2])]
+    assert replay_menu(bundle, python, history) == result
+    assert calls[2][:4] == [str(python), '-I', '-B', '-S']
+    with pytest.raises(ValueError, match='local Python interpreter'):
+        replay_menu(bundle, 'python.exe', history)
+    assert len(calls) == 3

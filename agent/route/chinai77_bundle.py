@@ -182,7 +182,9 @@ def replay_menu(bundle, python, history):
         if 'log' not in row['state'] or 'event_up' not in row['state']:
             raise ValueError('missing HIF8 event history')
     worker = Path(__file__).with_name('chinai77_hif8_worker.py')
-    request = bundle._call([sys.executable, '-I', '-B', '-S', '-X', 'utf8', str(worker)], history)
+    if not Path(python).is_absolute():
+        raise ValueError('HIF8 requires a local Python interpreter')
+    request = bundle._call([str(python), '-I', '-B', '-S', '-X', 'utf8', str(worker)], history)
     if request['slots'] != history[-1]['slots']:
         raise ValueError('HIF8 slot disagreement')
     return bundle.menu(python, **request)
