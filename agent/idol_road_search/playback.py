@@ -209,6 +209,10 @@ class Playback:
             # Two identical thumbnails with different customizations cannot be
             # distinguished by a face-only menu.
             identity = before.hand.get(guid, (cid, level))
+            # The engine writes "[]" for an unedited opening card and null
+            # for a generated one. Keep applied growth and panic cost distinct.
+            if len(identity) == 5 and identity[2:4] == (0, None):
+                identity = (*identity[:3], "[]", identity[4])
             if local_id in forms and forms[local_id] != identity:
                 if any(other[0] in selection.targets and other[1:3] == (cid, level) for other in options):
                     raise ValueError("存在同名异定制卡，无法安全选择目标")

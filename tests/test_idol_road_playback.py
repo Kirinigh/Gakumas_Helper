@@ -156,6 +156,35 @@ def session(tmp_path, monkeypatch):
         yield Session(Battle(), store, deck, Engine(), "today", Options("auto"), Mock(), Mock())
 
 
+@pytest.mark.parametrize("effects", [("[]", "[]", None), (None, "[]")])
+def test_copy_accepts_equivalent_unmodified_instances(effects):
+    player = playback.Playback(Battle(), Engine(), Mock(), Mock())
+    hand = {str(i): ("left", 1, 0, value, 0) for i, value in enumerate(effects)}
+    options = tuple((guid, "left", 1, "hand") for guid in hand)
+    menu = ("copy", 30, 3, 0, 1, options)
+    choice = SimpleNamespace(targets=(options[-1][0],))
+    bound = player._bind_menu(menu, choice, replace(position(1, 0), hand=hand))
+    assert tuple(card.instance_id for card in bound.cards) == tuple(hand)
+    assert bound.source_zones == ("hand",) * len(hand)
+    assert not player.battle.events
+
+
+@pytest.mark.parametrize("first,second", [
+    ((0, "[]", 0), (1, "[]", 0)),
+    ((0, None, 0), (0, "[]/7", 0)),
+    ((0, "[]", 0), (0, None, 1)),
+    ((1, "[]", 0), (1, None, 0)),
+    ((1, '["a"]', 0), (1, '["b"]', 0)),
+])
+def test_copy_rejects_different_edits_and_costs(first, second):
+    player = playback.Playback(Battle(), Engine(), Mock(), Mock())
+    hand = {"one": ("left", 1, *first), "two": ("left", 1, *second)}
+    menu = ("copy", 30, 3, 0, 1, tuple((guid, "left", 1, "hand") for guid in hand))
+    with pytest.raises(ValueError, match="同名异定制"):
+        player._bind_menu(menu, SimpleNamespace(targets=("two",)), replace(position(1, 0), hand=hand))
+    assert not player.battle.events
+
+
 def test_feedback_mismatch_shows_both_card_names_and_stays_paused():
     battle = Battle()
     player = playback.Playback(battle, Engine(), Mock(), Mock())
