@@ -4,6 +4,7 @@ import unicodedata
 from collections import Counter, defaultdict
 
 from .exam_hud import battle_choice_buttons
+from .hiro_maa_exam import recorded_tower_host
 from .hif_choice_panel import CHOICE_BOXES, hif_choice_grid, _choice_selected_slot, _choice_selected_title_rows
 from .idol_road_native import ChoiceReceipt
 from .hif_choice_scroll import low_move_layout, scan_move_viewports
@@ -32,11 +33,11 @@ def _copy_grid(battle, frame, menu):
 def _recorded_targets(menu, requested, equivalent):
     if not menu.minimum <= len(requested) <= menu.maximum or len(set(requested)) != len(requested):
         raise ValueError('idol_road_recorded_choice_count')
-    # A face-only grid cannot prove which copy is a requested GUID, even
-    # when the engine currently gives the two copies equal modifiers.
-    eligible = {cid: [ids[0]] for cid, ids in equivalent.items()
-                if len(ids) == 1 and ids[0] in requested}
-    if Counter(ids[0] for ids in eligible.values()) != Counter(requested):
+    # The caller already compares permanent edits. Equivalent copies from the
+    # same zone can occupy either slot, but keep the requested instance order.
+    eligible = {cid: [guid for guid in requested if guid in ids]
+                for cid, ids in equivalent.items() if any(guid in ids for guid in requested)}
+    if sum(map(len, eligible.values())) != len(requested):
         raise ValueError('idol_road_recorded_choice_ambiguous')
     return eligible
 
@@ -121,8 +122,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
     if not recorded and (replay_record is not None or getattr(battle, 'algorithm', None) == 'recorded'):
         raise ValueError('idol_road_recorded_choice_request_missing')
     if recorded:
-        if (getattr(battle, 'algorithm', None) != 'recorded' or getattr(battle, 'native_session', None) is not None
-                or getattr(battle, 'native_rules', None) is not None):
+        if not recorded_tower_host(battle):
             raise ValueError('idol_road_recorded_choice_outside_replay')
         requested = tuple(requested)
         eligible = _recorded_targets(menu, requested, equivalent)

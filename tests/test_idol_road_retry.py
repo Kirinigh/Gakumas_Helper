@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from agent.live_decision import hiro_runtime, idol_road_maa
-from agent.live_decision.idol_road_navigation import TowerLoadoutCache, tower_exam_menu, tower_exam_retry, sample_retry_target
+from agent.live_decision.idol_road_navigation import tower_exam_menu, tower_exam_retry, sample_retry_target
 
 
 class RetryScreen(SimpleNamespace):
@@ -224,68 +224,20 @@ def test_sample_retry_checks_cost_and_selection_on_fresh_frame(battle, monkeypat
     battle.click.assert_not_called()
 
 
-def test_sample_retry_is_bound_to_the_game_day_and_one_attempt(tmp_path, monkeypatch):
-    from agent.live_decision import idol_road_navigation as navigation
-
-    day = ["today"]
-    monkeypatch.setattr(navigation, "tower_game_day", lambda: day[0])
-    cache = TowerLoadoutCache(tmp_path, 42)
-    args = (8, "idol-A", "sample-1")
-    cache.start_screen_challenge(8, "idol-A", sample_id="sample-1")
-    with pytest.raises(ValueError, match="未预留"):
-        cache.finish_sample_challenge(*args)
-    for limit in (None, True, 0, 1):
-        with pytest.raises(ValueError, match="retry_limit"):
-            cache.check_sample_retry(*args, limit, reserve=True)
-    cache.check_sample_retry(*args, 2, reserve=False)
-    assert cache.screen_challenge()["count"] == 0
-    cache.check_sample_retry(*args, 2, reserve=True)
-    saved = cache.path.read_bytes()
-    resumed = TowerLoadoutCache(tmp_path, 42)
-    resumed.start_screen_challenge(8, "idol-A", sample_id="sample-1")
-    assert resumed.screen_challenge()["count"] == 1
-    with pytest.raises(ValueError, match="重复点击"):
-        resumed.check_sample_retry(*args, 3, reserve=True)
-    for mismatch in ((9, "idol-A", "sample-1"), (8, "idol-B", "sample-1"), (8, "idol-A", "sample-2")):
-        with pytest.raises(ValueError):
-            resumed.finish_sample_challenge(*mismatch)
-        with pytest.raises(ValueError):
-            resumed.start_screen_challenge(*mismatch[:2], sample_id=mismatch[2])
-    day[0] = "tomorrow"
-    with pytest.raises(ValueError):
-        resumed.finish_sample_challenge(*args)
-    with pytest.raises(ValueError):
-        resumed.check_sample_retry(*args, 3, reserve=True)
-    with pytest.raises(ValueError):
-        TowerLoadoutCache(tmp_path, 43).finish_sample_challenge(*args)
-    assert resumed.path.read_bytes() == saved
-    day[0] = "today"
-    resumed.finish_sample_challenge(*args)
-    with pytest.raises(ValueError):
-        resumed.finish_sample_challenge(*args)
-    resumed.start_screen_challenge(8, "idol-A")
-    ordinary = resumed.path.read_bytes()
-    with pytest.raises(ValueError):
-        resumed.finish_sample_challenge(*args)
-    with pytest.raises(ValueError):
-        resumed.check_sample_retry(*args, 3, reserve=True)
-    assert resumed.path.read_bytes() == ordinary
-
-
-def test_missing_sample_budget_stops_before_opening_menu():
-    battle = object.__new__(idol_road_maa.IdolRoadMaaBattle)
-    battle.algorithm = "recorded"
-    battle.click = Mock()
-    battle.poll = Mock()
-    with pytest.raises(ValueError, match="未绑定"):
-        battle.retry_from_exam(8, rebuild=False, check=Mock())
-    battle.click.assert_not_called()
-    battle.poll.assert_not_called()
+def test_sample_does_not_require_or_create_an_ordinary_floor_attempt():
+    host = SimpleNamespace(algorithm="recorded")
+    idol_road_maa.IdolRoadMaaBattle.check_screen_retry_budget(host)
+    assert not hasattr(host, "_screen_attempt_cache")
+    host._screen_attempt_cache = SimpleNamespace(screen_challenge=Mock(return_value={"count": 2}))
+    host._screen_retry_limit = 2
+    with pytest.raises(ValueError, match="retry_limit_reached"):
+        idol_road_maa.IdolRoadMaaBattle.check_screen_retry_budget(host)
+    host._screen_attempt_cache.screen_challenge.assert_called_once_with(retry=True)
 
 
 @pytest.mark.parametrize("rebuild", [False, True])
 @pytest.mark.parametrize(("ok_job", "error"), [(None, "缺少点击回执"), (111, "回执重复"), (101, "菜单回执重复")])
-def test_unconfirmed_retry_cannot_be_issued_again(battle, tmp_path, monkeypatch, rebuild, ok_job, error):
+def test_missing_or_reused_retry_receipt_stops_the_current_action(battle, monkeypatch, rebuild, ok_job, error):
     guard = hiro_runtime.hiro_module("runtime.frame").Frame
     data = dict(kind="retry_confirm", title="再挑戦確認", body="ステージを再挑戦しますか？進行中のデータは破棄されます")
     monkeypatch.setattr(guard, "dialog", property(lambda _: data))
@@ -295,11 +247,6 @@ def test_unconfirmed_retry_cannot_be_issued_again(battle, tmp_path, monkeypatch,
         frame[1030:1044, 382:396] = (0, 122, 255)
     battle.algorithm = "recorded"
     battle.loadout = SimpleNamespace(overview=SimpleNamespace(layer=8), idol=SimpleNamespace(idol_card_id="idol-A"))
-    battle._screen_attempt_cache = TowerLoadoutCache(tmp_path, 42)
-    battle._screen_retry_limit = 2
-    battle.sample_id = "sample-1"
-    battle._screen_attempt_cache.start_screen_challenge(8, "idol-A", sample_id=battle.sample_id)
-    battle.check_screen_retry_budget = idol_road_maa.IdolRoadMaaBattle.check_screen_retry_budget.__get__(battle)
     battle.target.return_value = (388, 1142, 173, 40)
     battle.capture = lambda: frame
     battle.ocr.return_value = contents
@@ -307,9 +254,6 @@ def test_unconfirmed_retry_cannot_be_issued_again(battle, tmp_path, monkeypatch,
     battle.poll = lambda reader, purpose: reader(frame) or reader(frame)
     with pytest.raises(ValueError, match=error):
         battle.confirm_sample_retry(rebuild=rebuild, check=Mock(), menu_jobs=(101, 102))
-    assert battle.click.call_count == 2
-    with pytest.raises(ValueError, match="重复点击"):
-        battle.confirm_sample_retry(rebuild=rebuild, check=Mock())
     assert battle.click.call_count == 2
 
 

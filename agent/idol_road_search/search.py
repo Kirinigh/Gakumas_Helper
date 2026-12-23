@@ -5,7 +5,7 @@ from typing import Callable
 from contextlib import closing
 
 from . import worker
-from .engine import Route, TowerEngine
+from .engine import Route, TowerEngine, require_seed
 from .seedlock import thread_count
 
 STAGES = {"opening": "整局搜索", "turn": "出牌顺序与复制目标", "refine": "分支优化", "tail": "尾局精算"}
@@ -14,8 +14,7 @@ STAGES = {"opening": "整局搜索", "turn": "出牌顺序与复制目标", "ref
 def search(engine: TowerEngine, seed: int, objective: str, seconds: int, threads: int, *,
            previous: Route | None, publish: Callable[[Route], Route], check: Callable[[], None],
            report: Callable[[str], None]) -> Route:
-    if type(seed) is not int or not 0 < seed < 2**32:
-        raise ValueError("种子超出有效范围")
+    require_seed(seed)
     if type(seconds) is not int or not 1 <= seconds <= 99999 or objective not in ("score", "stars"):
         raise ValueError("搜索时长或目标无效")
     best = previous

@@ -7,7 +7,7 @@ from .stage import catalog
 
 
 @cache
-def _card_rows():
+def official_cards():
     return {(row["id"], row["upgradeCount"]): row for row in catalog().master.rows("ProduceCard")}
 
 
@@ -25,9 +25,9 @@ def _gimmick_sizes():
 
 def _card(slot, card):
     key = card["id"], card["upgrade_count"]
-    if key not in _card_rows():
+    if key not in official_cards():
         raise ValueError(f"第 {slot + 1} 张技能卡身份或强化等级无效")
-    row = _card_rows()[key]
+    row = official_cards()[key]
     custom = {entry["id"]: entry["customize_count"] for entry in card.get("customizes", [])}
     options = row["produceCardCustomizeIds"]
     if sum(custom.values()) > (row["maxCustomizeCount"] or 1):
@@ -48,12 +48,18 @@ def _card(slot, card):
 
 
 def card_name(face):
-    return _card_rows()[tuple(face)]["name"]
+    return official_cards()[tuple(face)]["name"]
 
 
 def build_setup(document):
+    _, setup, initial = checked_setup(document)
+    return setup, initial
+
+
+def checked_setup(document):
+    """Build the opening and return the same stage used to validate this document."""
     source = catalog()
-    source.validate(document)
+    stage = source.validate(document)
     # Keep the shared catalog's weight rounding and star-condition parser. No
     # exam state is constructed here. The worker handles all draws and effects.
     from hiro.search.tower import objective
@@ -88,4 +94,4 @@ def build_setup(document):
     settings = dict(opening=opening, order=order, counts=counts, npc_draws=turns * len(rivals),
                     objective=objective(document, rivals=[row["scoreMax"] for row in rivals]),
                     gimmick=gimmick, effect_count=_gimmick_sizes()[gimmick])
-    return settings, tuple(initial for _, initial in cards)
+    return stage, settings, tuple(initial for _, initial in cards)

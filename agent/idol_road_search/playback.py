@@ -1,14 +1,12 @@
 """Translate verified exam actions into fresh Maa input, with no coordinate replay."""
 
 import time
-from copy import deepcopy
-from contextlib import contextmanager
 from collections import Counter
 from dataclasses import replace
 
 from agent.live_decision.exam_hud import battle_choice_buttons
 from agent.live_decision.exam_loop import ExamNoProgress, ExamReobserved
-from agent.live_decision.hiro_maa_exam import _perception, confirmed_tower_job
+from agent.live_decision.hiro_maa_exam import recorded_tower_host
 from agent.live_decision.idol_road_maa import _CHOICE_CONFIRMS, _NATIVE_TARGET_EFFECTS, _center
 from agent.live_decision.hif_choice_panel import hif_choice_grid, _choice_selected_slot
 from agent.live_decision.idol_road_choice import execute_native_choice
@@ -20,21 +18,6 @@ from .engine import Face, action_index
 from .seedlock import visible_grades
 
 ATTRS = {"vocal": "Vo", "dance": "Da", "visual": "Vi"}
-
-# The first tap can itself play a card. Opening a drink can never consume it.
-# A submitted job still needs the independently observed successor in Session.
-_SUBMITS = {
-    ActionKind.PLAY_CARD: ("select-card", "retry-select-card", "confirm-card"),
-    ActionKind.USE_DRINK: ("use-drink",),
-    ActionKind.END_TURN: ("skip-turn", "tower-sample-skip", "tower-route-skip"),
-}
-
-
-def submitted_action(receipt, wanted):
-    """Confirm both the saved action and its actual dispatch phase on reload."""
-    phases = _SUBMITS[ActionKind(wanted)]
-    return (receipt.get("action") == wanted and receipt.get("intent", wanted) == wanted
-            and any(tap.get("phase") in phases for tap in receipt.get("taps", ())))
 
 
 def choose_slot(expected, observed, slot):
@@ -54,90 +37,19 @@ class Playback:
         self.engine = engine
         self.check = check
         self.report = report
-        self.catalog = getattr(battle, "card_catalog", None)
-        self._check_host()
-        self.faces = {cid: Face(*form) for form, ids in self.catalog.cards.items() for cid in ids}
+        self.faces = {}
+        self.catalog = getattr(battle, "card_catalog", None) or battle.native_rules
+        for form, local_ids in self.catalog.cards.items():
+            for card_id in local_ids:
+                self.faces[card_id] = Face(*form)
         self.pending_action = None
         self.dialog_confirmed = False
-        self.before_screen = None
-        self.before_position = None
-        self.receipt = None
-        self.on_receipt = None
 
     def _check_host(self):
-        if (getattr(self.battle, "algorithm", None) != "recorded"
-                or getattr(self.battle, "guard_tower_controls", False) is not True
-                or getattr(self.battle, "native_session", None) is not None
-                or getattr(self.battle, "native_rules", None) is not None
-                or getattr(self.battle, "pending_record", None) is not None
-                or self.catalog is None or self.battle.card_catalog is not self.catalog):
+        if hasattr(self.battle, "card_catalog") and (
+                not recorded_tower_host(self.battle) or self.battle.card_catalog is not self.catalog
+                or not self.battle.guard_tower_controls):
             raise ValueError("重放只允许在独立的偶像之路重放会话执行")
-
-    def _begin(self, screen, action):
-        self._check_host()
-        if self.pending_action is not None:
-            raise ValueError("上次动作尚未核对，未重复派发")
-        if not screen.observation.frame_id:
-            raise ValueError("缺少本步原始画面编号")
-        self.before_screen = self.battle.live_screen = screen
-        self.pending_action = action
-        self.dialog_confirmed = False
-        self.receipt = dict(frame=screen.observation.frame_id, intent=action.kind.value, action=None,
-                            slot=action.source_slot, card=action.card_instance_id, drink=action.drink_id,
-                            taps=[], choices=[])
-
-    def _save_receipt(self):
-        if self.on_receipt is not None:
-            self.on_receipt(deepcopy(self.receipt))
-
-    def _click(self, dispatch, point, *, purpose):
-        # Preserve Maa's authorized controller, tap guard and original job. No synthetic
-        # success on a missing return, and no dispatch through a replacement controller.
-        self._check_host()
-        self.check()
-        if purpose == "hiro-network-retry":
-            # Maa already journals this recovery. Its job cannot prove a card,
-            # drink or SKIP was submitted, even if interrupted inside poll().
-            return confirmed_tower_job(dispatch(point, purpose=purpose))
-        taps = self.receipt["taps"]
-        if not self.battle.frame_id or self.receipt.get("reobserved") or any(not row["job"] for row in taps):
-            raise ValueError("无法核对上次派发，未继续点击")
-        step = dict(phase=purpose, frame=self.battle.frame_id, job=None)
-        taps.append(step)
-        self._save_receipt()
-        job = confirmed_tower_job(dispatch(point, purpose=purpose))
-        if any(row["job"] == job for row in taps[:-1]):
-            raise ValueError("未获得唯一的 Maa 点击回执")
-        step["job"] = job
-        if purpose in _SUBMITS[self.pending_action.kind]:
-            self.receipt["action"] = self.pending_action.kind.value
-        self._save_receipt()
-        return job
-
-    @contextmanager
-    def _track_clicks(self):
-        dispatch = self.battle.click
-
-        def click(point, *, purpose):
-            return self._click(dispatch, point, purpose=purpose)
-
-        providers = {"click": click}
-        # The shared Maa reader may rebind a uniquely moved card immediately
-        # before its first tap. Keep that physical slot in the same receipt.
-        locate = getattr(self.battle, "current_card_target", None)
-        if locate is not None and self.pending_action and self.pending_action.kind is ActionKind.PLAY_CARD:
-            def bind(image, first, slot):
-                target = locate(image, first, slot)
-                if target is not None:
-                    fresh, actual, _ = target
-                    if fresh.observation.hand[actual] != first.observation.hand[slot]:
-                        raise ValueError("当前出牌目标已变化")
-                    self.receipt["slot"] = actual
-                return target
-
-            providers["current_card_target"] = bind
-        with _perception(self.battle, **providers):
-            yield
 
     def hand(self, screen):
         obs = screen.observation
@@ -188,7 +100,7 @@ class Playback:
 
     def matches(self, screen, frame):
         observed = screen.observation
-        statuses = dict(observed.statuses)
+        statuses = dict(getattr(observed, "statuses", ()))
         return (observed.turns == frame.remaining and ATTRS.get(observed.attribute) == frame.attribute
                 and observed.score == frame.score and observed.stamina == frame.stamina
                 and observed.genki == frame.block and Counter(self.hand(screen)) == Counter(frame.hand)
@@ -196,19 +108,17 @@ class Playback:
                 and ("motivation" not in statuses or statuses["motivation"] == frame.aggressive))
 
     def _confirm(self, image):
-        if (self.pending_action is None or self.dialog_confirmed or not self.receipt
-                or not self.receipt["action"] or self.receipt.get("reobserved")):
+        if self.pending_action is None or self.dialog_confirmed:
             return False
         response = self.battle.pending_dialog_button(image, self.pending_action)
         if not response or response[1] != "dialog-confirm":
             return False
         self.check()
-        self._click(self.battle.click, _center(response[0]), purpose="tower-confirm-action")
+        self.battle.click(_center(response[0]), purpose="tower-confirm-action")
         self.dialog_confirmed = True
         return True
 
     def wait(self, purpose, *, expected=(), remaining=None, settlement=False):
-        self._check_host()
         previous = None
         last = None
         battle = self.battle
@@ -230,17 +140,11 @@ class Playback:
             screen = self._overlaps(image, screen, expected)
             obs = screen.observation
             if remaining is not None and obs.turns != remaining:
-                previous = None
                 return None
             now = time.monotonic()
-            key = (obs.turns, obs.attribute, obs.hand, obs.score, obs.stamina, obs.genki, obs.playable,
-                   obs.drinks, obs.available_drinks, obs.end_available)
+            key = (obs.turns, obs.attribute, obs.hand, obs.score, obs.stamina, obs.genki, obs.playable)
             last = f"剩余 {obs.turns} 回合，{obs.score} 分，体力 {obs.stamina}，手牌 {obs.hand}"
             if expected and not any(self.matches(screen, frame) for frame in expected):
-                previous = None
-                return None
-            if self.pending_action is not None and self.before_screen is not None and self.battle.same_live(
-                    self.before_screen, screen):
                 previous = None
                 return None
             if previous is None or previous[0] != key:
@@ -266,24 +170,15 @@ class Playback:
                               f"元气 {frame.block}，手牌 {[self.engine.name(card) for card in frame.hand]}")
                 raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。画面为{last}") from error
             raise
-        if self.receipt is not None and self.pending_action is not None:
-            if (not self.receipt["action"] or self.receipt.get("reobserved") or "menu" in self.receipt
-                    or any(not row["job"] for row in self.receipt["taps"])):
-                raise ValueError("原动作回执尚未核实")
-            self.receipt["observed"] = (screen.observation.frame_id if hasattr(screen, "observation")
-                                        else dict(score=screen.score, failed=screen.failed))
-            self._save_receipt()
         self.pending_action = None
-        self.before_screen = None
-        self.before_position = None
         if hasattr(screen, "observation"):
             battle.live_screen = screen
         return screen
 
     def skip(self, screen):
-        if screen is not self.battle.live_screen:
-            raise ValueError("跳过所依据的画面已变化")
-        return self.skip_current(screen.observation.turns)
+        if self.battle.live_screen is not None and screen.observation != self.battle.live_screen.observation:
+            raise ValueError("采样画面已变化")
+        self.skip_current(screen.observation.turns)
 
     def skip_current(self, remaining, *, purpose="tower-sample-skip"):
         self.check()
@@ -292,60 +187,35 @@ class Playback:
         skip = battle.current_skip(fresh, remaining)
         if not skip or not battle.recognition("ProduceRecognitionHealthFlag", fresh):
             raise ValueError("跳过前回合或按钮发生变化")
-        source = battle.live_screen
-        if source is None or source.observation.turns != remaining or not source.observation.end_available:
-            raise ValueError("无法确认当前跳过步骤")
-        self._begin(source, GameAction(ActionKind.END_TURN))
-        return self._click(battle.click, _center(skip), purpose=purpose)
+        self.pending_action = GameAction(ActionKind.END_TURN)
+        self.dialog_confirmed = False
+        battle.click(_center(skip), purpose=purpose)
 
     def _bind_menu(self, menu, selection, before):
         effect, effect_type, destination, minimum, maximum, options = menu
-        if effect_type not in (9, 24, 187) and effect_type not in _NATIVE_TARGET_EFFECTS:
-            raise ValueError("未支持的选牌效果")
-        if (selection.effect != effect or not minimum <= len(selection.targets) <= maximum
-                or len(set(selection.targets)) != len(selection.targets)):
-            raise ValueError("选择步骤与当前效果不符")
         cards = []
-        candidates = {}
+        forms = {}
         for guid, cid, level, _ in options:
             ids = self.catalog.cards.get((cid, level), ())
-            if len(ids) != 1 or not guid or guid in candidates:
+            if len(ids) != 1:
                 raise ValueError("选择面板卡牌无法映射")
-            candidates[guid] = ids[0]
-            cards.append(CardRef(guid, ids[0], bool(level)))
-        for guid in selection.targets:
-            if guid not in candidates:
-                raise ValueError("选择面板缺少路线指定的实例")
-            twins = [other for other, face in candidates.items() if face == candidates[guid]]
-            if len(twins) != 1:
-                if any(before.hand.get(other) != before.hand.get(guid) for other in twins):
+            local_id = ids[0]
+            # Two identical thumbnails with different customizations cannot be
+            # distinguished by a face-only menu.
+            identity = before.hand.get(guid, (cid, level))
+            if local_id in forms and forms[local_id] != identity:
+                if any(other[0] in selection.targets and other[1:3] == (cid, level) for other in options):
                     raise ValueError("存在同名异定制卡，无法安全选择目标")
-                raise ValueError("选择面板的同面实例无法区分")
+            forms[local_id] = identity
+            cards.append(CardRef(guid, local_id, bool(level)))
         return NativeChoice(effect, effect_type, destination, minimum, maximum, tuple(cards),
                             tuple(option[3] for option in options))
 
     def resume_choice(self, before, menus, choices):
-        """Only the same in-memory dispatch can resume a known panel."""
-        self.check()
-        self._check_host()
-        if (before != self.before_position or self.pending_action is None or not self.receipt
-                or self.receipt.get("reobserved") or not self.receipt["action"]
-                or any(not tap["job"] for tap in self.receipt["taps"])):
-            raise ValueError("缺少当前原动作回执，未继续选牌")
+        """Resume only an untouched panel matching the complete expected candidate set."""
         if len(menus) != 1 or len(choices) != 1:
             raise ValueError("无法唯一定位被中断的选牌步骤")
         menu = self._bind_menu(menus[0], choices[0], before)
-        if self.receipt["choices"]:
-            recorded = self.receipt["choices"][0]
-            if (len(self.receipt["choices"]) != 1 or recorded["effect"] != menu.effect
-                    or tuple(guid for _, guid in recorded["slots"]) != choices[0].targets):
-                raise ValueError("已派发的选择与目标不符")
-            return
-        pending = self.receipt.get("menu")
-        if not pending or pending.get("effect") != menu.effect or tuple(pending["targets"]) != choices[0].targets:
-            raise ValueError("缺少当前选择步骤的回执")
-        if pending.get("choice_progress"):
-            return self._choice(before, menus[0], choices[0])
         image = self.battle.capture()
         boxes = hif_choice_grid(image, expected_count=len(menu.cards))
         if _choice_selected_slot(image, boxes) is not None:
@@ -357,7 +227,7 @@ class Playback:
         actual = Counter(self.battle.choice_card_id(image, box, slot, expected) for slot, box in enumerate(boxes))
         if actual != expected:
             raise ValueError("选择面板的候选牌与保存记录不符")
-        return self._choice(before, menus[0], choices[0])
+        self._choice(before, menus[0], choices[0])
 
     def _choice(self, before, menu, selection):
         battle = self.battle
@@ -387,108 +257,49 @@ class Playback:
                 return battle.target("ProduceMoveCards", image)
             return battle.choice_text(image, "IdolRoadChoiceCommit", rf".{{0,2}}(?:{button})", (180, 1105, 510, 150))
 
-        progress = self.receipt.setdefault("menu", dict(effect=selection.effect, targets=selection.targets))
-        self._save_receipt()
-        prior = progress.get("choice_progress", {}).get("steps", {})
-        copying = data.effect_type in (21, 30) and data.maximum == 1 and selection.targets
-        commit = ("cancel-move-choice" if not selection.targets else
-                  "confirm-recorded-copy" if copying else "confirm-move-choice")
-        preview = ("preview-recorded-copy" if copying else
-                   "preview-move-choice" if data.maximum > 1 else "select-move-choice")
-        phases = {"confirm": commit, "preview": preview, "select": "select-move-choice"}
-
-        def verified(frame, job, phase):
-            return job and phase and any(tap["job"] == job and tap["frame"] == frame and tap["phase"] == phase
-                                         for tap in self.receipt["taps"])
-
-        for key, step in prior.items():
-            if not verified(step.get("frame"), step.get("job"), phases.get(key.partition("-")[0])):
-                raise ValueError("选牌任务与原动作回执不符")
-        image = None if "confirm" in prior else battle.poll(visible, "tower-choice")
-        with self._track_clicks():
-            result = execute_native_choice(
-                battle, image, data, kind, confirm=confirm, requested=selection.targets,
-                replay_record=(progress, self._save_receipt),
-            )
-        if (result.effect != data.effect or tuple(guid for _, guid in result.slots) != selection.targets
-                or not verified(result.frame_id, result.job_id, commit)):
+        image = battle.poll(visible, "tower-choice")
+        result = execute_native_choice(battle, image, data, kind, confirm=confirm, requested=selection.targets)
+        if tuple(guid for _, guid in result.slots) != selection.targets:
             raise ValueError("选择回执与预期不符")
-        self.receipt["choices"].append(vars(result))
-        self.receipt.pop("menu")
-        self._save_receipt()
         battle.poll(lambda frame: True if not battle_choice_buttons(frame) and not confirm(frame) else None,
                     "tower-choice-closed")
-
-    def _action(self, before, move, screen):
-        frame, obs = before.frame, screen.observation
-        if not self.matches(screen, frame):
-            raise ValueError("出牌前画面与路线不符")
-        if before.ended or frame.remaining <= 0 or obs.frame_id != self.battle.frame_id:
-            raise ValueError("当前回合或前态画面已失效")
-        action_index(move.token)
-        operation = move.token[0]
-        if operation == "end":
-            if not obs.end_available:
-                raise ValueError("当前无法结束回合")
-            return GameAction(ActionKind.END_TURN)
-        if operation == "play":
-            source = move.token[1]
-            slot = choose_slot(frame.hand, self.hand(screen), source)
-            if self.faces[obs.hand[slot]] != frame.hand[source]:
-                raise ValueError("目标牌的强化形态尚未绑定")
-            if slot not in obs.playable or frame.actions <= 0:
-                raise ValueError("当前卡牌不可用，已停止")
-            if len(frame.instances) != len(frame.hand) or tuple(before.hand) != frame.instances:
-                raise ValueError("路线手牌实例顺序不符")
-            guid = frame.instances[source]
-            if not guid or before.hand[guid][:2] != frame.hand[source]:
-                raise ValueError("路线手牌与实例不符")
-            if frame.hand.count(frame.hand[source]) > 1:
-                # Equal faces can carry different permanent edits, growth or current costs.
-                if any(before.hand[other] != before.hand[guid] for other, face in zip(
-                        frame.instances, frame.hand, strict=True) if face == frame.hand[source]):
-                    raise ValueError("无法按图像区分同名异定制或成长卡")
-            return GameAction(ActionKind.PLAY_CARD, card_instance_id=guid, source_slot=slot)
-        slot = move.token[1]
-        items = [item for position, item in obs.drinks if position == slot]
-        item = items[0] if len(items) == 1 else None
-        expected = self.engine.document.get("drink_ids", ())
-        if not item or slot not in (obs.available_drinks or ()) or slot >= len(expected) or not expected[slot]:
-            raise ValueError("无法确认饮料位置")
-        if item != expected[slot] and drink_id(self.battle.kernel.drinks.get(item), native=True) != expected[slot]:
-            raise ValueError("当前饮料与路线指定的瓶子不符")
-        return GameAction(ActionKind.USE_DRINK, drink_id=item, source_slot=slot)
 
     def dispatch(self, before, move, menus, screen):
         self.check()
         self._check_host()
-        action = self._action(before, move, screen)
-        # Reject unknown or ambiguous selections before committing the parent action.
-        pairs = tuple(zip(menus, move.choices, strict=True))
-        for menu, selection in pairs:
-            self._bind_menu(menu, selection, before)
-        self._begin(screen, action)
-        self.before_position = before
-        with self._track_clicks():
-            try:
-                outcome = self.battle.submit(before, action)
-            except ExamNoProgress as error:
-                taps = self.receipt["taps"]
-                if (str(error) != "idol_road_no_progress:target-select" or not taps or not taps[-1]["job"]
-                        or taps[-1]["phase"] not in ("select-card", "retry-select-card")):
-                    raise
-                # A SELECT can disappear because the first tap already played the card.
-                # Only the actual menu, next observed screen or result can settle it.
-                self.check()
-                outcome = None
-        if isinstance(outcome, ExamReobserved):
-            self.receipt["reobserved"] = True
-            self._save_receipt()
+        frame = before.frame
+        if before.ended or getattr(screen.observation, "frame_id", None) != getattr(self.battle, "frame_id", None):
+            raise ValueError("当前回合或前态画面已失效")
+        if not self.matches(screen, frame):
+            raise ValueError("出牌前画面与路线不符")
+        action_index(move.token)
+        operation = move.token[0]
+        if operation == "end":
+            self.battle.live_screen = screen
+            self.skip_current(screen.observation.turns, purpose="tower-route-skip")
+            return
+        if operation == "play":
+            source = move.token[1]
+            slot = choose_slot(frame.hand, self.hand(screen), source)
+            if slot not in screen.observation.playable:
+                raise ValueError("当前卡牌不可用，已停止")
+            action = GameAction(ActionKind.PLAY_CARD, card_instance_id=frame.instances[source], source_slot=slot)
+        elif operation == "drink":
+            slot = move.token[1]
+            item = dict(screen.observation.drinks).get(slot)
+            if not item or slot not in screen.observation.available_drinks:
+                raise ValueError("无法确认饮料位置")
+            expected = self.engine.document.get("drink_ids", ())
+            if slot >= len(expected) or (item != expected[slot] and
+                    drink_id(self.battle.kernel.drinks.get(item), native=True) != expected[slot]):
+                raise ValueError("当前饮料与路线指定的瓶子不符")
+            action = GameAction(ActionKind.USE_DRINK, drink_id=item, source_slot=slot)
+        else:
+            raise ValueError(f"不支持的动作 {operation}")
+        self.battle.live_screen = screen
+        self.pending_action = action
+        self.dialog_confirmed = False
+        if isinstance(self.battle.submit(before, action), ExamReobserved):
             raise ValueError("宿主已重读现场，尚未确认原动作，未继续选择")
-        if not self.receipt["taps"] or not self.receipt["taps"][-1]["job"]:
-            raise ValueError("缺少原动作的 Maa 派发回执")
-        if self.receipt["taps"][-1]["phase"] not in _SUBMITS[action.kind]:
-            raise ValueError("派发回执与实际动作不符")
-        for menu, selection in pairs:
+        for menu, selection in zip(menus, move.choices, strict=True):
             self._choice(before, menu, selection)
-        return self.receipt

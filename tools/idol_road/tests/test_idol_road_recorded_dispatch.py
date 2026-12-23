@@ -9,7 +9,6 @@ import pytest
 
 from agent.live_decision import idol_road_choice
 from agent.idol_road_search import playback
-from agent.idol_road_search.live import Session
 from agent.idol_road_search.engine import Face, Move, Selection
 from agent.live_decision.exam_loop import ExamNoProgress, ExamReobserved
 from tests.test_idol_road_playback import Battle, Engine, position
@@ -26,10 +25,8 @@ def current(battle, **changes):
 def driver(monkeypatch):
     tick = iter(range(500))
     monkeypatch.setattr(playback, "time", SimpleNamespace(monotonic=lambda: next(tick)))
-    battle, history = Battle(), []
-    player = playback.Playback(battle, Engine(), Mock(), Mock())
-    player.on_receipt = history.append
-    return player, battle, history
+    battle = Battle()
+    return playback.Playback(battle, Engine(), Mock(), Mock()), battle
 
 
 @pytest.mark.parametrize("field,value", [
@@ -37,7 +34,7 @@ def driver(monkeypatch):
     ("native_rules", object()), ("guard_tower_controls", False), ("card_catalog", None),
 ])
 def test_replay_rejects_a_host_switched_after_binding(driver, field, value):
-    player, battle, _ = driver
+    player, battle = driver
     setattr(battle, field, value)
     with pytest.raises(ValueError, match="独立"):
         player.dispatch(battle.state, Move(("play", 1)), (), current(battle))
@@ -45,7 +42,7 @@ def test_replay_rejects_a_host_switched_after_binding(driver, field, value):
 
 
 def test_reorder_keeps_original_position_and_new_physical_slot(driver):
-    player, battle, history = driver
+    player, battle = driver
     source = battle.state
     screen = current(battle, hand=("b", "a"))
 
@@ -55,59 +52,14 @@ def test_reorder_keeps_original_position_and_new_physical_slot(driver):
         battle.click((140, 850), purpose="confirm-card")
 
     battle.submit = submit
-    result = player.dispatch(source, Move(("play", 1)), (), screen)
-    assert player.before_screen is screen
-    assert [entry["taps"][0]["job"] for entry in history] == [None, 1]
-    assert result["card"] == "right" and result["slot"] == 0
-    with pytest.raises(ValueError, match="重复派发"):
-        player.dispatch(battle.state, Move(("play", 1)), (), current(battle))
+    player.dispatch(source, Move(("play", 1)), (), screen)
     player.wait("after", expected=[battle.state.frame])
-    assert history[-1]["observed"] == battle.frame_id
     assert player.pending_action is None and battle.events == ["play"]
-
-
-def test_rebind_at_final_maa_lookup_records_actual_slot(driver):
-    player, battle, _ = driver
-    original = current(battle)
-    fresh = current(battle, hand=("b", "a"))
-    locate = battle.current_card_target = Mock(return_value=(fresh, 0, (70, 830, 105, 140)))
-
-    def submit(before, action):
-        assert before is battle.state and action.source_slot == 1
-        _, slot, _ = battle.current_card_target("fresh", original, 1)
-        assert slot == 0
-        battle.click((120, 900), purpose="confirm-card")
-
-    battle.submit = submit
-    receipt = player.dispatch(battle.state, Move(("play", 1)), (), original)
-    assert battle.current_card_target is locate
-    assert receipt["slot"] == 0 and receipt["card"] == "right"
-
-
-@pytest.mark.parametrize("bad", [None, 0, True, SimpleNamespace(succeeded=False, job_id=8)])
-def test_missing_job_keeps_unresolved_intent_and_restores_host(driver, bad):
-    player, battle, history = driver
-    dispatch = battle.click = Mock(return_value=bad)
-    before = battle.state
-    with pytest.raises(ValueError, match="缺少点击回执"):
-        player.dispatch(before, Move(("play", 1)), (), current(battle))
-    assert battle.click is dispatch
-    assert history[-1]["taps"] == [dict(phase="confirm-card", frame=battle.frame_id, job=None)]
-    with pytest.raises(ValueError, match="重复派发"):
-        player.dispatch(before, Move(("play", 1)), (), current(battle))
-    dispatch.assert_called_once()
-
-
-def test_checked_job_object_keeps_its_actual_id(driver):
-    player, battle, _ = driver
-    battle.click = Mock(return_value=SimpleNamespace(succeeded=True, job_id=93))
-    result = player.dispatch(battle.state, Move(("play", 1)), (), current(battle))
-    assert result["taps"][0]["job"] == 93
 
 
 @pytest.mark.parametrize("invalid", ["wrong-score", "stale-frame", "status", "unplayable", "ended", "slot"])
 def test_inconsistent_live_evidence_rejects_dispatch(driver, invalid):
-    player, battle, _ = driver
+    player, battle = driver
     before = battle.state
     if invalid == "ended":
         before = replace(before, ended=True)
@@ -120,29 +72,29 @@ def test_inconsistent_live_evidence_rejects_dispatch(driver, invalid):
     assert not battle.events
 
 
-def test_ambiguous_menu_rejected_before_parent_input(driver):
-    player, battle, _ = driver
-    choice = Selection("copy", ("same2",))
-    options = (("same1", "left", 1, "Hand"), ("same2", "left", 1, "Hand"))
-    menu = ("copy", 21, 3, 1, 1, options)
-    with pytest.raises(ValueError, match="同面实例"):
-        player.dispatch(battle.state, Move(("play", 1), (choice,)), [menu], current(battle))
-    assert not battle.events
-
-
-def test_identical_faces_with_distinct_edits_cannot_be_rebound(driver):
-    player, battle, _ = driver
-    before = battle.state
-    before = replace(before, hand={"left": ("left", 1, 0), "right": ("left", 1, 3)},
-                     frame=replace(before.frame, hand=(Face("left", 1),) * 2))
+def test_menu_cannot_guess_between_different_customizations(driver):
+    player, battle = driver
+    choice = Selection("copy", ("right",))
+    menu = ("copy", 21, 3, 1, 1, (("left", "left", 1, "Hand"), ("right", "left", 1, "Hand")))
+    before = replace(battle.state, hand={"left": ("left", 1, 0), "right": ("left", 1, 3)})
     with pytest.raises(ValueError, match="异定制"):
-        player.dispatch(before, Move(("play", 1)), (), current(battle, hand=("a", "a")))
+        player._bind_menu(menu, choice, before)
     assert not battle.events
+
+
+def test_same_face_in_stable_order_keeps_the_planned_slot(driver):
+    player, battle = driver
+    source = replace(battle.state, hand={"left": ("left", 1, 0), "right": ("left", 1, 3)},
+                     frame=replace(battle.state.frame, hand=(Face("left", 1),) * 2))
+    battle.submit = Mock()
+    player.dispatch(source, Move(("play", 1)), (), current(battle, hand=("a", "a")))
+    action = battle.submit.call_args.args[1]
+    assert (action.card_instance_id, action.source_slot) == ("right", 1)
 
 
 @pytest.mark.parametrize("sent", [False, True])
 def test_reobserved_request_does_not_continue_to_a_dependent_menu(driver, sent):
-    player, battle, history = driver
+    player, battle = driver
     ask = Selection("copy", ("left",))
     menu = ("copy", 21, 3, 1, 1, (("left", "left", 1, "Hand"),))
     original = battle.state
@@ -158,12 +110,12 @@ def test_reobserved_request_does_not_continue_to_a_dependent_menu(driver, sent):
     battle.submit = submit
     with pytest.raises(ValueError, match="重读"):
         player.dispatch(original, Move(("play", 1), (ask,)), [menu], current(battle))
-    assert history[-1]["reobserved"] and battle.click.call_count == int(sent)
+    assert battle.click.call_count == int(sent)
     player._choice.assert_not_called()
 
 
-def test_first_tap_with_no_select_can_only_be_settled_by_a_changed_screen(driver):
-    player, battle, history = driver
+def test_unconfirmed_first_tap_is_not_dispatched_twice(driver):
+    player, battle = driver
 
     def submit(*_):
         battle.click((50, 800), purpose="select-card")
@@ -171,19 +123,14 @@ def test_first_tap_with_no_select_can_only_be_settled_by_a_changed_screen(driver
 
     battle.click = Mock(return_value=17)
     battle.submit = submit
-    player.dispatch(battle.state, Move(("play", 0)), (), current(battle))
-    with pytest.raises(ValueError, match="不符"):
-        player.wait("unchanged", expected=[battle.state.frame])
-    assert "observed" not in history[-1]
-    battle.state = position(2, 10)
-    player.wait("new", expected=[battle.state.frame])
-    assert history[-1]["observed"] == battle.frame_id
+    with pytest.raises(ExamNoProgress, match="target-select"):
+        player.dispatch(battle.state, Move(("play", 0)), (), current(battle))
     battle.click.assert_called_once()
 
 
 @pytest.mark.parametrize("action", ["end", "drink"])
 def test_skip_and_drink_use_the_same_controller_and_verified_prestate(driver, action):
-    player, battle, _ = driver
+    player, battle = driver
     player.engine.document = {"drink_ids": ["x"]}
     before = battle.state
     screen = current(battle, drinks=((0, "x"),), available_drinks=(0,))
@@ -196,18 +143,18 @@ def test_skip_and_drink_use_the_same_controller_and_verified_prestate(driver, ac
         token = ("drink", 0)
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(idol_road_maa, "upstream_drink_actions", lambda *_: {"use": (12, 23, 42, 50)})
-            result = player.dispatch(before, Move(token), (), screen)
-        assert result["drink"] == "x" and result["slot"] == 0
-        assert [tap["phase"] for tap in result["taps"]] == ["open-drink", "use-drink"]
+            player.dispatch(before, Move(token), (), screen)
+        assert player.pending_action.drink_id == "x" and player.pending_action.source_slot == 0
+        assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == ["open-drink", "use-drink"]
     else:
-        result = player.dispatch(before, Move(("end",)), (), screen)
-        assert result["action"] == ActionKind.END_TURN.value
-        assert [tap["phase"] for tap in result["taps"]] == ["skip-turn"]
-    assert player.before_screen is screen and battle.live_screen is screen
+        player.dispatch(before, Move(("end",)), (), screen)
+        assert player.pending_action.kind is ActionKind.END_TURN
+        assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == ["tower-route-skip"]
+    assert battle.live_screen is screen
 
 
 def test_changed_bottle_is_not_consumed(driver):
-    player, battle, _ = driver
+    player, battle = driver
     player.engine.document = {"drink_ids": ["x"]}
     battle.kernel = SimpleNamespace(drinks={})
     with pytest.raises(ValueError, match="饮料"):
@@ -230,7 +177,7 @@ def test_hidden_grade_updates_screen_passed_to_maa_without_overwriting_visible_t
 
 
 def test_common_overlap_reader_rechecks_faces_and_keeps_explicit_titles(driver):
-    player, battle, _ = driver
+    player, battle = driver
     screen = current(battle, hand=("a", "a", "b", "b"), explicit_upgrade_slots=frozenset({1}))
     expected = replace(battle.state.frame, hand=(Face("left", 1),) + (Face("right", 1),) * 3)
     corrected = replace(screen, observation=replace(screen.observation, hand=("b",) * 4))
@@ -242,8 +189,8 @@ def test_common_overlap_reader_rechecks_faces_and_keeps_explicit_titles(driver):
     assert player.matches(result, expected)
 
 
-def test_copy_jobs_survive_the_nested_choice_and_match_session_contract(driver, monkeypatch):
-    player, battle, history = driver
+def test_copy_uses_the_shared_choice_handler_after_parent_input(driver, monkeypatch):
+    player, battle = driver
     before = battle.state
     menu = ("copy", 21, 3, 1, 1, (("left", "left", 1, "Hand"), ("other", "right", 1, "Hand")))
     move = Move(("play", 1), (Selection("copy", ("left",)),))
@@ -271,48 +218,36 @@ def test_copy_jobs_survive_the_nested_choice_and_match_session_contract(driver, 
     monkeypatch.setattr(idol_road_choice, "hif_choice_grid", lambda *a, **kw: boxes)
     monkeypatch.setattr(idol_road_choice, "_choice_selected_slot", lambda *_: 1 if len(events) == 2 else None)
     monkeypatch.setattr(idol_road_choice, "_choice_selected_title_rows", lambda *_: [SimpleNamespace(text="A＋")])
-    result = player.dispatch(before, move, [menu], current(battle))
+    player.dispatch(before, move, [menu], current(battle))
     assert events == ["confirm-card", "preview-recorded-copy", "confirm-recorded-copy"]
-    assert result["choices"][0]["slots"] == ((1, "left"),)
-    assert result["choices"][0]["job_id"] == 203 and [row["job"] for row in result["taps"]] == [201, 202, 203]
-    Session._require_receipt({"receipt": history[-1]}, move, before.frame)
-    with pytest.raises(ValueError):
-        Session._require_receipt({"receipt": history[-2]}, move, before.frame)
-    assert history[-2]["menu"]["choice_progress"]["steps"]["confirm"]["job"] == 203
-    player.resume_choice(before, [menu], move.choices)
-    # Recovery in the gap after the OK job and before appending the typed receipt.
-    player.receipt = history[-2]
-    confirm = player.receipt["menu"]["choice_progress"]["steps"]["confirm"]
-    confirm["job"] = 201  # The parent card job is not the panel confirmation.
-    with pytest.raises(ValueError, match="原动作回执不符"):
-        player.resume_choice(before, [menu], move.choices)
-    confirm["job"] = 203
-    player.resume_choice(before, [menu], move.choices)
-    Session._require_receipt({"receipt": player.receipt}, move, before.frame)
-    assert len(events) == 3
 
 
 def test_missing_parent_does_not_resume_a_visible_menu(driver):
-    player, battle, _ = driver
+    player, battle = driver
     battle.capture = Mock(side_effect=AssertionError("unowned panel"))
-    with pytest.raises(ValueError, match="原动作回执"):
+    with pytest.raises(ValueError, match="定位"):
         player.resume_choice(battle.state, [], [])
     assert not battle.events
 
 
-def test_only_network_recovery_is_not_a_card_receipt(driver):
-    player, battle, history = driver
-    before = battle.state
-    battle.click = Mock(return_value=38)
-
-    def recover_only(*_):
-        battle.click((32, 24), purpose="hiro-network-retry")
-
-    battle.submit = recover_only
-    with pytest.raises(ValueError, match="缺少原动作的 Maa"):
-        player.dispatch(before, Move(("play", 1)), (), current(battle))
-    assert battle.click.call_count == 1
-    assert not history or not history[-1]["taps"]
+@pytest.mark.parametrize("selected", [True, False])
+def test_resume_copy_only_from_an_untouched_matching_grid(driver, monkeypatch, selected):
+    player, battle = driver
+    menu = ("copy", 21, 3, 1, 1, (("left", "left", 1, "Hand"), ("right", "right", 1, "Hand")))
+    choices = (Selection("copy", ("left",)),)
+    battle.ocr = Mock(return_value=[SimpleNamespace(text="選択されていません")])
+    battle.choice_card_id = Mock(side_effect=("b", "a"))
+    monkeypatch.setattr(playback, "hif_choice_grid", lambda *_, **kwargs: ((0,), (1,)))
+    monkeypatch.setattr(playback, "_choice_selected_slot", lambda *_: 0 if selected else None)
+    player._choice = Mock()
+    if selected:
+        with pytest.raises(ValueError, match="已有选择"):
+            player.resume_choice(battle.state, [menu], choices)
+        player._choice.assert_not_called()
+    else:
+        player.resume_choice(battle.state, [menu], choices)
+        player._choice.assert_called_once()
+    assert not battle.events
 
 
 @pytest.mark.parametrize("allowed,word,expected", [
@@ -354,20 +289,20 @@ def test_actual_host_rebinds_the_click_and_preserves_the_maa_guard(monkeypatch, 
     player = playback.Playback(host, Engine(), Mock(), Mock())
     before, move = position(1, 0), Move(("play", 1))
     if expected:
-        receipt = player.dispatch(before, move, (), screen)
-        assert [row["job"] for row in receipt["taps"]] == expected
-        assert [row["phase"] for row in receipt["taps"]] == ["select-card", "confirm-card"]
-        assert receipt["slot"] == 0 and receipt["card"] == "right"
+        player.dispatch(before, move, (), screen)
+        logged = [call.args[0] for call in host.log.call_args_list if call.args[0].get("event") == "idol_road_maa_input"]
+        assert [row["job_id"] for row in logged] == expected
+        assert [row["purpose"] for row in logged] == ["select-card", "confirm-card"]
         assert sent == [(251, 1009), (251, 1009)]
     else:
         with pytest.raises(guard.DangerBlocked if word else ValueError):
             player.dispatch(before, move, (), screen)
-        assert not sent and player.receipt["taps"][0]["job"] is None
+        assert not sent
     assert "click" not in vars(host) and "current_card_target" not in vars(host)
 
 
-def test_opening_the_drink_is_not_a_use_receipt(driver):
-    player, battle, history = driver
+def test_drink_detail_failure_never_issues_use(driver):
+    player, battle = driver
     player.engine.document = {"drink_ids": ["x"]}
     before, move = battle.state, Move(("drink", 0))
     screen = current(battle, drinks=((0, "x"),), available_drinks=(0,))
@@ -380,7 +315,5 @@ def test_opening_the_drink_is_not_a_use_receipt(driver):
     battle.submit = open_only
     with pytest.raises(ExamNoProgress, match="drink-detail"):
         player.dispatch(before, move, (), screen)
-    assert history[-1]["taps"][-1]["job"] == 971
-    with pytest.raises(ValueError, match="回执"):
-        Session._require_receipt({"receipt": history[-1]}, move, before.frame)
     battle.click.assert_called_once()
+    assert battle.click.call_args.kwargs["purpose"] == "open-drink"

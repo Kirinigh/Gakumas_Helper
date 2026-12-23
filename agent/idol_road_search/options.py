@@ -12,11 +12,18 @@ def _mapping(value):
     return value
 
 
-def _parameters(node):
-    params = node.get("custom_action_param")
-    if params is None and isinstance(node.get("action"), dict):
-        params = _mapping(node["action"].get("param", {})).get("custom_action_param")
-    return _mapping(params) if params is not None else {}
+def tower_action_params(node):
+    """Decode both the pipeline's short form and Maa's expanded action node."""
+    if node is None:
+        return {}
+    node = _mapping(node)
+    action = node.get("action")
+    nested = _mapping(action.get("param", {})) if isinstance(action, dict) else {}
+    values = [_mapping(source["custom_action_param"]) for source in (node, nested)
+              if source.get("custom_action_param") is not None]
+    if len(values) == 2 and json.dumps(values[0], sort_keys=True) != json.dumps(values[1], sort_keys=True):
+        raise ValueError("偶像之路任务的两处操作参数不一致")
+    return values[0] if values else {}
 
 
 def _number(value):
@@ -65,7 +72,7 @@ class Options:
         nodes = _mapping(nodes)
         action = _mapping(nodes["IdolRoadSearch"])
         settings = _mapping(nodes["IdolRoadSearchSettings"])
-        if (_parameters(action).get("mode") != "search" or settings.get("enabled") is not False
+        if (tower_action_params(action).get("mode") != "search" or settings.get("enabled") is not False
                 or _mapping(nodes["IdolRoad"]).get("next") != ["IdolRoadSearch"]):
             raise ValueError("离线任务只支持关闭重新锁种的「仅搜索」")
         return cls._from_nodes("search", action, settings, _mapping(nodes.get("IdolRoadNavigate", {})))
@@ -74,7 +81,7 @@ class Options:
     def _from_nodes(cls, mode, action, settings, navigation):
         inputs = _mapping(settings["attach"])
         return cls(
-            mode=mode, idol=_parameters(navigation).get("idol", ""),
+            mode=mode, idol=tower_action_params(navigation).get("idol", ""),
             layer=_number(inputs["layer"]), deck=_number(inputs["deck"]), profile=_number(inputs["profile"]),
             seconds=_number(inputs["seconds"]), threads=_number(inputs["threads"]),
             objective=action["attach"]["objective"], relock=settings.get("enabled", False),

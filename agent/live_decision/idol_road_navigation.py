@@ -318,7 +318,8 @@ class TowerLoadoutCache:
         from route.ownership import write_hif_record
 
         # Version 2 has no per-instance customization evidence.
-        write_hif_record(self.path, dict(version=3, day=loadout.day, formation=loadout.document))
+        write_hif_record(self.path, dict(version=3, day=loadout.day, formation=loadout.document,
+                                         observed_formation=loadout.observed))
 
     def reserve_engine_retry(self, loadout, attempts):
         # Consume this result before OK, even if its receipt is lost.
@@ -420,51 +421,8 @@ class TowerLoadoutCache:
                 write_hif_record(self.path, raw)
         return progress
 
-    def start_screen_challenge(self, layer, idol=None, *, sample_id=None):
-        def start(prior):
-            current = dict(layer=layer, idol=idol, count=0, best=0, result=None)
-            if sample_id is None:
-                return current
-            if not isinstance(sample_id, str) or not sample_id or not idol or type(layer) is not int or layer <= 0:
-                raise ValueError('采样局身份不完整')
-            if prior is not None:
-                if (prior.get('sample_id'), prior.get('idol'), prior.get('layer')) != (sample_id, idol, layer):
-                    raise ValueError('当前挑战尚未结束，不能替换为采样局')
-                return prior
-            return {**current, 'sample_id': sample_id}
-
-        self._edit_screen_challenge(start)
-
-    @staticmethod
-    def _require_sample(prior, layer, idol, sample_id):
-        # _edit_screen_challenge has already excluded records from other game days.
-        if (not prior or type(layer) is not int or not isinstance(sample_id, str) or not sample_id
-                or prior.get('sample_id') != sample_id or not idol or prior.get('idol') != idol
-                or prior.get('layer') != layer or prior.get('result') is not None):
-            raise ValueError('采样局与当前挑战记录不符，未点击')
-
-    def check_sample_retry(self, layer, idol, sample_id, limit, *, reserve):
-        """Charge the sampling attempt once in the active game instance's retry ledger."""
-        def check(prior):
-            self._require_sample(prior, layer, idol, sample_id)
-            if prior.get('retry_pending'):
-                raise ValueError('采样再挑战已提交或待核对，未重复点击')
-            # The Maa limit includes the first attempt. A sample spends that attempt before restart.
-            if type(limit) is not int or type(prior.get('count')) is not int or not 0 <= prior['count'] < limit - 1:
-                raise ValueError('idol_road_retry_limit_reached')
-            return {**prior, 'count': prior['count'] + 1, 'retry_pending': True} if reserve else prior
-
-        self._edit_screen_challenge(check)
-
-    def finish_sample_challenge(self, layer, idol, sample_id):
-        """Release only the reserved sample after the caller has confirmed its destination."""
-        def finish(prior):
-            self._require_sample(prior, layer, idol, sample_id)
-            if prior.get('retry_pending') is not True:
-                raise ValueError('未预留采样再挑战，不能清除当前挑战')
-            return None
-
-        self._edit_screen_challenge(finish)
+    def start_screen_challenge(self, layer, idol=None):
+        self._edit_screen_challenge(lambda _: dict(layer=layer, idol=idol, count=0, best=0, result=None))
 
     def screen_challenge(self, *, retry=False):
         # A legitimate same-formation dialog implies one previous result,
@@ -551,7 +509,9 @@ class TowerLoadoutCache:
 
             if raw.get('retry_pending'):
                 raise ValueError('idol_road_engine_resume_unverified')
-            return engine_formation(raw['formation'], raw['day'])
+            # An imported or finished formation cannot stand in for a live reading.
+            observed = raw.get('observed_formation') if raw.get('active') else None
+            return engine_formation(raw['formation'], raw['day'], observed=tuple(observed) if observed else None)
         if raw.get('version') not in (1, 2) or (require_verified and raw['version'] != 2):
             raise ValueError('idol_road_retry_saved_formation_version')
         loadout = raw['loadout']

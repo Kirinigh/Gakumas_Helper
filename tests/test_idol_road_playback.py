@@ -229,7 +229,6 @@ def test_changed_seed_never_replays_or_searches(session):
 
 
 def test_sample_search_retry_and_play_one_route(session):
-    session.options = Options("auto", relock=True)
     session._run("formation", {}, lambda: RECORD)
     assert session.battle.events == ["tower-enter-challenge"] + ["tower-sample-skip"] * 3 + ["menu", "retry", "same"] + ["play"] * 5 + ["stop"]
     assert session.store.pending("today") is None
@@ -292,11 +291,8 @@ def test_play_can_still_resume_a_previously_locked_sample(session):
     assert session.battle.events.count("same") == 1
 
 
-def test_submitted_input_with_missing_observation_requires_matching_successor(session):
+def test_input_with_missing_receipt_requires_matching_successor(session):
     session.store.lock(session.deck, "today", 123)
-    session._save("play", seed=123, route=RECORD.encode(), offset=0, in_flight=True,
-                  receipt=dict(frame="f0", action="PLAY_CARD", card="right", slot=1,
-                               taps=[dict(phase="confirm-card", frame="f0", job=42)]))
     session.battle.state = position(2, 10)
     session._perform(123, RECORD, offset=0, in_flight=True)
     assert session.battle.events == ["play"] * 4 + ["stop"]

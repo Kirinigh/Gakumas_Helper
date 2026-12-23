@@ -91,17 +91,18 @@ def test_recheck_reads_both_pages_including_each_copy_and_never_challenges(monke
     host.click.assert_not_called()
 
 
-def test_unbound_archive_is_not_a_current_observation(monkeypatch):
+def test_uniquely_resolved_stage_does_not_require_an_extra_prebinding(monkeypatch):
     host = formation_host(monkeypatch, idol="i_card-ssmk-1-000")
     doc = formation.read_formation(host, target="紫雲清夏", layer=8, report=Mock())
     assert not formation.catalog().validate(doc).config_bound
     doc["config_bound"] = True
+    assert not formation.catalog().validate(doc).config_bound
+    host.prepare = Mock()
+    host.show_page = Mock(side_effect=AssertionError("duplicate formation read"))
     engine = TowerEngine(doc)
-    with pytest.raises(ValueError, match="实读"):
-        formation.prepare_battle(SimpleNamespace(), engine)
-    monkeypatch.setattr(formation, "tower_game_day", lambda: "another day")
-    with pytest.raises(ValueError, match="当前编成"):
-        formation.prepare_battle(host, engine)
+    formation.prepare_battle(host, engine)
+    host.prepare.assert_called_once()
+    assert host.prepare.call_args.args == ("recorded",)
     host.click.assert_not_called()
 
 
@@ -119,15 +120,24 @@ def test_prepared_reader_does_not_route_recorded_to_the_native_simulator(monkeyp
     assert battle.deck_ids[:2] == ("25", "25")
     assert all(cid in battle.card_catalog.cards[face] for cid, face in zip(battle.deck_ids, engine.faces, strict=True))
     assert not idol_road_maa.supports_native_policy("recorded")
-    engine.setup["opening"]["deck"][0]["customizeGrowEffectIds"] = ["unrelated"]
-    with pytest.raises(ValueError, match="定制"):
-        formation.prepare_battle(battle, engine)
     engine.faces = engine.faces[:-1]
-    with pytest.raises(ValueError, match="牌序"):
+    with pytest.raises(ValueError, match="基础卡组"):
         formation.prepare_battle(battle, engine)
 
 
-@pytest.mark.parametrize("change", ["day", "idol", "layer", "plan", "parameters", "variant"])
+@pytest.mark.parametrize("change", ["recommendation", "no_timeline"])
+def test_fixed_binding_survives_optional_missing_or_advisory_evidence(monkeypatch, change):
+    host = formation_host(monkeypatch)
+    expected = formation.read_formation(host, target="", layer=8, report=Mock())
+    if change == "recommendation":
+        host.pages[2] = screen_rows(2, recommended="好印象")
+    else:
+        host.inspect_formation_effects.return_value = None
+    assert formation.read_formation(host, target="", layer=8, report=Mock()) == expected
+    host.click.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["day", "idol", "layer", "parameters"])
 def test_conflicting_formation_read_discards_earlier_evidence(monkeypatch, change):
     if change == "parameters":
         host = formation_host(monkeypatch, idol="i_card-ssmk-1-000", params=False)
@@ -141,10 +151,6 @@ def test_conflicting_formation_read_discards_earlier_evidence(monkeypatch, chang
         target = "紫雲清夏"
     elif change == "layer":
         host.pages[2] = screen_rows(2, layer=9)
-    elif change == "plan":
-        host.pages[2] = screen_rows(2, recommended="好印象")
-    elif change == "variant":
-        host.inspect_formation_effects.return_value = None
     with pytest.raises(ValueError):
         formation.read_formation(host, target=target, layer=8, report=Mock())
     assert host._observed_formation is None
@@ -209,10 +215,6 @@ def test_same_art_keeps_separate_customizations_and_needs_consistent_grade(monke
         formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
     assert len(host.jobs) == 4
     image[400:408, 180:188] = (0, 0, 255)
-    monkeypatch.setattr(formation, "_customization_bindings", lambda: {})
-    with pytest.raises(ValueError, match="暂无可核对"):
-        formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
-    assert len(host.jobs) == 4
     # An uncustomized copy needs only an exact grade and identity.
     monkeypatch.setattr(formation, "badge_count", lambda frames, box: 0)
     plain = formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
@@ -239,20 +241,45 @@ def test_effect_mapping_survives_reordered_local_branches(cid, plan, body, cost,
     assert effect in resolved[0]["id"]
 
 
-def test_customization_requires_exact_title_verified_cost_and_consistent_branch():
+def test_customization_rejects_wrong_card_and_inconsistent_cost():
     card = formation.official_cards()[formation.gallery_faces(PlanType.SENSE)[113]]
     with pytest.raises(ValueError, match="标题"):
-        formation.resolve_customizations(113, card, "始まりの合図++\n好調8ターン", 1, (3, 3, 3))
-    with pytest.raises(ValueError):
-        formation.resolve_customizations(113, card, "始まりの合図+\n好調7ターン", 1, (1, 3, 1))
-    with pytest.raises(ValueError, match="定制次数"):
-        formation.resolve_customizations(113, dict(card, maxCustomizeCount=1), "始まりの合図+\n好調10ターン", 2, (3,) * 3)
-    changed = formation.official_cards()[formation.gallery_faces(PlanType.LOGIC)[153]]
-    with pytest.raises(ValueError, match="分支"):
-        formation.resolve_customizations(153, changed, "届いて！+\n元気の500%分パラメータ上昇\n体力消費1", 1)
-    # Two same-price one-off effects have no independent correspondence.
-    key = (778, *formation.gallery_faces(PlanType.LOGIC)[778])
-    assert key not in formation._customization_bindings()
+        formation.resolve_customizations(113, card, "別のカード+\n好調8ターン", 1, (3, 3, 3))
+    body = "始まりの合図+\n好調7ターン"
+    resolved = formation.resolve_customizations(113, card, body, 1, (1, 3, 1))
+    assert "cost_reduce-2" in resolved[0]["id"]
+    for costs in ((1, 3, None), (3, 3, 1)):
+        with pytest.raises(formation.ArenaCatalogError):
+            formation.resolve_customizations(113, card, body, 1, costs)
+
+
+@pytest.mark.parametrize("cid, plan, text, count, expected", [
+    (778, PlanType.LOGIC, '好印象が6以上の場合、使用可\n好印象強化+200%（4ターン）\n以降の4ターンの間、直接効果で好印象が増加後、好印象の100%分パラメータ上昇',
+     1, 'p_card_custom-wrapper-p_card-02-act-3_187-a-01'),
+    (778, PlanType.LOGIC, '好印象が10以上の場合、使用可\n好印象強化+200%（4ターン）\n以降の4ターンの間、直接効果で好印象が増加後、好印象の130%分パラメータ上昇',
+     1, 'p_card_custom-wrapper-p_card-02-act-3_187-b-01'),
+    (625, PlanType.SENSE, '集中が10以上の場合、次のターン\n好調が12ターン以上の場合、2ターン後',
+     1, 'p_card_custom-wrapper-p_card-01-sup-3_160-b-01'),
+    (625, PlanType.SENSE, '集中が15以上の場合、次のターン\n好調が8ターン以上の場合、2ターン後',
+     1, 'p_card_custom-wrapper-p_card-01-sup-3_160-a-01'),
+    (778, PlanType.LOGIC, '好印象が10以上の場合、使用可\n好印象強化+200%（4ターン）\n以降の4ターンの間、直接効果で好印象が増加後、好印象の100%分パラメータ上昇',
+     1, None),
+    (778, PlanType.LOGIC, '好印象が6以上の場合、使用可\n好印象強化+200%（4ターン）\n以降の4ターンの間、直接効果で好印象が増加後、好印象の130%分パラメータ上昇',
+     1, None),
+    (778, PlanType.LOGIC, '好印象が10以上の場合、使用可\n好印象強化+200%（4ターン）\n以降の4ターンの間、直接効果で好印象が増加後、好印象の130%分パラメータ上昇',
+     2, None),
+    (625, PlanType.SENSE, '集中が15以上の場合、次のターン\n好調が12ターン以上の場合、2ターン後',
+     1, None),
+])
+def test_same_price_unique_options_use_the_observed_branch(cid, plan, text, count, expected):
+    card = formation.official_cards()[formation.gallery_faces(plan)[cid]]
+    detail = card["name"] + "\n" + text
+    if expected is None:
+        with pytest.raises(ValueError):
+            formation.resolve_customizations(cid, card, detail, count)
+    else:
+        assert formation.resolve_customizations(cid, card, detail, count) == [
+            {"id": expected, "customize_count": 1}]
 
 
 def test_gallery_crosswalk_uses_plan_grade_and_asset_for_each_card(monkeypatch):
@@ -271,14 +298,13 @@ def test_gallery_crosswalk_uses_plan_grade_and_asset_for_each_card(monkeypatch):
     assert packaged(PlanType.LOGIC) == {}
 
 
-def test_memory_item_icon_crosswalk_disambiguates_grade_and_plan(monkeypatch):
-    items = {key: official for plan in PlanType for key, official in formation._memory_item_ids(plan).items()}
-    assert {row["id"] for row in formation.memory_items()} <= items.keys()
-    assert items["193"] == "pitem_02-3-071-1"
-    assert items["pitem_02-3-321-1"] == "pitem_02-3-321-1"
-    monkeypatch.setattr(formation, "read_formation_items", lambda *_, **__: ("243", "242", "295"))
-    assert formation.item_ids(None, PlanType.SENSE) == ["pitem_01-3-115-1", "pitem_01-3-115-0", "pitem_01-3-136-0"]
-    with pytest.raises(ValueError, match="道具"):
+def test_memory_item_uses_shared_slot_reader_and_preserves_order(monkeypatch):
+    reader = Mock(return_value=("pitem_01-3-115-1", "pitem_01-3-115-0", "pitem_01-3-136-0"))
+    monkeypatch.setattr(formation, "read_formation_items", reader)
+    assert formation.item_ids(None, PlanType.SENSE) == list(reader.return_value)
+    assert reader.call_args.args[3] == PlanType.SENSE
+    reader.side_effect = ValueError("ambiguous slot")
+    with pytest.raises(ValueError, match="ambiguous slot"):
         formation.item_ids(None, PlanType.LOGIC)
 
 
@@ -296,7 +322,7 @@ def test_scrolled_rows_without_lower_border_need_two_distinct_edges():
 
 @pytest.mark.parametrize("missing", ["produce_exam_gimmick_effect_group_id", "produce_exam_battle_npc_group_id",
                                      "produce_item_ids", "exam_effect_type"])
-def test_incomplete_hiro_binding_remains_offline(monkeypatch, missing):
+def test_partial_hiro_binding_is_not_marked_as_fixed(monkeypatch, missing):
     host = formation_host(monkeypatch)
     doc = formation.read_formation(host, target="", layer=8, report=Mock())
     db = formation.catalog()

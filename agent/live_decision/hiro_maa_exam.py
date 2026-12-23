@@ -65,6 +65,12 @@ def guarded_tower_result(handler):
     return run
 
 
+def recorded_tower_host(host):
+    """Recorded tower steps use the Maa reader without a live strategy session."""
+    return (getattr(host, 'algorithm', None) == 'recorded'
+            and getattr(host, 'native_rules', None) is None and getattr(host, 'native_session', None) is None)
+
+
 def confirmed_tower_job(result):
     """Maa normally returns the checked task ID. Never accept an unverified job object."""
     job_id = result if type(result) is int else (
@@ -120,12 +126,10 @@ def _check_sample_retry(host, frame, point, *, rebuild, confirm):
 @contextmanager
 def guarded_sample_retry(host, rebuild):
     """Authorize the option and its confirmation once, only inside a tower sample retry."""
-    if (type(rebuild) is not bool or getattr(host, 'algorithm', None) != 'recorded'
-            or getattr(host, 'native_rules', None) is not None or getattr(host, 'native_session', None) is not None
+    if (type(rebuild) is not bool or not recorded_tower_host(host)
             or not callable(getattr(host, 'check_screen_retry_budget', None))):
         raise ValueError('未确认采样再挑战，未点击')
-    # Checks identity without spending another attempt. Only the caller reserves the OK.
-    host.check_screen_retry_budget(sample=True)
+    host.check_screen_retry_budget()
     screen = hiro_module('runtime.frame').Screen(SimpleNamespace(screenshot=host.capture), time.monotonic)
     tap_screen = maa_guard_screen(screen, getattr(host, 'context', None))
     dispatch = host.click

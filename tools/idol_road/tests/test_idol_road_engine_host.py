@@ -128,12 +128,29 @@ def test_observed_customization_order_matches_tower_setup(ready):
     assert doc == recorded
 
 
-def test_ambiguous_or_invalid_customization_never_spends(ready):
+def test_mixed_copies_keep_each_growth_until_a_visible_slot_is_ambiguous(ready):
     doc = ready.doc
     doc['produce_cards'][1] = dict(id=doc['produce_cards'][0]['id'], upgrade_count=1)
+    ready.prepare(PROFILE)
+    assert ready.loadout.mixed_instances == {'formation:0', 'formation:1'}
+    frame = replace(frame_for(ready), hand=ready.deck_ids[2:4], playable=(0, 1))
+    box, ready.native_session = open_exam(ready, frame)
+    cards = {row['guid']: row for row in json.loads(ready.native_session.native.export_json())['cards']}
+    assert cards['formation:0']['custom_override'] == [[CUSTOM, 1]]
+    assert not cards['formation:1']['custom_override']
+    ready.live_screen = SimpleNamespace(observation=frame)
+    ready.observed_item_uses = Mock(return_value={})
+    assert ready.native_legal_reader()(box.request)
+    visible = frame_for(ready)
+    box, ready.native_session = open_exam(ready, visible)
+    ready.live_screen = SimpleNamespace(observation=visible)
     with pytest.raises(ValueError, match='customization_ambiguous'):
-        ready.prepare(PROFILE)
-    doc['produce_cards'][0]['customizes'][0]['customize_count'] = 999
+        ready.native_legal_reader()(box.request)
+    ready.click.assert_not_called()
+
+
+def test_invalid_customization_never_spends(ready):
+    ready.doc['produce_cards'][0]['customizes'][0]['customize_count'] = 999
     with pytest.raises(ValueError, match='定制'):
         ready.prepare(PROFILE)
     ready.click.assert_not_called()

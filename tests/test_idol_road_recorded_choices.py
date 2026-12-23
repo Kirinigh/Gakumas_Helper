@@ -76,8 +76,15 @@ def sent(job):
 
 
 @pytest.mark.parametrize("effect", [21, 30])
+def test_equivalent_copies_keep_requested_instance(panel, effect):
+    menu = replace(COPY, effect_type=effect, cards=(replace(B, instance_id="a"), B))
+    panel.battle.formation_matcher.identify_visible_target.return_value = "222"
+    panel.battle.formation_matcher.identify_visible_target.side_effect = None
+    assert panel.run(menu).slots == ((0, "b"),)
+
+
+@pytest.mark.parametrize("effect", [21, 30])
 @pytest.mark.parametrize("other,zone", [
-    (replace(B, instance_id="a"), "Hand"),
     (replace(B, instance_id="a"), "Deck"),
     (replace(B, instance_id="a", stamina_cost_delta=1), "Hand"),
     (replace(B, instance_id="a", score_bonus=7), "Hand"),

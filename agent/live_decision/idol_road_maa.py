@@ -784,8 +784,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 binding = resolve_rust_tower_stage(hiro_tables, self.loadout, observed_stage=stage)
             except RustTowerStageBindingMissing as error:
                 if algorithm == 'gakumas-engine':
-                    raise ValueError('idol_road_engine_stage_unbound') from error
-                if algorithm == 'rust-gnrpa':
+                    from .idol_road_engine import observed_engine_binding
+
+                    self.rust_stage = observed_engine_binding(self.loadout)
+                elif algorithm == 'rust-gnrpa':
                     require_uinet21_resources()
                     self.algorithm = 'uinet-2.1'
                     self.log(dict(event='idol_road_policy_fallback', requested_algorithm=algorithm,
@@ -926,16 +928,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             self.drink_reader, self.item_catalog, self.item_metadata, self.rust_stage, self.algorithm,
             self.item_uses, self.timeline, self.native_rules, self.unread_formation_cards)
 
-    def check_screen_retry_budget(self, *, sample=False, reserve=False):
+    def check_screen_retry_budget(self):
         cache = getattr(self, '_screen_attempt_cache', None)
-        if sample:
-            if (cache is None or getattr(self, 'algorithm', None) != 'recorded'
-                    or getattr(self, 'native_session', None) is not None or not getattr(self, 'loadout', None)):
-                raise ValueError('未绑定当前采样局的再挑战额度，未点击')
-            cache.check_sample_retry(self.loadout.overview.layer, self.loadout.idol.idol_card_id,
-                                     getattr(self, 'sample_id', None), getattr(self, '_screen_retry_limit', None),
-                                     reserve=reserve)
-            return
         if cache is not None and cache.screen_challenge(retry=True)['count'] >= self._screen_retry_limit:
             raise ValueError('idol_road_retry_limit_reached')
 
@@ -944,7 +938,6 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
     def retry_from_exam(self, remaining, *, rebuild, check):
         check()
-        self.check_screen_retry_budget(sample=True)
         if type(remaining) is not int or remaining <= 0 or type(rebuild) is not bool:
             raise ValueError('未确认采样局回合或再挑战选项，未点击')
 
@@ -984,14 +977,11 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         with guarded_sample_retry(self, rebuild):
             label = stable_point(False)
             check()
-            self.check_screen_retry_budget(sample=True)
             chosen = self.click(label, purpose='retry-rebuild-formation' if rebuild else 'retry-same-formation')
             if chosen in menu_jobs:
                 raise ValueError('采样再挑战选项与菜单回执重复')
             ok = stable_point(True)
             check()
-            # Reserve before OK. An interrupted or unacknowledged job cannot be retried blindly.
-            self.check_screen_retry_budget(sample=True, reserve=True)
             submitted = self.click(ok, purpose='retry-confirm')
             if submitted in menu_jobs:
                 raise ValueError('采样再挑战确认与菜单回执重复')
@@ -3130,6 +3120,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
 
         def legal(request):
             nonlocal last_item_observation
+            if getattr(self, 'algorithm', None) == 'gakumas-engine':
+                self.loadout.check_visible_instances(request.card_slots)
             observed = self.live_screen.observation
             if last_item_observation != request.snapshot_id:
                 last_item_observation = request.snapshot_id
