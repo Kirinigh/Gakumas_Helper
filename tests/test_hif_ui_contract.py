@@ -1,5 +1,6 @@
 """HIF configuration never enters the legacy preparation/input route."""
 
+import ast
 import json
 from pathlib import Path
 
@@ -41,6 +42,7 @@ def test_both_resource_variants_share_the_safe_hif_entry():
     nodes = direct["pipeline_override"]
     assert nodes["ProduceHiroCampaignEntry"]["custom_action_param"] == {"hif": True, "hif_segment": "main"}
     assert nodes["ProduceHiroHifFinalsSettings"]["attach"] == {"battle_policy": "chinai-77"}
+    assert nodes["ProduceHiroRewardSettings"]["attach"] == {"policy": "hiro"}
     assert "ProduceHifQualifierBattleSettings" not in nodes
     assert all(c['LocalDataConfigureProduce']['next'] == ['ProduceHiroCampaignEntry'] for c in finals)
 
@@ -72,15 +74,23 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
     cn = load("assets/tasks/produce_cn.json")
     options = base["option"]
     expected = {
-        "HIF（提前支持）": {"HIF 主属性", "HIF 推进模式", "本地画面采集"},
-        "HIF 選抜試験": {"HIF 编成方式"},
-        "HIF 選抜試験自动": {"Hiro 开局方式", "HIF 编成方式", "Hiro 培育选卡", "Hiro 培育演出",
-                             "HIF 选拔出牌策略", "使用体力药", "使用道具", "本地画面采集"},
-        "HIF Hiro 全流程": {"Hiro 开局方式", "HIF 编成方式", "HIF 全程方案", "Hiro 培育演出",
-                             "使用体力药", "使用道具", "本地画面采集"},
+        "HIF（提前支持）": ["HIF 主属性", "HIF 推进模式", "本地画面采集"],
+        "HIF 選抜試験": ["HIF 编成方式"],
+        "HIF 選抜試験自动": ["Hiro 开局方式", "HIF 编成方式", "Hiro 培育选卡", "Hiro 培育演出",
+                             "HIF 选拔出牌策略", "使用体力药", "使用道具", "本地画面采集"],
+        "HIF Hiro 全流程": ["Hiro 开局方式", "HIF 编成方式", "HIF 全程方案", "Hiro 培育演出",
+                             "使用体力药", "使用道具", "本地画面采集"],
     }
     selected = {case["name"]: case for case in options["培育难度"]["cases"] if case["name"] in expected}
-    assert {name: set(case["option"]) for name, case in selected.items()} == expected
+    assert {name: case["option"] for name, case in selected.items()} == expected
+    performance = options["Hiro 培育演出"]
+    assert performance["type"] == "select" and performance["default_case"] == "default"
+    assert [(c["name"], c["pipeline_override"]) for c in performance["cases"]] == [
+        ("default", {}),
+        ("skip", {"ProduceHiroLiveSettings": {"attach": {"mode": "auto"}}}),
+    ]
+    pipeline = load("assets/resource/base/pipeline/ProduceHifAdvance.json")
+    assert pipeline["ProduceHiroLiveSettings"] == {"enabled": False, "attach": {"mode": "default"}}
     schemes = options["HIF 全程方案"]
     custom, chinai = schemes["cases"]
     assert schemes["default_case"] == custom["name"] == "custom"
@@ -127,7 +137,7 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
                 yield from texts(item)
 
     keys = set(texts(list(selected.values())))
-    for name in ("HIF 全程方案", "HIF 千奈资料", "HIF 千奈出牌方式", "HIF Hiro 本战策略", "HIF 选拔出牌策略", "Hiro 培育选卡", "HIF 编成方式",
+    for name in ("Hiro 培育演出", "HIF 全程方案", "HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式", "HIF Hiro 本战策略", "HIF 选拔出牌策略", "Hiro 培育选卡", "HIF 编成方式",
                  "Hiro 自动选择主属性", "Hiro 编成主属性", "Hiro 自动选择支援卡", "Hiro 自动选择回忆",
                  "Hiro 支援编成号", "Hiro 回忆编成号", "Hiro 支援编成覆盖授权", "Hiro 回忆编成覆盖授权",
                  "Hiro 支援库存读取", "Hiro 回忆库存读取", "Hiro 开局前补扫回忆"):
@@ -264,6 +274,17 @@ def test_formation_settings_follow_active_ui_branch(variant, difficulty, formati
 
 def test_hif_registration_is_imported_by_both_production_packages():
     for kind, symbol in (("action", "ProduceHifAdvance"), ("reco", "ProduceHifSceneObserve")):
-        source = (ROOT / f"agent/custom/{kind}/__init__.py").read_text(encoding="utf-8")
-        assert f"from .hif import {symbol}" in source
-        assert f'"{symbol}"' in source
+        package = ROOT / "agent/custom" / kind
+        body = ast.parse((package / "__init__.py").read_text(encoding="utf-8")).body
+        imports = [(item.name, item.asname) for node in body if isinstance(node, ast.ImportFrom)
+                   and node.level == 1 and node.module == "hif" for item in node.names]
+        assert imports == [(symbol, None)]
+        exports, = [ast.literal_eval(node.value) for node in body if isinstance(node, ast.Assign)
+                    and any(isinstance(name, ast.Name) and name.id == "__all__" for name in node.targets)]
+        assert exports.count(symbol) == 1
+        registrations = ast.parse((package / "hif.py").read_text(encoding="utf-8")).body
+        cls, = [node for node in registrations if isinstance(node, ast.ClassDef) and node.name == symbol]
+        method = "custom_action" if kind == "action" else "custom_recognition"
+        assert any(isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == f"AgentServer.{method}"
+                   and len(decorator.args) == 1 and ast.literal_eval(decorator.args[0]) == symbol
+                   for decorator in cls.decorator_list)
