@@ -84,6 +84,8 @@ def known_hif_role(idol, plan):
 
 def active_hif_role(host, *, default=(SUPPORTED_IDOL, 'sense')):
     """Use the role bound to the same cultivation's creation or notebook."""
+    from live_decision.hif_profiles import supported_hif_identity
+
     from .new_run import start_record
 
     run_id = host['run_id'] if isinstance(host, dict) else host.run_id
@@ -95,12 +97,16 @@ def active_hif_role(host, *, default=(SUPPORTED_IDOL, 'sense')):
             if not isinstance(source, dict) or source.get('run_id', run_id) != run_id:
                 continue
             role = source.get('idol'), source.get('plan')
-            if known_hif_role(*role):
+            if role[0] is not None:
+                supported_hif_identity(*role)
                 if selected and selected != role:
                     raise ValueError('HIF notebook role differs from the confirmed start')
                 return role
         handoff = handoff.get('nonbattle_context')
-    if len(selected) == 2 and known_hif_role(*selected):
+    if selected:
+        if len(selected) != 2:
+            raise ValueError('HIF saved start role is incomplete')
+        supported_hif_identity(*selected)
         return selected
     # Preliminary route navigation has no confirmed identity yet. The start
     # transaction reads the selected role independently before spending AP.
