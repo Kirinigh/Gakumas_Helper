@@ -165,8 +165,7 @@ def bind_successor(before, request, history, wire_action, reply, *, kernel, cont
             order = ObservedHandOrder(start_order)
             order.advance(request.state, HifStep(updated, score - request.state.score, False, branch.events))
             updated = order.request(updated)
-            candidate = updated, history.advance(action, state, branch.events,
-                                                 card_upgrades=context.mappings.card_upgrades)
+            candidate = updated, history.advance(action, state, branch.events)
             if candidate not in candidates:
                 candidates.append(candidate)
     if reply['done']:

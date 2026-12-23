@@ -5,7 +5,6 @@ import pytest
 from tools.task280_gkbench_smoke import verify_final, encode_action, action_bindings, synthetic_smoke
 from tools.task280_gkbench_hosted import BLACK_VINEGAR, play_diagnostic, delegated_retrieval, reconcile_local_retrieval
 from agent.live_decision.high_score.contracts import CardRef, ActionKind, GameAction, PendingChoice
-from agent.live_decision.high_score.gkms_shadow_mappings import ShadowMappings
 
 
 def test_synthetic_replays_from_new_environment():
@@ -100,8 +99,8 @@ def test_delegation_does_not_guess_an_ambiguous_received_target():
 
 
 def test_local_reconciliation_uses_the_received_instance_not_the_shadow_plan():
-    wanted = CardRef('want', 'wanted-local', upgraded=True)
-    received = CardRef('received', 'received-local', upgraded=True)
+    wanted = CardRef('want', '117', upgraded=True)
+    received = CardRef('received', '87', upgraded=True)
     pending = PendingChoice(ActionKind.MOVE_CARD, '22', ('want', 'received'))
     pending_state = SimpleNamespace(pending_choice=pending, deck=SimpleNamespace(draw_pile=(wanted, received),
                                                                                 discard=()))
@@ -131,16 +130,10 @@ def test_local_reconciliation_uses_the_received_instance_not_the_shadow_plan():
         def validate(self):
             assert self.state is settled and self.drink_slots == ((2, '20'),)
 
-    mappings = ShadowMappings(
-        card_forms={
-            'wanted-local': ('wanted-model', 1, 'NORMAL'),
-            'received-local': ('received-model', 1, 'NORMAL'),
-        },
-        card_upgrades={}, custom_forms={}, drink_ids={}, schedules={}, grow_effects={},
-    )
-    receipt = {'actual': ('received-model', 2, (), ()), 'status': 'mismatch'}
+    # The referee reports ++. The planner binds the same card using its + identity.
+    receipt = {'actual': ('p_card-01-act-2_001', 2, (), ()), 'status': 'mismatch'}
     request, used, mismatch = reconcile_local_retrieval(
-        SimpleNamespace(transition=transition), Request(object()), drink, expected, receipt, mappings=mappings)
+        SimpleNamespace(transition=transition), Request(object()), drink, expected, receipt)
     assert actions == [drink, actual]
     assert request.card_slots == (('received', 0),)
     assert (used, mismatch) == (actual, True)

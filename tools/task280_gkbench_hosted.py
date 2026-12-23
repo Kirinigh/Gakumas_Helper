@@ -56,7 +56,7 @@ def delegated_retrieval(before, after, *, expected=None):
     return evidence | {'actual': actual, 'status': status}
 
 
-def reconcile_local_retrieval(kernel, request, drink, preferred, receipt, *, mappings):
+def reconcile_local_retrieval(kernel, request, drink, preferred, receipt):
     """Use the observed target, never the shadow preference, as simulation state."""
     from agent.live_decision.high_score.gkms_shadow_adapter import ShadowMappingError, _card
 
@@ -79,7 +79,8 @@ def reconcile_local_retrieval(kernel, request, drink, preferred, receipt, *, map
     try:
         raw_id, upgrade, customizations, growth = receipt['actual']
         planning_key = (raw_id, planning_upgrade_level(upgrade), customizations, growth)
-        matches = [instance for instance, card in candidates.items() if _card_key(_card(card, mappings)) == planning_key]
+        matches = [instance for instance, card in candidates.items()
+                   if _card_key(_card(card, kernel=kernel)) == planning_key]
     except ShadowMappingError:
         return None
     if len(matches) != 1:
