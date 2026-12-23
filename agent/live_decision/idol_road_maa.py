@@ -75,7 +75,9 @@ from .idol_road_timeline import tower_field_rule, complete_formation_effects, re
 from .hif_capture_adapter import adapt_hif_context
 from .idol_road_formation import (
     read_formation_items,
+    local_formation_items,
     formation_deck_at_edge,
+    formation_item_metadata,
     read_formation_overview,
     formation_idol_from_card,
     scrolled_formation_row_top,
@@ -814,8 +816,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         native = hiro_tables is not None
         icons = _data('hif_item_icons')
         items_path = _data('p_items.csv')
-        with items_path.open(encoding='utf-8-sig', newline='') as stream:
-            self.item_metadata = tuple(row for row in csv.DictReader(stream) if row['mode'] == 'stage')
+        self.item_metadata = formation_item_metadata(items_path)
         stage = None
         item_ids = ()
         formation = None
@@ -930,14 +931,14 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         if stage is not None and not native:
             self.kernel.use_native_stage(stage)
         native_items = {}
-        item_names = {row['id']: row['name'] for row in self.item_metadata}
-        if stage:
-            item_names.update((item['id'], item['name']) for item in stage.fixed_items)
-        for item_id in item_ids:
+        if algorithm in ('recorded', 'gakumas-engine'):
+            # Search documents already carry official IDs in physical slot order.
+            bound_items = ((key, key) for key in item_ids)
+        else:
+            bound_items = local_formation_items(icons, self.item_metadata, plan, item_ids)
+        for item_id, wire in bound_items:
             if native:
-                # The icon crosswalk can already return a Hiro master ID.
-                # Local names are only needed to translate legacy numeric IDs.
-                native_items[item_id] = item_names.get(item_id)
+                native_items[item_id] = wire
             if item_id not in self.kernel.items and not native:
                 raise ValueError('idol_road_formation_item_rule_unavailable:' + item_id)
             definition = self.kernel.items.get(item_id)

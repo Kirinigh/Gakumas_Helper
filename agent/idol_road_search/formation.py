@@ -1,7 +1,6 @@
 """Read a Tower formation without changing any selected memories."""
 
 import re
-import csv
 import time
 import unicodedata
 from types import SimpleNamespace
@@ -29,6 +28,7 @@ from agent.live_decision.idol_road_formation import (
     read_formation_items,
     formation_deck_at_edge,
     resolve_formation_idol,
+    formation_item_metadata,
     read_formation_overview,
     formation_idol_from_card,
     has_fourth_formation_memory,
@@ -52,32 +52,9 @@ def customizations():
     return _customization_catalog().identity_catalog
 
 
-@lru_cache(maxsize=1)
-def memory_items():
-    with _data("p_items.csv").open(encoding="utf-8-sig", newline="") as stream:
-        return tuple(row for row in csv.DictReader(stream) if row["mode"] == "stage")
-
-
 def item_ids(image, plan):
-    metadata = memory_items()
-    slots = read_formation_items(image, _data("hif_item_icons"), metadata, plan, fixed_items=())
-    names = {row["id"]: row["name"] for row in metadata}
-    by_name = defaultdict(list)
-    ids = set()
-    for row in catalog().master.rows("ProduceItem"):
-        if not row["id"].startswith("pitem_tower_"):
-            by_name[row["name"]].append(row["id"])
-            ids.add(row["id"])
-    resolved = []
-    for slot in slots:
-        if slot in ids:
-            resolved.append(slot)
-        else:
-            options = by_name[names.get(slot)]
-            if len(options) != 1:
-                raise ValueError(f"编成 P 道具无法唯一匹配，槽位 {len(resolved) + 1}")
-            resolved.append(options[0])
-    return resolved
+    metadata = formation_item_metadata(_data("p_items.csv"))
+    return list(read_formation_items(image, _data("hif_item_icons"), metadata, plan, fixed_items=()))
 
 
 def tooltip(image):

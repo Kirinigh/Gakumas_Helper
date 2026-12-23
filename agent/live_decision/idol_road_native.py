@@ -143,18 +143,13 @@ class NativeTowerRules(TowerCardCatalog):
         self.stage = stage
         self.kernel = kernel
         super().__init__(kernel)
-        official_items = tuple(tables.master().rows('ProduceItem'))
-        official_ids = {row['id'] for row in official_items}
+        official_ids = {row['id'] for row in tables.master().rows('ProduceItem')}
         self.items = []
-        for key, name in items.items():
-            if key in official_ids or name in official_ids:
-                self.items.append((key, key if key in official_ids else name))
-                continue
-            candidates = {row['id'] for row in official_items if row['name'] == name
-                          and not row['id'].startswith('pitem_tower_')}
-            if len(candidates) != 1:
-                raise ValueError(f'idol_road_native_memory_item_unmapped:{key}:{name}')
-            self.items.append((key, candidates.pop()))
+        for key, binding in items.items():
+            wire = key if key in official_ids else binding
+            if wire not in official_ids:
+                raise ValueError(f'idol_road_native_memory_item_unmapped:{key}:{binding}')
+            self.items.append((key, wire))
         self.drink_forms = {cid: form for cid, definition in kernel.drinks.items()
                             if (form := drink_id(definition, native=True)) is not None}
         by_asset = defaultdict(list)

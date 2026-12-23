@@ -330,22 +330,70 @@ def read_formation_fixed_item_assets(image, directory):
     return tuple(assets)
 
 
+@lru_cache(maxsize=1)
+def formation_item_metadata(path):
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        return tuple(row for row in csv.DictReader(stream) if row['mode'] == 'stage')
+
+
+def _formation_item_catalog(directory, metadata, plan):
+    forms = tuple((row['id'], row['plan'], row['upgraded'] == 'TRUE') for row in metadata)
+    return _memory_item_ids(directory, plan, forms)
+
+
+@lru_cache(maxsize=3)
+def _memory_item_ids(directory, plan, forms):
+    """Join each memory alias to Hiro by artwork, compatible plan and exact grade."""
+    by_asset = defaultdict(set)
+    for row in hiro_module('bench_bridge.tower').master().rows('ProduceItem'):
+        if row['id'].startswith('pitem_tower_'):
+            continue
+        if row['planType'] == 'ProducePlanType_Common' or _PLANS.get(row['planType']) == plan:
+            by_asset[row['assetId'], row['isUpgraded']].add(row['id'])
+
+    metadata = {key: (kind, grade) for key, kind, grade in forms}
+    aliases = {}
+    for row in json.loads((directory / 'crosswalk.json').read_bytes()):
+        key = str(row['business_id'])
+        if 'plan' in row:
+            metadata.setdefault(key, (row['plan'], row['upgraded']))
+        kind, grade = metadata.get(key, (None, None))
+        if kind not in ('free', plan.value.lower()):
+            continue
+        options = by_asset[row['asset_name'], grade]
+        aliases[key] = _only(options if key.isdecimal() else options & {key})
+    return metadata, aliases
+
+
+def local_formation_items(directory, metadata, plan, item_ids):
+    """Retain local counter keys and translate old numeric saves with the same catalog."""
+    if not item_ids:
+        return
+    _, aliases = _formation_item_catalog(directory, metadata, plan)
+    numbers = defaultdict(list)
+    for key, wire in aliases.items():
+        if key.isdecimal() and wire:
+            numbers[wire].append(key)
+    for key in item_ids:
+        if key.isdecimal():
+            wire = aliases.get(key)
+            if not wire:
+                raise ValueError(f'idol_road_formation_item_identity_unread:{key}')
+            yield key, wire
+        else:
+            yield _only(numbers.get(key, ())) or key, key
+
+
 def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
-    """Read the fixed and memory P-item slots on the first formation page."""
+    """Return confirmed fixed items and one official ID per occupied memory slot, in screen order."""
     if image.shape != (1280, 720, 3):
         raise ValueError('idol_road_formation_image_not_canonical')
-    metadata_by_id = {row['id']: (row['plan'], row['upgraded'] == 'TRUE') for row in metadata}
-    entries = json.loads((directory / 'crosswalk.json').read_bytes())
-    for row in entries:
-        if 'plan' in row:
-            metadata_by_id.setdefault(str(row['business_id']), (row['plan'], row['upgraded']))
+    metadata_by_id, aliases = _formation_item_catalog(directory, metadata, plan)
     size = 44
     result = [item['id'] for item in fixed_items or ()]
     fixed_ids = frozenset(result)
     references, crosswalk = load_hud_references(directory, frozenset(metadata_by_id.keys() - fixed_ids), (size,))
-    allowed_ids = {identifier for identifier, (item_plan, _) in metadata_by_id.items()
-                   if item_plan in ('free', plan.value.lower())}
-    compatible_assets = {asset for asset, identifiers in crosswalk.items() if allowed_ids.intersection(identifiers)}
+    compatible_assets = {asset for asset, keys in crosswalk.items() if not aliases.keys().isdisjoint(keys)}
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     # The caller supplies the fixed rows after matching the formation icons.
     # Generic icon-to-item lookup is for memory items or the older local path.
@@ -366,14 +414,14 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
                 asset = best if score >= .50 and score - other >= .15 else None
             if asset is None:
                 raise ValueError(f'idol_road_formation_item_icon_unread:{x},{y}')
-            hue, saturation, value = hsv[y + 3:y + 23, x + 40:x + 58].transpose(2, 0, 1)
-            red = ((hue <= 8) | (hue >= 172)) & (saturation >= 150) & (value >= 170)
-            upgraded = np.count_nonzero(red) >= 15
-            eligible = [identifier for identifier in crosswalk.get(asset, ())
-                        if identifier in allowed_ids and metadata_by_id[identifier][1] == upgraded]
-            if len(eligible) != 1:
+            # The red top of the plus lies above the art. Its lower arm overlaps red illustrations.
+            upgraded = _thumbnail_upgraded(hsv[y + 3:y + 12, x + 44:x + 58])
+            # Unmapped evidence must stay in the set: a known alias cannot hide a conflict.
+            identity = _only(aliases[key] for key in crosswalk.get(asset, ())
+                             if key in aliases and metadata_by_id[key][1] == upgraded)
+            if identity is None:
                 raise ValueError(f'idol_road_formation_item_identity_unread:{asset}')
-            result.append(eligible[0])
+            result.append(identity)
     return tuple(result)
 
 
