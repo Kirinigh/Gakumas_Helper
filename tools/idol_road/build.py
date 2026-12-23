@@ -21,7 +21,7 @@ def source(repo: Path, filename: str) -> str:
     )
 
 
-def build_scanner(repo: Path, output: Path) -> None:
+def build_scanner(repo: Path, output: Path, *, portable=False) -> None:
     base = "crates/engine-bench/src/seedlock"
     tracker = source(repo, base + "/scan.rs")
     opening = source(repo, base + "/opening.rs")
@@ -45,16 +45,23 @@ def build_scanner(repo: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory(dir=output) as scratch:
         source_file = Path(scratch) / "seedlock_fast.rs"
         source_file.write_text(generated, encoding="utf-8")
-        subprocess.run(["rustc", "--edition=2021", "-O", source_file, "--out-dir", output], check=True)
+        flags = portable_flags(Path(scratch)) if portable else []
+        subprocess.run(["rustc", "--edition=2021", "-O", *flags, source_file, "--out-dir", output], check=True)
     (output / "LICENSE.seedlock-fast").write_text(license_text, encoding="utf-8")
+
+
+def portable_flags(scratch: Path) -> list[str]:
+    """Discard MSVC debug paths, timestamps and Rust panic locations under the temporary root."""
+    return ["-Cstrip=symbols", "-Clink-arg=/Brepro", f"--remap-path-prefix={scratch.resolve()}=/_/tower"]
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("engine", type=Path, help="Local checkout of gakumas-engine containing the pinned commit")
     parser.add_argument("--output", type=Path, default=TOOLS.parent / ".local/idol-road/bin")
+    parser.add_argument("--portable", action="store_true", help="Path-independent Windows MSVC release input")
     args = parser.parse_args()
-    build_scanner(args.engine, args.output)
+    build_scanner(args.engine, args.output, portable=args.portable)
 
 
 if __name__ == "__main__":

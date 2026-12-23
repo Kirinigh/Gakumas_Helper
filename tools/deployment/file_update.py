@@ -7,6 +7,11 @@ import hashlib
 import zipfile
 from pathlib import Path
 
+try:
+    from tools.deployment import formation_art
+except ModuleNotFoundError:
+    import formation_art
+
 STATE = "GAKUMAS_HELPER_UPDATE.json"
 PROTOCOL = 1
 MUTABLE = frozenset({".local", "config", "logs", "log", "cache", "captures", "screenshots",
@@ -133,8 +138,42 @@ def _repair_packs(candidate, output, base, target):
     return repairs
 
 
+def _verify_delta(path: Path, old: dict, target: dict, state_hash: str) -> None:
+    """Reconstruct the managed inventory from the written archive, including removed aliases."""
+    with zipfile.ZipFile(path) as archive:
+        changes = json.loads(archive.read("changes.json"))
+        changed = changes["added"] + changes["modified"]
+        deleted = changes["deleted"]
+        if (set(changes) != {"added", "modified", "deleted", "added_dir", "deleted_dir"}
+                or set(changes["added"]) != (target.keys() - old.keys()) | {STATE}
+                or set(changes["deleted"]) != old.keys() - target.keys()
+                or not set(changes["modified"]) <= old.keys() & target.keys()
+                or sorted(archive.namelist()) != sorted([*changed, "changes.json"])
+                or len(set(changed + deleted)) != len(changed + deleted)
+                or STATE not in changes["added"] or changes["added_dir"] or changes["deleted_dir"]):
+            raise ValueError("Unexpected delta members or operations")
+        reconstructed = old.copy()
+        for key in deleted:
+            if reconstructed.pop(safe_path(key), None) is None:
+                raise ValueError(f"Delta removes an unmanaged file: {key}")
+        for key in changed:
+            if key != STATE:
+                safe_path(key)
+            with archive.open(key) as payload:
+                reconstructed[key] = hashlib.file_digest(payload, "sha256").hexdigest()
+        if reconstructed.pop(STATE) != state_hash or reconstructed != target:
+            raise ValueError("Written delta does not reproduce the full target inventory")
+
+
 def build_adjacent(candidate: Path, previous: Path | None, output: Path, *, require_full: bool = False) -> dict:
     target = load_state(candidate)
+
+    def metadata(name):
+        return json.loads((candidate / name).read_bytes()) if name in target["files"] else {}
+
+    # Standalone delta builds must also exercise the clean target. Never inspect
+    # a real user's archive or require a legacy base to implement the new UI.
+    formation_art.validate_package(candidate, metadata("GAKUMAS_HELPER_BUILD.json"), metadata("interface.json"))
     result = {"protocol": PROTOCOL, "target": target,
               "state_sha256": digest(candidate / STATE), "delta": None}
     if previous is None or not (previous / STATE).is_file():
@@ -165,6 +204,7 @@ def build_adjacent(candidate: Path, previous: Path | None, output: Path, *, requ
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o100644 << 16
             archive.writestr(info, data)
+    _verify_delta(destination, old, new, result["state_sha256"])
     result["delta"] = {"from": base["version"], "to": target["version"],
                        "base_state_sha256": digest(previous / STATE),
                        "base": base, "asset": name, "bytes": destination.stat().st_size,

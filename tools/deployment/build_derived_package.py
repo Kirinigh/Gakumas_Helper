@@ -31,10 +31,10 @@ except ModuleNotFoundError:  # Direct script execution from tools/deployment.
     from hiro_opencv_binding import HiroOpenCVBindingError, bind_hiro_opencv
 
 try:
-    from tools.deployment import file_update
+    from tools.deployment import file_update, formation_art
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from tools.deployment import file_update
+    from tools.deployment import file_update, formation_art
 
 try:
     from tools.deployment.arena_detector_contract import (
@@ -583,6 +583,31 @@ def _require_exact_object(value: object, keys: set[str], *, label: str) -> dict[
     if not isinstance(value, dict) or set(value) != keys:
         raise BuildError(f"{label} must contain exactly {sorted(keys)}")
     return value
+
+
+def _formation_core(snapshot: Path, bundle: Path, output: Path) -> dict:
+    """Adapt build_ui.py's two-file output to the existing base-patch contract."""
+    _validate_input_tree(bundle, label="formation Core", reject_private_names=True)
+    if {p.name for p in bundle.iterdir()} != {"build.json", MFA_CORE_BUNDLE_PAYLOAD_PATH}:
+        raise BuildError("Use the clean build_ui.py output for the formation interface")
+    dll = bundle / MFA_CORE_BUNDLE_PAYLOAD_PATH
+    report = _load_json(bundle / "build.json")
+    if report.get("base_patch") != "12a06b292e142ab6514956c7d5e831f753e7d69c7a393a16ff924aff457321f9" or report != {
+        "revision": MFA_CORE_UPSTREAM["commit"], "sdk": MFA_CORE_SDK_VERSION,
+        "base_patch": sha256_file(snapshot / MFA_CORE_PATCH_PATH).lower(),
+        "inputs": formation_art.ui_inputs(snapshot), "sha256": sha256_file(dll).lower(),
+    } or "FormationWindow.cs" not in report["inputs"] or "integration.patch" not in report["inputs"]:
+        raise BuildError("Formation Core build report does not match the exported source revision")
+    manifest = {
+        "schema_version": MFA_CORE_BUNDLE_SCHEMA_VERSION, "component": MFA_CORE_COMPONENT, "status": MFA_CORE_STATUS,
+        "upstream": MFA_CORE_UPSTREAM, "build": MFA_CORE_BUILD, "input": MFA_CORE_INPUT, "license": MFA_CORE_LICENSE,
+        "patch": {"path": MFA_CORE_PATCH_PATH, "sha256": report["base_patch"], "scope": MFA_CORE_STORAGE_PATCH_SCOPE},
+        "payload": {"path": dll.name, "sha256": report["sha256"], "size": dll.stat().st_size},
+    }
+    output.mkdir()
+    shutil.copyfile(dll, output / dll.name)
+    (output / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return report
 
 
 def _validate_mfa_core_bundle(bundle: Path) -> dict[str, Any]:
@@ -1372,6 +1397,9 @@ def build_derived_package(
     framework_version: str | None = None,
     installed_reference: Path | None = None,
     production_commit: str | None = None,
+    idol_road_runtime: Path | None = None,
+    idol_road_engine_sha256: str | None = None,
+    formation_art_datasets: tuple[Path, ...] = (),
 ) -> Path:
     if production_commit is not None:
         production_commit = _validate_production_commit(production_commit)
@@ -1441,7 +1469,6 @@ def build_derived_package(
         )
 
     engine_manifest = _validate_engine_bundle(engine_bundle)
-    mfa_core_manifest = _validate_mfa_core_bundle(mfa_core_bundle)
     _validate_input_tree(python_site_packages, label="embedded Python site-packages", reject_private_names=True)
     release_reference = (
         _validate_release_reference(installed_reference, engine_bundle, python_site_packages,
@@ -1457,6 +1484,15 @@ def build_derived_package(
     candidate = staging / "candidate"
     try:
         _export_source_revision(source_root, source_revision, source_snapshot)
+        ui = None
+        if formation_art.has_controls(_load_json(source_snapshot / "assets/interface.json")):
+            if not idol_road_runtime or not idol_road_engine_sha256 or not formation_art_datasets:
+                raise BuildError("Formation UI requires --idol-road-runtime, --idol-road-engine-sha256 and --formation-art-dataset")
+            ui = _formation_core(source_snapshot, mfa_core_bundle, staging / "core")
+            mfa_core_bundle = staging / "core"
+        elif idol_road_runtime or idol_road_engine_sha256 or formation_art_datasets or (source_snapshot / "agent/idol_road_search").exists():
+            raise BuildError("Tower inputs or code without the formation interface")
+        mfa_core_manifest = _validate_mfa_core_bundle(mfa_core_bundle)
         _validate_mfa_core_patch_source(source_snapshot, mfa_core_manifest)
         extracted.mkdir()
         _safe_extract(upstream_archive, extracted)
@@ -1545,8 +1581,10 @@ def build_derived_package(
         python_source_normalizations = _normalize_python_dependency_sources(python_target)
 
         try:
+            if ui is not None:
+                formation_art.stage_runtime(source_snapshot, candidate, idol_road_runtime, idol_road_engine_sha256.lower())
             bind_hiro_opencv(candidate, write=True)
-        except HiroOpenCVBindingError as error:
+        except (HiroOpenCVBindingError, ValueError, OSError) as error:
             raise BuildError(str(error)) from error
 
         framework = None
@@ -1563,6 +1601,14 @@ def build_derived_package(
             _share_framework_runtime(candidate, framework)
             _remove_obsolete_root_agent_tools(candidate, framework)
 
+        # Admit generated display assets before evaluating the complete candidate.
+        # Rejected sources must never reach the output directory or the update inventory.
+        formation = None
+        if ui is not None:
+            try:
+                formation = formation_art.stage_art(source_snapshot, candidate, formation_art_datasets, ui)
+            except (ValueError, OSError) as error:
+                raise BuildError(str(error)) from error
         critical_hashes = _validate_candidate(
             candidate,
             version=derived_version,
@@ -1645,6 +1691,10 @@ def build_derived_package(
         }
         if framework is not None:
             manifest["framework"] = framework
+        if formation is not None:
+            manifest["source"].update(formation["source"])
+            manifest["critical_files"].update(formation["critical_files"])
+            manifest["formation_art"] = formation["formation_art"]
         (candidate / "GAKUMAS_HELPER_BUILD.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
@@ -1659,7 +1709,7 @@ def build_derived_package(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     parser.add_argument("--source-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--upstream-archive", type=Path, required=True)
     parser.add_argument("--upstream-sha256", required=True)
@@ -1667,6 +1717,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--engine-bundle", type=Path, required=True)
     parser.add_argument("--mfa-core-bundle", type=Path, required=True)
+    parser.add_argument("--idol-road-runtime", type=Path, help="Qualified tower tools and compact Hiro input")
+    parser.add_argument("--idol-road-engine-sha256", help="SHA-256 of the tower executable accepted in offline QA")
+    parser.add_argument("--formation-art-dataset", type=Path, action="append", default=[],
+                        help="Repeat for every frozen GKH dataset, one argument per line in @file")
     parser.add_argument("--python-site-packages", type=Path, required=True)
     parser.add_argument("--installed-reference", type=Path,
                         help="Locally updated installation used to check release dependencies and RIS production data")
@@ -1694,6 +1748,9 @@ def main() -> int:
         source_revision=args.source_revision,
         engine_bundle=args.engine_bundle,
         mfa_core_bundle=args.mfa_core_bundle,
+        idol_road_runtime=args.idol_road_runtime,
+        idol_road_engine_sha256=args.idol_road_engine_sha256,
+        formation_art_datasets=tuple(args.formation_art_dataset),
         python_site_packages=args.python_site_packages,
         installed_reference=args.installed_reference,
         production_commit=args.production_commit,

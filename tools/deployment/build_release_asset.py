@@ -2199,6 +2199,16 @@ def _validate_written_zip(
         corrupt = archive.testzip()
         if corrupt is not None:
             raise ReleaseBuildError(f"release ZIP integrity check failed: {corrupt}")
+        # Every member is now byte-equal to the input. Rebind the sealed metadata
+        # so that replacing both a thumbnail and its cache between checks cannot pass.
+        if "GAKUMAS_HELPER_BUILD.json" in expected and "interface.json" in expected:
+            try:
+                derived_package.formation_art.validate_binding(
+                    candidate, json.loads(archive.read("GAKUMAS_HELPER_BUILD.json")),
+                    json.loads(archive.read("interface.json")),
+                )
+            except (ValueError, OSError) as error:
+                raise ReleaseBuildError(str(error)) from error
 
 
 def _require_exact_mfa_object(
@@ -2574,7 +2584,8 @@ def _validate_candidate(
     try:
         bind_hiro_opencv(candidate)
         validate_hiro_cultivation_payload(candidate, build)
-    except (HiroOpenCVBindingError, HiroCultivationBuildError) as error:
+        derived_package.formation_art.validate_package(candidate, build, interface)
+    except (HiroOpenCVBindingError, HiroCultivationBuildError, ValueError, OSError) as error:
         raise ReleaseBuildError(str(error)) from error
     return build, interface
 

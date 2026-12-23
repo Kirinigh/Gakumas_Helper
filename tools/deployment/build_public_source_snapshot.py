@@ -58,6 +58,24 @@ DIRECTORY_ALLOWLIST = (
     "tools/task400-engine",
 )
 
+# Present only in source revisions with the formation manager. No generated
+# runtimes, user artwork or engine build directories belong to the source export.
+FORMATION_SOURCE = (
+    "tools/idol_road/FormationManager.cmd", "tools/idol_road/build.py", "tools/idol_road/build_engine.py",
+    "tools/idol_road/build_ui.py", "tools/idol_road/library_bridge.py", "tools/idol_road/manage.py",
+    "tools/idol_road/pack_master.py", "tools/idol_road/route_import.py", "tools/idol_road/seedlock.rs",
+    "tools/idol_road/engine/Cargo.toml", "tools/idol_road/engine/Cargo.lock", "tools/idol_road/engine/README.md",
+    "tools/idol_road/engine/tower.patch",
+    *(f"tools/idol_road/engine/src/{name}.rs" for name in ("branches", "main", "public", "replay", "search", "tower")),
+)
+FORMATION_TESTS = (
+    "tests/test_formation_card_art.py", "tests/test_formation_release.py",
+    *(f"tools/idol_road/tests/{name}.py" for name in (
+        "native_floor", "test_engine_rules", "test_idol_road_engine_host", "test_idol_road_recorded_dispatch",
+        "test_idol_road_recorded_host", "test_offline", "test_stages", "test_tower_gakumas_engine",
+    )),
+)
+
 FILE_ALLOWLIST = (
     ".gitattributes",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -683,6 +701,8 @@ def _rewrite_pyproject(path: Path, *, version: str, repository: str) -> None:
 
 def _is_allowlisted_public_file(relative: Path) -> bool:
     normalized = relative.as_posix()
+    if normalized in FORMATION_SOURCE or normalized in FORMATION_TESTS:
+        return True
     if normalized.startswith(f"{HIF_DRINK_ICON_DIRECTORY}/"):
         return normalized.removeprefix(f"{HIF_DRINK_ICON_DIRECTORY}/") in HIF_DRINK_ICON_FILES
     if normalized.startswith(f"{HIF_ITEM_REFERENCE_DIRECTORY}/"):
@@ -867,7 +887,7 @@ def _validate_hif_drink_icons(directory: Path) -> None:
 
 
 def _validate_snapshot(output: Path) -> dict[str, int]:
-    public_test_paths = {Path(path) for path in PUBLIC_TEST_ALLOWLIST}
+    public_test_paths = {Path(path) for path in PUBLIC_TEST_ALLOWLIST + FORMATION_TESTS}
     public_test_ancestors = {parent for path in public_test_paths for parent in path.parents}
     for path in output.rglob("*"):
         relative = path.relative_to(output)
@@ -1344,6 +1364,9 @@ def build_public_snapshot(
         try:
             for relative in DIRECTORY_ALLOWLIST:
                 _copy_tree(exported, output, relative)
+            if (exported / "agent/idol_road_search").is_dir():
+                for relative in FORMATION_SOURCE + FORMATION_TESTS:
+                    _copy_file(exported, output, relative)
             for relative in (HIF_ITEM_REFERENCE_DIRECTORY, HIF_DRINK_ICON_DIRECTORY):
                 if (exported / relative).exists():
                     _copy_tree(exported, output, relative)

@@ -263,6 +263,31 @@ finally {
 
 ## 8. CANDIDATE_VERIFIED：从公开提交构建候选
 
+### 带偶像之路编成窗口的构建
+
+含 `road_profile`、`road_deck` 的版本必须同时提供同一提交的编成界面、塔运行时和项目确认随包提供的编成缩略图。没有编成页的历史版本如 v1.0.5 沿用旧 Core，在下面的候选命令中省略两项 `--idol-road-` 参数和 `"@$GalleryArguments"`。不得移除界面字段、启用个人图库或用历史 Core 来跳过校验。
+
+1. 在 Windows 上从本批公开提交的干净导出目录执行下列构建。固定工具链、行尾和补丁字节，使用与构建器相同的 Git 导出设置。`$MfaCoreBundle` 仅应有 `MFAAvalonia.Core.dll` 和 `build.json`。`$MfaWork` 为空，`$NugetFeed` 仅含已核验的离线依赖。将 `$env:DOTNET_ROOT` 指向同一固定 SDK 目录，将 `$env:GKH_AVALONIA_HEADLESS` 指向通过 `formation_probe.py` 摘要验证的 Avalonia.Headless 11.3.12 程序集。后者只在验图时加载，禁止打入成品。
+2. `$EngineRepo` 提供锁定的本地引擎源码。`$TowerInput` 单独准备，含两份程序、两份许可证、引擎 `build.json`、`tower-master.gkmp` 和已核验的 `rust_gnrpa/204f5d8859d88cd3ad31ed817155c517cf32de16` 紧凑运行时。`pack_master.py` 在提供同版紧凑主表和依赖的隔离目录运行。两个程序需完成路径隐私检查、来源与离线回归核对。将通过核对的引擎 SHA-256 独立记为 `$VerifiedEngineHash`，不可临时读取待验程序给自己放行。
+
+```powershell
+& $Python tools/idol_road/build_ui.py $MfaArchive $Dotnet $MfaWork $MfaCoreBundle --source $NugetFeed
+& $Python tools/idol_road/build.py $EngineRepo --output $TowerInput --portable
+& $Python tools/idol_road/build_engine.py $EngineRepo $TowerInput --offline --portable
+& $Python tools/idol_road/pack_master.py (Join-Path $TowerInput 'idol-road-engine.exe') (Join-Path $TowerInput 'tower-master.gkmp')
+```
+
+3. `$GalleryArguments` 指向本批参数文件。按 `skill_card_classification.json` 中来源顺序，每组两行，首行为 `--formation-art-dataset`，下一行是冻结数据集根目录，不加引号。构建器从公开提交运行 `tools/card-embedding/build_formation_card_art.py`，基于成品主表与分类生成缩略图。禁止提供个人图库或开发缓存代替。`GKH-formation-thumbnails-72-v1` 已按现有图库随包范围确认。先核对全部输入，再按实际供图来源、生成图片和别名摘要、`ASSET_PROVENANCE.md` 出处核对成品，匹配后复制到 `data/idol_road/card-art/`。新增零供图批次仍须匹配分类表，不改变已确认的图库。其余来源按原规则逐项审查。不得改写训练清单来改变用途标记。
+4. 候选构建和正式成品检查都会使用包内 Python 桥、冷启动主表、实际 Core 和空用户目录离线核对全部角色及卡片，并比较窗口内实际渲染像素。复查干净目录时可单独运行下面的诊断命令。`$FreshEvidence` 是候选目录外尚不存在的 PNG。诊断结果不能代替发行准入或作为更新清单。
+
+诊断输出的 `source_usage` 表示原始训练输入的用途，`gallery_release.approved` 表示当前成品缩略图与随包记录是否匹配。旧训练集的 `LOCAL_VALIDATION_ONLY` 与确认过的缩略图可同时成立。
+
+```powershell
+& $Python tools/deployment/formation_art.py $CleanCandidate "@$GalleryArguments" --frame $FreshEvidence
+```
+
+### 候选构建输入与命令
+
 冻结构建输入前，先在本机现用版本完成依赖和 RIS 竞技场组件检查／更新，并确认启动日志无依赖安装或资源同步失败。本机经常使用发布包，必须以 `current` 实际指向目录的构建清单和当前包元数据为参照，不能从目录名推断版本。此步骤只检查程序启动与资源，不运行游戏任务。
 
 `$InstalledReference` 指向这份已更新的本地安装；发行输入仍从已核验来源单独准备，不复制其中的用户配置、日志和缓存。依赖使用干净的 `$PythonSitePackages` 输入，逐包版本应与参照一致；若需要升级，先更新并验证本地参照，再冻结发行输入。RIS 使用最新成功 production deployment 的不可变提交，按 `tools/promote_ris_engine_bundle.py` 重新生成 READY 交接；不得直接复用旧 engine-ready，也不得直接打包运行缓存。构建器联网核对当前 production 提交，要求本地活动组件和待打包引擎均一致；查询失败或任一不一致即停止。期数名称及“正式／预览”从这份新目录生成，不按历史公告硬编码。构建清单中的 `release_reference` 保存版本核对结果，不保存本机路径。
@@ -284,6 +309,9 @@ finally {
   --upstream-tag $UpstreamTag `
   --engine-bundle $EngineBundle `
   --mfa-core-bundle $MfaCoreBundle `
+  --idol-road-runtime $TowerInput `
+  --idol-road-engine-sha256 $VerifiedEngineHash `
+  "@$GalleryArguments" `
   --python-site-packages $PythonSitePackages `
   --installed-reference $InstalledReference `
   --output $CandidateDirectory `
@@ -309,6 +337,8 @@ finally {
 - 不安装候选，不切换活动版本。
 
 ## 9. ASSETS_VERIFIED：生成不可变发布资产
+
+编成页成品在生成完整包前再次核对显示、来源和受管清单。封包后重新读取 ZIP 成员及绑定，增量包从上一版受管清单重建完整目标清单，覆盖新增、替换、删除和别名变化。旧源包可没有编成页。分别演练全量和增量，核对 `.local/card-art`、`.local/card-art.txt`、编成存档与用户配置保持，个人图优先、缺失时使用包内图。确认损坏、缺图、错误别名均拒绝，更新失败能回退。不得把个人目录加入更新库存。
 
 ```powershell
 & $Python (Join-Path $ReleaseWorktree 'tools\deployment\build_release_asset.py') `

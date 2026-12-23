@@ -165,7 +165,9 @@ def run(args):
         case = work / name
         root = case / "client"
         shutil.copytree(packages.get(base_version, packages["v0.5.1"]), root)
-        for relative in ("config/settings.json", "logs/old.log", ".local/runtime-data/cache.json", "agent/__pycache__/cache.pyc"):
+        personal = (".local/card-art.txt", ".local/card-art/img_general_skillcard_acc-0_002.png",
+                    ".local/runtime-data/idol-road-search/1/formations.sqlite3")
+        for relative in (*personal, "config/settings.json", "logs/old.log", ".local/runtime-data/cache.json", "agent/__pycache__/cache.pyc"):
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("user data")
@@ -243,6 +245,8 @@ def run(args):
         result = subprocess.run([str(dotnet), str(output), str(config_path)], capture_output=True,
                                 env=env, timeout=60)
         (case / "run.log").write_bytes(result.stdout + result.stderr)
+        for relative in personal:
+            assert (root / relative).read_text() == "user data", (name, relative)
         if name in {"corrupt_full", "budget_exhausted", "rate_limited", "reserved_metadata"}:
             assert result.returncode != 0, "Invalid update must fail"
             expected_root = packages.get(base_version, packages["v0.5.1"])

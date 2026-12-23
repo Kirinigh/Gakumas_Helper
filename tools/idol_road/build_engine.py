@@ -13,7 +13,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
-from idol_road.build import REVISION, sha256
+from idol_road.build import REVISION, sha256, portable_flags
 
 SOURCE = Path(__file__).with_name("engine")
 BINARY = "idol-road-engine.exe"
@@ -34,7 +34,7 @@ def verify(output):
     return manifest
 
 
-def build_worker(engine, output, *, offline=False):
+def build_worker(engine, output, *, offline=False, portable=False):
     engine = engine.resolve(strict=True)
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -53,6 +53,11 @@ def build_worker(engine, output, *, offline=False):
             path.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(SOURCE / relative, path)
         env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(work), CARGO_TARGET_DIR=str(work / "target"))
+        if portable:
+            cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo")).resolve(strict=True)
+            env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
+                *portable_flags(work), f"--remap-path-prefix={cargo_home}=/_/cargo",
+            ])
         for flags in (["--check"], []):
             subprocess.run(["git", "apply", *flags, adapter / "tower.patch"], cwd=tree, env=env, check=True)
         cmd = ["cargo", "build", "--locked", "--release"]
@@ -72,5 +77,6 @@ if __name__ == "__main__":
     parser.add_argument("engine", type=Path, help="Local gakumas-engine checkout containing the pinned commit")
     parser.add_argument("output", type=Path)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--portable", action="store_true", help="Path-independent Windows MSVC release input")
     args = parser.parse_args()
-    print(build_worker(args.engine, args.output, offline=args.offline)["binary"])
+    print(build_worker(args.engine, args.output, offline=args.offline, portable=args.portable)["binary"])
