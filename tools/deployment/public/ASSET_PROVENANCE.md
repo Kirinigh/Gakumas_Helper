@@ -170,3 +170,10 @@ game accuracy and complete produce-flow acceptance remain unverified.
 上游目录在固定生产修订 `93f5d49a8b24667dfc4aacb335b6ea487930f801` 改用 CSV，构建及正常更新均使用同修订的官方转换器派生 JSON，并验证真实源码、转换器及派生结果。此格式兼容不替代卡牌身份和参考继承检查。正式910基底与922目录的兼容只接受完整922条内容、字段类型及数组顺序一致的转换结果。
 
 上述来源、旧数据继承和禁用状态须由本批离线发布检查复核；真实 DMM 独立样本、完整竞技场读取和节拍验收仍待完成，不将来源自查询或保存样本回放称为实机通过。既有来源和权利声明继续适用。
+
+### v1.0.6 编成预览、对局引擎与识别资料
+
+- [NanoAstral 的 PR #5](https://github.com/Kirinigh/Gakumas_Helper/pull/5) 提供编成、锁种、搜索及重放。保留原作者对早期本地 tower-assistant 规划器的署名。本版交付的是贡献到本项目的实现与后续适配，不含独立的 tower-assistant 程序。见 [组件声明](THIRD_PARTY_NOTICES/IDOL-ROAD-SEEDLOCK.md) 及 [Rust 依赖声明](THIRD_PARTY_NOTICES/IDOL-ROAD-RUST.txt)。
+- 选用 [gakumas-engine 0.6.0](https://github.com/huochai67/gakumas-engine/tree/b9d8a91a6326a56b91e7497f2e20f805179469fa)。扫描器和对局引擎各自附带 MIT 许可。塔主表从固定 Hiro `204f5d88` 及其主表 `928da0de` 派生。MFAAvalonia 2.15.2 沿用 v1.0.5 基础补丁，再应用编成界面补丁。成品所用的界面与引擎源码、补丁、构建记录及说明见本版对应源码附件。引擎许可不改变游戏素材及主表的权利归属。
+- 竞技场使用 [gakumas-tools 的正式部署](https://github.com/gakumas-tools/gakumas-tools/tree/0b83e4870bce88284ac43909a8269c892615b07f)。技能卡目录截至 959，启用 941 项。942–959 与 P 道具 532–539 仅保留身份，缺图占位不进入候选。P 道具图库 466 项，正文 v15 在当前 397 项中覆盖 389 项，其他 8 项停用。
+- 千奈 HIF8 菜单、V3 考试与旧版策略均为自备资料的可选适配。源码中的准备和检查工具不附带作者模型、求解器、联调包或个人档案。HIF11 只提供数据检查，不提供推理接管。共享局面跟踪器限离线评估，不打入客户端。
