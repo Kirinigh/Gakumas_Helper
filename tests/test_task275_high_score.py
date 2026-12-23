@@ -1110,10 +1110,19 @@ class Task275HighScoreContractTests(unittest.TestCase):
     def test_sense_and_logic_foundation_catalogs_are_atomic_and_typed(self) -> None:
         sense = compile_skill_card_catalog(SKILL_CARDS, plan_type=PlanType.SENSE)
         logic = compile_skill_card_catalog(SKILL_CARDS, plan_type=PlanType.LOGIC)
-        self.assertEqual((sense.supported_rows, sense.total_rows), (228, 266))
-        self.assertEqual((logic.supported_rows, logic.total_rows), (216, 294))
-        self.assertEqual(len(sense.upgrade_map), 111)
-        self.assertEqual(len(logic.upgrade_map), 106)
+        self.assertEqual((sense.supported_rows, sense.total_rows), (236, 270))
+        self.assertEqual((logic.supported_rows, logic.total_rows), (219, 294))
+        self.assertEqual(len(sense.upgrade_map), 117)
+        self.assertEqual(len(logic.upgrade_map), 109)
+        # Seven upgrades use named action anchors. The last two Sense pairs are new rows.
+        for catalog, pairs in (
+            (sense, (("224", "225"), ("234", "235"), ("316", "317"), ("624", "625"), ("859", "860"), ("861", "862"))),
+            (logic, (("286", "287"), ("304", "305"), ("516", "517"))),
+        ):
+            for base, upgraded in pairs:
+                with self.subTest(plan=catalog.plan_type, base=base):
+                    self.assertEqual(catalog.upgrade_map[base], upgraded)
+                    self.assertEqual(catalog.cards[upgraded].base_card_id, base)
         self.assertEqual(sense.cards["80"].cost_kind, CardCostKind.STAMINA)
         self.assertEqual(sense.cards["86"].cost_kind, CardCostKind.CONCENTRATION)
         self.assertEqual(

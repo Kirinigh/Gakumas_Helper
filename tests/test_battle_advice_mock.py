@@ -4,6 +4,7 @@ from dataclasses import replace
 import pytest
 from test_task275_gkms_shadow_adapter import kernel, initial  # noqa: F401
 
+from agent.live_decision.high_score import EffectKind, EffectSpec, CardDefinition, HifSenseKernel
 from tools.task275.battle_advice_mock import battle_offer, replay_advice
 from agent.live_decision.high_score.contracts import CardRef, PlanType, ActionKind, DeckBelief, GameAction, DeckKnowledge, VerifiedHandSupport
 from agent.live_decision.high_score.hif_environment import HifEnvironment
@@ -11,14 +12,25 @@ from agent.live_decision.high_score.hif_environment import HifEnvironment
 
 @pytest.fixture
 def scene(kernel):  # noqa: F811
+    # Only this advice scenario needs 816 and its distinct temporary cost.
+    permanent = CardDefinition('816', 'Fixture support', PlanType.SENSE, stamina_cost=3,
+                               effects=(EffectSpec(EffectKind.SCORE, 4),))
+
+    def support_definition(ordinary, tier):
+        if (ordinary.card_id, tier) != ('816', 2):
+            raise ValueError('unsupported synthetic support tier')
+        return replace(ordinary, stamina_cost=2)
+
+    rules = HifSenseKernel(kernel.cards | {'816': permanent}, kernel.drinks, kernel.items,
+                           support_definition=support_definition)
     state = initial()
     original, second = (CardRef(iid, '816', upgraded=True) for iid in ('first', 'second'))
     third = state.deck.draw_pile[0]
     state = replace(state, cost_reduction=2, deck=DeckBelief((original, second, third), (original, second), (third,)))
-    env = HifEnvironment(kernel)
+    env = HifEnvironment(rules)
     request = env.reset(state, seed=4, drink_slots=((1, '22'), (3, '22')))
     request = replace(request, card_slots=(('second', 0), ('first', 1)))
-    return env, request, battle_offer(request, kernel)
+    return env, request, battle_offer(request, rules)
 
 
 def unreachable(*_):
@@ -44,6 +56,7 @@ def test_816_prompt_uses_permanent_valuation_even_with_verified_temporary_detail
     env, request, _ = scene
     fact = VerifiedHandSupport('first', '816', request.state.turn, 2)
     observed = replace(request, state=replace(request.state, hand_support=(fact,)))
+    assert [env.kernel.card_definition(observed.state, card).stamina_cost for card in observed.state.deck.hand] == [2, 3]
     hand = battle_offer(observed, env.kernel).payload['hand']
     assert [card['printed_cost'] for card in hand] == [3, 3]
     assert [card['estimated_cost'] for card in hand] == [1, 1]
