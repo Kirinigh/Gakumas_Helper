@@ -88,10 +88,10 @@ def _confirm_copy(battle, menu, slot, card_id, confirm, *, bound_boxes):
     return battle.poll(verified_button, 'recorded-copy-title')
 
 
-def _chinai_targets(battle, menu):
+def _chinai_targets(battle, menu, verify_prompt):
     from agent.route.battle_policy import CHINAI_PROFILE
 
-    if getattr(battle, 'algorithm', None) != CHINAI_PROFILE or len(menu.cards) <= max(1, menu.minimum):
+    if getattr(battle, 'algorithm', None) != CHINAI_PROFILE:
         return None
     from agent.route.chinai77 import current_campaign
 
@@ -99,17 +99,26 @@ def _chinai_targets(battle, menu):
     if campaign is None:
         return None
     policy = campaign.battle
+    vinegar = getattr(policy, 'v3', False) is True and policy.needs_vinegar()
+    if not vinegar and len(menu.cards) <= max(1, menu.minimum):
+        return None
     if not campaign.strict and not (campaign.hybrid or policy and policy.progress.get('retrieval')):
         return None
     if policy is None or policy.session is not battle.native_session:
         campaign.blocked('exam choice', 'inactive_choice_policy')
     try:
+        if vinegar:
+            verify_prompt()
         selected = policy.select_cards(menu)
     except (ValueError, KeyError, TypeError, IndexError, RuntimeError, OSError) as error:
         if not campaign.strict:
             campaign.issue('exam choice', error)
             return None
         campaign.blocked('exam choice', str(error)[:160])
+    if getattr(policy, 'v3', False) is True:
+        counts = policy.progress.setdefault('choice_proposals', {})
+        counts[policy.choice_source] = counts.get(policy.choice_source, 0) + 1
+        campaign.save(flush=True)
     battle.log(dict(event='chinai77_exam_choice', source=policy.choice_source, effect=menu.effect,
                     candidates=len(menu.cards), selected=selected))
     return campaign, selected
@@ -181,7 +190,33 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         copy_boxes, slot = _copy_target(battle, menu, card_id)
         targets = [(slot, card_id, requested[0])]
     else:
-        selection = None if recorded else _chinai_targets(battle, menu)
+        def verify_prompt():
+            # A native effect lists predicted candidates. Require the entire visible multiset
+            # before asking V3, even when it predicts just one card. The chosen slot is
+            # checked again on a fresh frame below, as for all other selection paths.
+            nonlocal image
+            if (not move or menu.maximum != 1 or len(equivalent) != len(by_id)
+                    or slots is not None and slots != set(range(len(menu.cards)))):
+                raise ValueError('vinegar_candidate_identity_unverified')
+            if low and scrolls:
+                image, _, _ = next(scan_move_viewports(battle.context, image, count, **scroll,
+                                                        previous=scrolls, target_slot=0))
+            if low:
+                pages = scan_move_viewports(battle.context, image, count, **scroll, previous=scrolls)
+            else:
+                boxes = hif_choice_grid(image, expected_count=count)
+                pages = ((image, None, enumerate(boxes)),)
+            read = {}
+            for frame, offset, cells in pages:
+                image = frame
+                for slot, box in cells:
+                    if low:
+                        hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset)
+                    read[slot] = battle.choice_card_id(frame, box, slot, equivalent)
+            if set(read) != set(range(count)) or Counter(read.values()) != Counter(c.card_id for c in menu.cards):
+                raise ValueError('vinegar_candidates_incomplete')
+
+        selection = None if recorded else _chinai_targets(battle, menu, verify_prompt)
         to_bind = eligible if recorded else equivalent
         if selection is not None:
             campaign, guids_to_select = selection

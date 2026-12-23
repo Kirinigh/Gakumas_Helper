@@ -238,7 +238,7 @@ def _white_digits(image, box, background):
     return hiro_module('vision.digits').read_int(patch, (0, 0, x2 - x1, y2 - y1), align=True)
 
 
-def _wappen_left(image, *, qualifier=False):
+def _wappen_left(image, *, qualifier=False, observed_items=None):
     """The day HUD uses smaller icons than the exam. The badge can move down a slot."""
     import cv2
 
@@ -247,9 +247,11 @@ def _wappen_left(image, *, qualifier=False):
     library = items._library('pitem', size)
     centers = (283, 345, 406, 467, 528, 590)
     patches = [cv2.resize(image[y-30:y+30, 628:688], (size, size)) for y in centers]
+    result = None
     for y, ((score, asset), (second, _)) in zip(centers, library.match_many(patches), strict=True):
-        if (library.names.get(asset) == 'H.I.Fワッペン' and score >= items.MIN_SCORE
-                and score - second >= items.MIN_MARGIN):
+        if score < items.MIN_SCORE or score - second < items.MIN_MARGIN:
+            continue
+        if library.names.get(asset) == 'H.I.Fワッペン':
             left = _white_digits(image, (668, y - 34, 696, y - 14), 40)
             if left is None and qualifier:
                 # The white foreground filter can erase the top of a small
@@ -259,8 +261,16 @@ def _wappen_left(image, *, qualifier=False):
                 # The pale stage wall can join the digits to the outside of
                 # the round counter. Stay inside the same badge for this read.
                 left = _white_digits(image, (672, y - 32, 693, y - 16), 40)
-            return left if left is not None and 0 <= left <= 20 else None
-    return None
+            result = left if left is not None and 0 <= left <= 20 else None
+            if observed_items is None:
+                return result
+        elif observed_items is not None:
+            # The two crops must agree. An absent digit is never a zero.
+            left = _white_digits(image, (668, y - 34, 696, y - 14), 40)
+            if left is not None and left != hiro_module('vision.digits').read_int(image, (671, y - 34, 693, y - 14), align=True):
+                left = None
+            observed_items.append((asset, left))
+    return result
 
 
 def _guidance_points(image, fields):
@@ -501,8 +511,12 @@ def guidance(advisor):
     def read(image):
         state = _action_parameters(image, action_select(image))
         advisor.wappen_left = None
+        counts = [] if getattr(advisor, 'hif8', False) is True else None
+        if counts is not None:
+            advisor.item_icons = counts
         if state.complete and not state.exam_next and getattr(image, 'shape', ())[:2] == (1280, 720):
-            advisor.wappen_left = _wappen_left(image, qualifier=getattr(advisor, 'segment', None) == 'qualify')
+            advisor.wappen_left = _wappen_left(image, qualifier=getattr(advisor, 'segment', None) == 'qualify',
+                                               observed_items=counts)
         return state
 
     def execute(card_index, item_index, **kwargs):

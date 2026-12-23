@@ -438,6 +438,51 @@ class ChinaiState(Rules):
         self._run["deltas"].setdefault("support_sources", {})[detail] = "title" if titles else "receipt"
         return True
 
+    def observe_item_icons(self, state, icons):
+        """A currently held exclusive reward proves its event, never its acquisition day."""
+        if not icons:
+            return {}
+        support = {s["id"]: s for s in state["supports"]}
+        matches = {}
+        for detail, (sid, idx, level) in self.support_events.items():
+            if sid not in support or support[sid]["level"] < level:
+                continue
+            for eid in self._by_id("ProduceStepEventDetail", detail)["produceEffectIds"]:
+                for reward in self._by_id("ProduceEffect", eid).get("produceRewards", ()):
+                    if reward["resourceType"] != "ProduceResourceType_ProduceItem":
+                        continue
+                    item = self._by_id("ProduceItem", reward["resourceId"])
+                    if item.get("originSupportCardId") == sid:
+                        matches.setdefault(item["assetId"], []).append((sid, idx, item))
+        seen = Counter(asset for asset, _ in icons)
+        verified, counters = {}, {}
+        prior = self._run["deltas"].get("support_item_icons", {})
+        for asset, left in icons:
+            candidates = matches.get(asset, [])
+            if seen[asset] != 1 or len(candidates) != 1:
+                continue
+            (sid, idx, item), = candidates
+            key = item["id"]
+            verified[key] = (sid, idx)
+            cap = item.get("fireLimit")
+            if not item.get("isExamEffect") and cap and type(left) is int and 0 <= left <= cap:
+                if left > prior.get(key, {}).get("left", cap):
+                    raise ValueError("support item remaining count increased")
+                counters[key] = left
+        if not verified:
+            return {}
+        evidence = self._run["deltas"].setdefault("support_item_icons", {})
+        for key, (sid, idx) in verified.items():
+            mark = evidence.setdefault(key, dict(support=sid, number=idx, first_seen=[state["produce_id"], state["step"]]))
+            if key in counters:
+                mark.update(left=counters[key], read_at=[state["produce_id"], state["step"]])
+            if key not in {x["id"] for x in state["items"]}:
+                state["items"].append(dict(id=key))
+            if idx not in support[sid]["fired"]:
+                support[sid]["fired"].append(idx)
+        self.update(items=[x["id"] for x in state["items"]], support_fired={k: v["fired"] for k, v in support.items()})
+        return counters
+
     def _events(self, events):
         latest = self._run["last_event"]
         # A pre-decision ledger and its later action can share the same seq.
@@ -587,7 +632,12 @@ class ChinaiState(Rules):
             events = [e for e in events if not (_get(e, "kind") == "CARD_ACQUIRE" and _get(e, "args", {}).get("memory_effect")
                                                  and _get(e, "args", {}).get("card_id") in corrected)]
         if execution is not None and not _get(execution, "ok"):
-            events = [e for e in events if _get(e, "origin") != "action"]
+            # The interval executor can submit a paid edit but fail to read
+            # the new balance. Keep its uncertainty marker across a restart,
+            # never the unconfirmed purchase or a predicted deck mutation.
+            events = [e for e in events if _get(e, "origin") != "action" or (
+                page == "HIF_ROUND_INTERVAL" and _get(e, "seq") == seq and _get(e, "kind") == "UNMODELED_CHANGE"
+                and (_get(e, "args") or {}).get("field") == "produce.deck")]
         action = _get(execution, "action") or _get(_get(step, "decision"), "action")
         kind, args = _get(action, "kind"), _get(action, "args", {})
         if _get(execution, "ok") and args.get("instance") is not None:
@@ -949,6 +999,11 @@ class ChinaiState(Rules):
                 # changes. WAPPEN_TRIGGER and the HUD count also prove the
                 # badge even if its acquisition was outside this segment.
                 predicted = Counter(p.get("items") or [])
+                # Hiro can skip a silent support reward in its action-only ledger.
+                # Require a separately recognized, unique icon on this trace.
+                for key in self._run["deltas"].get("support_item_icons", {}):
+                    if not predicted[key] and key in receipts:
+                        predicted[key] = 1
                 if (not predicted[_BADGE] and _BADGE in receipts
                         and self._run["deltas"].get("badge_seen")):
                     predicted[_BADGE] = 1

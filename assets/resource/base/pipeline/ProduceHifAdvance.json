@@ -239,5 +239,11 @@
     "attach": {
       "engine": "solver"
     }
+  },
+  "ProduceChinaiMenuSettings": {
+    "action": "DoNothing",
+    "attach": {
+      "model": "legacy"
+    }
   }
 }

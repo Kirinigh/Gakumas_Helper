@@ -179,6 +179,10 @@ def product_formation(rt, segment, context, device, settings, report, *, skin, f
         if segment == 'qualify' and (advisor := current_campaign()) is not None:
             from agent.route.chinai77_formation import watch_formation
 
+            if getattr(advisor, 'hif8', False) is True and not (plan or {}).get('memory'):
+                from agent.route.chinai77_finals import account_memories
+
+                advisor.formation['manual'] = account_memories(rt, skin)
             scope.enter_context(watch_formation(advisor, plan))
         yield plan
 
@@ -495,7 +499,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     adviser_source = qualifier_policy if campaign else algorithm
     if profile == chinai_profile:
         options = (context.get_node_data('ProduceChinaiBattleSettings') or {}).get('attach') or {}
+        menu = ((context.get_node_data('ProduceChinaiMenuSettings') or {}).get('attach') or {}
+                if campaign and hif_segment is None else {})
         config = dict(config, chinai_opening=options.get('engine', 'solver'),
+                      chinai_menu=menu.get('model', 'legacy'),
                       chinai_strict=options.get('strict') is True)
     advisor = prepare_chinai(full=campaign and hif_segment is None, idol=idol,
         qualifier=None if hif_segment == 'main' else adviser_source, finals=profile, settings=config)
@@ -738,9 +745,12 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                             return
                         collect_selected(runtime, advisor, inventory)
 
+                checks = {}
+                if segment == 'qualify' and getattr(advisor, 'hif8', False) is True:
+                    checks['before_start'] = advisor.verify_formation
                 opening.enter(rt, segment, skin=skin, difficulty=difficulty, memory=memory, formation=formation,
                               setup=setup, verify_idol=verify_idol if hif_segment == 'main' else None,
-                              select_memory=selected_memory if hif_segment == 'main' else None)
+                              select_memory=selected_memory if hif_segment == 'main' else None, **checks)
 
             def ocr(image):
                 return _read_ocr(context, image)

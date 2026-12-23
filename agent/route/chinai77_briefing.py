@@ -60,6 +60,28 @@ def observe_briefing(classify, advisor):
     return classify_frame
 
 
+def observed_percent(inputs):
+    """Use a complete, independently read triplet. Never project it from exam.permil."""
+    panel = inputs.get('panel') or {}
+    settled = (inputs.get('briefing') or {}).get('settled') or {}
+
+    def valid(n):
+        return type(n) is int and n > 0 and n % 10 == 0
+
+    if any(source.get(k) is not None and not valid(source[k]) for source in (panel, settled) for k in _ATTRS):
+        raise ValueError('V3 画面倍率格式错误')
+    if any(valid(panel.get(k)) and valid(settled.get(k)) and panel[k] != settled[k] for k in _ATTRS):
+        raise ValueError('V3 画面倍率冲突')
+    for source in (panel, settled):
+        if all(valid(source.get(k)) for k in _ATTRS):
+            values = [source[k] // 10 for k in _ATTRS]
+            calculated = inputs.get('calculated')
+            if calculated is not None and [value // 10 for value in calculated] != values:
+                raise ValueError('V3 本场开考属性与画面倍率冲突')
+            return values
+    return None
+
+
 def opening_inputs(host, advisor):
     """Populate only this exam. A visible panel value always wins over a calculation."""
     from agent.live_decision.high_score.chinai77_battle import _Worker
@@ -80,7 +102,8 @@ def opening_inputs(host, advisor):
         for name in stats:
             state.sources['produce.' + name] = hiro_module('contracts').Source('screen', state.seq)
         effect = advisor.tracker.audition_effect
-        if 'star' in stats and effect is not None and not all(read.get(k) for k in _ATTRS):
+        if ('star' in stats and effect is not None
+                and (getattr(advisor, 'engine', None) == 'v3' or not all(read.get(k) for k in _ATTRS))):
             try:
                 worker = _Worker(advisor.policy.solver_root, None)
                 try:

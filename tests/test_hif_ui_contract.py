@@ -85,11 +85,16 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
     custom, chinai = schemes["cases"]
     assert schemes["default_case"] == custom["name"] == "custom"
     assert custom["option"] == ["Hiro 培育选卡", "HIF 选拔出牌策略", "HIF Hiro 本战策略"]
-    assert chinai["name"] == "chinai-77" and chinai["option"] == ["HIF 千奈资料", "HIF 千奈出牌方式"]
+    assert chinai["name"] == "chinai-77" and chinai["option"] == ["HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式"]
+    menus = options["HIF 千奈培育菜单"]
+    assert menus["default_case"] == "legacy"
+    assert [(c["name"], c["pipeline_override"]["ProduceChinaiMenuSettings"]["attach"])
+            for c in menus["cases"]] == [(key, {"model": key}) for key in ("legacy", "hif8")]
+    assert all("HIF 千奈培育菜单" not in case.get("option", []) for case in options["培育难度"]["cases"])
     engines = options["HIF 千奈出牌方式"]
     assert engines["default_case"] == "solver"
     assert [(c["name"], c["pipeline_override"]["ProduceChinaiBattleSettings"]["attach"])
-            for c in engines["cases"]] == [(key, {"engine": key}) for key in ("solver", "v2", "hybrid")]
+            for c in engines["cases"]] == [(key, {"engine": key}) for key in ("solver", "v2", "hybrid", "v3")]
     assert all(field["default"] == "" for field in options["HIF 千奈资料"]["inputs"])
     assert chinai["pipeline_override"] == {
         "ProduceHiroRewardSettings": {"attach": {"policy": "hiro"}},

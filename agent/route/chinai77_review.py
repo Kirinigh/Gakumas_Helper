@@ -301,7 +301,7 @@ def review_unplayed_opening(battle):
     exam = battle.native_session.exam
     stats = advisor.details['battle'].get(f"{exam['produce']}/{exam['step']}", {})
     if ((stats.get('last') or {}).get('reason') not in ('unknown_deck', 'customization_unresolved')
-            or any(stats.get(k) for k in ('opening_v2', 'gkms77', 'host'))):
+            or any(stats.get(k) for k in ('opening_v2', 'opening_v3', 'gkms77', 'host'))):
         return
     # restore_committed_exam has already matched the live hand, HUD and
     # ownership. Only the unplayed, incomplete opening may be rebuilt.

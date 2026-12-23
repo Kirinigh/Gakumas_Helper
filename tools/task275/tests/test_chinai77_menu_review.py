@@ -216,6 +216,26 @@ def pick(menu, monkeypatch):
     return menu
 
 
+@pytest.mark.parametrize('tight,ocr,valid', [('941', '941', True), ('941', '9941', False), ('941', '947', False),
+                                           ('947', '941', False)])
+def test_three_digit_bonus_excludes_the_attribute_icon_and_requires_agreement(pick, monkeypatch, tight, ocr, valid):
+    def glyphs(image, box):
+        return {91: ('941', True), 109: (tight, False), 315: ('1905', False), 539: ('658', False)}[box[0]]
+
+    def line(crop, **kwargs):
+        assert crop.shape == (44, 100, 3)
+        return ocr
+
+    monkeypatch.setattr(hiro_module('vision.digits'), 'read_text', glyphs)
+    monkeypatch.setattr(hiro_module('vision.ocr'), 'ocr_line', line)
+    st = pick.read()
+    if valid:
+        assert st.produce['params'] == {'Vo': 941, 'Da': 1905, 'Vi': 658}
+        assert st.sources['produce.params'].seq == 191
+    else:
+        assert st.field_status['produce.params.Vo'] == 'predicted'
+
+
 def test_selection_reward_reads_the_last_real_frame_without_changing_the_next_day(pick):
     first = pick.read()
     assert first.produce['params'] == {'Vo': 564, 'Da': 980, 'Vi': 531}

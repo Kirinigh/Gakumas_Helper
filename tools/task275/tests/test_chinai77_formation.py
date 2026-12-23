@@ -285,3 +285,108 @@ def test_observed_support_and_rental_precede_planner_estimate(monkeypatch, advan
     assert reads[0] == {'dearness_level': 37}
     assert reads[1]['supports'] == [*own, actual['rental']['tile'] if advance else candidate]
     assert reads[2] == {'memories': inventory}
+
+
+def test_hif_team_compares_the_inventory_enum_and_observed_breaks_without_guessing_the_rental():
+    from agent.route.chinai77_formation import _team
+
+    ids = ['3-0070', '3-0069', '3-0030', '2-0007', '3-0097']
+    own = [dict(support_card_id='s_card-' + k, level=level, limit_rank=f'SupportCardLevelLimitRank__{rank}')
+           for k, level, rank in zip(ids, [50, 55, 60, 50, 60], [2, 3, 4, 4, 4], strict=True)]
+    support = dict(own=own, rental=dict(support_card_id='s_card-3-0099', level=60, limit_rank=4), rental_estimated=True)
+    slots = [dict(support_card_id=s['support_card_id'], level=s['level']) for s in own]
+    slots[0]['breaks'] = 2
+    tile = dict(support_card_id='s_card-3-0077', level=60)
+    actual = dict(slots=slots, rental=dict(tile=tile))
+    team = _team(support, actual, None, detailed=True)
+    assert [s.get('limit_rank') for s in team] == [2, 3, 4, 4, 4, None]
+    assert _team(support, actual, dict(tile, breaks=4), detailed=True)[-1]['limit_rank'] == 4
+    with pytest.raises(ValueError, match='租借确认'):
+        _team(support, actual, support['rental'], detailed=True)
+    slots[0]['breaks'] = 0
+    with pytest.raises(ValueError, match='支援突破'):
+        _team(support, actual, None, detailed=True)
+    own[0].update(limit_rank=None, level=40)
+    slots[0]['level'] = 40
+    assert _team(support, actual, None, detailed=True)[0]['limit_rank'] == 0
+    own[0]['limit_rank'] = 'SupportCardLevelLimitRank__5'
+    with pytest.raises(ValueError, match='支援突破'):
+        _team(support, actual, None, detailed=True)
+
+
+def test_issued_abilities_require_complete_and_consistent_detail(tracker):
+    from agent.route.chinai77_roster import MemorySkills
+
+    skills = MemorySkills(tracker)
+    banner = '試験ごとに、以降1回まで、天使の微笑み使用後、スキルカード使用数追加+1・スキルカードを引く'
+    ordinary = ['初期ボーカル上昇+25', 'ビジュアルパラメータボーナス+2.1%', 'ダンスパラメータボーナス+2.8%']
+    item = dict(ability=banner, abilities=['カードを引く…', *ordinary, banner[:-6] + 'もっとみる',
+                                          dict(text='初期ボーカル上昇+20', disabled=True)])
+    got = skills.read(item, [banner])
+    assert len(got) == 4 and all(a['id'].startswith('memory_ability-') for a in got)
+    assert tracker.memory_enchants(got) == ['enchant-p_ef-hif_memory-p_card-02-act-2_044-enc02']
+    assert skills.read(dict(abilities=[]), []) == []
+    assert len(skills.read(dict(abilities=[*ordinary, '初期ビジュアル上昇+20']), [])) == 4
+    five = [*ordinary, '初期ビジュアル上昇+20', '初期ダンス上昇+20']
+    assert len(skills.read(dict(abilities=five), [])) == 5
+    with pytest.raises(ValueError, match='超出范围'):
+        skills.read(dict(abilities=[*five, '初期ボーカル上昇+20']), [])
+    with pytest.raises(ValueError, match='超出范围'):
+        skills.read(dict(item, abilities=[*ordinary, '初期ビジュアル上昇+20']), [banner])
+    with pytest.raises(ValueError, match='不一致'):
+        skills.read(dict(item, abilities=[banner.replace('天使の微笑み', '成功への道筋')]), [banner])
+    with pytest.raises(ValueError, match='完整'):
+        skills.read(item, None)
+    with pytest.raises(ValueError, match='未识别'):
+        skills.read(dict(item, abilities=[*item['abilities'], '初期ボーカル上昇+?']), [banner])
+
+
+@pytest.mark.parametrize('manual', [False, True])
+def test_issued_preserves_physical_slots_actual_rental_and_deduplicates_only_enchants(tracker, monkeypatch, manual):
+    from agent.route.chinai77 import Campaign
+    from agent.route.chinai77_strict import ChinaiAcceptanceError
+
+    state = ChinaiState(tracker.master)
+    state.update(level_limit_rank=6, potential_rank=1, dearness_level=37)
+    checked = []
+    advisor = Campaign(NS(confirm_formation=checked.append), state, {}, hif8=True)
+    advisor.details = dict(issues={})
+    banner = '試験ごとに、以降1回まで、シュプレヒコール使用後、ランダムな山札か捨札の眠気を除外に移動'
+    entries = [dict(_entry(key, '', False, i), ability=banner, timing='start' if i == 0 else 'mid')
+               for i, key in enumerate(['p_card-01-men-1_025', 'p_card-01-act-2_001'])]
+    entries[1].update(cz=[['p_card_custom-040-g_effect-cost_lesson_buff_reduce-1', 1]], customized=True)
+    plan = None if manual else _plan(entries)
+    if manual:
+        advisor.formation['manual'] = entries
+    else:
+        advisor.formation['memories'] = selected_memories(plan, entries, advisor)
+    icons = hiro_module('vision.memory_icons')
+    screens = hiro_module('vision.support_screens')
+    step = hiro_module('runtime.opening')
+    seen = [dict(known=True, slot=0, card='act-2_001'), dict(slot=1, empty=True),
+            dict(known=True, slot=2, card='men-1_025'), dict(slot=3, empty=True)]
+    team = [dict(support_card_id='s_card-' + key, level=50, limit_rank=4)
+            for key in ['3-0070', '3-0069', '3-0030', '2-0007', '3-0097', '3-0077']]
+    monkeypatch.setattr(step, '_tap_next_once', lambda *a: True)
+    monkeypatch.setattr(screens, 'read_support_formation',
+                        lambda *_: dict(view='step2', slots=team[:5], rental=dict(tile=team[-1])))
+    monkeypatch.setattr(icons, 'read_step3_icons', lambda *a, **kw: seen)
+    with watch_formation(advisor, plan):
+        for n in [2, 3]:
+            step._tap_next_once(None, NS(img='verified'), None, None, n)
+        advisor.verify_formation()
+        form, = checked
+        assert form['supports'][-1] == dict(id='s_card-3-0077', level=50, limit_rank=4, rental=True)
+        assert [m['produce_card_phase_type'] for m in form['memories']] == [2, 1]
+        assert form['memories'][0]['produce_card']['customizes'][0]['customize_count'] == 1
+        assert [len(m['abilities']) for m in form['memories']] == [2, 2]
+        state.bind_formation(form)
+        assert len(state.start_enchants) == 1
+        if manual:
+            entries.append(entries[1])
+        else:
+            seen[0]['known'] = False
+        with pytest.raises(ChinaiAcceptanceError, match='编成核对'):
+            advisor.verify_formation()
+    assert 'verify' not in advisor.formation
+    assert len(checked) == 1

@@ -249,6 +249,23 @@ class HifMaaExam(CultivationMaaExam):
         self.result_exam = None
         self.opening_bonus = None
 
+    def _v3_policy(self):
+        from .chinai77 import current_campaign
+
+        policy = getattr(current_campaign(), 'battle', None)
+        if getattr(policy, 'v3', False) is True and policy.session is self.native_session:
+            return policy
+
+    def write_pending_record(self):
+        super().write_pending_record()
+        if policy := self._v3_policy():
+            policy.dispatched(self.pending_record)
+
+    def bind_dispatched_exam_action(self, before, saved):
+        super().bind_dispatched_exam_action(before, saved)
+        if policy := self._v3_policy():
+            policy.restored_dispatch(saved, self._restored_exam_box.request)
+
     def can_resume_opening(self):
         """Use the selected policy with a verified checkpoint or a readable opening."""
         if getattr(self, 'recovered_position', None) is not None:

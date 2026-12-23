@@ -392,18 +392,21 @@ class Chinai77Battle:
     """Proposal only. DecisionBox retains the ordinary NativeTowerSession as its rules owner."""
 
     def __init__(self, session, solver_root, *, python_executable=None, report=None, opening=None, strict=False,
-                 hybrid=False, progress=None, persist=None, resources=None):
+                 hybrid=False, progress=None, persist=None, resources=None, screen_percent=None):
         self.session = session
         self.root = solver_root
         self.python = python_executable
         self.report = report
         self.opening = opening
-        self.strict = strict
-        self.hybrid = hybrid
+        self.v3 = getattr(opening, 'version', None) == 'v3'
+        self.screen_percent = screen_percent
+        self.strict = strict or self.v3
+        self.hybrid = hybrid and not self.v3
         self.progress = progress if progress is not None else {}
         self.resources = resources
         self.persist = persist
         self.choice_source = None
+        self.restored_vinegar = None
         self._worker = None
         self._stopped = False
         self.last_report = None
@@ -437,6 +440,8 @@ class Chinai77Battle:
         self.progress['settled'] = dict(turn=before.turn, kind=action.kind.value, slot=action.source_slot,
                                         instance=action.card_instance_id, drink=action.drink_id,
                                         next_turn=after.turn, score=after.score)
+        if self.v3:
+            self.progress['observed_transitions'] = self.progress.get('observed_transitions', 0) + 1
         if self.hybrid and not after.pending_choice:
             self.progress['phase'] = 'search'
         if self.persist:
@@ -448,6 +453,39 @@ class Chinai77Battle:
     def reobserve(self, request):
         if self.progress.pop('retrieval', None) is not None and self.persist:
             self.persist()
+
+    def dispatched(self, record):
+        """Count confirmed sends once per saved intent, even across pending-record rewrites."""
+        pending = record['pending']
+        primary = next((t for t in pending['taps'] if t.get('job') and t['phase'] in
+                        ('primary', 'card-confirm', 'drink-use')), None)
+        if not primary and pending.get('confirmed'):
+            primary = dict(run=pending['run'], job=pending['confirmed'])
+        if not primary:
+            return
+        receipt = [record['run'], record['frame_id'], primary['run'], primary['job']]
+        progress = self.progress
+        if progress.get('last_dispatch') != receipt:
+            progress['last_dispatch'] = receipt
+            progress['dispatched'] = progress.get('dispatched', 0) + 1
+            progress['receipts_on_dispatch'] = 0
+        elif progress.get('receipts_on_dispatch', 0) >= len(pending.get('choices', ())):
+            return
+        count = len(pending.get('choices', ()))
+        progress['choice_receipts'] = progress.get('choice_receipts', 0) + count - progress['receipts_on_dispatch']
+        progress['receipts_on_dispatch'] = count
+        if self.persist:
+            self.persist()
+
+    def restored_dispatch(self, record, request):
+        self.dispatched(record)
+        saved = self.progress.get('retrieval')
+        receipt = getattr(self.session, 'confirmed_drink', None)
+        if (saved and receipt and receipt[0] == request.snapshot_id
+                and saved['snapshot'] == record['frame_id'] and saved['slot'] == receipt[1].source_slot
+                and saved['drink'] == receipt[1].drink_id):
+            # The verified checkpoint namespaces its original frame by run on restore.
+            self.restored_vinegar = saved['snapshot'], request.snapshot_id
 
     @staticmethod
     def _visible_key(card):
@@ -473,6 +511,25 @@ class Chinai77Battle:
                          and len(forms[ref.card_id]) == 1
                          and self._visible_key(numbered[ref.instance_id][1]) == self._visible_key(option['card'])), None)
 
+        if self.v3:
+            _check(ranked.get('drink') is not None and receipt[0]
+                   and (receipt[0] == ranked['snapshot'] or self.restored_vinegar == (ranked['snapshot'], receipt[0]))
+                   and menu.maximum == 1 and menu.effect_type == 9 and menu.destination == 1, 'unconfirmed_vinegar')
+            prompt = dict(action=ranked['action'], deck=[], grave=[])
+            for ref, zone in choices:
+                zone = (zone or '').lower()
+                _check(zone in ('deck', 'grave') and len(forms[ref.card_id]) == 1, 'unbound_vinegar_target')
+                card = numbered[ref.instance_id][1]
+                prompt[zone].append({k: v for k, v in card.items() if k in ('id', 'u', 'p', 'c', 'g')})
+            for zone in ('deck', 'grave'):
+                prompt[zone].sort(key=lambda card: json.dumps(card, sort_keys=True))
+            reply = self.opening.exam(ranked['frame'], self.screen_percent, prompt)
+            _check(reply['rates']['status'] == 'matched', 'unchecked_rates')
+            self.progress['retrieval_estimate'] = reply['targets'][0].get('estimate')
+            instance = find(reply['targets'][0], ())
+            _check(instance is not None, 'unbound_vinegar_target')
+            self.choice_source = 'opening_v3_retrieval'
+            return (instance,)
         if 'targets' not in ranked:
             if menu.maximum == 1:
                 for option in ranked['choices']:
@@ -495,6 +552,13 @@ class Chinai77Battle:
         self.choice_source = 'gkms77_search_target'
         return tuple(selected)
 
+    def needs_vinegar(self):
+        if not self.v3:
+            return False
+        confirmed = getattr(self.session, 'confirmed_drink', None)
+        return bool(self.progress.get('retrieval') or (
+            confirmed and self.session.rules.drink_forms.get(confirmed[1].drink_id) == 'pdrink_01-3-012'))
+
     def select_cards(self, menu):
         """Resolve a separate target prompt, not an alternative to a failed primary action."""
         _check((self.strict or self.hybrid or self.progress.get('retrieval')) and not self._stopped,
@@ -511,6 +575,7 @@ class Chinai77Battle:
         _check(len(candidates) == len(menu.cards), 'duplicate_choice_instance')
         if (targets := self._retrieval_targets(menu, numbered, forms)) is not None:
             return targets
+        _check(not self.needs_vinegar(), 'unconfirmed_vinegar')
         self.choice_source = 'greedy_select_policy'
         if self._worker is None:
             self._worker = _Worker(self.root, self.python)
@@ -533,6 +598,28 @@ class Chinai77Battle:
             return None
         try:
             frame = opening_frame(observation, self.session.native.limit_turn)
+            if self.v3:
+                info.update(rates='unchecked', handoff='no_verified_unique_state_or_replay',
+                            permil=list(frame['exam']['permil']))
+                _check(self.screen_percent is not None, 'unchecked_rates')
+                info['rates'] = 'hold'
+                try:
+                    reply = self.opening.exam(frame, self.screen_percent)
+                except ValueError as error:
+                    raise _Unavailable(str(error)[:160]) from error
+                info['rates'] = reply['rates']['status']
+                _check(info['rates'] == 'matched', 'unchecked_rates')
+                token = reply['action']
+                action = _proposal(self.session, bound, token)
+                if token[0] == 'drink' and frame['drinks'][token[1]] == 'pdrink_01-3-012':
+                    self.progress['retrieval'] = dict(drink=action.drink_id, slot=action.source_slot,
+                                                      snapshot=info['snapshot'], frame=frame, action=token)
+                    info['estimate'] = reply.get('on_prompt', {}).get('estimate')
+                    if self.persist:
+                        self.persist()
+                info.update(source='opening_v3', reason='public_policy', opening='selected',
+                            model_phase='combination' if frame['exam']['turn'] <= 3 else 'late_policy')
+                return action
             if self.hybrid and shared_top_token(self.opening, frame):
                 info['opening'] = 'shared_action_embedding'
                 return None
@@ -581,6 +668,8 @@ class Chinai77Battle:
                                 or request.state.turn > 1):
                 self.progress['phase'] = 'search'
             elif self.opening is not None:
+                if self.v3:
+                    info['snapshot'] = request.snapshot_id
                 action = self._try_opening(observation, bound, info)
                 if self.strict and not self.hybrid and action is None:
                     raise _Unavailable(info['opening'])
@@ -614,7 +703,8 @@ class Chinai77Battle:
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError):
             info.update(reason='invalid_position')
         if self.strict and action is None:
-            info.update(source='blocked', engine='hybrid' if self.hybrid else 'v2' if self.opening is not None else 'solver')
+            engine = 'hybrid' if self.hybrid else 'v2' if self.opening is not None else 'solver'
+            info.update(source='blocked', engine='v3' if self.v3 else engine)
         info.update(elapsed_ms=round(1000 * (time.perf_counter() - started), 2))
         self.last_report = info
         if self.report is not None:

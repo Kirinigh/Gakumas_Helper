@@ -26,12 +26,24 @@ def prepare(*, full, idol, qualifier, finals, settings):
 
     account = account_settings(settings)
     engine = settings.get('chinai_opening', 'solver')
-    if engine not in ('solver', 'v2', 'hybrid'):
+    if engine not in ('solver', 'v2', 'hybrid', 'v3'):
         raise ValueError('ChinAI 77 出牌方式未知。')
-    strict = settings.get('chinai_strict') is True
+    menu = settings.get('chinai_menu', 'legacy')
+    if menu not in ('legacy', 'hif8') or menu == 'hif8' and not full:
+        raise ValueError('HIF8 需要从千奈全程选拔开始，无法使用独立本战回忆重建开局。')
+    strict = engine == 'v3' or menu == 'hif8' or settings.get('chinai_strict') is True
     if not strict:
         require_uinet21_resources()
     opening = None
+    if engine == 'v3' or menu == 'hif8':
+        from agent.route.chinai77_bundle import Bundle
+
+        try:
+            bundle = Bundle(resource_root().parent / 'chinai-hif8' / 'Chinai-GKH')
+        except OSError as exc:
+            raise ValueError('缺少本地 ChinAI HIF8 / V3 联调包。') from exc
+        if engine == 'v3':
+            opening = bundle
     if engine in ('v2', 'hybrid'):
         from agent.live_decision.high_score.chinai77_opening import load_opening
 
@@ -40,7 +52,12 @@ def prepare(*, full, idol, qualifier, finals, settings):
         except FileNotFoundError as exc:
             raise ValueError('未准备千奈小模型 V2。请先准备本地模型，或选择规则 77 搜索。') from exc
     try:
-        policy = MenuPolicy(resource_root())
+        if menu == 'hif8':
+            from agent.route.chinai77_hif8 import Hif8Menu
+
+            policy = Hif8Menu(resource_root(), bundle)
+        else:
+            policy = MenuPolicy(resource_root())
     except (FileNotFoundError, ImportError) as exc:
         raise ValueError('缺少 ChinAI 77 资源。请先准备本地求解器、规则主表和菜单模型。') from exc
     from agent.route.chinai77_state import ChinaiState
@@ -48,7 +65,8 @@ def prepare(*, full, idol, qualifier, finals, settings):
     hiro_module('sim')
     from gakumas_exam.master import Master
 
-    return Campaign(policy, ChinaiState(Master()), account, opening=opening, strict=strict, hybrid=engine == 'hybrid')
+    return Campaign(policy, ChinaiState(Master()), account, opening=opening, strict=strict,
+                    hybrid=engine == 'hybrid', hif8=menu == 'hif8')
 
 
 def account_settings(settings):
@@ -69,13 +87,15 @@ def account_settings(settings):
 
 
 class Campaign:
-    def __init__(self, policy, tracker, account, *, opening=None, strict=False, hybrid=False):
+    def __init__(self, policy, tracker, account, *, opening=None, strict=False, hybrid=False, hif8=False):
         self.policy = policy
         self.tracker = tracker
         self.account = account
         self.opening = opening
         self.hybrid = hybrid
-        self.strict = strict
+        self.hif8 = hif8
+        self.item_icons = []
+        self.strict = strict or hif8
         self.planned = {}
         self.battle = None
         self.change = None
@@ -92,6 +112,8 @@ class Campaign:
 
     @property
     def engine(self):
+        if getattr(self.opening, 'version', None) == 'v3':
+            return 'v3'
         return 'hybrid' if self.hybrid else 'v2' if self.opening is not None else 'solver'
 
     @contextmanager
@@ -99,11 +121,26 @@ class Campaign:
         # _trace_run already verifies game identity and the active segment.
         previous = previous or {}
         saved = previous.get('chinai77') or {}
-        if (saved.get('revision') == 1 and report['trace_run'] == previous.get('trace_run')
-                and previous.get('idol') == IDOL and previous.get('exam_policies') == report['exam_policies']):
-            if saved.get('strict') and (not self.strict or saved.get('engine') != self.engine):
+        continuing = (saved.get('revision') == 1 and report['trace_run'] == previous.get('trace_run')
+                      and previous.get('idol') == IDOL and previous.get('exam_policies') == report['exam_policies'])
+        if (self.hif8 or 'hif8' in saved) and (not report.get('trace_run') or
+                (not continuing and previous.get('trace_run') == report['trace_run'])):
+            raise ValueError('HIF8 同局恢复身份或存档版本不符。')
+        if continuing:
+            if ('hif8' in saved) != self.hif8:
+                raise ValueError('请使用原千奈培育菜单继续本局。')
+            if ((saved.get('strict') and not self.strict)
+                    or (saved.get('strict') or self.engine == 'v3') and saved.get('engine') != self.engine):
                 raise ValueError('继续千奈验收时须使用原策略和原出牌方式。')
             self.tracker.restore_state(saved['state'])
+            if self.hif8:
+                known = saved['state']['account']
+                for key, value in self.account.items():
+                    if key == 'growth_panel':
+                        if any(k in known.get(key, {}) and known[key][k] != v for k, v in value.items()):
+                            raise ValueError('继续 HIF8 时成长面板设置与开局不符。')
+                    elif key in known and known[key] != value:
+                        raise ValueError('继续 HIF8 时偶像设置与开局不符。')
             self.segment = saved.get('segment')
             self.change = saved.get('change')
             self.interval_custom = saved.get('interval_custom', True)
@@ -111,15 +148,19 @@ class Campaign:
         self.details = report['chinai77'] = dict(revision=1, menus={}, battle={}, issues={}, engine=self.engine)
         if self.strict:
             self.details['strict'] = True
+        if self.hif8 and continuing:
+            self.details['hif8'] = deepcopy(saved['hif8'])
         if self.segment:
             # Resume the same trace, including counts of fallback decisions.
-            for field in ('briefing', 'exam_inputs', 'lineup'):
+            for field in ('briefing', 'exam_inputs', 'lineup', 'round_scores'):
                 if field in saved:
                     self.details[field] = copy(saved[field])
             for field in ('menus', 'battle', 'issues'):
                 self.details[field] = deepcopy(saved.get(field, {}))
             self.details['last_seq'] = saved.get('last_seq', 0)
         self.persist = persist
+        if self.hif8:
+            self.policy.bind(self)
         self.save()
         token = _active.set(self)
         try:
@@ -127,6 +168,8 @@ class Campaign:
         finally:
             _active.reset(token)
             self.close_battle()
+            if self.hif8:
+                self.policy.close()
             self.persist = None
             self.trace = None
 
@@ -137,6 +180,12 @@ class Campaign:
             self.details['last_seq'] = self.trace.seq
         if flush and self.persist:
             self.persist()
+
+    def verify_formation(self):
+        verify = self.formation.get('verify')
+        if not verify:
+            self.blocked('编成核对', '缺少当次编成读数')
+        verify()
 
     def begin_segment(self, segment, *, trace=None):
         self.planned.clear()
@@ -172,6 +221,8 @@ class Campaign:
 
     def observe(self, step):
         page = step.observation.page.name
+        if getattr(self, 'hif8', False) and step.execution is not None:
+            self.policy.note_execution(step, self.segment)
         if page == 'SKILL_CARD_CHANGE_1' and step.execution is not None:
             decision = step.decision
             action = decision.action if decision and decision.plugin == PROFILE else None
@@ -204,6 +255,17 @@ class Campaign:
             return
         self.close_battle()
         self.details.pop('briefing', None)
+        if label in ('r1', 'r2') and (self.engine == 'v3' or self.hif8):
+            from .chinai77_bundle import final_scores
+
+            # V3 returns action preferences only. Do not treat one as an estimated final score.
+            try:
+                row = final_scores(label, data.get('score'))
+                self.details.setdefault('round_scores', {})[label] = row
+                if row['raw_score'] is None:
+                    self.issue(label, 'inconsistent_round_points')
+            except ValueError as error:
+                self.issue(label, error)
         drinks = hiro_module('state.finals_context').CONTEXT.get('drinks') if label == 'r1' else None
         try:
             self.tracker.note_exam(label, score=data.get('score'), rank=data.get('rank'), drinks=drinks)
@@ -218,6 +280,7 @@ class Campaign:
         from agent.route.chinai77_menu import PAGES, decide
 
         left, self.wappen_left = self.wappen_left, None
+        icons, self.item_icons = self.item_icons, []
         if page not in PAGES or mode != 'hif' or idol not in (None, IDOL):
             if self.strict and page in PAGES:
                 self.blocked(page, '模式或偶像与千奈验收不符')
@@ -227,6 +290,7 @@ class Campaign:
         counts = self.details['menus'].setdefault(page, dict(chinai=0, hiro=0))
         self.planned.pop(page, None)
         reasons = []
+        calls_before = self.policy.data['calls'] if self.hif8 else 0
         try:
             # Hiro keeps the idol in its profile. Some GameState snapshots only
             # carry the produce ID. Never change a different observed identity.
@@ -239,6 +303,8 @@ class Campaign:
                 state.field_status = dict(state.field_status or {}, **{'produce.wappen_left': 'observed'})
             change = True if page == 'SKILL_CARD_CHANGE_1' else self.change if page == 'SKILL_CARD_CHANGE_2' else None
             customize = page != 'HIF_ROUND_INTERVAL' or self.interval_custom
+            if self.hif8 and page == 'ACTION_SELECT':
+                self.policy.item_icons = icons
             decision = decide(page, state, n_options=n_options, kw={**kw, 'chinai_customize': customize,
                               'chinai_change_controls': getattr(self, 'change_controls', ()),
                               'chinai_change_previous': self.change,
@@ -264,12 +330,19 @@ class Campaign:
                 if decision.action.kind.value == 'IntervalEnd':
                     self.interval_end = True
                 counts['chinai'] += 1
+                if self.hif8:
+                    kind = 'model' if self.policy.data['calls'] > calls_before else 'continuation'
+                    proposals = self.policy.data.setdefault('proposals', dict(model=0, continuation=0))
+                    proposals[kind] += 1
                 if self.strict:
                     self.planned[page] = decision.action
                 return decision, None
         except Exception as error:
             # Only proposal generation runs here. Do not catch execution errors.
             reasons.append(f'{type(error).__name__} {error}')
+        finally:
+            if self.hif8:
+                self.policy.item_icons = []
         reason = next((s for s in reasons if s), 'incomplete menu')
         if self.strict:
             self.blocked(page, reason)
@@ -284,21 +357,26 @@ class Campaign:
         key = f"{session.exam['produce']}/{session.exam['step']}"
         stats = self.details['battle'].setdefault(key, dict(gkms77=0, host=0, visible_only=0))
         if self.opening is not None:
-            stats.setdefault('opening_v2', 0)
+            stats.setdefault('opening_v3' if self.engine == 'v3' else 'opening_v2', 0)
         progress = stats.setdefault('progress', {})
         if progress.get('finished') or progress.get('engine') != self.engine:
             progress.clear()
             progress.update(engine=self.engine, phase='opening' if self.opening is not None else 'search')
 
         def record(event):
+            if 'rates' in event:
+                stats['rates'] = event['rates']
             if event['source'] == 'blocked':
                 stats['blocked'] = stats.get('blocked', 0) + 1
                 stats['last'] = event
                 self.blocked(key, event['reason'])
             stats[event['source']] += 1
+            if event['source'] == 'opening_v3':
+                phase = event['model_phase']
+                stats[phase] = stats.get(phase, 0) + 1
             stats['visible_only'] += int(event['scope'] == 'visible_only')
             stats['last'] = event
-            if event.get('opening') and event['source'] != 'opening_v2':
+            if event.get('opening') and event['source'] not in ('opening_v2', 'opening_v3'):
                 self.issue(key, f"V2 → 77 ({event['opening']})")
             if event['source'] == 'host':
                 self.issue(key, event['reason'])
@@ -310,9 +388,20 @@ class Campaign:
             label = {'AUDITION_MID1': 'qualify-1', 'AUDITION_MID2': 'qualify-2',
                      'AUDITION_FINAL': 'qualify-3'}.get(phase)
         inputs = self.details.get('exam_inputs', {}).get(label, {})
+        screen = None
+        if self.engine == 'v3':
+            from .chinai77_briefing import observed_percent
+
+            try:
+                screen = observed_percent(inputs)
+            except ValueError as error:
+                stats['rates'] = 'hold'
+                self.blocked(key, error)
+            stats.update(rates='unchecked' if screen is None else 'pending', screen_percent=screen,
+                         handoff='no_verified_unique_state_or_replay')
         self.battle = Chinai77Battle(session, self.policy.solver_root, report=record, opening=self.opening,
                                     strict=self.strict, hybrid=self.hybrid, progress=progress,
-                                    resources=inputs.get('resources'),
+                                    resources=inputs.get('resources'), screen_percent=screen,
                                     persist=lambda: self.save(flush=True))
         return self.battle
 

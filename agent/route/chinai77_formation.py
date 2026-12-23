@@ -257,14 +257,18 @@ def selected_memories(plan, inventory, advisor=None):
         for item in entries:
             if item.get('card') and isinstance(item.get('stats'), dict):
                 by_key.setdefault(key_for(item), []).append(item)
-    result, resolver = [], None
+    result, resolver, skills = [], None, None
+    if getattr(advisor, 'hif8', False) is True:
+        from .chinai77_roster import MemorySkills
+
+        skills = MemorySkills(advisor.tracker)
     for pick in chosen:
         matches = by_key.get(pick.get('key'), [])
         if len(matches) > 1:
             matches = [m for m in matches if m.get('slice') == pick.get('slice')
                        and list(m.get('cell') or ()) == pick.get('cell')]
         if len(matches) != 1:
-            if pick.get('key'):
+            if pick.get('key') or skills is not None:
                 raise ValueError('memory inventory key not unique')
             result.append(pick)
             continue
@@ -274,6 +278,8 @@ def selected_memories(plan, inventory, advisor=None):
         if (item['card']['card_id'], item['card']['upgrade']) != (pick['card_id'], pick['upgrade']):
             raise ValueError('memory identity mismatch')
         abilities = memory_abilities(item, advisor)
+        if skills is not None:
+            abilities = skills.read(item, abilities)
         card = dict(item['card'])
         for key in ('customize', 'cz', 'customizes'):
             if item.get(key):
@@ -304,11 +310,19 @@ def _memories_verified(expected, seen, written):
     return bool(expected) and cards == Counter(expected)
 
 
-def _team(support, actual, borrowed):
+def _team(support, actual, borrowed, *, detailed=False):
     own = support.get('own') or []
     known = {row['support_card_id']: row.get('level_now') or row.get('level') for row in own}
     slots = actual.get('slots') or []
-    rental = borrowed or (actual.get('rental') or {}).get('tile')
+    tile = (actual.get('rental') or {}).get('tile') or {}
+    rental = borrowed or tile
+    if detailed and tile.get('support_card_id'):
+        if borrowed and any(borrowed.get(k) is not None and tile.get(k) is not None and borrowed[k] != tile[k]
+                            for k in ('support_card_id', 'level')):
+            raise ValueError('租借确认记录与最终编成不一致')
+        rental = tile
+        if borrowed and borrowed.get('support_card_id') == tile['support_card_id']:
+            rental = {**borrowed, **{k: v for k, v in tile.items() if v is not None}}
     # The recommendation for the sixth slot is often an estimated max-level
     # card. Only the chosen rental or an occupied slot is a real observation.
     if not rental:
@@ -316,12 +330,24 @@ def _team(support, actual, borrowed):
     if not slots:
         raise ValueError('no observed support slots')
     verified = []
-    for slot in [*slots, rental]:
+    for i, slot in enumerate([*slots, rental]):
         key = slot.get('support_card_id')
-        level = slot.get('level') or known.get(key)
+        level = slot.get('level') or (known.get(key) if i < 5 else None)
         if not key or type(level) is not int:
             raise ValueError('unidentified support or level')
-        verified.append({'support_card_id': key, 'level': level})
+        item = {'support_card_id': key, 'level': level}
+        if detailed:
+            from .chinai77_roster import support_rank
+
+            sources = [slot]
+            if i < 5 and known.get(key) == level:
+                sources.extend(row for row in own if row['support_card_id'] == key)
+            if i == 5 and borrowed and borrowed.get('support_card_id') == key:
+                sources.append(borrowed)
+            rank = support_rank(*sources)
+            if rank is not None:
+                item['limit_rank'] = rank
+        verified.append(item)
     if len(verified) != 6 or len({c['support_card_id'] for c in verified}) != 6:
         raise ValueError('incomplete support team')
     return verified
@@ -342,6 +368,29 @@ def watch_formation(advisor, plan):
     read_icons, confirm = icons.read_step3_icons, rental._tap_and_decide
     data = {}
     plan = plan or {}
+    full = getattr(advisor, 'hif8', False) is True
+
+    def verify():
+        from .chinai77_roster import issued, manual_plan
+
+        try:
+            if data.get('account_error'):
+                raise ValueError(data['account_error'])
+            if data.get('rental_empty'):
+                raise ValueError('最终支援编成的租借格为空')
+            team = _team(plan.get('support') or {}, data.get('support') or {}, data.get('rental'), detailed=True)
+            seen = data.get('memories') or []
+            inventory = advisor.formation.get('memories')
+            if not plan.get('memory'):
+                saved = advisor.formation.get('manual') or []
+                entries = saved.get('entries', []) if isinstance(saved, dict) else saved
+                manual = manual_plan(entries, seen, icons, hiro_module('produce.memory_picker').entry_key)
+                inventory = selected_memories(manual, entries, advisor)
+            roster = issued(advisor.tracker, team, inventory, seen, advisor.formation.get('written', ()), icons)
+            advisor.policy.confirm_formation(roster)
+            advisor.save(flush=True)
+        except (LookupError, TypeError, ValueError, OSError) as error:
+            advisor.blocked('编成核对', error)
 
     def formation(image, *args, **kw):
         observed = read_support(image, *args, **kw)
@@ -356,8 +405,14 @@ def watch_formation(advisor, plan):
                 formation(image)
             texts = hiro_module('vision.ocr').screen_texts(image)
             observed = advisor.tracker.visible_account(texts)
+            if full:
+                account = advisor.tracker.export_state()['account']
+                if any(k in account and account[k] != v for k, v in observed.items()):
+                    raise ValueError('偶像设置与编成读数冲突')
             advisor.tracker.update(**observed)
         except Exception as error:
+            if full:
+                data['account_error'] = str(error)
             advisor.issue('formation', error)
         return outcome
 
@@ -375,9 +430,16 @@ def watch_formation(advisor, plan):
             try:
                 final = read_support(frame.img)
                 if final and final.get('view') == 'step2':
-                    data['final_team'] = _team(plan.get('support') or {}, final, None)
+                    if full:
+                        data['support'] = final
+                        data['rental_empty'] = (final.get('rental') or {}).get('empty') is True
+                    else:
+                        data['final_team'] = _team(plan.get('support') or {}, final, None)
             except (LookupError, TypeError, ValueError):
                 pass  # The observed own slots and rental remain available.
+        if full and sent and step == 3:
+            # Reuse the very frame on which the host verified the final Next button.
+            memories(frame.img, expect=(plan.get('memory') or {}).get('cards') or None)
         return sent
 
     def memories(*args, **kwargs):
@@ -386,6 +448,9 @@ def watch_formation(advisor, plan):
         return result
 
     with ExitStack() as scope:
+        if full:
+            advisor.formation['verify'] = verify
+            scope.callback(advisor.formation.pop, 'verify', None)
         if (plan.get('support') or {}).get('method') == 'chinai77':
             from .chinai77_lineup import prefer_rental
 
@@ -402,6 +467,9 @@ def watch_formation(advisor, plan):
         scope.enter_context(_replace(rental, '_tap_and_decide', selected))
         scope.enter_context(_replace(opening, '_tap_next_once', next_once))
         yield
+
+    if full:
+        return  # This path commits the confirmed team once, before the charged start.
 
     try:
         rows = data.get('final_team') or _team(plan.get('support') or {}, data.get('support') or {}, data.get('rental'))

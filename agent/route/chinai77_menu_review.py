@@ -39,6 +39,13 @@ def _params(image, *, compact):
         if not text.isdigit():
             return None
         if uncertain:
+            # The wide four-digit reward box also clips the attribute icon
+            # for a centered three-digit total. Check the same three glyphs
+            # again without the icon before asking OCR to confirm them.
+            if not compact and len(text) == 3:
+                box = x - 50, y - 22, x + 50, y + 22
+                if digits.read_text(image, box) != (text, False):
+                    return None
             crop = image[box[1]:box[3], box[0]:box[2]]
             if ocr.ocr_line(crop, scale=4, languages=('en-US',)).strip() != text:
                 return None

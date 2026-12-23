@@ -6567,6 +6567,7 @@
           "description": "$HIF 千奈全程说明",
           "option": [
             "HIF 千奈资料",
+            "HIF 千奈培育菜单",
             "HIF 千奈出牌方式"
           ],
           "pipeline_override": {
@@ -6627,6 +6628,17 @@
               }
             }
           }
+        },
+        {
+          "name": "v3",
+          "label": "$HIF 千奈 V3",
+          "pipeline_override": {
+            "ProduceChinaiBattleSettings": {
+              "attach": {
+                "engine": "v3"
+              }
+            }
+          }
         }
       ]
     },
@@ -6683,6 +6695,36 @@
           }
         }
       }
+    },
+    "HIF 千奈培育菜单": {
+      "type": "select",
+      "label": "$HIF 千奈培育菜单",
+      "description": "$HIF 千奈培育菜单说明",
+      "default_case": "legacy",
+      "cases": [
+        {
+          "name": "legacy",
+          "label": "$HIF 千奈原菜单",
+          "pipeline_override": {
+            "ProduceChinaiMenuSettings": {
+              "attach": {
+                "model": "legacy"
+              }
+            }
+          }
+        },
+        {
+          "name": "hif8",
+          "label": "$HIF 千奈 HIF8",
+          "pipeline_override": {
+            "ProduceChinaiMenuSettings": {
+              "attach": {
+                "model": "hif8"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

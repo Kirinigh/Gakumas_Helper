@@ -60,7 +60,7 @@ class HiroOpening:
         self.starts = {}
 
     def enter(self, rt, mode, *, skin, difficulty=None, memory=(), formation=None, setup=None,
-              verify_idol=None, select_memory=None):
+              verify_idol=None, select_memory=None, before_start=None):
         opening = hiro_module('runtime.opening')
         nav = hiro_module('runtime.nav')
         blocked = hiro_module('runtime.loop').ResumeBlocked
@@ -101,6 +101,8 @@ class HiroOpening:
             try:
                 confirmed_idol = verify_idol(current) if verify_idol is not None else None
                 quote = start_ap_quote(current, self.costs[mode])
+                if before_start is not None:
+                    before_start()
             except ValueError as error:
                 raise blocked(str(error)) from error
             receipt = dict(quoted_ap=quote, sdk_success=None, job_id=None)
