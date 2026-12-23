@@ -35,6 +35,33 @@ PUBLISHED_REVISION = (
     "base-gallery-sha256@132D6FA526323DAEDB1BB240E7F97620F6219BDA58FEDEFE63D2FCE791CDD4C9"
     "+gakumas-tools@fc4f18a3f0c391cc69c0048e91537facba1f1f0c+published-ui-crops-v1"
 )
+# An approved source label alone cannot identify a gallery. Bind the original
+# and each published extension to the bytes checked for that revision.
+APPROVED_GALLERIES = {
+    LEGACY_SCOPE: (
+        f"gakumas-tools@{PINNED_GAKUMAS_TOOLS_REVISION}+official-pc-705100-0036",
+        "B126BC3953CD9E781BB1115CCF02132465BA8783855B90A3648327A19D577527",
+    ),
+    PUBLISHED_SCOPE: (
+        PUBLISHED_REVISION,
+        "4C5FD5DF071B965612D69AB3CF07FE70D71CB15CB54F5AE1D984D6C91C17DE6A",
+    ),
+    "456 inherited reference PNGs and four game P encyclopedia captures": (
+        "base-gallery-sha256@4C5FD5DF071B965612D69AB3CF07FE70D71CB15CB54F5AE1D984D6C91C17DE6A"
+        "+gakumas-tools@51746f3c0faec290e8f54a2ce199ac0ca882d67c+published-ui-crops-v1",
+        "23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28",
+    ),
+    "460 inherited reference PNGs and four game P encyclopedia captures": (
+        "base-gallery-sha256@23AE645DD5CF65571A0B5FBB5AAFFDE334414F8531BAA5D411AEB619971D8B28"
+        "+gakumas-tools@b5b62dde3b522d6eb5e4f08f7de2207fb5292f84+published-ui-crops-v1",
+        "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF",
+    ),
+    "464 inherited reference PNGs and two published UI crops": (
+        "base-gallery-sha256@5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF"
+        "+gakumas-tools@59bc132a514675c8010f5ba91fee9476cdc937f5+published-ui-crops-v1",
+        "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B",
+    ),
+}
 
 
 class PItemRecognitionAssetAuditError(ValueError):
@@ -112,15 +139,19 @@ def build_recognition_asset_report(
     source = _mapping(manifest.get("source"), field="source")
     validation = _mapping(manifest.get("validation"), field="validation")
     scope = source.get("scope")
-    if scope not in (LEGACY_SCOPE, PUBLISHED_SCOPE):
+    if not isinstance(scope, str) or scope not in APPROVED_GALLERIES:
         raise PItemRecognitionAssetAuditError("P-item reference source domain is not the approved non-produce scope")
+    approved_revision, approved_sha256 = APPROVED_GALLERIES[scope]
     source_revision = str(source.get("revision", ""))
-    if scope == LEGACY_SCOPE:
-        approved_revision = source_revision.split("+", 1)[0] == f"gakumas-tools@{PINNED_GAKUMAS_TOOLS_REVISION}"
-    else:
-        approved_revision = source_revision == PUBLISHED_REVISION
-    if not approved_revision:
+    if source_revision != approved_revision:
         raise PItemRecognitionAssetAuditError("P-item reference source revision does not match the offline audit")
+    if scope != LEGACY_SCOPE:
+        provenance = _mapping(source.get("extension_provenance"), field="extension_provenance")
+        base = _mapping(provenance.get("base_gallery"), field="base_gallery")
+        catalog = _mapping(provenance.get("catalog"), field="catalog")
+        lineage = f"base-gallery-sha256@{base.get('sha256')}+gakumas-tools@{catalog.get('revision')}+published-ui-crops-v1"
+        if lineage != approved_revision:
+            raise PItemRecognitionAssetAuditError("P-item reference source lineage does not match the offline audit")
 
     gallery_relative = Path(str(reference.get("path", "")))
     if gallery_relative.is_absolute() or ".." in gallery_relative.parts:
@@ -133,7 +164,7 @@ def build_recognition_asset_report(
         actual_sha256 = _sha256_file(gallery_path)
     except OSError as error:
         raise PItemRecognitionAssetAuditError(f"P-item reference gallery is unavailable: {gallery_path}") from error
-    if actual_sha256 != expected_sha256:
+    if actual_sha256 != expected_sha256 or actual_sha256 != approved_sha256:
         raise PItemRecognitionAssetAuditError("P-item reference gallery SHA-256 mismatch")
 
     try:

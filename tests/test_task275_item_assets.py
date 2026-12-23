@@ -9,6 +9,8 @@ import numpy as np
 
 from tools.task275_item_coverage import (
     P_ITEMS,
+    PUBLISHED_SCOPE,
+    PUBLISHED_REVISION,
     P_ITEM_REFERENCE_ROOT,
     PItemRecognitionAssetAuditError,
     build_report,
@@ -33,10 +35,15 @@ class Task275ItemAssetAuditTests(unittest.TestCase):
         )
         self.assertFalse(asset["runtime_ready"])
         self.assertFalse(asset["non_produce_domain_exact_match"])
-        self.assertEqual(asset["gallery_business_id_count"], 456)
+        self.assertEqual(asset["gallery_business_id_count"], 466)
         self.assertEqual(asset["non_produce_business_id_count"], 422)
         self.assertEqual(asset["missing_non_produce_item_ids"], [])
-        self.assertEqual(len(asset["unknown_gallery_item_ids"]), 34)
+        self.assertEqual(len(asset["unknown_gallery_item_ids"]), 44)
+        self.assertEqual(
+            asset["unknown_gallery_item_ids"][-10:],
+            ["520", "521", "522", "523", "526", "527", "528", "529", "530", "531"],
+        )
+        self.assertIn("reference_and_semantic_business_id_sets_disagree", asset["runtime_blockers"])
         self.assertEqual(asset["stage_business_id_count"], 370)
         self.assertEqual(asset["recognition_asset_stage_business_id_count"], 345)
         self.assertIn(
@@ -102,6 +109,25 @@ class Task275ItemAssetAuditTests(unittest.TestCase):
                 PItemRecognitionAssetAuditError,
                 "semantic catalog LF-normalised SHA-256 mismatch",
             ):
+                build_recognition_asset_report()
+
+    def test_source_lineage_drift_is_rejected(self) -> None:
+        for key, field in (("base_gallery", "sha256"), ("catalog", "revision")):
+            with self.subTest(key=key):
+                manifest = json.loads((P_ITEM_REFERENCE_ROOT / "manifest.json").read_text(encoding="utf-8"))
+                manifest["source"]["extension_provenance"][key][field] = "other"
+                with patch("tools.task275_item_coverage.json.loads", return_value=manifest):
+                    with self.assertRaisesRegex(PItemRecognitionAssetAuditError, "source lineage"):
+                        build_recognition_asset_report()
+
+    def test_previous_source_cannot_relabel_new_gallery(self) -> None:
+        manifest = json.loads((P_ITEM_REFERENCE_ROOT / "manifest.json").read_text(encoding="utf-8"))
+        source = manifest["source"]
+        source.update(scope=PUBLISHED_SCOPE, revision=PUBLISHED_REVISION)
+        source["extension_provenance"]["base_gallery"]["sha256"] = "132D6FA526323DAEDB1BB240E7F97620F6219BDA58FEDEFE63D2FCE791CDD4C9"
+        source["extension_provenance"]["catalog"]["revision"] = "fc4f18a3f0c391cc69c0048e91537facba1f1f0c"
+        with patch("tools.task275_item_coverage.json.loads", return_value=manifest):
+            with self.assertRaisesRegex(PItemRecognitionAssetAuditError, "SHA-256 mismatch"):
                 build_recognition_asset_report()
 
     def test_gallery_path_escape_is_rejected(self) -> None:
