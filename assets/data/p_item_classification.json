@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task095-temporary-missing-p-items-533-v1",
+  "revision": "task095-temporary-missing-p-items-537-v1",
   "status": "USER_AUTHORIZED_TEMPORARY_MISSING_REFERENCES",
   "classification_rule": "p_item_plan_and_four_kinds_v1",
   "runtime_filtering_enabled": false,
@@ -27,8 +27,8 @@
     "temporary_placeholder_catalog": {
       "repository": "https://github.com/gakumas-tools/gakumas-tools",
       "path": "packages/gakumas-data/json/p_items.json",
-      "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-      "sha256": "DC824CA1EA77F104ED59A9332EDD609E50CD07B0E1D1B5A93BC32D296111A637"
+      "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+      "sha256": "2FCB73E1F67143D52C5F7A91259CE2BDEB0B2CFB55AD5F9F0F25048F491977D6"
     }
   },
   "facets": {
@@ -19578,6 +19578,110 @@
           "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
         }
       }
+    },
+    {
+      "business_id": 536,
+      "name": "夢中にさせる輝き",
+      "upgraded": false,
+      "plan": "logic",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 537,
+      "source": {
+        "catalog_plan": "logic",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 174,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
+    },
+    {
+      "business_id": 537,
+      "name": "夢中にさせる輝き+",
+      "upgraded": true,
+      "plan": "logic",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 536,
+      "source": {
+        "catalog_plan": "logic",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 174,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
+    },
+    {
+      "business_id": 538,
+      "name": "トップスターの輝き",
+      "upgraded": false,
+      "plan": "logic",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 539,
+      "source": {
+        "catalog_plan": "logic",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 175,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
+    },
+    {
+      "business_id": 539,
+      "name": "トップスターの輝き+",
+      "upgraded": true,
+      "plan": "logic",
+      "kind": "p_idol",
+      "reference_available": false,
+      "paired_business_id": 538,
+      "source": {
+        "catalog_plan": "logic",
+        "catalog_mode": "stage",
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 175,
+        "catalog_rarity": "SSR",
+        "catalog_welfare": false,
+        "plan_basis": "catalog_plan_for_temporary_missing_reference",
+        "kind_basis": "catalog_source_for_temporary_missing_reference",
+        "official": null,
+        "official_mapping": "catalog_only_temporary_missing_reference",
+        "temporary_missing_reference": {
+          "rule_version": "catalog-only-blank-reference-v1",
+          "reference_enabled": false,
+          "reason": "VERIFIED_IDENTITY_AND_UI_PENDING"
+        }
+      }
     }
   ],
   "indexes": {
@@ -19994,7 +20098,11 @@
         509,
         510,
         530,
-        531
+        531,
+        536,
+        537,
+        538,
+        539
       ],
       "anomaly": [
         166,
@@ -20468,7 +20576,11 @@
         532,
         533,
         534,
-        535
+        535,
+        536,
+        537,
+        538,
+        539
       ],
       "support_inheritable": [
         71,
@@ -20672,11 +20784,11 @@
     "plan": {
       "free": 50,
       "sense": 178,
-      "logic": 180,
+      "logic": 184,
       "anomaly": 125
     },
     "kind": {
-      "p_idol": 343,
+      "p_idol": 347,
       "support_inheritable": 50,
       "support_non_inheritable": 92,
       "other": 48
@@ -20695,7 +20807,11 @@
     532,
     533,
     534,
-    535
+    535,
+    536,
+    537,
+    538,
+    539
   ],
   "gallery_coverage": {
     "component": "p_item_reference",
@@ -20770,7 +20886,11 @@
       532,
       533,
       534,
-      535
+      535,
+      536,
+      537,
+      538,
+      539
     ]
   },
   "temporary_missing_references": {
@@ -20779,7 +20899,11 @@
       532,
       533,
       534,
-      535
+      535,
+      536,
+      537,
+      538,
+      539
     ],
     "placeholder_image": "resource/base/model/embedding/p_item_missing-reference.png",
     "reference_enabled": false,

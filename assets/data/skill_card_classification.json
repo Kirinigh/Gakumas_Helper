@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task095-temporary-placeholder-951-v1",
+  "revision": "task095-temporary-placeholder-959-v1",
   "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
   "classification_rule": "game_facets_v1_all_legend_other",
   "runtime_filtering_enabled": false,
@@ -68,8 +68,8 @@
     ],
     "temporary_placeholder_catalog": {
       "repository": "https://github.com/gakumas-tools/gakumas-tools",
-      "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-      "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+      "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+      "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
     }
   },
   "facets": {
@@ -21838,8 +21838,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -21876,8 +21876,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -21914,8 +21914,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -21952,8 +21952,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -21990,8 +21990,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -22028,8 +22028,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -22066,8 +22066,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -22104,8 +22104,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -22142,8 +22142,8 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -22180,8 +22180,312 @@
           "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
           "catalog": {
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "d7c32fbf87db3d2e75ad5457c57cbd549c31c2a2",
-            "sha256": "62CDF6B65CEE41DB84C095DF3A6F0B1F3CC8D075792716E2DB2714A145383535"
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 952,
+      "name": "夢みたいな現実",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 174,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:952",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 953,
+      "name": "夢みたいな現実+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 174,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:952",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 954,
+      "name": "伝われ～～～っ！",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 174,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:954",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 955,
+      "name": "伝われ～～～っ！+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 174,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:954",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 956,
+      "name": "ぜんぶを掴み取って",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 175,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:956",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 957,
+      "name": "ぜんぶを掴み取って+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 175,
+        "catalog_rarity": "SSR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:956",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 958,
+      "name": "走り続ける姿",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 175,
+        "catalog_rarity": "SSR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:958",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 959,
+      "name": "走り続ける姿+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "logic",
+      "rarity": "SSR",
+      "kind": "p_idol",
+      "source": {
+        "catalog_source_type": "pIdol",
+        "catalog_p_idol_id": 175,
+        "catalog_rarity": "SSR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:958",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
+            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -22889,7 +23193,15 @@
         921,
         922,
         940,
-        941
+        941,
+        952,
+        953,
+        954,
+        955,
+        956,
+        957,
+        958,
+        959
       ],
       "anomaly": [
         368,
@@ -23527,7 +23839,15 @@
         948,
         949,
         950,
-        951
+        951,
+        952,
+        953,
+        954,
+        955,
+        956,
+        957,
+        958,
+        959
       ],
       "support": [
         236,
@@ -24614,7 +24934,15 @@
         948,
         949,
         950,
-        951
+        951,
+        952,
+        953,
+        954,
+        955,
+        956,
+        957,
+        958,
+        959
       ],
       "SR": [
         70,
@@ -25081,18 +25409,18 @@
     "plan": {
       "free": 65,
       "sense": 311,
-      "logic": 317,
+      "logic": 325,
       "anomaly": 258
     },
     "kind": {
-      "p_idol": 374,
+      "p_idol": 382,
       "support": 120,
       "basic": 68,
       "other": 389
     },
     "rarity": {
       "L": 28,
-      "SSR": 470,
+      "SSR": 478,
       "SR": 218,
       "R": 154,
       "N": 81
@@ -25101,32 +25429,32 @@
   "gallery_coverage": [
     {
       "component": "skill-base",
-      "manifest_sha256": "D2A64D46EE29DBAC65087BC2C4BF1090153A5173E6E57F4287ED31D84D5282B0",
-      "gallery_sha256": "AC56B86231765A9103FFBBDB68345443520C9F475A3A08553813485434153BD1",
-      "row_count": 4397,
-      "business_id_count": 951,
+      "manifest_sha256": "D7B6F81462F1F5CBA23D0B3A401C38E704BC82324C228F140244F71590F6D40A",
+      "gallery_sha256": "BECAC2A3713F84776138B664F238B2BDDCA3C79FD8D7AEF578EA776744AE9377",
+      "row_count": 4405,
+      "business_id_count": 959,
       "enabled_business_id_count": 941,
-      "temporary_placeholder_business_id_count": 10,
+      "temporary_placeholder_business_id_count": 18,
       "join_key": "business_id"
     },
     {
       "component": "skill-arena",
-      "manifest_sha256": "1B35A0C199874533FE41C3626A8F3799AB91AE4A0D4F2B611A3675D82D804661",
-      "gallery_sha256": "D89715036457742F31B5400B74B53F293CAA24DECEC3042E3F94667034F616FF",
-      "row_count": 8573,
-      "business_id_count": 951,
+      "manifest_sha256": "623CC0D28E47ABFE4B0325491EDDAF9381F5EC037CDA273C2CCEB218FAFA2DEC",
+      "gallery_sha256": "9443F3AE52A155B3BBC923342EC618DCC98401767ACCDC811B0D6A46E13CAE6F",
+      "row_count": 8581,
+      "business_id_count": 959,
       "enabled_business_id_count": 941,
-      "temporary_placeholder_business_id_count": 10,
+      "temporary_placeholder_business_id_count": 18,
       "join_key": "business_id"
     },
     {
       "component": "badge-reference",
-      "manifest_sha256": "3B5B6F22485421B7012A75BAB4551560A04B97FA4B983168265FD07911680322",
-      "gallery_sha256": "E25AD3B3FCEA3E7F8A5CE75CBE0B58F713BDD14847A6C782B085C2E96B8A8F4A",
-      "row_count": 3630,
-      "business_id_count": 951,
+      "manifest_sha256": "3D8AEC553E717AFF10BBD745FAB8BB6DD7A7261947D1FB6C7ED0A80B49732989",
+      "gallery_sha256": "5E5A927D12D0A4E05ED670D7E704ED8ECEB05E886226A4CA6FA2FD087E2B6D01",
+      "row_count": 3638,
+      "business_id_count": 959,
       "enabled_business_id_count": 941,
-      "temporary_placeholder_business_id_count": 10,
+      "temporary_placeholder_business_id_count": 18,
       "join_key": "business_id"
     }
   ]

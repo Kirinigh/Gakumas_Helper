@@ -40,8 +40,8 @@
   ],
   "revision": "hif-card-art-exclusions-v1",
   "schema_version": 2,
-  "source_classes_sha256": "36BABD3F02277FB65E4B769359AA175E5F9E34F5B8CC58725225536FD5BD99A4",
+  "source_classes_sha256": "EBA31575DD6A041DD01A8EEA5DD1F9CDBC020550495C71AAACCCEEAA69178A94",
   "source_dataset": "task075-authoritative-705100:0036 + task095-skill-card-extension-pc-705100-0045-d476 + task095-skill-card-extension-pc-705100-0051-6c3d-published-ui + task095-skill-card-extension-pc-705100-0054-2b1621-published-ui + task095-skill-card-extension-pc-705100-0054-0d0a85-published-ui + task095-skill-card-extension-pc-705100-0062-41153f-published-ui-provisional-shared + task095-skill-card-extension-pc-705100-0067-9a3053-joint-ui + task095-sweettrap-public-ui-replacement-20261013 + task095-skill-reference-ui-pc7051000076-primary20261029 + task095-skill-card-extension-pc-705100-0080-released922-ui-20261107 + task095-skill-card-extension-pc-705100-0089-released928-ui-20261117 + task095-skill-card-extension-pc-705100-0093-929-935-20261130 + task095-skill-card-extension-pc-705100-0097-936-939-20261208 + task095-skill-card-extension-pc-705100-0100-940-941-20261216",
-  "source_gallery_sha256": "AC56B86231765A9103FFBBDB68345443520C9F475A3A08553813485434153BD1",
+  "source_gallery_sha256": "BECAC2A3713F84776138B664F238B2BDDCA3C79FD8D7AEF578EA776744AE9377",
   "source_model_sha256": "FE4B2F14978482B58319C2D150391555873A6ACE4D0B9E72B0BB74827BAFD35B"
 }

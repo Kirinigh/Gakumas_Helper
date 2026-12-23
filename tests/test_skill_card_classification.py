@@ -59,7 +59,7 @@ def test_conflicting_source_rejected():
 def test_complete_artifact_and_partitions():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     cards = {c["business_id"]: c for c in index["cards"]}
-    assert list(cards) == list(range(1, 952))
+    assert list(cards) == list(range(1, 960))
     for normal, family, owner, native_owner in (
         (936, 295, 169, "i_card-ttmr-3-019"),
         (938, 296, 170, "i_card-hrnm-3-019"),
@@ -195,7 +195,7 @@ def test_complete_artifact_and_partitions():
             assert "temporary_placeholder" not in source
     assert cards[923]["name"] == "柔らかな光の中で"
     assert cards[923]["rarity"] != "L"  # The historical alternate label now has formal ID 935.
-    assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == list(range(942, 952))
+    assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == list(range(942, 960))
     assert index["status"] == "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
     for normal, name, owner in (
         (942, "未来に向かうために", 172),
@@ -203,6 +203,10 @@ def test_complete_artifact_and_partitions():
         (946, "叶えた夢は、いまも", 173),
         (948, "皆さんを夢中に", 173),
         (950, "皆さんを夢中に（輝）", 173),
+        (952, "夢みたいな現実", 174),
+        (954, "伝われ～～～っ！", 174),
+        (956, "ぜんぶを掴み取って", 175),
+        (958, "走り続ける姿", 175),
     ):
         for bid in (normal, normal + 1):
             card = cards[bid]
@@ -210,6 +214,8 @@ def test_complete_artifact_and_partitions():
             assert card["upgraded"] is (bid != normal)
             assert card["internal_id"] is None and card["asset_id"] is None
             assert card["source"]["catalog_p_idol_id"] == owner
+            if owner in (174, 175):
+                assert (card["plan"], card["kind"], card["rarity"]) == ("logic", "p_idol", "SSR")
             placeholder = card["source"]["temporary_placeholder"]
             assert placeholder["reference_enabled"] is False
             assert placeholder["catalog"] == index["sources"]["temporary_placeholder_catalog"]
@@ -243,7 +249,7 @@ def test_filters_union_intersection_and_invalid_values():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     expected = [c["business_id"] for c in index["cards"] if c["plan"] in {"free", "sense"} and c["rarity"] == "L"]
     assert BUILDER.select_ids(index, plan=["free", "sense"], rarity="L") == expected
-    assert BUILDER.select_ids(index) == list(range(1, 952))
+    assert BUILDER.select_ids(index) == list(range(1, 960))
     assert BUILDER.select_ids(index, plan=[]) == []
     for filters in [dict(plan="unknown"), dict(unknown="sense")]:
         with pytest.raises(ValueError):
