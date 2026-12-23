@@ -219,6 +219,7 @@ internal static class Program
             throw new InvalidOperationException("The main task did not receive the selected number");
         CheckRender(main, "selected");
         main.Close();
+        FormationArtTests.Run();
     }
 
     private static Type OfflineSearch => typeof(TaskOptionGenerator).Assembly.GetType("MFAAvalonia.Helper.RoadOfflineSearch")!;
@@ -300,7 +301,9 @@ internal static class Program
         Action<string> log = messages.Add;
         var search = (Task<bool>)run.Invoke(null, [pipeline, log, log, CancellationToken.None])!;
         WaitFor(() => search.IsCompleted, "Offline search");
-        if (!search.GetAwaiter().GetResult() || !messages.Any(line => line.Contains("今日最高分")))
+        if (!search.GetAwaiter().GetResult()
+            || !messages.Any(line => line.Contains("已复演最高分"))
+            || !messages.Any(line => line.StartsWith("本次完成") && line.Contains("本次最佳")))
             throw new InvalidOperationException(string.Join(Environment.NewLine, messages));
     }
 
@@ -380,9 +383,14 @@ internal static class Program
             throw new InvalidOperationException("Scan entry missing");
         var library = Controls<ListBox>(manager).Single(box => box.Name == "FormationList");
         if (library.ItemCount != 1) throw new InvalidOperationException("Expected an isolated fixture");
+        var thumbnails = Controls<Image>(manager).Count(image =>
+            image is { Width: 36, Height: 36, Source: Avalonia.Media.Imaging.Bitmap });
         Click(manager, "编辑");
         var editor = (Window)manager.OwnedWindows.Single();
         var cards = Controls<ListBox>(editor).Single(box => box.ItemCount > 1);
+        if (thumbnails != cards.ItemCount)
+            throw new InvalidOperationException($"Packaged formation thumbnails: {thumbnails}/{cards.ItemCount}");
+        Console.WriteLine($"Packaged formation thumbnails: {thumbnails}/{cards.ItemCount}");
         cards.SelectedIndex = 1;
         CheckRender(editor, "editor");
         Click(editor, "取消");

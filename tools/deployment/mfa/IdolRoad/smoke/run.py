@@ -24,15 +24,13 @@ def check(client, sdk, loadout, nuget_config):
         if nuget_config:
             build.extend(["--configfile", nuget_config])
         subprocess.run(build, check=True)
-        # Do not copy config, logs, existing databases or the launcher.
+        # Do not let a personal gallery or pointer mask missing packaged thumbnails.
+        # Exclude all local data, config, logs, databases and the launcher.
         for folder in ("python", "agent", "data", "resource", "runtimes/win-x64/native", "tools/idol_road"):
             shutil.copytree(client / folder, sandbox / folder, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "plugins"))
         # Keep the native loader on an empty local directory. UI tests need no device plugins.
         (sandbox / "runtimes/win-x64/native/plugins").mkdir(exist_ok=True)
-        if (client / ".local/card-art.txt").is_file():
-            (sandbox / ".local").mkdir(exist_ok=True)
-            shutil.copyfile(client / ".local/card-art.txt", sandbox / ".local/card-art.txt")
         subprocess.run([sandbox / "python/python.exe", "-B", "-X", "utf8", "tools/idol_road/manage.py",
                         "--import-file", loadout], cwd=sandbox, check=True)
         # Seed only the isolated archive so the real queue worker can search without a controller.

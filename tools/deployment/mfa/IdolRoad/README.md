@@ -43,6 +43,8 @@ python -m pytest -q "$tests/test_build_ui.py"
 
 完整界面测试使用与组件一致的 Avalonia.Skia、客户端 libs 下的 Newtonsoft.Json.dll，以及仅供测试的 Avalonia.Headless 11.3.12。将已核验的 [Headless 测试依赖](https://www.nuget.org/packages/Avalonia.Headless/11.3.12) 与构建用本地源一同写入临时 NuGet 配置，清除默认联网源。另需含新版界面、完整塔引擎和配套 Hiro 数据的隔离测试目录，以及能离线验证并含两张可编辑技能卡的测试编成文件。用本地依赖配置运行 `python tools/deployment/mfa/IdolRoad/smoke/run.py $client $dotnet $loadoutJson --nuget-config $nugetConfig`。该测试在临时目录操作档案，检查模式切换、预算显隐、识别任务副本、编辑和拖动排序。加载器回归无法代替这些界面交互检查。
 
+完整界面测试仅从测试包的 `data/idol_road/card-art` 读取缩略图和 `aliases.json`。测试不会复制个人图库或 `.local/card-art.txt`。打开编成后，详情面板显示的卡图数必须与编辑器中的技能卡数相等，稀有度标签不计为卡图。
+
 ## 无游戏窗口时仅搜索
 
 在偶像之路高分模式下选择「仅搜索」，关闭「重新锁种」。本地搜索读取已保存的编成和今日种子，将结果保存到对应档案。缺少今日种子时会停止并提示先锁种，不会自行进入挑战。普通爬塔仍为默认模式。

@@ -33,6 +33,8 @@ internal sealed partial class FormationWindow : SukiWindow
     private bool _busy;
     private bool _closed;
     private readonly string _art;
+    private readonly string _bundledArt = Path.Combine(AppPaths.InstallRoot, "data", "idol_road", "card-art");
+    private Dictionary<string, string>? _artAliases;
     private readonly Grid _layout;
     private List<JObject> _decks = new();
     internal Dictionary<string, JObject> Cards { get; private set; } = new();
@@ -193,6 +195,41 @@ internal sealed partial class FormationWindow : SukiWindow
         ShowDetails();
     }
 
+    private Dictionary<string, string> ReadArtAliases()
+    {
+        var path = Path.Combine(_bundledArt, "aliases.json");
+        try
+        {
+            if (File.Exists(path))
+                return Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(path)) ?? new();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
+        {
+            LoggerHelper.Warning($"无法读取随包卡图别名，仍可使用同名图片。{error.Message}");
+        }
+        return new();
+    }
+
+    private Bitmap? ReadPicture(string folder, string asset)
+    {
+        if (string.IsNullOrEmpty(asset) || asset.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
+        var path = Path.Combine(folder, asset + ".png");
+        if (_pictures.TryGetValue(path, out var picture)) return picture;
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var file = File.OpenRead(path);
+            return _pictures[path] = Bitmap.DecodeToWidth(file, 72);
+        }
+        // Avalonia.Skia 11.3.12 can throw NullReferenceException in DecodeToWidth on an empty or unreadable file.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
+                                      or InvalidOperationException or NullReferenceException)
+        {
+            LoggerHelper.Warning($"无法读取卡图 {asset}。{error.Message}");
+            return null;
+        }
+    }
+
     private Control Art(JObject? def, JObject deck)
     {
         var asset = def?.Value<string>("asset");
@@ -200,22 +237,12 @@ internal sealed partial class FormationWindow : SukiWindow
         {
             if (def!.Value<bool>("character"))
                 asset += "-" + deck["document"]!["tower_id"]!.ToString().Split('-').Last();
-            var path = Path.Combine(_art, asset + ".png");
-            try
-            {
-                if (!_pictures.TryGetValue(asset, out var bitmap) && File.Exists(path))
-                {
-                    using var file = File.OpenRead(path);
-                    bitmap = Bitmap.DecodeToWidth(file, 72);
-                    _pictures.Add(asset, bitmap);
-                }
-                if (bitmap != null)
-                    return new Image { Width = 36, Height = 36, Source = bitmap, Stretch = Stretch.UniformToFill };
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-            {
-                LoggerHelper.Warning($"无法读取卡图 {asset}，改用稀有度标记。{error.Message}");
-            }
+            // Personal artwork is keyed by the requested card, even when two bundled images are identical.
+            var bitmap = ReadPicture(_art, asset) ?? ReadPicture(_bundledArt, asset);
+            if (bitmap == null && (_artAliases ??= ReadArtAliases()).TryGetValue(asset, out var alias))
+                bitmap = ReadPicture(_bundledArt, alias);
+            if (bitmap != null)
+                return new Image { Width = 36, Height = 36, Source = bitmap, Stretch = Stretch.UniformToFill };
         }
         var mental = def?.Value<string>("category") == "MentalSkill";
         var badge = Text(def?.Value<string>("rarity") ?? "—", 11, true);
