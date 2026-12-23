@@ -308,6 +308,10 @@
             "THIRD_PARTY_NOTICES/GAME-CONTENT-NOTICE.md": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md": { "$ref": "#/$defs/sha256" },
             "THIRD_PARTY_NOTICES/MFAAvalonia-LICENSE": { "$ref": "#/$defs/sha256" },
+            "THIRD_PARTY_NOTICES/IDOL-ROAD-SEEDLOCK.md": { "$ref": "#/$defs/sha256" },
+            "THIRD_PARTY_NOTICES/IDOL-ROAD-RUST.txt": { "$ref": "#/$defs/sha256" },
+            "data/idol_road/LICENSE.gakumas-engine": { "$ref": "#/$defs/sha256" },
+            "data/idol_road/LICENSE.seedlock-fast": { "$ref": "#/$defs/sha256" },
             "assets/arena-winrate/THIRD_PARTY_NOTICES/gakumas-tools-LICENSE": { "$ref": "#/$defs/sha256" },
             "assets/arena-winrate/THIRD_PARTY_NOTICES/Node.js-LICENSE": { "$ref": "#/$defs/sha256" }
           },

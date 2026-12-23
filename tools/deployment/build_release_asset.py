@@ -3104,6 +3104,13 @@ def build_release_assets(
         candidate / "assets" / "arena-winrate" / "THIRD_PARTY_NOTICES" / "gakumas-tools-LICENSE",
         candidate / "assets" / "arena-winrate" / "THIRD_PARTY_NOTICES" / "Node.js-LICENSE",
     )
+    if "formation_art" in build:
+        required_notices += (
+            candidate / "THIRD_PARTY_NOTICES/IDOL-ROAD-SEEDLOCK.md",
+            candidate / "THIRD_PARTY_NOTICES/IDOL-ROAD-RUST.txt",
+            candidate / "data/idol_road/LICENSE.gakumas-engine",
+            candidate / "data/idol_road/LICENSE.seedlock-fast",
+        )
     missing_notices = [str(path.relative_to(candidate)) for path in required_notices if not path.is_file()]
     if missing_notices:
         raise ReleaseBuildError(f"candidate is missing release notices: {', '.join(missing_notices)}")
