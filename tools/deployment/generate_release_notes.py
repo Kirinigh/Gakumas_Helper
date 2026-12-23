@@ -16,18 +16,11 @@ import subprocess
 from pathlib import Path
 
 try:
-    from tools.deployment.public_pr_history import (
-        PR_MERGE,
-        PR_NUMBER,
-        PR_COMMITS,
-        PR_CONTRIBUTOR,
-        verify_public_pr,
-    )
-
     from tools.deployment.privacy_gate import validate_tree
+    from tools.deployment.public_pr_history import ADOPTIONS, PR_CONTRIBUTOR, verify_public_pr
 except ModuleNotFoundError:
     from privacy_gate import validate_tree
-    from public_pr_history import PR_MERGE, PR_NUMBER, PR_COMMITS, PR_CONTRIBUTOR, verify_public_pr
+    from public_pr_history import ADOPTIONS, PR_CONTRIBUTOR, verify_public_pr
 
 TOOL_VERSION = "2.14.1"
 REPOSITORY = "https://github.com/Kirinigh/Gakumas_Helper"
@@ -87,16 +80,21 @@ def generate(
         read_raw_commit=lambda commit: run(["git", "cat-file", "commit", commit], source, raw=True),
     )
     first_parent = git("rev-list", "--first-parent", "--reverse", revision_range).splitlines()
-    expected_commits = []
+    # Reverse topological order may place original contributor commits
+    # before the parallel mainline commits. Check the exact graph and range.
+    expected = set(first_parent)
+    adopted = []
     for commit, parent in zip(first_parent, [base, *first_parent[:-1]], strict=True):
-        if commit == PR_MERGE:
-            require(commit in public_pr and parents[commit] == (parent, PR_COMMITS[-1]),
+        if commit in ADOPTIONS:
+            number, authorship, graph, description = ADOPTIONS[commit]
+            require(commit in public_pr and parents[commit][0] == parent,
                     "Public PR merge must continue the release's first-parent history")
-            expected_commits.extend(PR_COMMITS)
+            expected.update(graph)
+            adopted.append((number, commit, authorship, description))
         else:
             require(parents[commit] == (parent,), "Only the approved linear public history may generate notes")
-        expected_commits.append(commit)
-    require(commits == expected_commits, "Unexpected commits outside the approved first-parent history")
+    require(len(commits) == len(expected) and set(commits) == expected,
+            "Unexpected commits outside the approved first-parent history")
     value = json.loads(manifest.read_text(encoding="utf-8-sig"))
     release = value["release"]
     require(release["version"] == version and release["repository"] == REPOSITORY,
@@ -134,13 +132,12 @@ def generate(
         links = re.findall(re.escape(REPOSITORY) + r"/commit/([0-9a-f]{40})\)", body)
         require(len(links) == len(commits) and set(links) == set(commits),
                 "Rendered notes must link every public commit exactly once")
-        if public_pr:
-            authors = {item["author"]["name"] for item in context[0]["commits"] if item["id"] in PR_COMMITS}
+        for number, _, authorship, description in adopted:
+            authors = {item["author"]["name"] for item in context[0]["commits"] if item["id"] in authorship}
             require(authors == {PR_CONTRIBUTOR}, "Public PR contributor differs from verified attribution")
             body += (
                 f"\n\n感谢 [{PR_CONTRIBUTOR}](https://github.com/{PR_CONTRIBUTOR}) 在 "
-                f"[PR #{PR_NUMBER}]({REPOSITORY}/pull/{PR_NUMBER}) 中贡献费用数字噪点过滤"
-                "与透明空成员槽识别修复。"
+                f"[PR #{number}]({REPOSITORY}/pull/{number}) 中贡献{description}。"
             )
         body += (
             f"\n\n### 完整比较\n\n"
@@ -162,13 +159,12 @@ def generate(
             "config_sha256": digest(CONFIG), "manifest_sha256": digest(manifest),
             "notes_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
         }
-        if public_pr:
-            metadata["pull_requests"] = [{
-                "number": PR_NUMBER,
-                "contributor": PR_CONTRIBUTOR,
-                "merge_revision": PR_MERGE,
-                "source_commits": list(PR_COMMITS),
-            }]
+        if adopted:
+            metadata["pull_requests"] = [
+                {"number": number, "contributor": PR_CONTRIBUTOR, "merge_revision": merge,
+                 "source_commits": list(authorship)}
+                for number, merge, authorship, _ in adopted
+            ]
         # Private git-cliff context (including author email) is never an output.
         public = root / "public"
         public.mkdir()

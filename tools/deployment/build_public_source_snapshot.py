@@ -29,7 +29,7 @@ try:
         validate_relative_path,
         private_machine_markers,
     )
-    from tools.deployment.public_pr_history import PR_MERGE, verify_public_pr
+    from tools.deployment.public_pr_history import PUBLIC_MERGES, verify_public_pr
 except ModuleNotFoundError:  # Direct script execution from tools/deployment.
     from privacy_gate import (
         PrivacyGateError,
@@ -37,7 +37,7 @@ except ModuleNotFoundError:  # Direct script execution from tools/deployment.
         validate_relative_path,
         private_machine_markers,
     )
-    from public_pr_history import PR_MERGE, verify_public_pr
+    from public_pr_history import PUBLIC_MERGES, verify_public_pr
 
 HIF_ITEM_REFERENCE_DIRECTORY = "assets/data/hif_item_icons"
 HIF_DRINK_ICON_DIRECTORY = "assets/data/hif_drink_icons"
@@ -1037,7 +1037,7 @@ def _validate_public_history(
         fields = line.split()
         if len(fields) == 1:
             roots += 1
-        elif len(fields) != 2 and fields[0] != PR_MERGE:
+        elif len(fields) != 2 and fields[0] not in PUBLIC_MERGES:
             raise PublicSnapshotError("public parent history must be linear and contain no merge commits")
         commits.append(fields[0])
         parents_by_commit[fields[0]] = tuple(fields[1:])
@@ -1077,7 +1077,7 @@ def _validate_public_history(
         public_version = _release_version_from_message(metadata[1], commit=commit)
         source_update = public_version is None
         if source_update:
-            if commit != PR_MERGE:
+            if commit not in PUBLIC_MERGES:
                 _validate_source_commit_message(metadata[1])
             if previous_project_version is None or previous_public_version is None:
                 raise PublicSnapshotError("source update requires an independent public release parent")
@@ -1182,7 +1182,7 @@ def _validate_public_history(
             )
         if source_update:
             message = decoded_message.removesuffix("\n")
-            if commit != PR_MERGE:
+            if commit not in PUBLIC_MERGES:
                 _validate_source_commit_message(message)
             message_path = history_root / "commit-message.txt"
             message_path.write_text(message, encoding="utf-8")
@@ -1619,7 +1619,7 @@ def build_public_snapshot(
             if _file_inventory(output) != _file_inventory(committed_tree):
                 raise PublicSnapshotError("public snapshot Git tree differs from the privacy-checked working tree")
             lineage_mode = "initial_public_root" if initial_public_root else "linear_public_history"
-            if PR_MERGE in verified_history:
+            if PUBLIC_MERGES.intersection(verified_history):
                 lineage_mode = "verified_public_pr_history"
             return {
                 "output": str(output),
