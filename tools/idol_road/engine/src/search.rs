@@ -40,6 +40,63 @@ struct Planner<'a> {
     rejected: u64,
 }
 
+/// Cost of the retained branches at one turn. A completed pass is not proof
+/// of global optimality: expand_turn still limits the number of alternatives.
+struct TailPass {
+    nodes: u64,
+    elapsed: Duration,
+    timed_out: bool,
+}
+
+impl TailPass {
+    fn fits_earlier_turn(&self, previous: Option<u64>, remaining: Duration) -> bool {
+        if self.timed_out || self.nodes == 0 {
+            return false;
+        }
+        // First projection uses the measured T14 -> T13 time ratio (~13.8).
+        // Thereafter project node growth at this pass's effective throughput,
+        // including branch setup, parallel scheduling and replay overhead.
+        let growth = match previous {
+            Some(n) if n > 0 => (self.nodes as f64 / n as f64).max(2.0),
+            _ => 14.0,
+        };
+        let seconds = self.elapsed.as_secs_f64().max(0.001);
+        seconds * growth <= remaining.as_secs_f64()
+    }
+}
+
+/// Resume the same spaced sweep after the endgame. Its index determines
+/// both the alternate starting position and the per-turn solver seed.
+struct TurnOrder {
+    turns: Vec<i32>,
+    position: usize,
+}
+
+impl TurnOrder {
+    fn new(last: i32) -> Self {
+        // Space the first turns apart so a short search explores different prefixes.
+        let turns = [1, 2, 3]
+            .into_iter()
+            .flat_map(|start| (start..=last).step_by(3))
+            .collect();
+        Self { turns, position: 0 }
+    }
+}
+
+impl Iterator for TurnOrder {
+    type Item = (usize, i32);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let n = self.turns.len();
+        if n == 0 {
+            return None;
+        }
+        let item = (self.position / n, self.turns[self.position % n]);
+        self.position += 1;
+        Some(item)
+    }
+}
+
 fn refinement_slots(jobs: &[Branch], ranked: &[usize], workers: usize) -> Vec<usize> {
     const TOP: usize = 7;
     // The turn batch already verified and retained the completed lines.
@@ -207,6 +264,7 @@ impl Planner<'_> {
         let mut distinct_roots: Vec<_> = self
             .archive
             .iter()
+            .take_while(|_| Instant::now() < deadline)
             .filter_map(|line| prefix(&self.root, &line.moves, turn))
             .filter(|branch| !branch.state.is_finished() && distinct(&branch.state, &mut roots))
             .collect();
@@ -222,46 +280,42 @@ impl Planner<'_> {
             .collect()
     }
 
-    fn refine(&mut self, last: i32, deadline: Instant, salt: u32) -> Result<()> {
-        // Sweep separated turns first to avoid spending a short budget on
-        // almost identical early prefixes.
-        let order = [1, 2, 3]
-            .into_iter()
-            .flat_map(|start| (start..=last).step_by(3))
-            .collect::<Vec<_>>();
-        for sweep in 0usize.. {
-            let mut evaluated = 0;
-            for &turn in &order {
-                if deadline.saturating_duration_since(Instant::now()) < Duration::from_millis(35) {
-                    return Ok(());
-                }
-                let jobs = self.turn_jobs(turn, sweep, deadline);
-                let seed = (97_315 + turn as u32 * 3_503)
-                    .wrapping_add(salt)
-                    .wrapping_add((sweep as u32).wrapping_mul(8_219));
-                let ranked = self.batch(&jobs, 260, "turn", deadline, seed)?;
-                let slots = refinement_slots(&jobs, &ranked, self.workers);
-                if slots.is_empty() {
-                    continue;
-                }
-                evaluated += slots.len();
-                let promoted: Vec<_> = slots.into_iter().map(|i| jobs[i].clone()).collect();
-                self.batch(
-                    &promoted,
-                    5100,
-                    "refine",
-                    deadline,
-                    seed.wrapping_add(77_751),
-                )?;
-            }
-            if evaluated == 0 {
+    fn refine(&mut self, order: &mut TurnOrder, deadline: Instant, salt: u32) -> Result<()> {
+        let mut empty = 0;
+        while deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(35) {
+            let Some((sweep, turn)) = order.next() else {
                 break;
+            };
+            let jobs = self.turn_jobs(turn, sweep, deadline);
+            let seed = (97_315 + turn as u32 * 3_503)
+                .wrapping_add(salt)
+                .wrapping_add((sweep as u32).wrapping_mul(8_219));
+            let ranked = self.batch(&jobs, 260, "turn", deadline, seed)?;
+            let slots = refinement_slots(&jobs, &ranked, self.workers);
+            if slots.is_empty() {
+                empty += 1;
+                if empty == order.turns.len() {
+                    break;
+                }
+                continue;
             }
+            empty = 0;
+            let promoted: Vec<_> = slots.into_iter().map(|i| jobs[i].clone()).collect();
+            self.batch(
+                &promoted,
+                5100,
+                "refine",
+                deadline,
+                seed.wrapping_add(77_751),
+            )?;
         }
         Ok(())
     }
 
-    fn tail(&mut self, turn: i32, deadline: Instant) -> Result<()> {
+    fn tail_pass(&mut self, turn: i32, deadline: Instant) -> Result<TailPass> {
+        let started = Instant::now();
+        let nodes_before = self.nodes;
+        let mut timed_out = false;
         let mut jobs = self.turn_jobs(turn, 0, deadline);
         let threshold = self.published;
         let waves = jobs.len().div_ceil(self.workers).max(1) as u32;
@@ -273,14 +327,35 @@ impl Planner<'_> {
                 tail.visit(&mut branch.state, &mut branch.moves, &|state| {
                     self.rank(state)
                 });
-                (tail.moves, tail.nodes)
+                (tail.moves, tail.nodes, Instant::now() >= tail.deadline)
             })
             .collect();
-        for (moves, nodes) in results {
+        for (moves, nodes, hit_limit) in results {
+            timed_out |= hit_limit;
             self.nodes += nodes;
             if let Some(line) = self.verified(&moves) {
                 self.retain(line, "tail")?;
             }
+        }
+        Ok(TailPass {
+            nodes: self.nodes - nodes_before,
+            elapsed: started.elapsed(),
+            timed_out,
+        })
+    }
+
+    fn tail(&mut self, start: i32, deadline: Instant) -> Result<()> {
+        let mut previous = None;
+        for turn in (1..=start).rev() {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let pass = self.tail_pass(turn, deadline)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if !pass.fits_earlier_turn(previous, remaining) {
+                break;
+            }
+            previous = Some(pass.nodes);
         }
         Ok(())
     }
@@ -340,8 +415,11 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
     if planner.archive.is_empty() {
         return Err("未得到可复演的完整路线，已保留今日种子".into());
     }
-    planner.refine(tail_start - 1, refinement_end, options.salt)?;
+    let mut order = TurnOrder::new(tail_start - 1);
+    planner.refine(&mut order, refinement_end, options.salt)?;
     planner.tail(tail_start, deadline)?;
+    // Use the original deadline and resume the next turn with its own seed.
+    planner.refine(&mut order, deadline, options.salt)?;
     if planner.published.1 < 0 {
         return Err("所有路线都未通过逐步选牌复演".into());
     }
@@ -381,6 +459,55 @@ mod tests {
                 }],
             })
             .collect()
+    }
+
+    #[test]
+    fn tail_projection_uses_completed_work_and_remaining_time() {
+        let first = TailPass {
+            nodes: 100,
+            elapsed: Duration::from_millis(500),
+            timed_out: false,
+        };
+        assert!(first.fits_earlier_turn(None, Duration::from_secs(7)));
+        assert!(!first.fits_earlier_turn(None, Duration::from_millis(6999)));
+
+        let next = TailPass {
+            nodes: 500,
+            elapsed: Duration::from_secs(2),
+            timed_out: false,
+        };
+        assert!(next.fits_earlier_turn(Some(first.nodes), Duration::from_secs(10)));
+        assert!(!next.fits_earlier_turn(Some(first.nodes), Duration::from_secs(9)));
+        // A smaller set of retained roots must not predict a cost near zero.
+        assert!(!next.fits_earlier_turn(Some(1000), Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn incomplete_tail_never_starts_an_earlier_turn() {
+        let mut pass = TailPass {
+            nodes: 1,
+            elapsed: Duration::from_millis(20),
+            timed_out: true,
+        };
+        let spare = Duration::from_secs(60);
+        assert!(!pass.fits_earlier_turn(None, spare));
+        pass.timed_out = false;
+        pass.nodes = 0;
+        assert!(!pass.fits_earlier_turn(Some(1), spare));
+    }
+
+    #[test]
+    fn refinement_resumes_next_turn_and_rotates_the_alternate_root() {
+        let mut order = TurnOrder::new(13);
+        let before_tail: Vec<_> = order.by_ref().take(5).collect();
+        assert_eq!(before_tail, [(0, 1), (0, 4), (0, 7), (0, 10), (0, 13)]);
+        let after_tail: Vec<_> = order.take(10).collect();
+        assert_eq!(
+            after_tail,
+            [(0, 2), (0, 5), (0, 8), (0, 11), (0, 3), (0, 6), (0, 9), (0, 12), (1, 1), (1, 4)]
+        );
+        assert_eq!(TurnOrder::new(0).next(), None);
+        assert_eq!(TurnOrder::new(1).take(2).collect::<Vec<_>>(), [(0, 1), (1, 1)]);
     }
 
     #[test]
