@@ -40,6 +40,42 @@ struct Planner<'a> {
     rejected: u64,
 }
 
+fn refinement_slots(jobs: &[Branch], ranked: &[usize], workers: usize) -> Vec<usize> {
+    const TOP: usize = 7;
+    // The turn batch already verified and retained the completed lines.
+    let mut remaining = ranked
+        .iter()
+        .copied()
+        .filter(|&i| !jobs[i].state.is_finished());
+    let mut slots: Vec<_> = remaining.by_ref().take(TOP).collect();
+    let copy = remaining.clone().find(|&i| {
+        jobs[i]
+            .moves
+            .iter()
+            .any(|movement| !movement.selects.is_empty())
+    });
+    slots.extend(copy);
+    // Preserve the original 7 + copy even when it takes multiple waves.
+    if slots.is_empty() || slots.len() >= workers {
+        return slots;
+    }
+
+    // Fill just one wave, in rank order. Only after exhausting the other
+    // branches, revisit prefixes with batch's independent per-slot seeds.
+    let spare = workers - slots.len();
+    let mut seen: HashSet<_> = slots.iter().map(|&i| &jobs[i].moves).collect();
+    slots.extend(
+        remaining
+            .filter(|&i| seen.insert(&jobs[i].moves))
+            .take(spare),
+    );
+    let count = slots.len();
+    for slot in count..workers {
+        slots.push(slots[slot % count]);
+    }
+    slots
+}
+
 impl Planner<'_> {
     fn rank(&self, state: &FastEngine) -> (u8, i32) {
         let stars = if self.stars {
@@ -204,17 +240,12 @@ impl Planner<'_> {
                     .wrapping_add(salt)
                     .wrapping_add((sweep as u32).wrapping_mul(8_219));
                 let ranked = self.batch(&jobs, 260, "turn", deadline, seed)?;
-                evaluated += ranked.len();
-                let mut promoted: Vec<_> =
-                    ranked.iter().take(7).map(|&i| jobs[i].clone()).collect();
-                if let Some(&copy) = ranked.iter().skip(7).find(|&&i| {
-                    jobs[i]
-                        .moves
-                        .iter()
-                        .any(|movement| !movement.selects.is_empty())
-                }) {
-                    promoted.push(jobs[copy].clone());
+                let slots = refinement_slots(&jobs, &ranked, self.workers);
+                if slots.is_empty() {
+                    continue;
                 }
+                evaluated += slots.len();
+                let promoted: Vec<_> = slots.into_iter().map(|i| jobs[i].clone()).collect();
                 self.batch(
                     &promoted,
                     5100,
@@ -321,4 +352,82 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
         "rejected": planner.rejected})
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::{data, master_pack::REQUIRED_TABLES, Master};
+
+    fn jobs(count: usize) -> Vec<Branch> {
+        let mut tables = data!({});
+        for &name in REQUIRED_TABLES {
+            tables[name] = data!([]);
+        }
+        let master =
+            Master::from_pack(data!({"version": 2, "rules": {}, "tables": tables})).unwrap();
+        let state = FastEngine::from_opening_cell(
+            master.into(),
+            data!({"startTurn": 1, "limitTurn": 1, "skipInitialTurnStart": true}),
+        )
+        .unwrap();
+        assert!(!state.is_finished());
+        (0..count)
+            .map(|i| Branch {
+                state: state.clone(),
+                moves: vec![Move {
+                    action: i as i32,
+                    selects: Vec::new(),
+                }],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn refinement_preserves_copy_priority_and_fills_one_wave() {
+        let mut jobs = jobs(24);
+        jobs[1].moves[0].selects = vec![vec![2]];
+        let ranked: Vec<_> = (0..24).rev().collect();
+        let original = [23, 22, 21, 20, 19, 18, 17, 1];
+        for workers in 1..=8 {
+            assert_eq!(refinement_slots(&jobs, &ranked, workers), original);
+        }
+        let slots = refinement_slots(&jobs, &ranked, 16);
+        assert_eq!(slots[..8], original);
+        assert_eq!(slots[8..], [16, 15, 14, 13, 12, 11, 10, 9]);
+        let all = refinement_slots(&jobs, &ranked, 24);
+        assert_eq!(all.len(), 24);
+        assert_eq!(all.iter().collect::<HashSet<_>>().len(), 24);
+    }
+
+    #[test]
+    fn refinement_uses_the_next_rank_before_resampling() {
+        let mut jobs = jobs(10);
+        let ranked: Vec<_> = (0..10).collect();
+        assert_eq!(refinement_slots(&jobs, &ranked, 4), ranked[..7]);
+        assert_eq!(refinement_slots(&jobs, &[4, 2], 4), [4, 2, 4, 2]);
+        assert_eq!(refinement_slots(&jobs, &ranked, 8), ranked[..8]);
+        for workers in 8..=64 {
+            let slots = refinement_slots(&jobs, &ranked, workers);
+            let expected: Vec<_> = ranked.iter().copied().cycle().take(workers).collect();
+            assert_eq!(slots, expected);
+        }
+        jobs[7].moves = jobs[0].moves.clone();
+        assert_eq!(refinement_slots(&jobs, &ranked, 8), [0, 1, 2, 3, 4, 5, 6, 8]);
+    }
+
+    #[test]
+    fn refinement_does_not_resample_verified_endings() {
+        let mut jobs = jobs(3);
+        jobs[1].state.step(-1).unwrap();
+        assert!(jobs[1].state.is_finished());
+        assert!(refinement_slots(&jobs, &[], 16).is_empty());
+        assert!(refinement_slots(&jobs, &[1], 16).is_empty());
+        assert_eq!(refinement_slots(&jobs, &[1, 2], 4), [2; 4]);
+        assert_eq!(refinement_slots(&jobs, &[1, 2], 16), vec![2; 16]);
+        assert_eq!(
+            refinement_slots(&jobs, &[1, 2, 0], 8),
+            [2, 0, 2, 0, 2, 0, 2, 0]
+        );
+    }
 }
