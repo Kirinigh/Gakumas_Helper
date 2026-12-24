@@ -99,7 +99,9 @@ class ArenaTaskLog:
             else:
                 state.season_shown = True
             status = "RIS预览" if season.preview else "RIS正式"
-            if getattr(season, "supplemental", False) is True:
+            if getattr(season, "packaged", False) is True:
+                status = "游戏正式期，随包舞台，RIS 计算"
+            elif getattr(season, "supplemental", False) is True:
                 status = "unoeins 预览，回合分配待核实，RIS 试算" if season.preview else "unoeins 舞台，RIS 计算"
             if preparation:
                 logger.info(f"已确认下一期准备页，本次重算自动使用第{season.season}期（{status}）。")

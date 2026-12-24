@@ -19,7 +19,7 @@ ComponentIdentity = tuple[str, str, str]
 def period_case_label(
     season: int, *, latest: bool, preview: bool, recent_formal: bool,
 ) -> tuple[str, dict[str, str]]:
-    """Describe RIS catalog flags without claiming which season the game is running."""
+    """Describe the effective season and any optional previews."""
 
     if latest:
         key = "竞技场最新预览期格式" if preview else "竞技场最新期格式"
@@ -41,6 +41,8 @@ def update_season_option(interface: dict, catalog: ContestStageCatalog) -> None:
         (season for season, definition in definitions.items() if not definition.preview),
         default=None,
     ) if latest.preview else None
+    if recent_formal is not None:
+        latest = definitions[recent_formal]
     options = interface.get("option")
     period = options.get(PERIOD_OPTION) if isinstance(options, dict) else None
     if not isinstance(period, dict) or period.get("type") != "select":
@@ -48,6 +50,10 @@ def update_season_option(interface: dict, catalog: ContestStageCatalog) -> None:
     cases = period.get("cases")
     if not isinstance(cases, list) or not cases:
         raise ValueError("installed arena season cases are missing")
+    # A failed supplement must not demote an installed live season to an older default.
+    if any(isinstance(case, dict) and case.get("name") == "season-58" for case in cases):
+        if 58 not in definitions or definitions[58].preview:
+            raise ValueError("the live contest season is missing from the selected component")
     represented: set[int] = set()
     names: set[str] = set()
     for index, case in enumerate(cases):

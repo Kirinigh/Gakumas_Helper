@@ -66,6 +66,7 @@ from .season_supplement import (
     SeasonView,
     build_view,
     save_supplement,
+    released_58_rows,
     next_contest_rows,
 )
 from .p_item_text_component import (
@@ -381,6 +382,7 @@ class ArenaComponentResolution:
     warnings: tuple[str, ...] = ()
     season_view: SeasonView | None = None
     season_cached: bool = False
+    formal_season: int | None = None
 
 
 @dataclass(frozen=True)
@@ -406,6 +408,7 @@ class _CheckOutcome:
     failure: Exception | None = None
     view: SeasonView | None = None
     season_cached: bool = False
+    formal_season: int | None = None
 
 
 class GitHubProductionSource:
@@ -808,6 +811,7 @@ class ArenaComponentManager:
         text_reference_path: Path | None = None,
         update_timeout_seconds: float = DEFAULT_UPDATE_TIMEOUT_SECONDS,
         season_fetch: Callable[[], bytes] | None = None,
+        include_packaged_seasons: bool = False,
     ) -> None:
         if not math.isfinite(update_timeout_seconds) or update_timeout_seconds <= 0:
             raise ValueError("update timeout must be finite and positive")
@@ -815,6 +819,7 @@ class ArenaComponentManager:
         self.cache_root = cache_root.resolve()
         self.source = source or GitHubProductionSource()
         self.season_fetch = season_fetch
+        self.include_packaged_seasons = include_packaged_seasons
         self.host_revision = host_revision or _detect_host_revision()
         self.builder = builder
         self._uses_default_validator = validator is None
@@ -982,6 +987,30 @@ class ArenaComponentManager:
         threading.Thread(target=fetch, name="Arena season table", daemon=True).start()
         return result
 
+    def _with_packaged_season(self, outcome: _CheckOutcome) -> _CheckOutcome:
+        """Select live game rules without changing any RIS identity or remote observation."""
+        base = outcome.bundle
+        if (not self.include_packaged_seasons or base.latest_season < 57 or outcome.p_item_coverage_update_failed
+                or (outcome.remote_latest_season or 0) > base.latest_season):
+            return outcome
+        # A later preview may be selected explicitly but must not displace a formal season.
+        formal = max((n for n in base.catalog.seasons if n >= 58 and not base.catalog.resolve(n).preview),
+                     default=58)
+        outcome = replace(outcome, formal_season=formal)
+        if 58 in base.catalog.seasons:
+            # Never replace an official release, or combine mixed formal/preview data.
+            if not all(stage.preview for stage in base.catalog.resolve(58).stages):
+                return outcome
+        if 57 not in base.catalog.seasons or base.catalog.resolve(57).preview:
+            return outcome
+        try:
+            view = build_view(base.path, self.cache_root, released_58_rows(), 58, timeout=4.0, packaged=True)
+        except Exception as error:
+            _log_component_failure("packaged_season", error, season=58)
+            # Keep explicit historical replay available but never run "latest" on 57.
+            return outcome
+        return replace(outcome, bundle=replace(base, catalog=view.catalog, path=view.path), view=view)
+
     def _with_season_supplement(
         self, outcome: _CheckOutcome, pending: Future[bytes] | None, budget: _UpdateBudget, selection: str | int,
     ) -> _CheckOutcome:
@@ -990,7 +1019,9 @@ class ArenaComponentManager:
                 or (outcome.remote_latest_season or 0) > base.latest_season
                 or base.catalog.resolve().preview or not budget.remaining()):
             return outcome
-        number = base.latest_season + 1
+        number = base.catalog.resolve().season + 1
+        if outcome.formal_season is not None and number <= outcome.formal_season:
+            return outcome
         cache = self.cache_root / "unoeins-contest.csv"
         cached = False
         try:
@@ -999,7 +1030,7 @@ class ArenaComponentManager:
                 # after it. Never hold up a newly published original season.
                 available = budget.remaining()
                 left = max(0.0, SEASON_FETCH_SECONDS - (budget.timeout - available))
-                if type(selection) is int and selection < base.latest_season:
+                if outcome.view is not None or (type(selection) is int and selection < base.latest_season):
                     left = 0.0
                 data = pending.result(timeout=min(available, left))
             except Exception as error:
@@ -1034,6 +1065,10 @@ class ArenaComponentManager:
             return replace(
                 outcome, bundle=replace(base, catalog=view.catalog, path=view.path), view=view,
                 season_cached=cached,
+                formal_season=(
+                    number if outcome.formal_season and not cached and not view.season.preview
+                    else outcome.formal_season
+                ),
             )
         except Exception as error:
             _log_component_failure("season_supplement", error, season=number)
@@ -1070,6 +1105,7 @@ class ArenaComponentManager:
                     update_activated=False,
                     warnings=("RIS 尚未检查更新，使用本地资源；请核对期数。",),
                 )
+                outcome = self._with_packaged_season(outcome)
         return _resolve_selection(outcome, selection)
 
     def resolve(
@@ -1126,6 +1162,7 @@ class ArenaComponentManager:
                         outcome, update_activated=outcome.update_activated or local_text.update_activated,
                         warnings=tuple(dict.fromkeys(local_text.warnings + outcome.warnings)),
                     )
+                outcome = self._with_packaged_season(outcome)
                 outcome = self._with_season_supplement(outcome, season_check, budget, selection)
                 self._checks[baseline] = outcome
                 if outcome.failure is not None:
@@ -1169,7 +1206,7 @@ class ArenaComponentManager:
                     action = "已更新" if outcome.update_activated else "已是当前生产版本"
                     _log_component_update_notice(
                         f"RIS 竞技场资源{action}，最新第 {latest.season} 期"
-                        f"（{'预览' if latest.preview else '正式'}）；检查用时 {time.monotonic() - started:.1f} 秒。"
+                        f"（{'预览' if latest.preview or latest.packaged else '正式'}）；检查用时 {time.monotonic() - started:.1f} 秒。"
                         + (_supplement_notice(outcome) if outcome.view else ""),
                         recovered=True,
                     )
@@ -1985,7 +2022,10 @@ def _detect_host_revision() -> str:
 
 def _resolve_selection(outcome: _CheckOutcome, selection: str | int) -> ArenaComponentResolution:
     try:
-        season = outcome.bundle.catalog.resolve(selection)
+        requested = outcome.formal_season if selection == "latest" and outcome.formal_season else selection
+        season = outcome.bundle.catalog.resolve(requested)
+        if outcome.formal_season is not None and season.season == 58 and season.preview:
+            raise StageCatalogError("no validated formal rules for the selected season")
     except StageCatalogError as error:
         raise ArenaComponentError(f"active arena component cannot resolve the selected season: {error}") from error
     if (
@@ -2016,16 +2056,19 @@ def _resolve_selection(outcome: _CheckOutcome, selection: str | int) -> ArenaCom
         status=outcome.status,
         update_activated=outcome.update_activated,
         warnings=outcome.warnings + (
-            (_supplement_notice(outcome),) if outcome.view and season == outcome.view.season else ()
+            (_supplement_notice(outcome, season),) if outcome.view and season.supplemental else ()
         ),
         season_view=outcome.view,
         season_cached=outcome.season_cached,
+        formal_season=outcome.formal_season,
     )
 
 
-def _supplement_notice(outcome: _CheckOutcome) -> str:
+def _supplement_notice(outcome: _CheckOutcome, season: ContestSeasonDefinition | None = None) -> str:
     assert outcome.view is not None
-    season = outcome.view.season
+    season = season or outcome.view.season
+    if season.packaged:
+        return f" 第 {season.season} 期已开赛，使用随包的正式期舞台和 RIS 引擎。"
     status = "预览，回合分配待核实" if season.preview else "非预览"
     source = "unoeins 本地缓存" if outcome.season_cached else "unoeins"
     detail = " 已按第 2 次进入全力触发校正计数。" if outcome.view.count_adjusted else ""
@@ -2036,7 +2079,7 @@ def _fetch_unoeins_stages() -> bytes:
     return GitHubProductionSource._request_bytes(STAGES_URL, timeout=3.0, maximum=MAX_STAGE_BYTES)
 
 
-_DEFAULT_MANAGER = ArenaComponentManager(season_fetch=_fetch_unoeins_stages)
+_DEFAULT_MANAGER = ArenaComponentManager(season_fetch=_fetch_unoeins_stages, include_packaged_seasons=True)
 _DEFAULT_SEASON_UI = ArenaSeasonUiSynchronizer(PROJECT_ROOT / "interface.json")
 
 

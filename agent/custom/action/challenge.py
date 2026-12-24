@@ -289,7 +289,9 @@ class ArenaOwnScoreRecalculate(CustomAction):
                 latest = resolve_arena_component(config.bundle_dir, "latest")
                 if latest.bundle_dir != component.bundle_dir or latest.commit != component.commit:
                     raise ArenaComponentError("the RIS component changed during the own-score task")
-                return latest.season
+                if latest.season.preview:
+                    return latest.season
+                return _preparation_preview(latest)
 
             reported_season = False
 
@@ -915,16 +917,17 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
     # Keep the original remote metadata intact. Only fresh, complete non-preview
     # rows may extend the daily selection beyond the confirmed RIS season.
     view = getattr(component, "season_view", None)
-    target = getattr(component, "remote_latest_season", None)
-    if (view is not None and not component.season_cached and not view.season.preview
+    formal = getattr(component, "formal_season", None)
+    target = formal or getattr(component, "remote_latest_season", None)
+    if (formal is None and view is not None and not component.season_cached and not view.season.preview
             and target is not None and view.season.season == target + 1):
         target = view.season.season
+    current = (component.status in {"current", "updated", "text_updated"}
+               and component.remote_commit and component.remote_commit == component.commit)
     if (
         state is None
         or not isinstance(config.season, int)
-        or component.status not in {"current", "updated", "text_updated"}
-        or not component.remote_commit
-        or component.remote_commit != component.commit
+        or (not current and formal != 58)
         or target is None
         or target <= config.season
     ):
@@ -957,10 +960,24 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
         user_logger.warning(f"本次每日挑战使用第 {latest.season.season} 期，客户端未确认保存期数。")
     else:
         source = "unoeins" if view is not None and latest.season == view.season else "RIS"
+        if getattr(latest.season, "packaged", False) is True:
+            source = "随包赛程"
         user_logger.info(f"{source} 最新正式期为第 {latest.season.season} 期，每日挑战已从第 {config.season} 期切换。")
     cancellation_for(context).check()
     state.daily_formal_component = latest
     return latest
+
+
+def _preparation_preview(component: ArenaComponentResolution):
+    """A confirmed future preparation page can use the next preview, never a live season."""
+    upcoming = ContestStageCatalog.from_bundle(component.bundle_dir).resolve_upcoming_preview()
+    formal = getattr(component, "formal_season", None)
+    if formal is not None:
+        if upcoming.season != formal + 1 or component.season.season != formal:
+            raise ArenaComponentError("当前预览期未衔接已确认的正式期")
+    elif upcoming != component.season:
+        raise ArenaComponentError("当前 RIS 组件的预览期不一致")
+    return upcoming
 
 
 @AgentServer.custom_action("ChallengeAdvancePreparationSeason")
@@ -981,9 +998,7 @@ class ChallengeAdvancePreparationSeason(CustomAction):
                 raise ArenaComponentError("本次未确认 RIS 生产版本已启用")
             if getattr(component, "season_cached", False) is True:
                 raise ArenaComponentError("未刷新备用赛季表，保留原期数")
-            upcoming = ContestStageCatalog.from_bundle(component.bundle_dir).resolve_upcoming_preview()
-            if upcoming != component.season:
-                raise ArenaComponentError("当前 RIS 组件的预览期不一致")
+            upcoming = _preparation_preview(component)
             if isinstance(config.season, int) and config.season >= upcoming.season:
                 return True
             _save_daily_challenge_season(context, config.season, upcoming.season)

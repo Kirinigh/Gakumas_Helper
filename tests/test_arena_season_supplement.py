@@ -435,3 +435,196 @@ def test_only_fresh_nonpreview_supplement_can_advance_daily(selected, preview, o
         save.assert_called_once_with(context, selected, expected)
     else:
         save.assert_not_called()
+
+
+def issued_actions():
+    """Use the production selectors without importing the game or any controller."""
+    names = {"_resolve_daily_challenge_component", "_preparation_preview"}
+    path = Path(__file__).resolve().parents[1] / "agent/custom/action/challenge.py"
+    nodes = [item for item in ast.parse(path.read_bytes()).body if getattr(item, "name", None) in names]
+    state = SimpleNamespace(daily_formal_component=None)
+    env = {
+        "Mapping": Mapping, "json": json, "resolve_arena_component": component.resolve_arena_component,
+        "ContestStageCatalog": ContestStageCatalog, "ArenaComponentError": component.ArenaComponentError,
+        "user_logger": Mock(), "arena_task_log": SimpleNamespace(current=lambda context: state),
+        "cancellation_for": Mock(), "_save_daily_challenge_season": Mock(),
+    }
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), env)
+    return SimpleNamespace(daily=env["_resolve_daily_challenge_component"], upcoming=env["_preparation_preview"],
+                           save=env["_save_daily_challenge_season"])
+
+
+def test_bundled_58_is_live_offline_before_discovery_with_no_fork_or_cached_tables(setup):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    old = (a.base / CATALOG_RELATIVE_PATH).read_bytes()
+    latest = a.manager.resolve_local(a.base, "latest")
+    assert latest.season.packaged and not latest.season.preview
+    assert latest.formal_season == latest.season.season == 58 and latest.remote_latest_season is None
+    assert latest.season.stage_ids == (221, 222, 223)
+    assert [(stage.plan, sum(stage.turn_counts), stage.criteria) for stage in latest.season.stages] == [
+        ("sense", 12, (0.35, 0.45, 0.2)), ("logic", 8, (0.2, 0.45, 0.35)), ("anomaly", 12, (0.2, 0.45, 0.35)),
+    ]
+    assert set(latest.season_view.score_rules) == {221, 222, 223}
+    assert latest.commit == BASE_COMMIT and latest.remote_commit is None
+    assert a.source.discovery_calls == a.fetch.call_count == 0
+    assert not (a.manager.cache_root / "unoeins-contest.csv").exists()
+    assert json.loads((latest.bundle_dir / "manifest.json").read_bytes())["season_supplement"]["source"] == "gkh"
+    assert (a.base / CATALOG_RELATIVE_PATH).read_bytes() == old
+    with pytest.raises(supplement.StageCatalogError):
+        issued_actions().upcoming(latest)
+
+
+@pytest.mark.parametrize(
+    ("selected", "advance", "offline", "expected"),
+    [(57, True, False, 58), (57, True, True, 58), (57, False, False, 57), (57, False, True, 57),
+     (58, True, False, 58), ("latest", False, True, 58)],
+)
+def test_daily_upgrade_is_opt_in_and_points_use_the_resolved_period(setup, selected, advance, offline, expected):
+    from agent.arena_winrate.task_log import ArenaTaskLog
+    from agent.arena_winrate.rating_strategy import RatingStrategy
+
+    a = setup
+    a.manager.include_packaged_seasons = True
+    if offline:
+        a.source.discover_production_commit = Mock(side_effect=TimeoutError("offline"))
+        a.manager.season_fetch = None
+    actions = issued_actions()
+    context = Mock()
+    context.get_node_data.return_value = {"attach": {"advance_formal_season": advance}}
+    cfg = SimpleNamespace(bundle_dir=a.base, season=selected)
+    for _ in range(2):
+        result = actions.daily(context, cfg)
+        assert result.season.season == expected and not result.season.preview
+        assert result.remote_latest_season == (None if offline else 57)
+    if selected == 57 and advance:
+        actions.save.assert_called_once_with(context, 57, 58)
+    else:
+        actions.save.assert_not_called()
+    assert component.resolve_arena_component(a.base, 57).season.stage_ids == (218, 219, 220)
+    assert not (a.manager.cache_root / "active.json").exists()
+    log = Mock()
+    ArenaTaskLog().season_selected(context, result.season, selected, log, standalone=True)
+    assert ("随包舞台" in log.info.call_args.args[0]) == (expected == 58)
+    store = Mock()
+    store.rating_history.return_value = []
+    policy = RatingStrategy("expected_pt", contest_day="2026-12-24", season=result.season.season, store=store)
+    policy.observe({"total": 3122, "attempts": 4, "season_end": "2026/12/31 04:59", "win_previews": [151, 124, 88]})
+    store.rating_history.assert_called_once_with("2026-12-24", expected, "2026/12/31 04:59")
+
+
+def test_future_preview_is_only_for_explicit_selection_or_confirmed_preparation(setup):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    a.fetch.return_value = table([
+        row.replace(f"{221 + i},contest,58", f"{224 + i},contest,59") for i, row in enumerate(ROWS)
+    ])
+    # A complete fresh table is available while the checked RIS component still ends at S57.
+    ready = component.Future()
+    ready.set_result(a.fetch.return_value)
+    a.manager._start_season_check = Mock(return_value=ready)
+    latest = component.resolve_arena_component(a.base, "latest")
+    fixed = component.resolve_arena_component(a.base, 59)
+    assert latest.formal_season == latest.season.season == 58 and latest.season.packaged
+    assert fixed.season.preview and fixed.season.stage_ids == (224, 225, 226)
+    assert issued_actions().upcoming(latest) == fixed.season
+    assert set(latest.season_view.score_rules) == set(range(221, 227))
+    assert latest.remote_latest_season == 57
+    assert "随包" in latest.warnings[-1] and "unoeins" in fixed.warnings[-1]
+
+
+def test_ris_formal_58_reclaims_the_same_ids_and_later_ris_preview_is_not_latest(setup):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    active = component.resolve_arena_component(a.base, "latest")
+    assert active.season.packaged
+    a.source.commit, a.source.latest = REMOTE_COMMIT, 58
+    component.reset_failed_arena_component_checks()
+    official = component.resolve_arena_component(a.base, "latest")
+    assert official.season.stage_ids == active.season.stage_ids and not official.season.supplemental
+    assert official.season.stages[2].effects == "official" and official.commit == REMOTE_COMMIT
+    assert official.remote_latest_season == 58 and official.season_view is None
+    rows = [dict(row, preview=row["season"] == 59) for row in primary_rows(59)]
+    preview = a.base.parent / "ris-preview"
+    primary(preview, BASE_COMMIT, 59)
+    (preview / CATALOG_RELATIVE_PATH).write_text(json.dumps(rows), encoding="utf-8")
+    other = component.ArenaComponentManager(
+        cache_root=a.base.parent / "isolated", include_packaged_seasons=True, validator=inspect_validator,
+    )
+    latest = other.resolve_local(preview, "latest")
+    assert latest.season.season == 58 and not latest.season.preview and not latest.season.supplemental
+    assert issued_actions().upcoming(latest) == other.resolve_local(preview, 59).season
+
+
+def test_ris_58_preview_cannot_downgrade_the_local_live_season(setup):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    preview = [dict(row, preview=row["season"] == 58) for row in primary_rows(58)]
+    path = a.base / CATALOG_RELATIVE_PATH
+    path.write_text(json.dumps(preview), encoding="utf-8")
+    current = component.resolve_arena_component(a.base, "latest")
+    assert current.season.packaged and current.season.season == 58 and not current.season.preview
+    assert json.loads(path.read_bytes()) == preview
+    assert current.remote_latest_season == 58 and current.season.stages[2].effects != "official"
+    with pytest.raises(supplement.StageCatalogError):
+        issued_actions().upcoming(current)
+
+
+def test_bad_local_rules_cannot_run_a_daily_58_request_as_57_or_as_a_preview(setup):
+    setup.manager.include_packaged_seasons = True
+    setup.probe.side_effect = ValueError("unsupported rule")
+    assert component.resolve_arena_component(setup.base, 57).season.season == 57
+    for requested in (58, "latest"):
+        with pytest.raises(component.ArenaComponentError):
+            component.resolve_arena_component(setup.base, requested)
+    context = Mock()
+    context.get_node_data.return_value = {"attach": {"advance_formal_season": True}}
+    with pytest.raises(component.ArenaComponentError):
+        issued_actions().daily(context, SimpleNamespace(bundle_dir=setup.base, season=57))
+
+
+@pytest.mark.parametrize("situation", ["preview57", "missing57", "mixed58", "occupied"])
+def test_incompatible_58_does_not_overwrite_or_run_the_wrong_formal_season(setup, situation):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    rows = primary_rows(58 if situation in {"missing57", "mixed58"} else 57)
+    for row in rows:
+        if situation == "preview57" and row["season"] == 57:
+            row["preview"] = True
+        if situation == "missing57" and row["season"] == 58:
+            row["preview"] = True
+        if situation == "mixed58" and row["id"] == 223:
+            row["preview"] = True
+    if situation == "occupied":
+        rows.append({"type": "idolRoad", "id": 221})
+    if situation == "missing57":
+        rows = [row for row in rows if row["season"] != 57]
+    path = a.base / CATALOG_RELATIVE_PATH
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    for selected in ["latest", 58]:
+        with pytest.raises(component.ArenaComponentError):
+            component.resolve_arena_component(a.base, selected)
+    assert json.loads(path.read_bytes()) == rows and not (a.manager.cache_root / "active.json").exists()
+
+
+def test_offline_58_obeys_process_retry_budget_and_official_release_can_reclaim_after_reset(setup):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    a.manager.season_fetch = None
+    a.source.discover_production_commit = Mock(side_effect=TimeoutError("offline"))
+    first = component.resolve_arena_component(a.base, "latest")
+    assert first.season.packaged and first.remote_commit is None
+    attempts = a.source.discover_production_commit.call_count
+    assert attempts == 1 + component.FAILED_CHECK_RETRIES
+    component.reset_failed_arena_component_checks()
+    offline = component.resolve_arena_component(a.base, "latest")
+    assert offline.bundle_dir == first.bundle_dir and a.source.discover_production_commit.call_count == attempts
+    a.manager.reset_failed_checks()
+    a.source.commit, a.source.latest = REMOTE_COMMIT, 59
+    a.source.discover_production_commit = Mock(return_value=REMOTE_COMMIT)
+    component.reset_failed_arena_component_checks()
+    newer = component.resolve_arena_component(a.base, "latest")
+    assert newer.season.season == newer.formal_season == newer.remote_latest_season == 59
+    assert newer.season_view is None and newer.commit == REMOTE_COMMIT
+    assert component.resolve_arena_component(a.base, 58).season.stages[0].effects == "official"
+    assert first.season.packaged and first.bundle_dir.is_dir()

@@ -239,13 +239,13 @@
       "dynamic_cases": true,
       "label": "$竞技场赛季",
       "description": "$竞技场期数选择说明",
-      "default_case": "season-57",
+      "default_case": "season-58",
       "cases": [
         {
           "name": "latest",
           "label": "$竞技场最新期格式",
           "label_args": {
-            "season": "57"
+            "season": "58"
           },
           "pipeline_override": {
             "ChallengeSeasonConfig": {
@@ -254,7 +254,7 @@
               }
             }
           },
-          "replacement_case": "season-57"
+          "replacement_case": "season-58"
         },
         {
           "name": "season-50",
@@ -1050,6 +1050,20 @@
             "ChallengeSeasonConfig": {
               "attach": {
                 "season": 57
+              }
+            }
+          }
+        },
+        {
+          "name": "season-58",
+          "label": "$竞技场固定期格式",
+          "label_args": {
+            "season": "58"
+          },
+          "pipeline_override": {
+            "ChallengeSeasonConfig": {
+              "attach": {
+                "season": 58
               }
             }
           }

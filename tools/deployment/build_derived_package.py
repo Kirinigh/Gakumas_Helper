@@ -759,14 +759,51 @@ def _load_contest_stage_catalog(stages_path: Path) -> dict[int, dict[int, bool]]
     return contest_stages
 
 
+def _release_arena_catalog(root: Path, stages_path: Path) -> dict[int, dict[int, bool]]:
+    """Validate the same local schedule used on first run, leaving the RIS input intact."""
+    seasons = _load_contest_stage_catalog(stages_path)
+    if 58 in seasons and not any(seasons[58].values()):
+        return seasons
+    module = Path("agent/arena_winrate/season_supplement.py")
+    if not (root / module).is_file() or 57 not in seasons or any(seasons[57].values()):
+        return seasons
+    if 58 in seasons and not all(seasons[58].values()):
+        raise BuildError("mixed preview and formal stages in season 58")
+    # Load only the trusted build tools' source, never import a candidate's Python code.
+    from agent.arena_winrate import season_supplement as supplement
+    from agent.arena_winrate.stages import StageCatalogError
+
+    if (root / module).read_text(encoding="utf-8") != Path(supplement.__file__).read_text(encoding="utf-8"):
+        raise BuildError("candidate contest schedule differs from the release source")
+    rows = json.loads(stages_path.read_text(encoding="utf-8"))
+    occupied = {row["id"] for row in rows if not (
+        row.get("type") == "contest" and row.get("season") == 58
+    )}
+    try:
+        definition = supplement.validate_season(supplement.released_58_rows(), 58, occupied, source="gkh")
+    except StageCatalogError as error:
+        raise BuildError("invalid packaged contest season") from error
+    if definition.preview or not definition.packaged:
+        raise BuildError("unexpected packaged season origin or status")
+    seasons[58] = {stage.stage_number: stage.preview for stage in definition.stages}
+    return seasons
+
+
+def _latest_arena_season(contest_stages: dict[int, dict[int, bool]]) -> int:
+    return max(
+        (season for season, flags in contest_stages.items() if not any(flags.values())),
+        default=max(contest_stages),
+    )
+
+
 def _expected_arena_period_cases(
     contest_stages: dict[int, dict[int, bool]],
 ) -> list[dict[str, Any]]:
-    latest_season = max(contest_stages)
+    latest_season = _latest_arena_season(contest_stages)
     recent_formal = max(
         (season for season, flags in contest_stages.items() if not any(flags.values())),
         default=None,
-    ) if any(contest_stages[latest_season].values()) else None
+    ) if any(contest_stages[max(contest_stages)].values()) else None
 
     def make_case(selection: str | int, *, season: int) -> dict[str, Any]:
         preview = any(contest_stages[season].values())
@@ -812,7 +849,7 @@ def _synchronize_arena_period_selector(
 ) -> int:
     """Generate the release selector and latest label from the fixed catalog."""
 
-    contest_stages = _load_contest_stage_catalog(stages_path)
+    contest_stages = _release_arena_catalog(root, stages_path)
     options = interface.get("option")
     period = options.get("竞技场期数") if isinstance(options, dict) else None
     if period is None or period.get("type") != "select":
@@ -827,11 +864,11 @@ def _synchronize_arena_period_selector(
     # same order in release packages, whose updater does not migrate saved indices.
     cases = [expected.pop(name) for name in names]
     cases.extend(sorted(expected.values(), key=lambda case: int(case["name"].removeprefix("season-"))))
-    period["default_case"] = f"season-{max(contest_stages)}"
+    period["default_case"] = f"season-{_latest_arena_season(contest_stages)}"
     period["dynamic_cases"] = True
     period["cases"] = cases
 
-    latest_season = max(contest_stages)
+    latest_season = _latest_arena_season(contest_stages)
     latest_labels = {
         "zh-CN.json": f"最新（第 {latest_season} 期" + ("，预览）" if any(contest_stages[latest_season].values()) else "）"),
         "zh-Hant.json": f"最新（第 {latest_season} 期" + ("，預覽）" if any(contest_stages[latest_season].values()) else "）"),
@@ -859,7 +896,7 @@ def _validate_arena_period_selector(root: Path, interface: dict[str, Any]) -> No
         / "json"
         / "stages.json"
     )
-    contest_stages = _load_contest_stage_catalog(stages_path)
+    contest_stages = _release_arena_catalog(root, stages_path)
 
     options = interface.get("option")
     period = options.get("竞技场期数") if isinstance(options, dict) else None
@@ -872,11 +909,11 @@ def _validate_arena_period_selector(root: Path, interface: dict[str, Any]) -> No
             or not cases or cases[0].get("name") != "latest"
             or {case.get("name"): case for case in cases}
             != {case["name"]: case for case in expected_cases}
-            or period.get("default_case") != f"season-{max(contest_stages)}"
+            or period.get("default_case") != f"season-{_latest_arena_season(contest_stages)}"
             or period.get("dynamic_cases") is not True):
         raise BuildError("candidate arena period selector differs from the engine catalog")
 
-    latest_season = max(contest_stages)
+    latest_season = _latest_arena_season(contest_stages)
     expected_labels = {
         "zh-CN.json": f"最新（第 {latest_season} 期" + ("，预览）" if any(contest_stages[latest_season].values()) else "）"),
         "zh-Hant.json": f"最新（第 {latest_season} 期" + ("，預覽）" if any(contest_stages[latest_season].values()) else "）"),

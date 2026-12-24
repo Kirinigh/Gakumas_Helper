@@ -49,28 +49,30 @@ def next_contest_rows(data: bytes, season: int) -> list[dict]:
     return result
 
 
-def validate_season(rows: list[dict], season: int, occupied: set[int]) -> ContestSeasonDefinition:
-    if len(rows) != 3 or any(row.get("type") != "contest" or row.get("seasonSource") != "unoeins" for row in rows):
-        raise StageCatalogError("unoeins must supply all three contest stages")
+def validate_season(
+    rows: list[dict], season: int, occupied: set[int], *, source: str = "unoeins",
+) -> ContestSeasonDefinition:
+    if len(rows) != 3 or any(row.get("type") != "contest" or row.get("seasonSource") != source for row in rows):
+        raise StageCatalogError("supplement must supply all three contest stages")
     definition = ContestStageCatalog.from_rows(rows).resolve(season)
     ids = definition.stage_ids
     if len(set(ids)) != 3 or occupied.intersection(ids) or max(ids) >= 2**53:
-        raise StageCatalogError("duplicate or conflicting unoeins stage IDs")
+        raise StageCatalogError("duplicate or conflicting supplemental stage IDs")
     if len({stage.preview for stage in definition.stages}) != 1:
-        raise StageCatalogError("inconsistent unoeins preview flags")
+        raise StageCatalogError("inconsistent supplemental preview flags")
     for stage in definition.stages:
         if stage.plan not in {"sense", "logic", "anomaly", "free"} or not stage.effects.strip():
-            raise StageCatalogError("unsupported unoeins stage plan or effects")
+            raise StageCatalogError("unsupported supplemental stage plan or effects")
         # Judging weights are multipliers (historical totals include 0.99 and
         # 1.10). Only the first-turn probabilities must form a distribution.
         if not any(stage.criteria) or not all(0 <= value <= 1 for value in stage.criteria):
-            raise StageCatalogError("invalid unoeins stage weights")
+            raise StageCatalogError("invalid supplemental stage weights")
         if (not all(0 <= value <= 1 for value in stage.first_turns)
                 or not math.isclose(sum(stage.first_turns), 1, abs_tol=1e-6)):
-            raise StageCatalogError("invalid unoeins first-turn probabilities")
+            raise StageCatalogError("invalid supplemental first-turn probabilities")
         if (min(stage.turn_counts) < 0 or not 1 <= sum(stage.turn_counts) <= 100
                 or any(first and not count for first, count in zip(stage.first_turns, stage.turn_counts, strict=True))):
-            raise StageCatalogError("invalid unoeins turn counts")
+            raise StageCatalogError("invalid supplemental turn counts")
     return definition
 
 
@@ -92,7 +94,8 @@ class SeasonView:
                 "turnCounts": list(stage.turn_counts), "firstTurns": list(stage.first_turns),
                 "effects": stage.effects,
             }
-            for stage in self.season.stages
+            for number in self.catalog.seasons
+            for stage in self.catalog.resolve(number).stages if stage.season_source != "ris"
         }
 
     @property
@@ -122,6 +125,31 @@ _FULL_POWER_RULE = (
 _FULL_POWER_GROUP = _FULL_POWER_RULE.replace(
     "effect(fullPowerCharge)", "effect(fullPowerCharge) | effect(setFullPowerEffectBuff)",
 )
+
+
+def released_58_rows() -> list[dict]:
+    """Local schedule for the live S58 contest, separate from the RIS release/version.
+
+    Stage plans, totals and effects use pvp_rate_config-58 and its three P-items.
+    The per-attribute turn split and opening attribute are simulation assumptions
+    checked against unoeins/gakumas-tools, not a guarantee of the in-game order.
+    """
+    def stage(number: int, plan: str, turns: str, effect: str) -> dict:
+        return {
+            "id": 220 + number, "type": "contest", "season": 58, "stage": number,
+            "name": f"シーズン58 ステージ{number}", "round": "", "linkTurnCounts": "",
+            "seasonSource": "gkh", "preview": False, "plan": plan, "turnCounts": turns,
+            "criteria": "0.35,0.45,0.2" if number == 1 else "0.2,0.45,0.35",
+            "firstTurns": "0,1,0", "effects": effect,
+        }
+
+    return [
+        stage(1, "sense", "4,6,2",
+              "at:cardUsed { if:cardSourceType==pIdol { setConcentrationBuff(0.5,3) }; limit:4 }"),
+        stage(2, "logic", "2,4,2",
+              "at:cardUsed { if:cardSourceType==pIdol & motivation>=12 { motivation+=7 }; limit:4 }"),
+        stage(3, "anomaly", "2,6,4", _FULL_POWER_GROUP),
+    ]
 
 
 def _check_stages(path: Path, season: ContestSeasonDefinition, timeout: float) -> bool:
@@ -169,10 +197,23 @@ def _check_stages(path: Path, season: ContestSeasonDefinition, timeout: float) -
     return False
 
 
-def build_view(base: Path, root: Path, rows: list[dict], season: int, *, timeout: float) -> SeasonView:
+def build_view(base: Path, root: Path, rows: list[dict], season: int, *, timeout: float,
+               packaged: bool = False) -> SeasonView:
     """Do not edit the activated bundle, its manifest or its source CSV, even via hard links."""
     primary = json.loads((base / CATALOG_RELATIVE_PATH).read_text(encoding="utf-8"))
-    definition = validate_season(rows, season, {row["id"] for row in primary})
+    source = "gkh" if packaged else "unoeins"
+    if packaged:
+        if season != 58 or rows != released_58_rows():
+            raise StageCatalogError("unexpected packaged season")
+        # A pre-launch RIS S58 may coexist with the confirmed game schedule.
+        # Supersede only a complete preview, never an official RIS release.
+        prior = [row for row in primary if row["type"] == "contest" and row["season"] == 58]
+        if prior:
+            seen = ContestStageCatalog.from_rows(prior).resolve(58)
+            if not all(stage.preview for stage in seen.stages):
+                raise StageCatalogError("cannot supersede a non-preview contest stage")
+            primary = [row for row in primary if row not in prior]
+    definition = validate_season(rows, season, {row["id"] for row in primary}, source=source)
     third = definition.stages[2]
     if season == 58 and third.plan == "anomaly" and third.effects.split() == _FULL_POWER_RULE.split():
         rows = [dict(row, effects=_FULL_POWER_GROUP) if row["stage"] == 3 else row for row in rows]
@@ -194,7 +235,7 @@ def build_view(base: Path, root: Path, rows: list[dict], season: int, *, timeout
         # This ephemeral view cannot be activated or mistaken for a production update.
         for key in ("files", "csv_data", "production_handoff", "promotion", "component_update"):
             manifest.pop(key, None)
-        manifest["season_supplement"] = {"source": "unoeins", "season": season}
+        manifest["season_supplement"] = {"source": source, "season": season}
         (view.path / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
         if _check_stages(view.path, definition, timeout):
             effective = [

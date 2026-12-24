@@ -72,7 +72,9 @@ class ContestStageDefinition:
             turn_counts=turn_counts,
             first_turns=first_turns,
             effects=effects,
-            season_source="unoeins" if value.get("seasonSource") == "unoeins" else "ris",
+            season_source=(
+                value["seasonSource"] if value.get("seasonSource") in ("unoeins", "gkh") else "ris"
+            ),
         )
 
 
@@ -83,7 +85,11 @@ class ContestSeasonDefinition:
 
     @property
     def supplemental(self) -> bool:
-        return bool(self.stages) and all(stage.season_source == "unoeins" for stage in self.stages)
+        return bool(self.stages) and all(stage.season_source != "ris" for stage in self.stages)
+
+    @property
+    def packaged(self) -> bool:
+        return bool(self.stages) and all(stage.season_source == "gkh" for stage in self.stages)
 
     @property
     def stage_ids(self) -> tuple[int, int, int]:
