@@ -176,14 +176,17 @@ pub fn expand_turn(start: Branch, guide: &[Move], deadline: Instant) -> Vec<Bran
             continue;
         }
         let mut next = children(&mut branch.state, deadline);
-        // Keep breadth-first order until the queue comes within one
-        // sample of the visit limit. Then move only the known path's
-        // legal children forward, pushing the recorded command last
-        // so it is first in the deque. Menu answers are part of a Move.
-        let depth = branch.moves.len() - turn_start;
-        let on_route = depth < guide.len() && guide.starts_with(&branch.moves[turn_start..]);
-        let urgent = on_route && visited + queue.len() + next.len() > MAX_FRONTIER - MAX_LEAVES;
-        if urgent {
+        // Near the visit limit, also finish alternatives that changed
+        // only a menu answer. Generate legal moves from each actual state.
+        // Only an exact prefix can prioritize a recorded command.
+        let path = &branch.moves[turn_start..];
+        let depth = path.len();
+        let on_route = depth < guide.len() && guide.starts_with(path);
+        let urgent = depth < guide.len()
+            && visited + queue.len() + next.len() > MAX_FRONTIER - MAX_LEAVES
+            && path.iter().zip(guide).all(|(a, b)| a.action == b.action);
+        if urgent && on_route {
+            // Pushed last so it is first in the deque.
             next.sort_by_key(|(_, movement)| movement == &guide[depth]);
         } else if on_route && !guide[depth].selects.is_empty() {
             prefer_recorded_copy(&mut next, &guide[depth]);
