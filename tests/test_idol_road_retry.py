@@ -211,8 +211,7 @@ def test_sample_retry_checks_cost_and_selection_on_fresh_frame(battle, monkeypat
 
     battle.poll = poll
     check = Mock()
-    battle.click.side_effect = [101, 102]
-    assert battle.confirm_sample_retry(rebuild=rebuild, check=check) == 102
+    battle.confirm_sample_retry(rebuild=rebuild, check=check)
     assert {call.args[0] for call in battle.target.call_args_list} == {"IdolRoadSampleRetryConfirm"}
     assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == [
         "retry-rebuild-formation" if rebuild else "retry-same-formation", "retry-confirm"]
@@ -222,6 +221,7 @@ def test_sample_retry_checks_cost_and_selection_on_fresh_frame(battle, monkeypat
         with pytest.raises(ValueError, match="未点击"):
             battle.confirm_sample_retry(rebuild=rebuild, check=check)
     battle.click.assert_not_called()
+
 
 
 def test_sample_does_not_require_or_create_an_ordinary_floor_attempt():
@@ -234,27 +234,6 @@ def test_sample_does_not_require_or_create_an_ordinary_floor_attempt():
         idol_road_maa.IdolRoadMaaBattle.check_screen_retry_budget(host)
     host._screen_attempt_cache.screen_challenge.assert_called_once_with(retry=True)
 
-
-@pytest.mark.parametrize("rebuild", [False, True])
-@pytest.mark.parametrize(("ok_job", "error"), [(None, "缺少点击回执"), (111, "回执重复"), (101, "菜单回执重复")])
-def test_missing_or_reused_retry_receipt_stops_the_current_action(battle, monkeypatch, rebuild, ok_job, error):
-    guard = hiro_runtime.hiro_module("runtime.frame").Frame
-    data = dict(kind="retry_confirm", title="再挑戦確認", body="ステージを再挑戦しますか？進行中のデータは破棄されます")
-    monkeypatch.setattr(guard, "dialog", property(lambda _: data))
-    frame, contents = sample_dialog()
-    if not rebuild:
-        frame[1030:1044, 76:89] = 255
-        frame[1030:1044, 382:396] = (0, 122, 255)
-    battle.algorithm = "recorded"
-    battle.loadout = SimpleNamespace(overview=SimpleNamespace(layer=8), idol=SimpleNamespace(idol_card_id="idol-A"))
-    battle.target.return_value = (388, 1142, 173, 40)
-    battle.capture = lambda: frame
-    battle.ocr.return_value = contents
-    battle.click.side_effect = [111, ok_job]
-    battle.poll = lambda reader, purpose: reader(frame) or reader(frame)
-    with pytest.raises(ValueError, match=error):
-        battle.confirm_sample_retry(rebuild=rebuild, check=Mock(), menu_jobs=(101, 102))
-    assert battle.click.call_count == 2
 
 
 @pytest.mark.parametrize("footer", [
@@ -274,29 +253,25 @@ def test_sample_retry_uses_the_options_not_the_cancel_icon(footer):
     assert sample_retry_target(frame, ocr, rebuild=True, confirm=True, ok_box=ok) == (474, 1162)
 
 
-def test_sample_retry_ignores_only_background_rewards(monkeypatch):
-    from agent.live_decision.hiro_maa_exam import _check_sample_retry
 
-    frame, contents = sample_dialog()
+def test_sample_retry_uses_the_same_layout_crop_before_dispatch(battle, monkeypatch):
+    # The wider fee scan can segment the unselected radio as a separate "O".
+    frame, labels = sample_dialog()
+    radio = SimpleNamespace(text="O", box=(377, 1027, 32, 20))
+    sheet = [*labels, radio]
+    layout = list(labels)
     dialog = dict(kind="retry_confirm", title="再挑戦確認", body="ステージを再挑戦しますか？進行中のデータは破棄されます")
-    screen = SimpleNamespace(img=frame, dialog=dialog)
-    monkeypatch.setattr(hiro_runtime.hiro_module("runtime.guard"), "word_at", lambda *_: "OK")
-    extra = SimpleNamespace(text="チケットを消費", box=(112, 750, 166, 24))
-    host = SimpleNamespace(algorithm="recorded", target=Mock(return_value=(388, 1142, 173, 40)),
-                           ocr=Mock(return_value=[*contents, extra]))
-    _check_sample_retry(host, screen, (474, 1162), rebuild=True, confirm=True)
-    extra.box = (112, 1112, 166, 24)
-    for text in ("チケットを消費", "コイン 10", "10 pt", "×150", "× １５０"):
-        extra.text = text
-        with pytest.raises(ValueError, match="消耗"):
-            _check_sample_retry(host, screen, (474, 1162), rebuild=True, confirm=True)
+    monkeypatch.setattr(hiro_runtime.hiro_module("runtime.frame").Frame, "dialog", property(lambda _: dialog))
+    monkeypatch.setattr(hiro_runtime.hiro_module("runtime.guard"), "word_at", lambda *_: "")
+    battle.algorithm = "recorded"
+    battle.capture = lambda: frame
+    battle.target.return_value = (388, 1142, 173, 40)
+    battle.ocr.side_effect = lambda image, *, roi: sheet if roi[1] + roi[3] == 1240 else layout
+    battle.poll = lambda read, purpose: read(frame) or read(frame)
+    battle.click.side_effect = [101, 102]
+    battle.confirm_sample_retry(rebuild=True, check=Mock())
+    assert [c.args[0] for c in battle.click.call_args_list] == [(187, 1035), (474, 1162)]
 
 
-@pytest.mark.parametrize("jobs", [(True,), (None,), (11, 11), (11, 0), (11, False)])
-def test_sample_retry_requires_separate_menu_receipts(jobs):
-    host = SimpleNamespace(click=Mock(side_effect=jobs), poll=Mock(return_value=(30, 42)),
-                           check_screen_retry_budget=Mock(), confirm_sample_retry=Mock())
-    with pytest.raises(ValueError, match="回执"):
-        idol_road_maa.IdolRoadMaaBattle.retry_from_exam(host, 8, rebuild=False, check=Mock())
-    assert host.click.call_count == len(jobs)
-    host.confirm_sample_retry.assert_not_called()
+    assert battle.ocr.called
+    assert all(call.kwargs["roi"][1] + call.kwargs["roi"][3] != 1240 for call in battle.ocr.call_args_list)

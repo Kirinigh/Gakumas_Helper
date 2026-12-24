@@ -8,7 +8,6 @@ from agent.live_decision.idol_road_navigation import tower_game_day
 from .store import Archive
 from .engine import TowerEngine
 from .search import search
-from .worker import engine_paths
 from .seedlock import scanner_path
 from .formation import prepare_battle, read_formation
 from .navigation import navigate, target_name, matches_target
@@ -89,10 +88,8 @@ def run_task(options, connect, stopping, report):
                     break
             else:
                 raise ValueError("未找到对应目标的今日最高分打法，请先搜索")
-        if options.mode != "read":
-            engine_paths()
-            if options.relock:
-                scanner_path()
+        if options.relock and options.mode != "read":
+            scanner_path()
         target = options.idol or (target_name(chosen.document) if chosen else "")
         layer = options.layer or (chosen.document["layer"] if chosen else 0)
         battle = connect()

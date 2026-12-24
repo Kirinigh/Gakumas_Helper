@@ -64,8 +64,6 @@ def _card(slot, card):
     row = official_cards()[key]
     custom = {entry["id"]: entry["customize_count"] for entry in card.get("customizes", [])}
     options = row["produceCardCustomizeIds"]
-    if sum(custom.values()) > (row["maxCustomizeCount"] or 1):
-        raise ValueError(f"第 {slot + 1} 张技能卡定制总次数超出上限")
     if custom.keys() - set(options):
         raise ValueError(f"第 {slot + 1} 张技能卡定制分支不匹配")
     grows = []

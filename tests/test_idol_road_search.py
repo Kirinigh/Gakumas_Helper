@@ -272,8 +272,10 @@ def test_offline_task_uses_saved_deck_id_and_rejects_window_operations():
             Options.from_offline_task(nodes)
 
 
-def test_normal_and_high_score_share_short_and_expanded_maa_parameters():
-    from agent.idol_road_search.options import tower_action_params
+def test_normal_tower_still_accepts_short_and_expanded_maa_parameters():
+    from produce_action_stub import load_produce_module
+
+    tower_action_params = load_produce_module()._tower_action_params
 
     params = {"idol": "花海咲季"}
     node = {"action": {"param": {"custom_action_param": json.dumps(params)}}}
@@ -319,7 +321,7 @@ def test_replay_starts_from_home_despite_choice_colours(monkeypatch, ambiguous_c
     battle.poll.side_effect = lambda read, purpose: read(frame)
     battle.enter_challengeable_floor.return_value = 84
     assert navigation.navigate(battle, "花海咲季", 24, Mock()) == "formation"
-    battle.enter_idol_road.assert_called_once_with("花海咲季", high_score=True)
+    battle.enter_idol_road.assert_called_once_with("花海咲季")
     battle.enter_challengeable_floor.assert_called_once_with(requested_layer=24, idol="花海咲季")
 
     frame[580:626, 30:690] = (0, 160, 255)
@@ -454,10 +456,10 @@ def test_overlapped_plus_requires_a_unique_upgraded_form_in_the_deck():
 
 
 @pytest.mark.parametrize("name,value", [
-    ("threads", True), ("profile", 1.01), ("deck", " 01"), ("layer", "２"), ("seconds", "0"),
-    ("layer", None), ("relock", "false"), ("relock", 1), ("idol", False), ("idol", "  "),
+    ("threads", "65"), ("profile", "0"), ("deck", "-1"), ("layer", "1000"), ("seconds", "0"),
+    ("seconds", "100000"), ("deck", "not-a-number"),
 ])
-def test_maa_rejects_coerced_options(name, value):
+def test_maa_checks_ranges_after_parsing_options(name, value):
     inputs = dict(threads=1, profile=1, deck=0, layer=2, seconds=3, relock=False, idol="")
     inputs[name] = value
     nodes = {
@@ -470,16 +472,18 @@ def test_maa_rejects_coerced_options(name, value):
 
 
 def test_review_cannot_clear_a_newer_checkpoint(store, document, tmp_path):
+    from tools.idol_road.manage import clear_reviewed, checkpoint_info
+
     deck = store.save(document)
     store.checkpoint(deck, "today", dict(phase="play", in_flight=True))
     with closing(Archive(root=tmp_path, clock=lambda: "today")) as peer:
-        stale = peer.checkpoint_info()
+        stale = checkpoint_info(peer)
         current = dict(phase="play", in_flight=False, offset=1)
         store.checkpoint(deck, "today", current)
         with pytest.raises(ValueError, match="进度已变化"):
-            peer.clear_reviewed(stale)
+            clear_reviewed(peer, stale)
         assert peer.pending("today") == (deck, current)
-        peer.clear_reviewed(peer.checkpoint_info())
+        clear_reviewed(peer, checkpoint_info(peer))
     assert store.pending("today") is None
     assert store.db.execute("SELECT count(*) FROM results").fetchone()[0] == 0
 
@@ -528,7 +532,6 @@ def test_empty_profile_auto_reads_once_then_starts_first_sample(monkeypatch, sto
     monkeypatch.setattr(workflow, "read_formation", reader)
     monkeypatch.setattr(workflow, "TowerEngine", Mock(return_value=engine))
     monkeypatch.setattr(workflow, "prepare_battle", prepare)
-    monkeypatch.setattr(workflow, "engine_paths", Mock())
     monkeypatch.setattr(workflow, "scanner_path", scanner)
     monkeypatch.setattr(live, "Playback", Mock())
     monkeypatch.setattr(live, "hiro_maa_vision", lambda _: nullcontext())
@@ -546,7 +549,6 @@ def test_empty_profile_auto_reads_once_then_starts_first_sample(monkeypatch, sto
 def test_choice_page_without_a_matching_action_cannot_resume(monkeypatch, store):
     store.clock = tower_game_day
     monkeypatch.setattr(workflow, "Archive", lambda _: store)
-    monkeypatch.setattr(workflow, "engine_paths", Mock())
     monkeypatch.setattr(workflow, "navigate", Mock(return_value="choice"))
     battle = Mock()
     with pytest.raises(ValueError, match="选择弹窗"):

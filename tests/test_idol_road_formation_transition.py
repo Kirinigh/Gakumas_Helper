@@ -22,7 +22,6 @@ def reader(monkeypatch):
     battle.sequence = 10
     battle.image = frame()
     battle.tower_navigation = True
-    battle._observed_formation = None
     battle.log = lambda _: None
     events = []
     jobs = iter([101, 102])
@@ -66,37 +65,36 @@ def reader(monkeypatch):
     return battle, events, clock
 
 
-def test_page_back_uses_reobserved_arrow_only_once(reader):
+def test_page_back_waits_for_destination_without_an_extra_tap(reader):
     battle, events, _ = reader
     battle.image = frame(2)
     battle.frames = [(0.1, frame(2)), (2.1, frame(2)), (2.6, frame(2, x=264)),
                      (4., frame(2)), (5., frame(2)), (6., frame(0))]
     assert battle.show_page((262, 673), 1) is battle.frames[-1][1]
-    assert events == [('formation-page-1', (262, 673)), ('formation-page-1', (264, 673))]
+    assert events == [('formation-page-1', (262, 673))]
 
 
 @pytest.mark.parametrize('down', [False, True])
-def test_recovered_swipe_still_needs_stable_destination(reader, down):
+def test_single_swipe_needs_stable_destination(reader, down):
     battle, events, _ = reader
     start, end = (1, 2) if down else (2, 1)
     battle.image = frame(start)
     battle.frames = [(2.1, frame(start)), (2.6, frame(start)), (4., frame(start)), (5., frame(start)),
                      (6., frame(end)), (6.2, frame(end)), (6.5, frame(end))]
     assert battle.scroll_formation_deck(down) is battle.frames[-1][1]
-    assert len(events) == 2 and events[0] == events[1]
+    start_y, end_y = (583, 430) if down else (430, 583)
+    assert events == [('swipe', (550, start_y, 550, end_y, 350))]
 
 
 @pytest.mark.parametrize('block', [
-    'normal', 'ordinary-engine', 'different-layer', 'wrong-edge', 'changed-grid', 'dialog', 'tooltip',
+    'ordinary-engine', 'different-layer', 'wrong-edge', 'changed-grid', 'dialog', 'tooltip',
     'no-row', 'stopping', 'lost-frame', 'late', 'day-change', 'not-stable', 'no-swipe',
 ])
 def test_never_blindly_resend(reader, monkeypatch, block):
     battle, events, clock = reader
     last = frame()
     battle.frames = [(2.1, frame()), (2.6, last)]
-    if block == 'normal':
-        del battle._observed_formation
-    elif block == 'ordinary-engine':
+    if block == 'ordinary-engine':
         battle.algorithm = 'gakumas-engine'
     elif block == 'different-layer':
         last[0, 0, 1] = 25
@@ -132,17 +130,14 @@ def test_never_blindly_resend(reader, monkeypatch, block):
     assert len(events) == int(block != 'no-swipe')
 
 
-@pytest.mark.parametrize('jobs', [(True,), (0,), (101, 101)])
-def test_missing_or_duplicate_receipt_stops(reader, jobs):
+def test_controller_failure_stops_without_swiping_or_tapping_again(reader):
     battle, events, _ = reader
-    ids = iter(jobs)
-    battle.frames = [(2.1, frame()), (2.6, frame())]
 
-    def click(point, *, purpose):
-        events.append(point)
-        return next(ids)
+    def failed(*args):
+        events.append(args)
+        return SimpleNamespace(wait=lambda: SimpleNamespace(job_id=101, succeeded=False))
 
-    battle.click = click
-    with pytest.raises(ValueError, match='回执'):
-        battle.show_page((262, 673), 1)
-    assert len(events) == len(jobs)
+    battle.context.tasker.controller.post_swipe = failed
+    with pytest.raises(ValueError, match="formation_deck_scroll_failed"):
+        battle.scroll_formation_deck(True)
+    assert len(events) == 1

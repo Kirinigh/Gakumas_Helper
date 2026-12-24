@@ -10,7 +10,7 @@ import pytest
 from agent.live_decision import idol_road_choice
 from agent.idol_road_search import playback
 from agent.idol_road_search.engine import Face, Move, Selection
-from agent.live_decision.exam_loop import ExamNoProgress, ExamReobserved
+from agent.live_decision.exam_loop import ExamNoProgress
 from tests.test_idol_road_playback import Battle, Engine, position
 from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
 from agent.live_decision.high_score.contracts import ActionKind
@@ -29,25 +29,13 @@ def driver(monkeypatch):
     return playback.Playback(battle, Engine(), Mock(), Mock()), battle
 
 
-@pytest.mark.parametrize("field,value", [
-    ("algorithm", "uinet-2.1"), ("algorithm", "chinai"), ("native_session", object()),
-    ("native_rules", object()), ("guard_tower_controls", False), ("card_catalog", None),
-])
-def test_replay_rejects_a_host_switched_after_binding(driver, field, value):
-    player, battle = driver
-    setattr(battle, field, value)
-    with pytest.raises(ValueError, match="独立"):
-        player.dispatch(battle.state, Move(("play", 1)), (), current(battle))
-    assert not battle.events
-
-
 def test_reorder_keeps_original_position_and_new_physical_slot(driver):
     player, battle = driver
     source = battle.state
     screen = current(battle, hand=("b", "a"))
 
     def submit(before, action):
-        assert before is source and battle.live_screen is screen
+        assert before is None and battle.live_screen is screen
         assert (action.card_instance_id, action.source_slot) == ("right", 0)
         battle.click((140, 850), purpose="confirm-card")
 
@@ -57,20 +45,15 @@ def test_reorder_keeps_original_position_and_new_physical_slot(driver):
     assert player.pending_action is None and battle.events == ["play"]
 
 
-@pytest.mark.parametrize("invalid", ["wrong-score", "stale-frame", "status", "unplayable", "ended", "slot"])
-def test_inconsistent_live_evidence_rejects_dispatch(driver, invalid):
+@pytest.mark.parametrize("changes", [
+    dict(score=999), dict(turns=99), dict(attribute="visual"), dict(stamina=1),
+    dict(genki=99), dict(hand=("a", "a")), dict(playable=(0,)),
+])
+def test_inconsistent_live_evidence_rejects_dispatch(driver, changes):
     player, battle = driver
-    before = battle.state
-    if invalid == "ended":
-        before = replace(before, ended=True)
-    changes = {"wrong-score": dict(score=999), "stale-frame": dict(frame_id="other"),
-               "status": dict(statuses=(("good_impression_turns", 8),)),
-               "unplayable": dict(playable=(0,))}
     with pytest.raises(ValueError):
-        player.dispatch(before, Move(("play", -1 if invalid == "slot" else 1)), (),
-                        current(battle, **changes.get(invalid, {})))
+        player.dispatch(battle.state, Move(("play", 1)), (), current(battle, **changes))
     assert not battle.events
-
 
 def test_menu_cannot_guess_between_different_customizations(driver):
     player, battle = driver
@@ -92,27 +75,16 @@ def test_same_face_in_stable_order_keeps_the_planned_slot(driver):
     assert (action.card_instance_id, action.source_slot) == ("right", 1)
 
 
-@pytest.mark.parametrize("sent", [False, True])
-def test_reobserved_request_does_not_continue_to_a_dependent_menu(driver, sent):
+def test_failed_parent_action_does_not_continue_to_a_dependent_menu(driver):
     player, battle = driver
-    ask = Selection("copy", ("left",))
     menu = ("copy", 21, 3, 1, 1, (("left", "left", 1, "Hand"),))
-    original = battle.state
+    move = Move(("play", 1), (Selection("copy", ("left",)),))
     player._choice = Mock()
-
-    def submit(before, action):
-        assert before is original and action.card_instance_id == "right"
-        if sent:
-            battle.click((42, 820), purpose="select-card")
-        return ExamReobserved(before, dispatch_no_effect=True)
-
-    battle.click = Mock(return_value=68)
-    battle.submit = submit
-    with pytest.raises(ValueError, match="重读"):
-        player.dispatch(original, Move(("play", 1), (ask,)), [menu], current(battle))
-    assert battle.click.call_count == int(sent)
+    battle.submit = Mock(side_effect=ValueError("idol_road_maa_click_failed:select-card"))
+    with pytest.raises(ValueError, match="click_failed"):
+        player.dispatch(battle.state, move, [menu], current(battle))
+    battle.submit.assert_called_once()
     player._choice.assert_not_called()
-
 
 def test_unconfirmed_first_tap_is_not_dispatched_twice(driver):
     player, battle = driver
@@ -150,43 +122,27 @@ def test_skip_and_drink_use_the_same_controller_and_verified_prestate(driver, ac
         player.dispatch(before, Move(("end",)), (), screen)
         assert player.pending_action.kind is ActionKind.END_TURN
         assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == ["tower-route-skip"]
-    assert battle.live_screen is screen
+    assert battle.live_screen is (screen if action == "drink" else None)
 
 
-def test_changed_bottle_is_not_consumed(driver):
+@pytest.mark.parametrize("drinks,available", [((), ()), (((0, "x"),), ()), (((1, "x"),), (1,))])
+def test_missing_or_unavailable_bottle_is_not_consumed(driver, drinks, available):
     player, battle = driver
-    player.engine.document = {"drink_ids": ["x"]}
-    battle.kernel = SimpleNamespace(drinks={})
     with pytest.raises(ValueError, match="饮料"):
-        player.dispatch(battle.state, Move(("drink", 0)), (), current(battle, drinks=((0, "y"),), available_drinks=(0,)))
+        player.dispatch(battle.state, Move(("drink", 0)), (),
+                        current(battle, drinks=drinks, available_drinks=available))
     assert not battle.events
 
-
-def test_hidden_grade_updates_screen_passed_to_maa_without_overwriting_visible_titles():
+def test_overlap_uses_deck_grades_without_overwriting_raw_observations():
     battle = Battle()
-    battle.card_catalog.cards[("left", 0)] = ["base"]
+    battle.native_rules.cards[("left", 0)] = ["base"]
     player = playback.Playback(battle, Engine(), Mock(), Mock())
-    screen = current(battle, hand=("base", "base", "base", "base"), explicit_upgrade_slots=frozenset({1}))
-    boxes = ((10, 100, 100, 120), (70, 100, 100, 120), (130, 100, 100, 120), (270, 100, 100, 120))
-    screen = replace(screen, boxes=boxes)
-    assert screen.visible_titles == {2, 3}
-    resolved = player._overlaps(None, screen, ())
-    assert resolved.observation.hand == ("a", "base", "base", "base")
-    assert resolved.observation.estimated_upgrade_slots == {0}
-    assert screen.observation.hand[0] == "base"
-
-
-def test_common_overlap_reader_rechecks_faces_and_keeps_explicit_titles(driver):
-    player, battle = driver
-    screen = current(battle, hand=("a", "a", "b", "b"), explicit_upgrade_slots=frozenset({1}))
-    expected = replace(battle.state.frame, hand=(Face("left", 1),) + (Face("right", 1),) * 3)
-    corrected = replace(screen, observation=replace(screen.observation, hand=("b",) * 4))
-    battle.read_overlapping_forms = Mock(return_value=corrected)
-    result = player._overlaps("pixels", screen, [expected])
-    battle.read_overlapping_forms.assert_called_once_with("pixels", screen, Counter(a=1, b=3))
-    assert result.observation.hand == ("b", "a", "b", "b")
-    assert result.observation.estimated_upgrade_slots == {0}
-    assert player.matches(result, expected)
+    screen = current(battle, hand=("base",) * 4)
+    upgraded, plain = Face("left", 1), Face("left", 0)
+    assert player.hand(screen) == (upgraded, upgraded, upgraded, plain)
+    player.engine.faces = (plain, upgraded)
+    assert player.hand(screen) == (plain,) * 4
+    assert screen.observation.hand == ("base",) * 4
 
 
 def test_copy_uses_the_shared_choice_handler_after_parent_input(driver, monkeypatch):
@@ -275,7 +231,7 @@ def test_actual_host_rebinds_the_click_and_preserves_the_maa_guard(monkeypatch, 
     context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=ctrl))
     host = IdolRoadMaaBattle(context, lambda _: allowed, log=Mock())
     host.algorithm, host.guard_tower_controls = "recorded", True
-    host._recorded_cards = Battle().card_catalog
+    host.native_rules = Battle().native_rules
     host.ocr = lambda *_, **kwargs: ()
     host.capture()
     boxes = ((156, 884, 190, 250), (372, 884, 190, 250))

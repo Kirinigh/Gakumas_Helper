@@ -1536,10 +1536,26 @@ def _tower_target_stars(context):
     return 1 if settings.get('require_three_stars') is False else 3
 
 
-def _tower_action_params(node):
-    from agent.idol_road_search.options import tower_action_params
+def _tower_mapping(value):
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, dict):
+        raise ValueError("偶像之路任务参数格式错误")
+    return value
 
-    return tower_action_params(node)
+
+def _tower_action_params(node):
+    """Decode both the pipeline's short form and Maa's expanded action node."""
+    if node is None:
+        return {}
+    node = _tower_mapping(node)
+    action = node.get("action")
+    nested = _tower_mapping(action.get("param", {})) if isinstance(action, dict) else {}
+    values = [_tower_mapping(source["custom_action_param"]) for source in (node, nested)
+              if source.get("custom_action_param") is not None]
+    if len(values) == 2 and json.dumps(values[0], sort_keys=True) != json.dumps(values[1], sort_keys=True):
+        raise ValueError("偶像之路任务的两处操作参数不一致")
+    return values[0] if values else {}
 
 
 def _tower_attempt_limit(context):
@@ -1682,7 +1698,10 @@ class IdolRoadNavigate(CustomAction):
             if not idol:
                 return False
             navigation, _ = _open_idol_road_maa(context, _report_idol_road)
-            return _tower_step(context, argv, navigation, lambda: navigation.enter_idol_road(idol))
+            from agent.live_decision.exam_hud import battle_dialog_header
+
+            return _tower_step(context, argv, navigation, lambda: navigation.enter_idol_road(
+                idol, header=battle_dialog_header))
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             _report_idol_road_stop(context, '入场', error)
             return False

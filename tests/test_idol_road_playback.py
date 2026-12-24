@@ -59,7 +59,7 @@ RECORD = Route(50, 3, (Move(("play", 1)),) * 5)
 
 class Battle:
     algorithm = "recorded"
-    native_rules = native_session = None
+    native_session = None
     guard_tower_controls = True
     same_live = staticmethod(IdolRoadMaaBattle.same_live)
 
@@ -68,7 +68,7 @@ class Battle:
         return f"fixture-{self.state.index}"
 
     def __init__(self):
-        self.card_catalog = SimpleNamespace(cards={("left", 1): ["a"], ("right", 1): ["b"]})
+        self.native_rules = SimpleNamespace(cards={("left", 1): ["a"], ("right", 1): ["b"]})
         self.state = position(1, 0)
         self.events = []
         self.log = Mock()
@@ -123,7 +123,7 @@ class Battle:
         return len(self.events)
 
     def submit(self, before, action):
-        assert before == self.state and before.frame.remaining == self.live_screen.observation.turns
+        assert before is None and self.state.frame.remaining == self.live_screen.observation.turns
         assert action.card_instance_id == "right" and action.source_slot == 1
         self.click((450, 880), purpose="confirm-card")
 
@@ -185,12 +185,12 @@ def test_copy_rejects_different_edits_and_costs(first, second):
     assert not player.battle.events
 
 
-def test_feedback_mismatch_shows_both_card_names_and_stays_paused():
+def test_feedback_mismatch_shows_the_expected_hand_and_observed_ids():
     battle = Battle()
     player = playback.Playback(battle, Engine(), Mock(), Mock())
     player.faces["b"] = Face("アイドル宣言+", 1)
     frame = replace(battle.state.frame, hand=(Face("left", 1), Face("眠気", 0)))
-    with pytest.raises(ValueError, match="第 19 步反馈.*眠気.*アイドル宣言") as error:
+    with pytest.raises(ValueError, match="第 19 步反馈.*眠気.*画面为.*手牌.*[' ]b") as error:
         player.wait("第 19 步反馈", expected=[frame])
     assert "已暂停" in str(error.value)
     assert not battle.events

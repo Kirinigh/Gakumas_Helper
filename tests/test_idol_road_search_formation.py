@@ -6,11 +6,11 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from agent.live_decision import hiro_runtime, idol_road_maa
+from agent.live_decision import hiro_runtime, idol_road_maa, idol_road_engine, idol_road_formation
 from agent.idol_road_search import formation, navigation
 from agent.idol_road_search.stage import StageReading
-from agent.idol_road_search.store import fingerprint
 from agent.idol_road_search.engine import TowerEngine
+from agent.live_decision.idol_road_native import TowerCardCatalog
 from agent.live_decision.idol_road_formation import scrolled_formation_row_top
 from agent.live_decision.high_score.contracts import PlanType
 from agent.live_decision.idol_road_card_rules import tower_stage_timeline
@@ -81,12 +81,10 @@ def test_recheck_reads_both_pages_including_each_copy_and_never_challenges(monke
     first, second = engine.setup["opening"]["deck"][:2]
     assert first["guid"] != second["guid"]
     assert first["customizeGrowEffectIds"] != second["customizeGrowEffectIds"]
-    formation.recheck_formation(host, doc, report=Mock())
-    assert host._observed_formation == (formation.tower_game_day(), fingerprint(doc))
+    idol_road_engine.recheck_formation(host, doc, report=Mock())
     host.cards.reverse()
     with pytest.raises(ValueError, match="编成已改变"):
-        formation.recheck_formation(host, doc, report=Mock())
-    assert host._observed_formation is None
+        idol_road_engine.recheck_formation(host, doc, report=Mock())
     assert host.inspect_formation_effects.call_count == 3
     host.click.assert_not_called()
 
@@ -113,12 +111,12 @@ def test_prepared_reader_does_not_route_recorded_to_the_native_simulator(monkeyp
     monkeypatch.setattr(idol_road_maa, "adapt_hif_context", lambda context, **_: context)
     battle = idol_road_maa.IdolRoadMaaBattle(SimpleNamespace(), lambda _: False, log=Mock())
     battle._art = Mock()
-    battle._observed_formation = host._observed_formation
     formation.prepare_battle(battle, engine)
     assert battle.algorithm == "recorded"
-    assert battle.native_session is battle.native_rules is None
+    assert battle.native_session is None
+    assert type(battle.native_rules) is TowerCardCatalog
     assert battle.deck_ids[:2] == ("25", "25")
-    assert all(cid in battle.card_catalog.cards[face] for cid, face in zip(battle.deck_ids, engine.faces, strict=True))
+    assert all(cid in battle.native_rules.cards[face] for cid, face in zip(battle.deck_ids, engine.faces, strict=True))
     assert not idol_road_maa.supports_native_policy("recorded")
     engine.faces = engine.faces[:-1]
     with pytest.raises(ValueError, match="基础卡组"):
@@ -138,22 +136,24 @@ def test_fixed_binding_survives_optional_missing_or_advisory_evidence(monkeypatc
 
 
 @pytest.mark.parametrize("change", ["day", "idol", "layer", "parameters"])
-def test_conflicting_formation_read_discards_earlier_evidence(monkeypatch, change):
+def test_conflicting_formation_read_never_challenges(monkeypatch, change):
     if change == "parameters":
         host = formation_host(monkeypatch, idol="i_card-ssmk-1-000", params=False)
     else:
         host = formation_host(monkeypatch)
-    host._observed_formation = ("old", "old")
+    host.log = Mock()
     target = ""
     if change == "day":
-        monkeypatch.setattr(formation, "tower_game_day", Mock(side_effect=["first", "second"]))
+        monkeypatch.setattr(idol_road_engine, "tower_game_day", Mock(side_effect=["first", "second"]))
     elif change == "idol":
         target = "紫雲清夏"
     elif change == "layer":
         host.pages[2] = screen_rows(2, layer=9)
     with pytest.raises(ValueError):
-        formation.read_formation(host, target=target, layer=8, report=Mock())
-    assert host._observed_formation is None
+        if change == "day":
+            idol_road_engine.read_engine_formation(host)
+        else:
+            formation.read_formation(host, target=target, layer=8, report=Mock())
     host.click.assert_not_called()
 
 
@@ -177,7 +177,7 @@ def test_known_config_does_not_authorize_another_gimmick_or_rival(monkeypatch):
                                 tuple(db.fixed_assets[k] for k in fixed)))
 
 
-def test_same_art_keeps_separate_customizations_and_needs_consistent_grade(monkeypatch):
+def test_same_art_keeps_separate_customizations_and_needs_consistent_art(monkeypatch):
     image = np.full((1280, 720, 3), 230, np.uint8)
     for x in (120, 211):
         image[375:459, x:x + 82] = (240, 160, 45)
@@ -210,11 +210,12 @@ def test_same_art_keeps_separate_customizations_and_needs_consistent_grade(monke
     assert "lesson_add-6" in result[0]["customizes"][0]["id"]
     assert "parameter_buff_turn_add-1" in result[1]["customizes"][0]["id"]
     assert host.jobs == ["tower-card-detail", "tower-close-card-detail"] * 2
-    image[400:408, 180:188] = 230
-    with pytest.raises(ValueError, match="主数据不匹配"):
+    # The packaged recognizer has already filtered by grade. A foreign
+    # artwork identifier must not pass even with the correct grade.
+    with monkeypatch.context() as wrong, pytest.raises(ValueError, match="主数据不匹配"):
+        wrong.setitem(matcher.cards[25], "asset_id", "other")
         formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
     assert len(host.jobs) == 4
-    image[400:408, 180:188] = (0, 0, 255)
     # An uncustomized copy needs only an exact grade and identity.
     monkeypatch.setattr(formation, "badge_count", lambda frames, box: 0)
     plain = formation.read_cards(host, image, PlanType.SENSE, fourth=False, bottom=False, report=Mock())
@@ -234,7 +235,7 @@ def test_same_art_keeps_separate_customizations_and_needs_consistent_grade(monke
     (35, PlanType.SENSE, "パラメータ+29", 4, "lesson_add-6"),
 ])
 def test_effect_mapping_survives_reordered_local_branches(cid, plan, body, cost, effect):
-    card = formation.official_cards()[formation.gallery_faces(plan)[cid]]
+    card = formation.official_cards()[idol_road_engine.gallery_faces(plan)[cid]]
     costs = (cost,) * 3 if cost is not None else None
     resolved = formation.resolve_customizations(cid, card, card["name"] + "\n" + body, 1, costs)
     assert len(resolved) == 1 and resolved[0]["customize_count"] == 1
@@ -242,7 +243,7 @@ def test_effect_mapping_survives_reordered_local_branches(cid, plan, body, cost,
 
 
 def test_customization_rejects_wrong_card_and_inconsistent_cost():
-    card = formation.official_cards()[formation.gallery_faces(PlanType.SENSE)[113]]
+    card = formation.official_cards()[idol_road_engine.gallery_faces(PlanType.SENSE)[113]]
     with pytest.raises(ValueError, match="标题"):
         formation.resolve_customizations(113, card, "別のカード+\n好調8ターン", 1, (3, 3, 3))
     body = "始まりの合図+\n好調7ターン"
@@ -272,7 +273,7 @@ def test_customization_rejects_wrong_card_and_inconsistent_cost():
      1, None),
 ])
 def test_same_price_unique_options_use_the_observed_branch(cid, plan, text, count, expected):
-    card = formation.official_cards()[formation.gallery_faces(plan)[cid]]
+    card = formation.official_cards()[idol_road_engine.gallery_faces(plan)[cid]]
     detail = card["name"] + "\n" + text
     if expected is None:
         with pytest.raises(ValueError):
@@ -284,7 +285,7 @@ def test_same_price_unique_options_use_the_observed_branch(cid, plan, text, coun
 
 def test_gallery_crosswalk_uses_plan_grade_and_asset_for_each_card(monkeypatch):
     for plan in PlanType:
-        faces = formation.gallery_faces(plan)
+        faces = idol_road_engine.gallery_faces(plan)
         assert faces[242] == ("p_card-00-sup-2_028", 0)
         assert faces[243] == ("p_card-00-sup-2_028", 1)
     sample = formation.official_cards()["p_card-01-act-1_002", 1]
@@ -292,8 +293,8 @@ def test_gallery_crosswalk_uses_plan_grade_and_asset_for_each_card(monkeypatch):
     cards = {920: row, 921: dict(row, asset_id="other"), 922: dict(row, upgraded=False),
              923: dict(row, plan="free"), 924: dict(row, upgraded="FALSE"),
              925: dict(row, internal_id="new-card-missing-from-master")}
-    monkeypatch.setattr(formation, "load_formation_thumbnail_matcher", lambda: SimpleNamespace(cards=cards))
-    packaged = formation.gallery_faces.__wrapped__
+    monkeypatch.setattr(idol_road_formation, "load_formation_thumbnail_matcher", lambda: SimpleNamespace(cards=cards))
+    packaged = idol_road_engine.gallery_faces.__wrapped__
     assert packaged(PlanType.SENSE) == {920: (sample["id"], 1), 922: (sample["id"], 0)}
     assert packaged(PlanType.LOGIC) == {}
 
@@ -332,35 +333,24 @@ def test_partial_hiro_binding_is_not_marked_as_fixed(monkeypatch, missing):
     assert not db.validate(doc).config_bound
 
 
-def test_targeted_navigation_stops_on_foreign_idol_or_unacknowledged_action():
+def test_targeted_navigation_checks_the_idol_and_uses_the_visible_home_control():
     host = SimpleNamespace(poll=Mock(), enter_challengeable_floor=Mock(), enter_idol_road=Mock(),
-                           tap_visible_control=Mock(return_value=None))
+                           tap_visible_control=Mock())
     host.poll.return_value = ("floor", "有村麻央")
     with pytest.raises(ValueError, match="偶像"):
         navigation.navigate(host, "紫雲清夏", 8, Mock())
     host.enter_challengeable_floor.assert_not_called()
     host.poll.return_value = ("menu", "ReturnHome")
-    with pytest.raises(ValueError, match="回执"):
-        navigation.navigate(host, "紫雲清夏", 8, Mock())
-    host.enter_idol_road.assert_not_called()
-    host.poll.return_value = ("floor", "紫雲清夏")
-    host.enter_challengeable_floor.return_value = None
-    with pytest.raises(ValueError, match="回执"):
-        navigation.navigate(host, "紫雲清夏", 8, Mock())
+    assert navigation.navigate(host, "紫雲清夏", 8, Mock()) == "formation"
+    host.tap_visible_control.assert_called_once_with("ReturnHome")
+    host.enter_idol_road.assert_called_once_with("紫雲清夏")
     host.enter_challengeable_floor.assert_called_once_with(requested_layer=8, idol="紫雲清夏")
 
-
-def test_targeted_entry_leaves_an_existing_resume_dialog_to_the_ordinary_task(monkeypatch):
+def test_targeted_entry_observes_resume_without_clicking_it():
     image = np.zeros((1280, 720, 3), np.uint8)
-    monkeypatch.setattr(idol_road_maa, "_battle_dialog_header", Mock(return_value=(820, 890)))
-    monkeypatch.setattr(idol_road_maa, "tower_entry_header", Mock(return_value=(820, 890)))
+    header = Mock(return_value=(820, 890))
     host = SimpleNamespace(poll=lambda read, _: read(image), recognition=Mock(return_value=True), click=Mock())
-    enter = idol_road_maa.IdolRoadMaaBattle.enter_idol_road
-    with pytest.raises(ValueError, match="弹窗"):
-        enter(host, "紫雲清夏", high_score=True)
-    host.recognition.assert_not_called()
-    idol_road_maa._battle_dialog_header.assert_not_called()
-    enter(host, "紫雲清夏")
+    idol_road_maa.IdolRoadMaaBattle.enter_idol_road(host, "紫雲清夏", header=header)
     host.recognition.assert_called_once_with("IdolRoadResumeSaved", image)
-    idol_road_maa.tower_entry_header.assert_called_once()
+    header.assert_called_once_with(image)
     host.click.assert_not_called()

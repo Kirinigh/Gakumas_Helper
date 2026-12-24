@@ -36,14 +36,16 @@ def test_archive_uses_short_labels_in_master_order():
     assert "保留" in twins["choices"][0]["name"] and "手牌" in twins["choices"][1]["name"]
 
 
-def test_customizations_cannot_exceed_shared_budget():
+def test_customization_uses_master_levels_for_each_branch():
     from agent.idol_road_search.setup import _card
 
     face = next(row for row in catalog().master.rows("ProduceCard")
                 if row["id"] == "p_card-01-men-2_036" and row["upgradeCount"] == 1)
     card = dict(id=face["id"], upgrade_count=1,
                 customizes=[dict(id=key, customize_count=1) for key in face["produceCardCustomizeIds"]])
-    with pytest.raises(ValueError, match="总次数"):
+    assert _card(0, card)[0]["customizeCount"] == 3
+    card["customizes"][-1]["customize_count"] = 99
+    with pytest.raises(ValueError, match="定制次数无效"):
         _card(0, card)
     card["customizes"].pop()
     assert _card(0, card)[0]["customizeCount"] == 2

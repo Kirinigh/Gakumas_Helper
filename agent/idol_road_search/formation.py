@@ -1,9 +1,9 @@
 """Read a Tower formation without changing any selected memories."""
 
 import re
+import csv
 import time
 import unicodedata
-from types import SimpleNamespace
 from functools import lru_cache
 from collections import defaultdict
 
@@ -15,20 +15,16 @@ from agent.utils.runtime_paths import resolve_runtime_path
 from agent.arena_winrate.catalog import ArenaCatalogError
 from agent.arena_winrate.card_cost import GenericCostReferenceGallery
 from agent.live_decision.hiro_runtime import hiro_module
-from agent.live_decision.hiro_maa_exam import confirmed_tower_job
-from agent.live_decision.idol_road_maa import _data, read_exam_card_catalog
+from agent.live_decision.idol_road_maa import _data
 from agent.live_decision.idol_road_battle import IdolRoadLoadout
-from agent.live_decision.idol_road_native import TowerCardCatalog
 from agent.arena_winrate.customization_badge import measure_customization_badge, stable_customization_badge_presence
 from agent.live_decision.idol_road_formation import (
-    _PLANS,
     FormationCard,
     FormationOverview,
     read_formation_deck,
     read_formation_items,
     formation_deck_at_edge,
     resolve_formation_idol,
-    formation_item_metadata,
     read_formation_overview,
     formation_idol_from_card,
     has_fourth_formation_memory,
@@ -36,11 +32,9 @@ from agent.live_decision.idol_road_formation import (
     read_formation_fixed_item_assets,
 )
 from agent.live_decision.idol_road_card_rules import bind_tower_stage
-from agent.live_decision.idol_road_navigation import tower_game_day
 
 from .setup import branch_order, official_cards
 from .stage import StageReading, catalog, read_parameters
-from .store import fingerprint
 
 
 @lru_cache(maxsize=1)
@@ -52,9 +46,32 @@ def customizations():
     return _customization_catalog().identity_catalog
 
 
+@lru_cache(maxsize=1)
+def memory_items():
+    with _data("p_items.csv").open(encoding="utf-8-sig", newline="") as stream:
+        return tuple(row for row in csv.DictReader(stream) if row["mode"] == "stage")
+
+
 def item_ids(image, plan):
-    metadata = formation_item_metadata(_data("p_items.csv"))
-    return list(read_formation_items(image, _data("hif_item_icons"), metadata, plan, fixed_items=()))
+    metadata = memory_items()
+    slots = read_formation_items(image, _data("hif_item_icons"), metadata, plan, fixed_items=())
+    names = {row["id"]: row["name"] for row in metadata}
+    by_name = defaultdict(list)
+    ids = set()
+    for row in catalog().master.rows("ProduceItem"):
+        if not row["id"].startswith("pitem_tower_"):
+            by_name[row["name"]].append(row["id"])
+            ids.add(row["id"])
+    resolved = []
+    for slot in slots:
+        if slot in ids:
+            resolved.append(slot)
+        else:
+            options = by_name[names.get(slot)]
+            if len(options) != 1:
+                raise ValueError(f"编成 P 道具无法唯一匹配，槽位 {len(resolved) + 1}")
+            resolved.append(options[0])
+    return resolved
 
 
 def tooltip(image):
@@ -160,7 +177,7 @@ def read_detail(battle, reference, box, business_id, card, count, cost_values):
     x, y, w, h = box
     if not same_grid(battle.capture(), reference):
         raise ValueError("打开详情前卡组位置改变")
-    confirmed_tower_job(battle.click((x + w // 2, y + h // 2), purpose="tower-card-detail"))
+    battle.click((x + w // 2, y + h // 2), purpose="tower-card-detail")
     image = battle.poll(lambda frame: frame if tooltip(frame) else None, "tower-card-tooltip", duration=4)
     try:
         for attempt in range(3):
@@ -188,44 +205,12 @@ def read_detail(battle, reference, box, business_id, card, count, cost_values):
                 image = battle.capture()
     finally:
         if tooltip(battle.capture()) is not None:
-            confirmed_tower_job(battle.click((702, 22), purpose="tower-close-card-detail"))
+            battle.click((702, 22), purpose="tower-close-card-detail")
             battle.poll(lambda frame: same_grid(frame, reference) or None, "tower-restore-deck", duration=5)
-
-
-@lru_cache(maxsize=3)
-def gallery_faces(plan):
-    """Join source CSV or packaged gallery metadata to one official ID and exact grade."""
-    matcher = load_formation_thumbnail_matcher()
-    source_forms = {}
-    if any("internal_id" not in row for row in matcher.cards.values()):
-        # The source checkout omits the generated release crosswalk. Use the same
-        # native table join as the in-battle reader, never a positional ID guess.
-        reader = TowerCardCatalog(SimpleNamespace(cards=read_exam_card_catalog(plan, native=True)))
-        source_forms = {int(ids[0]): face for face, ids in reader.cards.items()
-                        if len(ids) == 1 and ids[0].isdecimal()}
-    result = {}
-    for cid, row in matcher.cards.items():
-        if row["plan"] not in ("free", plan.value.lower()):
-            continue
-        if type(row["upgraded"]) is not bool:
-            continue
-        grade = int(row["upgraded"])
-        face = (row["internal_id"], grade) if "internal_id" in row else source_forms.get(cid)
-        master = official_cards().get(face)
-        if master is None or face[1] != grade:
-            continue
-        expected = "free" if master["planType"] == "ProducePlanType_Common" else plan.value.lower()
-        if row["plan"] != expected or (expected != "free" and _PLANS.get(master["planType"]) != plan):
-            continue
-        if "internal_id" in row and row.get("asset_id") != master["assetId"]:
-            continue
-        result[cid] = face
-    return result
 
 
 def read_cards(battle, image, plan, *, fourth, bottom, report):
     matcher = load_formation_thumbnail_matcher()
-    forms = gallery_faces(plan)
     boxes = []
 
     def identify(frame, box, upgraded, column):
@@ -242,10 +227,11 @@ def read_cards(battle, image, plan, *, fourth, bottom, report):
         if card.card_id is None:
             raise ValueError(f"未识别第 {card.row + 1} 行第 {card.column + 1} 张卡")
         business_id = int(card.card_id)
-        face = forms.get(business_id)
-        if face is None or face[1] != int(card.upgraded):
-            raise ValueError(f"第 {card.row + 1} 行第 {card.column + 1} 张卡与主数据不匹配，请核对卡片及强化等级")
-        row = official_cards()[face]
+        mapped = matcher.cards[business_id]
+        face = mapped["internal_id"], int(card.upgraded)
+        row = official_cards().get(face)
+        if row is None or row["assetId"] != mapped["asset_id"]:
+            raise ValueError(f"卡片主数据不匹配，编号 {business_id}")
         entry = {"id": face[0], "upgrade_count": face[1]}
         count = badge_count(frames, box)
         if count != 0:
@@ -257,9 +243,6 @@ def read_cards(battle, image, plan, *, fourth, bottom, report):
 
 
 def read_formation(battle, *, target, layer, report):
-    battle._observed_formation = None
-    day = tower_game_day()
-
     def visible(frame):
         rows = battle.formation_ocr(frame)
         overview = read_formation_overview(rows)
@@ -321,63 +304,37 @@ def read_formation(battle, *, target, layer, report):
     if not cards:
         raise ValueError("编成中没有有效技能卡")
     cards.extend({"id": cid, "upgrade_count": up} for cid, up in idol.initial_cards)
-    document = {
+    return {
         "schema": "gkms.exam_loadout.v1", "produce_id": "tower", "round": "final",
         "tower_id": stage.tower_id, "layer": stage.layer, "mechanic": stage.mechanic,
         "idol_card_id": idol.idol_card_id, "max_stamina": overview.max_stamina, "starting_stamina": overview.max_stamina,
         "score_bonus_permils": dict(zip(("1", "2", "3"), overview.multiplier_permils, strict=True)),
         "produce_cards": cards, "produce_item_ids": memory + list(stage.fixed), "drink_ids": [], "exam": stage.exam(),
     }
-    if day != tower_game_day():
-        raise ValueError("读取编成期间已跨过北京时间 04:00，请重新识别编成")
-    battle._observed_formation = (day, fingerprint(document))
-    return document
-
-
-def recheck_formation(battle, document, *, report):
-    """Re-read both pages after planning. A matching floor alone cannot authorize a challenge."""
-    battle._observed_formation = None
-    source = catalog()
-    source.validate(document)
-    day = tower_game_day()
-    expected = fingerprint(document)
-    target = source.names[source.idols[document["idol_card_id"]]["characterId"]]
-    current = read_formation(battle, target=target, layer=document["layer"], report=report)
-    if day != tower_game_day() or fingerprint(current) != expected:
-        battle._observed_formation = None
-        raise ValueError("挑战前编成已改变，请重新识别并保存编成")
-
-
-def formation_loadout(doc, faces, turns):
-    """Reconstruct the same visible slots for ordinary play and recorded playback."""
-    source = catalog()
-    row = source.idols[doc["idol_card_id"]]
-    idol = formation_idol_from_card(row, source.master.rows("ExamInitialDeck"))
-    if not idol or not idol.initial_cards:
-        raise ValueError("无法确认主回忆的基础卡组")
-    count = len(faces) - len(idol.initial_cards)
-    if (count <= 0 or tuple(faces[count:]) != idol.initial_cards
-            or any(card.get("customizes") for card in doc["produce_cards"][count:])):
-        raise ValueError("基础卡组与主回忆不符")
-    overview = FormationOverview(doc["layer"], source.names[row["characterId"]], row["name"], turns,
-                                 tuple(doc["score_bonus_permils"][str(i)] for i in (1, 2, 3)),
-                                 doc["max_stamina"], 2, None, None, idol.plan)
-    aliases = defaultdict(list)
-    for key, face in gallery_faces(idol.plan).items():
-        aliases[face].append(str(key))
-    cards = []
-    for i, face in enumerate(faces[:count]):
-        forms = aliases[face]
-        if len(forms) != 1:
-            raise ValueError(f"无法确定 {official_cards()[face]['name']} 的图像编号")
-        cards.append(FormationCard(i // 6, i % 6, forms[0], bool(face[1])))
-    return IdolRoadLoadout(overview, idol, tuple(cards))
 
 
 def prepare_battle(battle, engine):
     """Restore the screen reader from a verified deck without another visit to the grid."""
     doc = engine.document
-    loadout = formation_loadout(doc, engine.faces, engine.turns)
-    battle.formation_matcher = load_formation_thumbnail_matcher()
+    source = catalog()
+    row = source.idols[doc["idol_card_id"]]
+    idol = formation_idol_from_card(row, source.master.rows("ExamInitialDeck"))
+    overview = FormationOverview(doc["layer"], source.names[row["characterId"]], row["name"], engine.turns,
+                                 tuple(doc["score_bonus_permils"][str(i)] for i in (1, 2, 3)),
+                                 doc["max_stamina"], 2, None, None, idol.plan)
+    matcher = load_formation_thumbnail_matcher()
+    battle.formation_matcher = matcher
+    aliases = defaultdict(list)
+    for key, card in matcher.cards.items():
+        aliases[card["internal_id"], int(card["upgraded"])].append(str(key))
+    cards = []
+    if not idol.initial_cards or tuple(engine.faces[-len(idol.initial_cards):]) != idol.initial_cards:
+        raise ValueError("基础卡组与主回忆不符")
+    for i, face in enumerate(engine.faces[:-len(idol.initial_cards)]):
+        forms = aliases[face]
+        if len(forms) != 1:
+            raise ValueError(f"无法确定 {engine.name(face)} 的图像编号")
+        cards.append(FormationCard(i // 6, i % 6, forms[0], bool(face.upgrade)))
+    loadout = IdolRoadLoadout(overview, idol, tuple(cards))
     battle.prepare("recorded", cached=(loadout, {}, doc["produce_item_ids"], doc["exam"]["produce_exam_gimmick_effect_group_id"]))
     battle.hiro_policy_route = True

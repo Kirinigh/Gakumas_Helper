@@ -66,7 +66,7 @@ def test_replay_does_not_register_a_global_strategy():
                                  SimpleNamespace(job_id=7, succeeded=False),
                                  SimpleNamespace(job_id=7, succeeded=1),
                                  SimpleNamespace(job_id=True, succeeded=True)])
-def test_unverified_job_cannot_advance_a_sample_or_replay(job):
+def test_ordinary_engine_rejects_an_unverified_job(job):
     with pytest.raises(ValueError, match="缺少点击回执"):
         exam.confirmed_tower_job(job)
 
@@ -97,32 +97,24 @@ OPTION = (187, 1035)
 CONFIRM = (474, 1162)
 
 
-def test_sample_retry_only_one_ordered_pair_and_restores_original_dispatch(sample):
-    host, _, rows, _ = sample
+def test_sample_retry_checks_both_fresh_frames_and_restores_dispatch(sample):
+    host, _, _, _ = sample
     dispatch = host.click
-    rows.append(SimpleNamespace(text="チケット", box=(40, 720, 130, 20), score=1.))
     with exam.guarded_sample_retry(host, True):
         assert host.click(OPTION, purpose="retry-rebuild-formation") == 101
         assert host.click(CONFIRM, purpose="retry-confirm") == 102
-        saved = host.click
-        with pytest.raises(ValueError, match="步骤"):
-            host.click(CONFIRM, purpose="retry-confirm")
     assert host.click is dispatch
-    with pytest.raises(ValueError, match="步骤"):
-        saved(OPTION, purpose="retry-rebuild-formation")
     assert dispatch.call_count == 2 and host.capture.call_count == 2
 
 
-@pytest.mark.parametrize("word", ["ジュエル", "チ ケット", "回　数", "アイテム", "課金", "リタイア", "購入", "破棄", "有償"])
-@pytest.mark.parametrize("where", ["footer", "point", "body"])
-def test_sample_retry_reads_cost_at_point_and_below_the_white_sheet(sample, word, where):
-    host, dialog, rows, word_at = sample
+@pytest.mark.parametrize("word", ["ジュエル", "課金", "リタイア", "購入", "破棄", "有償"])
+@pytest.mark.parametrize("where", ["point", "body"])
+def test_sample_retry_blocks_hiro_danger_words(sample, word, where):
+    host, dialog, _, word_at = sample
     dispatch = host.click
     with exam.guarded_sample_retry(host, True):
         host.click(OPTION, purpose="retry-rebuild-formation")
-        if where == "footer":
-            rows.append(SimpleNamespace(text=word, box=(334, 1184, 114, 32), score=1.))
-        elif where == "point":
+        if where == "point":
             word_at.return_value = word
         else:
             dialog["body"] += word
@@ -130,33 +122,23 @@ def test_sample_retry_reads_cost_at_point_and_below_the_white_sheet(sample, word
             host.click(CONFIRM, purpose="retry-confirm")
     assert host.click is dispatch
     dispatch.assert_called_once()
-    if where == "footer":
-        _, y, _, h = host.ocr.call_args.kwargs["roi"]
-        assert y + h >= 1216
 
 
-@pytest.mark.parametrize("case", ["ordinary", "native", "wrong-order", "radio", "unverified", "repeat", "budget"])
-def test_sample_guard_rejects_foreign_or_unverified_retry(sample, case):
-    host, _, _, _ = sample
+@pytest.mark.parametrize("case", ["ordinary", "wrong-option", "radio", "title", "warning"])
+def test_free_retry_requires_the_matching_sample_prompt(sample, case):
+    host, dialog, _, _ = sample
     dispatch = host.click
     if case == "ordinary":
         host.algorithm = "uinet-2.1"
-    if case == "native":
-        host.native_session = object()
-    if case == "budget":
-        host.check_screen_retry_budget.side_effect = ValueError("wrong owner")
-    if case == "unverified":
-        dispatch.side_effect = (None, 102)
-    if case == "repeat":
-        dispatch.side_effect = (101, 101)
-    with pytest.raises(ValueError):
-        with exam.guarded_sample_retry(host, True):
-            if case == "wrong-order":
-                host.click(CONFIRM, purpose="retry-confirm")
-            host.click((505, 1036) if case == "radio" else OPTION, purpose="retry-rebuild-formation")
-            host.click(CONFIRM, purpose="retry-confirm")
+    if case == "title":
+        dialog["title"] = "購入"
+    if case == "warning":
+        dialog["body"] = "再挑戦しますか？"
+    purpose = "retry-same-formation" if case == "wrong-option" else "retry-rebuild-formation"
+    with pytest.raises(ValueError, match="未点击"), exam.guarded_sample_retry(host, True):
+        host.click((505, 1036) if case == "radio" else OPTION, purpose=purpose)
     assert host.click is dispatch
-    assert dispatch.call_count == {"unverified": 1, "repeat": 2}.get(case, 0)
+    dispatch.assert_not_called()
 
 
 @pytest.mark.parametrize("authorized", [False, True])

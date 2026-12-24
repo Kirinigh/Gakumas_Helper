@@ -1,5 +1,6 @@
 """Ordinary Tower play with the public engine. No seed search or recorded moves."""
 
+from functools import lru_cache
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -9,14 +10,13 @@ from .idol_road_navigation import tower_game_day
 
 def require_public_engine():
     """Reject an old worker or an unreadable pack before any challenge input."""
-    from agent.idol_road_search.worker import events, engine_paths
+    from agent.idol_road_search.worker import events
 
     from .high_score.policy_factory import build_battle_policy
 
     try:
         if not callable(build_battle_policy('gakumas-engine', backend='native').open_search):
             raise ValueError('idol_road_engine_unavailable')
-        engine_paths()
         replies = list(events({'command': 'capabilities'}, timeout=10))
     except (ImportError, OSError, ValueError) as error:
         raise ValueError('idol_road_engine_unavailable') from error
@@ -41,23 +41,98 @@ class EngineLoadout(IdolRoadLoadout):
 
 
 def read_engine_formation(battle):
+    from agent.idol_road_search.store import fingerprint
     from agent.idol_road_search.formation import read_formation
 
     def report(message):
         battle.log(dict(event='idol_road_engine_formation', message=message))
 
+    day = tower_game_day()
     document = read_formation(battle, target=getattr(battle, 'target_idol', ''), layer=0, report=report)
-    observed = getattr(battle, '_observed_formation', None)
-    if observed is None:
-        raise ValueError('idol_road_engine_formation_unverified')
-    return engine_formation(document, tower_game_day(), observed=observed)
+    if day != tower_game_day():
+        raise ValueError("读取编成期间已跨过北京时间 04:00，请重新识别编成")
+    return engine_formation(document, day, observed=(day, fingerprint(document)))
+
+
+@lru_cache(maxsize=3)
+def gallery_faces(plan):
+    """Join source CSV or packaged gallery metadata to one official ID and exact grade."""
+    from agent.idol_road_search.setup import official_cards
+
+    from .idol_road_formation import _PLANS, load_formation_thumbnail_matcher
+
+    matcher = load_formation_thumbnail_matcher()
+    result = {}
+    for cid, row in matcher.cards.items():
+        if row["plan"] not in ("free", plan.value.lower()):
+            continue
+        if type(row["upgraded"]) is not bool:
+            continue
+        grade = int(row["upgraded"])
+        face = (row["internal_id"], grade)
+        master = official_cards().get(face)
+        if master is None or face[1] != grade:
+            continue
+        expected = "free" if master["planType"] == "ProducePlanType_Common" else plan.value.lower()
+        if row["plan"] != expected or (expected != "free" and _PLANS.get(master["planType"]) != plan):
+            continue
+        if row.get("asset_id") != master["assetId"]:
+            continue
+        result[cid] = face
+    return result
+
+
+def formation_loadout(doc, faces, turns):
+    """Build the ordinary strategy's visible slots from the engine opening."""
+    from agent.idol_road_search.setup import official_cards
+    from agent.idol_road_search.stage import catalog
+
+    from .idol_road_formation import FormationCard, FormationOverview, formation_idol_from_card
+
+    source = catalog()
+    row = source.idols[doc["idol_card_id"]]
+    idol = formation_idol_from_card(row, source.master.rows("ExamInitialDeck"))
+    if not idol or not idol.initial_cards:
+        raise ValueError("无法确认主回忆的基础卡组")
+    count = len(faces) - len(idol.initial_cards)
+    if (count <= 0 or tuple(faces[count:]) != idol.initial_cards
+            or any(card.get("customizes") for card in doc["produce_cards"][count:])):
+        raise ValueError("基础卡组与主回忆不符")
+    overview = FormationOverview(doc["layer"], source.names[row["characterId"]], row["name"], turns,
+                                 tuple(doc["score_bonus_permils"][str(i)] for i in (1, 2, 3)),
+                                 doc["max_stamina"], 2, None, None, idol.plan)
+    aliases = defaultdict(list)
+    for key, face in gallery_faces(idol.plan).items():
+        aliases[face].append(str(key))
+    cards = []
+    for i, face in enumerate(faces[:count]):
+        forms = aliases[face]
+        if len(forms) != 1:
+            raise ValueError(f"无法确定 {official_cards()[face]['name']} 的图像编号")
+        cards.append(FormationCard(i // 6, i % 6, forms[0], bool(face[1])))
+    return IdolRoadLoadout(overview, idol, tuple(cards))
+
+
+def recheck_formation(battle, document, *, report):
+    """Re-read both pages after planning. A matching floor alone cannot authorize a challenge."""
+    from agent.idol_road_search.stage import catalog
+    from agent.idol_road_search.store import fingerprint
+    from agent.idol_road_search.formation import read_formation
+
+    source = catalog()
+    source.validate(document)
+    day = tower_game_day()
+    expected = fingerprint(document)
+    target = source.names[source.idols[document["idol_card_id"]]["characterId"]]
+    current = read_formation(battle, target=target, layer=document["layer"], report=report)
+    if day != tower_game_day() or fingerprint(current) != expected:
+        raise ValueError("挑战前编成已改变，请重新识别并保存编成")
 
 
 def engine_formation(document, day, *, observed=None):
     """Translate the exact two-page reading into the regular Hiro Tower host."""
     from agent.idol_road_search.setup import checked_setup
     from agent.idol_road_search.store import fingerprint
-    from agent.idol_road_search.formation import formation_loadout
 
     if day != tower_game_day():
         raise ValueError('idol_road_engine_resume_unverified')

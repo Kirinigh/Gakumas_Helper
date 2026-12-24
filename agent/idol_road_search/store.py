@@ -13,7 +13,7 @@ from agent.utils.local_data import DEFAULT_RUNTIME_ROOT
 from agent.live_decision.hiro_runtime import HIRO_REVISION, HIRO_MASTER_REVISION
 from agent.live_decision.idol_road_navigation import tower_game_day
 
-from .engine import Route, require_seed
+from .engine import Route
 
 VERSION = f"{HIRO_REVISION}/{HIRO_MASTER_REVISION}/gakumas-b9d8a91a/tower-4"
 ROOT = DEFAULT_RUNTIME_ROOT / "idol-road-search"
@@ -232,7 +232,8 @@ class Archive:
         return row[0] if row else None
 
     def lock(self, deck, day, seed):
-        require_seed(seed)
+        if type(seed) is not int or not 0 < seed < 2**32:
+            raise ValueError("种子超出可用范围")
         with self._transaction():
             if self.seed(deck, day) != seed:
                 self.db.execute("DELETE FROM seeds WHERE deck=?", (deck.id,))
@@ -293,15 +294,3 @@ class Archive:
             self.db.execute("INSERT INTO results(deck, day, seed, expected, actual, stars) VALUES(?,?,?,?,?,?)",
                             (deck.id, day, seed, route.score, score, stars))
             self.db.execute("DELETE FROM checkpoint WHERE deck=?", (deck.id,))
-
-    def checkpoint_info(self):
-        """Read the current checkpoint for the local archive manager."""
-        row = self.db.execute("SELECT deck, day, version, state FROM checkpoint WHERE slot=1").fetchone()
-        return (*row[:3], json.loads(row[3])) if row else None
-
-    def clear_reviewed(self, snapshot):
-        """Local manager only. Refuse to clear a job that advanced during review."""
-        with self._transaction():
-            if not snapshot or self.checkpoint_info() != snapshot:
-                raise ValueError("待核对进度已变化，请重新检查")
-            self.db.execute("DELETE FROM checkpoint WHERE slot=1")

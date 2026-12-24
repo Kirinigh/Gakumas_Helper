@@ -1,6 +1,5 @@
-"""Slot- and job-specific tower choices, including interrupted copy panels."""
+"""PR #5 copy and move semantics, including opened, animated and wrong panels."""
 
-from copy import deepcopy
 from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import Mock
@@ -22,8 +21,7 @@ COPY = NativeChoice("copy", 21, 3, 1, 1, (A, B), ("Hand", "Hand"))
 def panel(monkeypatch):
     image = object()
     state = {"selection": None}
-    events, saved = [], []
-    record = {"pending": {}}
+    events = []
     monkeypatch.setattr(choice, "CHOICE_BOXES", BOXES)
     monkeypatch.setattr(choice, "hif_choice_grid", lambda *args, **kwargs: BOXES)
     monkeypatch.setattr(choice, "battle_choice_buttons", lambda _: ((85, 1080, 70, 40), CONFIRM))
@@ -52,8 +50,8 @@ def panel(monkeypatch):
 
     battle = SimpleNamespace(
         algorithm="recorded", frame_id="original-frame", position_owner="sample-A", context=None,
-        capture=Mock(return_value=image), click=click, client_size=(720, 1280), pending_record=record,
-        write_pending_record=lambda: saved.append(deepcopy(record["pending"]["choice_progress"])), poll=poll,
+        capture=Mock(return_value=image), click=click, client_size=(720, 1280), poll=poll,
+        choice_card_id=lambda _frame, box, slot, allowed: identify(_frame, box, "LOGIC"),
         formation_matcher=SimpleNamespace(identify_visible_target=Mock(side_effect=identify)),
         loadout=SimpleNamespace(idol=SimpleNamespace(plan="LOGIC")),
         kernel=SimpleNamespace(cards={"111": SimpleNamespace(name="A"), "222": SimpleNamespace(name="B+")}),
@@ -63,16 +61,7 @@ def panel(monkeypatch):
         return choice.execute_native_choice(battle, image, menu, kind, confirm=lambda _: CONFIRM,
                                             requested=requested, **kwargs)
 
-    return SimpleNamespace(battle=battle, run=run, pending=record["pending"], events=events,
-                           saved=saved, state=state)
-
-
-def receipt(steps, slot=0, guid="b"):
-    return dict(effect="copy", targets=[(slot, "222", guid)], steps=steps)
-
-
-def sent(job):
-    return dict(job=job, frame="earlier-frame", owner="sample-A")
+    return SimpleNamespace(battle=battle, run=run, events=events, state=state)
 
 
 @pytest.mark.parametrize("effect", [21, 30])
@@ -93,55 +82,31 @@ def test_no_physical_proof_for_same_face_instance(panel, effect, other, zone):
     menu = replace(COPY, effect_type=effect, cards=(other, B), source_zones=(zone, "Hand"))
     with pytest.raises(ValueError, match="ambiguous"):
         panel.run(menu)
-    assert not panel.events and not panel.saved
+    assert not panel.events
     panel.battle.formation_matcher.identify_visible_target.assert_not_called()
 
 
 @pytest.mark.parametrize("effect", [21, 30])
-def test_existing_confirmation_precedes_any_copy_read_or_tap(panel, effect):
-    panel.pending["choice_progress"] = receipt({"confirm": sent(77)})
-    panel.battle.capture = panel.battle.poll = Mock(side_effect=AssertionError("must not repoll"))
-    result = panel.run(replace(COPY, effect_type=effect))
-    assert result.slots == ((0, "b"),) and result.job_id == 77
-    assert result.frame_id == "earlier-frame" and result.owner == "sample-A"
-    assert not panel.events and not panel.saved
-
-
-def test_existing_preview_is_not_replayed(panel):
-    panel.pending["choice_progress"] = receipt({"preview-0": sent(76)})
-    panel.state.update(selection=0, name="B＋")
-    result = panel.run()
-    assert result.slots == ((0, "b"),) and result.job_id == 101
-    assert panel.events == [("confirm-recorded-copy", (465, 1110))]
-    assert panel.saved[0]["steps"]["confirm"]["job"] is None
-    assert panel.saved[1]["steps"]["confirm"]["job"] == 101
-
-
-@pytest.mark.parametrize("step", ["preview-0", "confirm"])
-@pytest.mark.parametrize("invalid", [dict(job=None), dict(job=True), dict(job=-3), dict(frame=""), dict(owner="foreign")])
-def test_unknown_or_foreign_receipt_does_not_allow_replay(panel, step, invalid):
-    panel.pending["choice_progress"] = receipt({step: {**sent(77), **invalid}})
-    with pytest.raises(ValueError, match="receipt_missing"):
-        panel.run()
+@pytest.mark.parametrize("selected", [0, 1])
+def test_already_selected_copy_stops_without_another_preview(panel, effect, selected):
+    panel.state.update(selection=selected, name="B＋")
+    with pytest.raises(ValueError, match="已选中"):
+        panel.run(replace(COPY, effect_type=effect))
     assert not panel.events
 
 
-@pytest.mark.parametrize("slot, guid", [(1, "a"), (2, "b"), (-1, "b"), (True, "b")])
-def test_restored_slot_and_guid_must_match_request(panel, slot, guid):
-    panel.pending["choice_progress"] = receipt({"confirm": sent(77)}, slot=slot, guid=guid)
-    with pytest.raises(ValueError, match="receipt_mismatch"):
-        panel.run()
+@pytest.mark.parametrize("requested", [(), ("x",), ("a", "b"), ("b", "b")])
+def test_copy_rejects_missing_unknown_or_duplicate_instance(panel, requested):
+    with pytest.raises(ValueError, match="recorded_choice"):
+        panel.run(requested=requested)
     assert not panel.events
 
 
-def test_copy_binds_unique_physical_thumbnail_and_records_both_jobs(panel):
+def test_copy_binds_unique_physical_thumbnail_and_returns_the_confirm_job(panel):
     result = panel.run()
     assert result.slots == ((0, "b"),) and result.job_id == 102
+    assert result.frame_id == "original-frame" and result.owner == "sample-A"
     assert panel.events == [("preview-recorded-copy", (35, 230)), ("confirm-recorded-copy", (465, 1110))]
-    assert [tuple(s["job"] for s in p["steps"].values()) for p in panel.saved] == [
-        (None,), (101,), (101, None), (101, 102)]
-    assert panel.run() == result
-    assert len(panel.events) == 2 and len(panel.saved) == 4
 
 
 @pytest.mark.parametrize("effect", [21, 30])
@@ -157,23 +122,19 @@ def test_copy_uses_the_bound_grid_while_last_card_shrinks(panel, monkeypatch, ef
     assert panel.events == [("preview-recorded-copy", (125, 230)), ("confirm-recorded-copy", (465, 1110))]
 
 
-def test_resume_copy_waits_for_grid_without_tapping_again(panel, monkeypatch):
-    panel.pending["choice_progress"] = receipt({"preview-0": sent(76)})
-    panel.state.update(selection=0, name="B＋")
-    grid = Mock(side_effect=[ValueError("HIF choice visible grid differs"), BOXES])
+def test_copy_waits_for_two_matching_grids_before_preview(panel, monkeypatch):
+    grid = Mock(side_effect=[BOXES, ValueError("grid moving"), BOXES, BOXES])
     monkeypatch.setattr(choice, "hif_choice_grid", grid)
-    assert panel.run().job_id == 101
-    assert grid.call_count == 2
-    assert panel.events == [("confirm-recorded-copy", (465, 1110))]
+    assert panel.run().job_id == 102
+    assert grid.call_count == 4
+    assert [event for event, _ in panel.events] == ["preview-recorded-copy", "confirm-recorded-copy"]
 
 
-def test_resume_copy_needs_a_complete_grid_before_confirming(panel, monkeypatch):
-    panel.pending["choice_progress"] = receipt({"preview-0": sent(76)})
-    panel.state.update(selection=0, name="B＋")
+def test_incomplete_grid_does_not_preview_or_confirm(panel, monkeypatch):
     monkeypatch.setattr(choice, "hif_choice_grid", Mock(side_effect=ValueError("incomplete grid")))
-    with pytest.raises(TimeoutError, match="copy-title"):
+    with pytest.raises(TimeoutError, match="copy-grid"):
         panel.run()
-    assert not panel.events and not panel.saved
+    assert not panel.events
 
 
 def test_duplicate_physical_card_cannot_substitute_for_missing_candidate(panel):
@@ -183,18 +144,17 @@ def test_duplicate_physical_card_cannot_substitute_for_missing_candidate(panel):
     assert not panel.events
 
 
-@pytest.mark.parametrize("algorithm", ["chinai", "uinet-2.1", "rust-gnrpa", "strong", None])
-def test_recorded_choice_cannot_override_another_algorithm(panel, algorithm):
-    panel.battle.algorithm = algorithm
-    with pytest.raises(ValueError, match="outside_replay"):
-        panel.run()
-    assert not panel.events
-
-
-def test_missing_request_cannot_fall_back_to_another_policy(panel):
-    with pytest.raises(ValueError, match="request_missing"):
-        panel.run(requested=None)
-    assert not panel.events
+@pytest.mark.parametrize("failure", ["no-marker", "wrong-title", "no-button"])
+def test_preview_requires_marker_title_and_confirm_on_one_frame(panel, monkeypatch, failure):
+    if failure == "no-marker":
+        monkeypatch.setattr(choice, "_choice_selected_slot", lambda *_: None)
+    if failure == "wrong-title":
+        monkeypatch.setattr(choice, "_choice_selected_title_rows", lambda *_: [SimpleNamespace(text="A")])
+    with pytest.raises(TimeoutError, match="copy-title"):
+        choice.execute_native_choice(panel.battle, object(), COPY, ActionKind.CHOOSE_TARGET,
+                                     confirm=lambda _: None if failure == "no-button" else CONFIRM,
+                                     requested=("b",))
+    assert panel.events == [("preview-recorded-copy", (35, 230))]
 
 
 def test_requested_order_controls_a_multi_move_and_keeps_original_physical_slots(panel):
@@ -203,19 +163,18 @@ def test_requested_order_controls_a_multi_move_and_keeps_original_physical_slots
         return ("222", "111")[slot]
 
     panel.battle.choice_card_id = identify
+    panel.battle.kernel.cards["222"].name = "B＋"
     menu = replace(COPY, effect="move", effect_type=9, minimum=2, maximum=2)
     result = panel.run(menu, ("a", "b"), ActionKind.MOVE_CARD)
     assert result.slots == ((1, "a"), (0, "b"))
     assert [p for _, p in panel.events] == [(125, 230)] * 2 + [(35, 230)] * 2 + [(465, 1110)]
-    assert panel.run(menu, ("a", "b"), ActionKind.MOVE_CARD) == result
-    with pytest.raises(ValueError, match="receipt_mismatch"):
-        panel.run(menu, ("b", "a"), ActionKind.MOVE_CARD)
+    assert result.job_id == 105
     assert len(panel.events) == 5
 
 
 def test_optional_empty_choice_requires_visible_cancel(panel, monkeypatch):
     menu = replace(COPY, minimum=0)
-    monkeypatch.setattr(choice, "battle_choice_buttons", lambda _: None)
+    monkeypatch.setattr(choice, "battle_choice_buttons", lambda _: (None, CONFIRM))
     with pytest.raises(ValueError, match="targets_unbound"):
         panel.run(menu, ())
     assert not panel.events

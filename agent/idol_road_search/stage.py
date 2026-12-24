@@ -132,30 +132,18 @@ class StageCatalog:
             raise ValueError(f"第 {layer} 层机关与固定道具未唯一匹配，候选 {len(matches)}")
         identity, fixed = matches[0]
         npc_group = f"p_npc_group-{tower}-{mechanic}-stage_{layer:03d}"
-        return self._checked_stage(tower, layer, mechanic, effect, config, identity, npc_group, fixed, bound)
+        if not self.master.npc_group(npc_group):
+            raise ValueError(f"缺少第 {layer} 层对手组")
+        return Stage(tower, layer, mechanic, effect, config, identity, npc_group, fixed,
+                     self._complete_binding(bound))
 
-    def _checked_stage(self, tower, layer, mechanic, effect, config, gimmick, npc_group, fixed, bound):
-        """Use the same Hiro binding for observations and archived formations."""
+    @staticmethod
+    def _complete_binding(bound):
         known = (bound or {}).get("exam", {})
-        if known.get("produce_exam_battle_config_id") not in (None, config):
-            raise ValueError("战斗配置与当前偶像、楼层和流派的绑定不符")
-        if known.get("produce_exam_gimmick_effect_group_id") not in (None, gimmick):
-            raise ValueError("关卡机关与当前楼层绑定不符")
-        if known.get("exam_effect_type") not in (None, effect):
-            raise ValueError("考试效果与当前楼层绑定不符")
-        if (npc_group != f"p_npc_group-{tower}-{mechanic}-stage_{layer:03d}"
-                or known.get("produce_exam_battle_npc_group_id") not in (None, npc_group)
-                or not self.master.npc_group(npc_group)):
-            raise ValueError("对手组与当前楼层绑定不符")
-        if known.get("produce_item_ids") is not None and Counter(known["produce_item_ids"]) != Counter(fixed):
-            raise ValueError("固定道具与当前楼层绑定不符")
-        # This flag describes the fixed Hiro record only. A current formation
-        # can resolve the missing fields independently of that record.
-        complete = all(known.get(key) is not None for key in (
+        return all(known.get(key) is not None for key in (
             "produce_exam_battle_config_id", "produce_exam_gimmick_effect_group_id",
             "produce_exam_battle_npc_group_id", "produce_item_ids", "exam_effect_type",
         ))
-        return Stage(tower, layer, mechanic, effect, config, gimmick, npc_group, tuple(fixed), complete)
 
     def observed_binding(self, stage: Stage):
         """Fill Hiro's rule-derived fields from an already observed, resolved stage."""
@@ -166,8 +154,8 @@ class StageCatalog:
         return dict(row, exam=stage.exam(), turns=config["turn"], source="formation",
                     criteria=[config[key] for key in self.tables.COLUMNS])
 
-    def validate(self, document) -> Stage:
-        """Check a loadout against the master. A document alone is not an observation."""
+    def validate(self, document):
+        """Re-bind persisted and imported decks before any observation can be reused."""
         if (document.get("produce_id") != "tower" or document.get("schema") != "gkms.exam_loadout.v1"
                 or type(document["layer"]) is not int):
             raise ValueError("仅支持偶像之路编成 JSON")
@@ -179,9 +167,15 @@ class StageCatalog:
             raise ValueError("存档楼层、偶像卡和流派不匹配")
         family = tower.split("-")[0]
         config = exam["produce_exam_battle_config_id"]
+        bound = self.tables.layer_exam(tower, layer, mechanic)
+        known = (bound or {}).get("exam", {})
+        if known.get("produce_exam_battle_config_id") not in (None, config):
+            raise ValueError("战斗配置与当前偶像、楼层和流派的绑定不符")
         if not any(row["id"] == config for row in self.configs):
             raise ValueError("存档战斗配置无效")
         gimmick = exam["produce_exam_gimmick_effect_group_id"]
+        if known.get("produce_exam_gimmick_effect_group_id") not in (None, gimmick):
+            raise ValueError("关卡机关与当前楼层绑定不符")
         if gimmick not in self.master.gimmick_variants(family, mechanic, layer):
             raise ValueError("存档关卡机关无效")
         fixed = self.tables.stage_items_for(gimmick, family, mechanic, layer, self.master)
@@ -189,9 +183,8 @@ class StageCatalog:
         if (Counter(fixed) != Counter(exam["produce_item_ids"])
                 or Counter(fixed) != Counter(item for item in items if item.startswith("pitem_tower_"))):
             raise ValueError("存档固定道具与机关不符")
-        stage = self._checked_stage(tower, layer, mechanic, effect, config, gimmick,
-                                    exam["produce_exam_battle_npc_group_id"], fixed,
-                                    self.tables.layer_exam(tower, layer, mechanic))
+        if exam["produce_exam_battle_npc_group_id"] != f"p_npc_group-{tower}-{mechanic}-stage_{layer:03d}":
+            raise ValueError("存档对手组与流派不符")
         if set(document["score_bonus_permils"]) != {"1", "2", "3"}:
             raise ValueError("存档三维倍率缺失")
         if any(type(n) is not int or n <= 0 for n in document["score_bonus_permils"].values()):
@@ -209,4 +202,5 @@ class StageCatalog:
                 raise ValueError("定制分支重复，请把次数写进同一分支")
             if any(type(entry["customize_count"]) is not int or entry["customize_count"] < 1 for entry in options):
                 raise ValueError("无效的技能卡定制等级")
-        return stage
+        return Stage(tower, layer, mechanic, effect, config, gimmick, exam["produce_exam_battle_npc_group_id"],
+                     tuple(fixed), self._complete_binding(bound))

@@ -57,6 +57,7 @@ def battle(monkeypatch):
             assert payload['command'] == 'public'
             yield dict(action=payload['legal'][0], worlds=payload['worlds'], rollouts=1)
 
+    host.original_events = worker.events
     monkeypatch.setattr(worker, 'events', respond)
     monkeypatch.setattr(tower, 'require_resources', lambda: pytest.fail('unexpected model'))
     monkeypatch.setattr(tower, 'require_uinet21_resources', lambda: pytest.fail('unexpected fallback'))
@@ -69,6 +70,7 @@ def test_missing_component_before_formation_or_challenge(battle, monkeypatch, tm
     for name in ('idol-road-engine.exe', 'tower-master.gkmp'):
         if name != missing:
             (tmp_path / name).touch()
+    monkeypatch.setattr(worker, 'events', battle.original_events)
     monkeypatch.setattr(worker, 'resolve_packaged_runtime_path', lambda source, _: tmp_path / source.name)
     with pytest.raises(ValueError, match='idol_road_engine_unavailable'):
         battle.run(PROFILE, client_size=(720, 1280))
@@ -80,7 +82,6 @@ def test_missing_component_before_formation_or_challenge(battle, monkeypatch, tm
 @pytest.mark.parametrize('response', [[], [{}], [None], [{'public': 1}], [{'public': True, 'error': 'old'}],
                                       [{'public': True}] * 2, OSError('pack')])
 def test_broken_or_old_worker_fails_before_challenge(battle, monkeypatch, response):
-    monkeypatch.setattr(worker, 'engine_paths', lambda: ('engine', 'master'))
     monkeypatch.setattr(worker, 'events', Mock(side_effect=response) if isinstance(response, OSError)
                         else Mock(return_value=response))
     with pytest.raises(ValueError, match='idol_road_engine_unavailable'):
@@ -91,12 +92,10 @@ def test_broken_or_old_worker_fails_before_challenge(battle, monkeypatch, respon
 
 @pytest.fixture
 def ready(battle, monkeypatch):
-    monkeypatch.setattr(worker, 'engine_paths', lambda: ('engine', 'master'))
     battle.doc = document()
 
     def read(host, *, target, layer, report):
         assert not target or target == '有村麻央'
-        host._observed_formation = tower_game_day(), fingerprint(battle.doc)
         return battle.doc
 
     monkeypatch.setattr(formation, 'read_formation', read)

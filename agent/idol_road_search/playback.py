@@ -2,19 +2,16 @@
 
 import time
 from collections import Counter
-from dataclasses import replace
 
 from agent.live_decision.exam_hud import battle_choice_buttons
-from agent.live_decision.exam_loop import ExamNoProgress, ExamReobserved
-from agent.live_decision.hiro_maa_exam import recorded_tower_host
+from agent.live_decision.exam_loop import ExamNoProgress
 from agent.live_decision.idol_road_maa import _CHOICE_CONFIRMS, _NATIVE_TARGET_EFFECTS, _center
 from agent.live_decision.hif_choice_panel import hif_choice_grid, _choice_selected_slot
 from agent.live_decision.idol_road_choice import execute_native_choice
 from agent.live_decision.idol_road_native import NativeChoice
 from agent.live_decision.high_score.contracts import CardRef, ActionKind, GameAction
-from agent.live_decision.high_score.gkms_master_forms import drink_id
 
-from .engine import Face, action_index
+from .engine import Face
 from .seedlock import visible_grades
 
 ATTRS = {"vocal": "Vo", "dance": "Da", "visual": "Vi"}
@@ -22,8 +19,6 @@ ATTRS = {"vocal": "Vo", "dance": "Da", "visual": "Vi"}
 
 def choose_slot(expected, observed, slot):
     """Only rebind an unambiguous card when display order changes."""
-    if type(slot) is not int or not 0 <= slot < len(expected):
-        raise ValueError("出牌位置超出本回合手牌")
     if expected == observed:
         return slot
     if Counter(expected) != Counter(observed) or expected.count(expected[slot]) != 1:
@@ -38,74 +33,23 @@ class Playback:
         self.check = check
         self.report = report
         self.faces = {}
-        self.catalog = getattr(battle, "card_catalog", None) or battle.native_rules
-        for form, local_ids in self.catalog.cards.items():
+        for form, local_ids in battle.native_rules.cards.items():
             for card_id in local_ids:
                 self.faces[card_id] = Face(*form)
         self.pending_action = None
         self.dialog_confirmed = False
 
-    def _check_host(self):
-        if hasattr(self.battle, "card_catalog") and (
-                not recorded_tower_host(self.battle) or self.battle.card_catalog is not self.catalog
-                or not self.battle.guard_tower_controls):
-            raise ValueError("重放只允许在独立的偶像之路重放会话执行")
-
     def hand(self, screen):
-        obs = screen.observation
-        try:
-            hand = tuple(self.faces[cid] for cid in obs.hand)
-        except KeyError as exc:
-            raise ValueError("当前手牌未绑定主表") from exc
-        if len(hand) < 4:
-            return hand
-        inferred = visible_grades(self.engine.faces, hand)
-        visible = screen.visible_titles | obs.explicit_upgrade_slots
-        return tuple(face if slot in visible else inferred[slot] for slot, face in enumerate(hand))
-
-    def _overlaps(self, image, screen, expected):
-        # The card passed to Maa must be the same one compared to the route. Never
-        # use the forecast to erase an explicit title or a confirmed upgrade.
-        obs = screen.observation
-        if len(obs.hand) < 4:
-            return screen
-        visible = screen.visible_titles | obs.explicit_upgrade_slots
-        if len(expected) == 1 and Counter(self.faces.get(cid) for cid in obs.hand) != Counter(expected[0].hand):
-            groups = [self.catalog.cards.get(face, ()) for face in expected[0].hand]
-            if len(groups) == len(obs.hand) and all(len(group) == 1 for group in groups):
-                forms = Counter(group[0] for group in groups)
-                corrected = self.battle.read_overlapping_forms(image, screen, forms).observation
-                if len(corrected.hand) != len(obs.hand):
-                    raise ValueError("重读时手牌数量发生变化")
-                bound = tuple(old if i in visible else new for i, (old, new) in enumerate(
-                    zip(obs.hand, corrected.hand, strict=True)))
-                confirmed = obs.explicit_upgrade_slots | (corrected.explicit_upgrade_slots - visible)
-                changed = {i for i, cid in enumerate(bound) if cid != obs.hand[i]}
-                obs = replace(obs, hand=bound, explicit_upgrade_slots=confirmed,
-                              estimated_upgrade_slots=(obs.estimated_upgrade_slots | changed) - confirmed)
-                screen = replace(screen, observation=obs)
-        hand = list(obs.hand)
-        estimated = set()
-        for slot, face in enumerate(self.hand(screen)):
-            if self.faces[hand[slot]] != face:
-                ids = self.catalog.cards.get(face, ())
-                if len(ids) != 1:
-                    raise ValueError("无法唯一绑定重叠手牌的强化形态")
-                hand[slot] = ids[0]
-                estimated.add(slot)
-        if not estimated:
-            return screen
-        return replace(screen, observation=replace(
-            obs, hand=tuple(hand), estimated_upgrade_slots=obs.estimated_upgrade_slots | estimated))
+        hand = tuple(self.faces[cid] for cid in screen.observation.hand)
+        if len(hand) >= 4:
+            return visible_grades(self.engine.faces, hand)
+        return hand
 
     def matches(self, screen, frame):
         observed = screen.observation
-        statuses = dict(getattr(observed, "statuses", ()))
-        return (observed.turns == frame.remaining and ATTRS.get(observed.attribute) == frame.attribute
+        return (observed.turns == frame.remaining and ATTRS[observed.attribute] == frame.attribute
                 and observed.score == frame.score and observed.stamina == frame.stamina
-                and observed.genki == frame.block and Counter(self.hand(screen)) == Counter(frame.hand)
-                and ("good_impression_turns" not in statuses or statuses["good_impression_turns"] == frame.review)
-                and ("motivation" not in statuses or statuses["motivation"] == frame.aggressive))
+                and observed.genki == frame.block and Counter(self.hand(screen)) == Counter(frame.hand))
 
     def _confirm(self, image):
         if self.pending_action is None or self.dialog_confirmed:
@@ -137,13 +81,12 @@ class Playback:
             if not screen:
                 previous = None
                 return None
-            screen = self._overlaps(image, screen, expected)
             obs = screen.observation
             if remaining is not None and obs.turns != remaining:
                 return None
             now = time.monotonic()
             key = (obs.turns, obs.attribute, obs.hand, obs.score, obs.stamina, obs.genki, obs.playable)
-            last = obs
+            last = f"剩余 {obs.turns} 回合，{obs.score} 分，体力 {obs.stamina}，手牌 {obs.hand}"
             if expected and not any(self.matches(screen, frame) for frame in expected):
                 previous = None
                 return None
@@ -162,19 +105,13 @@ class Playback:
         try:
             screen = battle.poll(read, purpose, duration=duration)
         except ExamNoProgress as error:
-            if last is not None:
+            if last:
                 detail = "未取得连续一致的识别结果"
                 if expected:
                     frame = expected[0]
                     detail = (f"预计剩余 {frame.remaining} 回合，{frame.score} 分，体力 {frame.stamina}，"
                               f"元气 {frame.block}，手牌 {[self.engine.name(card) for card in frame.hand]}")
-                try:
-                    cards = [self.engine.name(self.faces[cid]) for cid in last.hand]
-                except KeyError:
-                    cards = last.hand
-                actual = (f"实读剩余 {last.turns} 回合，{last.score} 分，体力 {last.stamina}，"
-                          f"元气 {last.genki}，手牌 {cards}")
-                raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。{actual}") from error
+                raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。画面为{last}") from error
             raise
         self.pending_action = None
         if hasattr(screen, "observation"):
@@ -182,8 +119,6 @@ class Playback:
         return screen
 
     def skip(self, screen):
-        if self.battle.live_screen is not None and screen.observation != self.battle.live_screen.observation:
-            raise ValueError("采样画面已变化")
         self.skip_current(screen.observation.turns)
 
     def skip_current(self, remaining, *, purpose="tower-sample-skip"):
@@ -202,17 +137,13 @@ class Playback:
         cards = []
         forms = {}
         for guid, cid, level, _ in options:
-            ids = self.catalog.cards.get((cid, level), ())
+            ids = self.battle.native_rules.cards.get((cid, level), ())
             if len(ids) != 1:
                 raise ValueError("选择面板卡牌无法映射")
             local_id = ids[0]
             # Two identical thumbnails with different customizations cannot be
             # distinguished by a face-only menu.
             identity = before.hand.get(guid, (cid, level))
-            # The engine writes "[]" for an unedited opening card and null
-            # for a generated one. Keep applied growth and panic cost distinct.
-            if len(identity) == 5 and identity[2:4] == (0, None):
-                identity = (*identity[:3], "[]", identity[4])
             if local_id in forms and forms[local_id] != identity:
                 if any(other[0] in selection.targets and other[1:3] == (cid, level) for other in options):
                     raise ValueError("存在同名异定制卡，无法安全选择目标")
@@ -276,16 +207,11 @@ class Playback:
 
     def dispatch(self, before, move, menus, screen):
         self.check()
-        self._check_host()
         frame = before.frame
-        if before.ended or getattr(screen.observation, "frame_id", None) != getattr(self.battle, "frame_id", None):
-            raise ValueError("当前回合或前态画面已失效")
         if not self.matches(screen, frame):
             raise ValueError("出牌前画面与路线不符")
-        action_index(move.token)
         operation = move.token[0]
         if operation == "end":
-            self.battle.live_screen = screen
             self.skip_current(screen.observation.turns, purpose="tower-route-skip")
             return
         if operation == "play":
@@ -299,17 +225,12 @@ class Playback:
             item = dict(screen.observation.drinks).get(slot)
             if not item or slot not in screen.observation.available_drinks:
                 raise ValueError("无法确认饮料位置")
-            expected = self.engine.document.get("drink_ids", ())
-            if slot >= len(expected) or (item != expected[slot] and
-                    drink_id(self.battle.kernel.drinks.get(item), native=True) != expected[slot]):
-                raise ValueError("当前饮料与路线指定的瓶子不符")
             action = GameAction(ActionKind.USE_DRINK, drink_id=item, source_slot=slot)
         else:
             raise ValueError(f"不支持的动作 {operation}")
         self.battle.live_screen = screen
         self.pending_action = action
         self.dialog_confirmed = False
-        if isinstance(self.battle.submit(before, action), ExamReobserved):
-            raise ValueError("宿主已重读现场，尚未确认原动作，未继续选择")
+        self.battle.submit(None, action)
         for menu, selection in zip(menus, move.choices, strict=True):
             self._choice(before, menu, selection)

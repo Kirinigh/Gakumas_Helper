@@ -1,6 +1,5 @@
 """Bridge Hiro's exam driver to Maa perception, dispatch and the strategy factory."""
 
-import re
 import time
 from types import SimpleNamespace
 from pathlib import Path
@@ -39,8 +38,42 @@ def _exam_dialog_words(label):
     return hiro_module('runtime.tower').DIALOG_WORDS if label.startswith('tower-') else ()
 
 
+def confirmed_tower_job(result):
+    """Maa normally returns the checked task ID. Never accept an unverified job object."""
+    job_id = result if type(result) is int else (
+        getattr(result, 'job_id', None) if getattr(result, 'succeeded', None) is True else None)
+    if type(job_id) is not int or job_id <= 0:
+        raise ValueError('偶像之路缺少点击回执')
+    return job_id
+
+
+def _check_sample_retry(host, frame, point, purpose, rebuild):
+    from .idol_road_navigation import sample_retry_target
+
+    # A sample restart always warns that the in-progress attempt is
+    # discarded. Require the exact prompt and target on a fresh frame.
+    dialog = frame.dialog
+    option = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
+    if (getattr(host, 'algorithm', None) != 'recorded'
+            or purpose not in (option, 'retry-confirm') or not dialog or dialog['kind'] != 'retry_confirm'
+            or dialog['title'] != '再挑戦確認' or hiro_module('runtime.tower').retry_cost(dialog)):
+        raise ValueError('无法确认免费再挑战，未点击')
+    warning = '進行中のデータは破棄されます'
+    body = ''.join(dialog.get('body', '').split())
+    guard = hiro_module('runtime.guard')
+    text = body.replace(warning, '', 1)
+    word = guard.word_at(frame, *point) or ''
+    if warning not in body or any(guard.contains(text, w) or guard.contains(word, w) for w in guard.HARD_WORDS):
+        raise ValueError('再挑战警告与采样局不符，未点击')
+    target = sample_retry_target(frame.img, host.ocr, rebuild=rebuild,
+                                 confirm=purpose == 'retry-confirm',
+                                 ok_box=host.target('IdolRoadSampleRetryConfirm', frame.img))
+    if target is None or any(abs(a - b) > 5 for a, b in zip(point, target, strict=True)):
+        raise ValueError('再挑战弹窗或选项发生变化，未点击')
+
+
 @contextmanager
-def _guard_exam_clicks(host, label):
+def _guard_exam_clicks(host, label, *, sample_rebuild=None):
     """Check the final Maa target before its original dispatch and receipt, including choice panels."""
     screen = hiro_module('runtime.frame').Screen(SimpleNamespace(screenshot=host.capture), time.monotonic)
     tap_screen = maa_guard_screen(screen, getattr(host, 'context', None))
@@ -49,7 +82,10 @@ def _guard_exam_clicks(host, label):
     dispatch = host.click
 
     def click(point, *, purpose):
-        check_tap(tap_screen, *point, words)
+        if sample_rebuild is None:
+            check_tap(tap_screen, *point, words)
+        else:
+            _check_sample_retry(host, tap_screen.shot(), point, purpose, sample_rebuild)
         return dispatch(point, purpose=purpose)
 
     click.hiro_tap_checked = True
@@ -66,96 +102,11 @@ def guarded_tower_result(handler):
     return run
 
 
-def recorded_tower_host(host):
-    """Recorded tower steps use the Maa reader without a live strategy session."""
-    return (getattr(host, 'algorithm', None) == 'recorded'
-            and getattr(host, 'native_rules', None) is None and getattr(host, 'native_session', None) is None)
-
-
-def confirmed_tower_job(result):
-    """Maa normally returns the checked task ID. Never accept an unverified job object."""
-    job_id = result if type(result) is int else (
-        getattr(result, 'job_id', None) if getattr(result, 'succeeded', None) is True else None)
-    if type(job_id) is not int or job_id <= 0:
-        raise ValueError('偶像之路缺少点击回执')
-    return job_id
-
-
-def _check_sample_retry(host, frame, point, *, rebuild, confirm):
-    """Exempt only the sample discard sentence. Read the point and the whole retry sheet."""
-    from .idol_road_navigation import sample_retry_target
-
-    dialog = frame.dialog
-    tower = hiro_module('runtime.tower')
-    if (getattr(host, 'algorithm', None) != 'recorded' or getattr(host, 'native_session', None) is not None
-            or not dialog or dialog.get('kind') != 'retry_confirm' or dialog.get('title') != '再挑戦確認'
-            or tower.retry_cost(dialog)):
-        raise ValueError('无法确认免费再挑战，未点击')
-
-    guard = hiro_module('runtime.guard')
-    warning = '進行中のデータは破棄されます'
-    body = ''.join((dialog.get('body') or '').split())
-    forbidden = (*guard.HARD_WORDS, *tower.DIALOG_WORDS, 'コイン')
-
-    def check_text(text):
-        if any(guard.contains(text, word) for word in forbidden) or re.search(r'\dpt|[×x]\d', text, re.IGNORECASE):
-            raise ValueError('再挑战包含消耗或其他危险操作，未点击')
-
-    if body.count(warning) != 1:
-        raise ValueError('再挑战警告与采样局不符，未点击')
-    check_text(body.replace(warning, '', 1))
-    check_text(''.join((guard.word_at(frame, *point) or '').split()))
-
-    def read_sheet(image, *, roi):
-        # The white body may end above the OK text. Include its footer for cost checks
-        # even when the layout reader ignores those rows for locating the radio buttons.
-        x, y, w, h = roi
-        bottom = min(image.shape[0], max(y + h, 1240))
-        rows = tuple(row for row in host.ocr(image, roi=(x, y, w, bottom - y))
-                     if x < row.box[0] + row.box[2] and row.box[0] < x + w
-                     and y < row.box[1] + row.box[3] and row.box[1] < bottom)
-        text = ''.join(''.join((row.text or '').split()) for row in rows)
-        check_text(text.replace(warning, '', 1))
-        return rows
-
-    target = sample_retry_target(frame.img, read_sheet, rebuild=rebuild, confirm=confirm,
-                                 ok_box=host.target('IdolRoadSampleRetryConfirm', frame.img))
-    if target is None or any(abs(a - b) > 5 for a, b in zip(point, target, strict=True)):
-        raise ValueError('再挑战弹窗或选项发生变化，未点击')
-
-
 @contextmanager
 def guarded_sample_retry(host, rebuild):
-    """Authorize the option and its confirmation once, only inside a tower sample retry."""
-    if (type(rebuild) is not bool or not recorded_tower_host(host)
-            or not callable(getattr(host, 'check_screen_retry_budget', None))):
-        raise ValueError('未确认采样再挑战，未点击')
-    host.check_screen_retry_budget()
-    screen = hiro_module('runtime.frame').Screen(SimpleNamespace(screenshot=host.capture), time.monotonic)
-    tap_screen = maa_guard_screen(screen, getattr(host, 'context', None))
-    dispatch = host.click
-    option = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
-    expected, option_job = option, None
-
-    def click(point, *, purpose):
-        nonlocal expected, option_job
-        if not expected or purpose != expected:
-            raise ValueError('采样再挑战步骤与回执不符，未点击')
-        expected = None
-        _check_sample_retry(host, tap_screen.shot(), point, rebuild=rebuild, confirm=purpose == 'retry-confirm')
-        job = confirmed_tower_job(dispatch(point, purpose=purpose))
-        if purpose == option:
-            expected, option_job = 'retry-confirm', job
-        elif job == option_job:
-            raise ValueError('采样再挑战点击回执重复')
-        return job
-
-    click.hiro_tap_checked = True
-    with hiro_maa_ocr(host.ocr), _perception(host, click=click):
-        try:
-            yield
-        finally:
-            expected = None
+    """Use the sample-only prompt policy for the two clicks inside a mid-exam retry."""
+    with hiro_maa_ocr(host.ocr), _guard_exam_clicks(host, 'tower-result', sample_rebuild=rebuild):
+        yield
 
 
 @contextmanager
