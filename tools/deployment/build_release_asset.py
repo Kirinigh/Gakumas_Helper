@@ -434,6 +434,12 @@ def _ris_csv_derived_file_count(manifest: Mapping[str, Any], files: Mapping[str,
     if "csv_data" not in manifest:
         return 0
     data = manifest["csv_data"]
+    # Preserve the upstream CSV digest and require an explicit record of the
+    # one missing row separator repaired by the component builder.
+    stages_csv = files.get("node_modules/gakumas-data/csv/stages.csv")
+    generation = "official parseCsvRecords(UTF-8 CSV); JSON ensure_ascii=false indent=2 LF"
+    if str(stages_csv).lower() == "296c49128eb8b343ad0c1e51efbac52ec95938f0a2bbe72976da3272165e64c2":
+        generation = "stages.csv: insert LF before stage 221; " + generation
     expected_keys = {
         "schema_version", "source_format", "transformer", "transformer_sha256",
         "node_sha256", "generation", "files",
@@ -443,7 +449,7 @@ def _ris_csv_derived_file_count(manifest: Mapping[str, Any], files: Mapping[str,
         or type(data.get("schema_version")) is not int or data["schema_version"] != 1
         or data.get("source_format") != "csv"
         or data.get("transformer") != "packages/gakumas-data/utils/csv.js"
-        or data.get("generation") != "official parseCsvRecords(UTF-8 CSV); JSON ensure_ascii=false indent=2 LF"
+        or data.get("generation") != generation
         or not isinstance(data.get("files"), Mapping) or not data["files"]
     ):
         raise ReleaseBuildError("arena engine derived CSV provenance is invalid")

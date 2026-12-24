@@ -47,8 +47,21 @@ def missing_ris_source_paths(paths: Iterable[str]) -> set[str]:
     return missing
 
 
+# The RIS deployment f55a751b joined 220 and 221 on one physical CSV row.
+# Keep its source intact. Only this exact file needs a newline before parsing.
+_JOINED_STAGE_CSV = "296c49128eb8b343ad0c1e51efbac52ec95938f0a2bbe72976da3272165e64c2"
+_STAGE_BOUNDARY = "221,シーズン58 ステージ1,contest,TRUE,58,1,".encode()
+
+
+def _stage_csv_input(data: bytes) -> bytes:
+    if hashlib.sha256(data).hexdigest() != _JOINED_STAGE_CSV:
+        return data
+    return data.replace(_STAGE_BOUNDARY, b"\n" + _STAGE_BOUNDARY, 1)
+
+
 def parse_ris_csv_rows(data: bytes) -> list[dict[str, object]]:
     """Match the official csv.js value conversion for immutable catalog queries."""
+    data = _stage_csv_input(data)
     try:
         rows = list(csv.reader(io.StringIO(data.decode("utf-8"), newline=""), strict=True))
     except (UnicodeDecodeError, csv.Error) as error:
@@ -78,24 +91,28 @@ def materialize_ris_csv_json(data_root: Path, node: Path) -> dict[str, object] |
         raise ArenaComponentBuildError("RIS data needs tracked JSON or CSV with its official parser")
     if not node.is_file():
         raise ArenaComponentBuildError("bundled Node is required for the official RIS CSV parser")
+    raw_stages = (data_root / "csv/stages.csv").read_bytes()
+    stages = _stage_csv_input(raw_stages)
+    repaired = stages != raw_stages
     program = (
         "import fs from 'node:fs';import path from 'node:path';"
         "import {pathToFileURL} from 'node:url';const root=process.argv[1];"
         "const {parseCsvRecords}=await import(pathToFileURL(path.join(root,'utils/csv.js')).href);"
         "const result={};for(const name of fs.readdirSync(path.join(root,'csv')).sort()){"
         "if(!/^[a-z_]+\\.csv$/.test(name))continue;"
-        "result[name]=parseCsvRecords(fs.readFileSync(path.join(root,'csv',name),'utf8'));}"
+        "const file=name==='stages.csv'&&process.argv[2]==='stdin'?0:path.join(root,'csv',name);"
+        "result[name]=parseCsvRecords(fs.readFileSync(file,'utf8'));}"
         "process.stdout.write(JSON.stringify(result));"
     )
     completed = subprocess.run(
-        [str(node), "--input-type=module", "-e", program, str(data_root)],
-        cwd=data_root, capture_output=True, text=True, encoding="utf-8", timeout=30, check=False,
+        [str(node), "--input-type=module", "-e", program, str(data_root), "stdin" if repaired else "file"],
+        input=stages if repaired else None, cwd=data_root, capture_output=True, timeout=30, check=False,
     )
     if completed.returncode:
-        raise ArenaComponentBuildError("official RIS CSV parsing failed: " + completed.stderr[:1000])
+        raise ArenaComponentBuildError("official RIS CSV parsing failed: " + completed.stderr[:1000].decode("utf-8", "replace"))
     try:
         converted = json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ArenaComponentBuildError("official RIS CSV parser returned invalid records") from error
     if not isinstance(converted, dict) or "stages.csv" not in converted:
         raise ArenaComponentBuildError("official RIS CSV parser omitted stage records")
@@ -119,7 +136,10 @@ def materialize_ris_csv_json(data_root: Path, node: Path) -> dict[str, object] |
         "transformer": RIS_CSV_PARSER,
         "transformer_sha256": hashlib.sha256(parser.read_bytes()).hexdigest().upper(),
         "node_sha256": hashlib.sha256(node.read_bytes()).hexdigest().upper(),
-        "generation": "official parseCsvRecords(UTF-8 CSV); JSON ensure_ascii=false indent=2 LF",
+        "generation": (
+            ("stages.csv: insert LF before stage 221; " if repaired else "")
+            + "official parseCsvRecords(UTF-8 CSV); JSON ensure_ascii=false indent=2 LF"
+        ),
         "files": generated,
     }
 
