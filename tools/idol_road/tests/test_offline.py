@@ -79,3 +79,62 @@ def test_synthetic_sampling_and_preview_stay_separate_from_the_daily_record(tmp_
         assert f"共 {len(route.moves)} 步" in capsys.readouterr().out
         assert store.best(deck, "synthetic", seed, "score") == route
         assert not store.db.execute("SELECT * FROM results").fetchall()
+
+
+@pytest.mark.parametrize("drop_complete", [False, True])
+def test_cached_search_verifies_endgame_and_preserves_checkpoint(tmp_path, monkeypatch, drop_complete):
+    from contextlib import nullcontext
+
+    from agent.idol_road_search import worker, workflow
+    from agent.idol_road_search.options import Options
+
+    doc = next(row for row in synthetic_formations()
+               if row["tower_id"] == "tower_001-fktn" and row["layer"] == 11
+               and row["mechanic"] == "exam_card_play_aggressive")
+    engine, seed, day = TowerEngine(doc), 8765432, "synthetic"
+    state = engine.open(seed)
+    moves = []
+    while not state.ended:
+        moves.append(Move(("end",)))
+        state, _ = engine.advance(state, moves[-1])
+    previous = engine.finish(state, moves)
+    prefix = engine.verify(seed, previous)
+
+    def archive(profile):
+        return Archive(profile, root=tmp_path, clock=lambda: day)
+
+    with closing(archive(1)) as store:
+        deck = store.save(doc)
+        store.lock(deck, day, seed)
+        store.publish(deck, day, seed, "score", previous, engine)
+        store.checkpoint(deck, day, {"phase": "play", "in_flight": True})
+        checkpoint = store.checkpoint_info()
+
+    events, summaries = worker.events, []
+
+    def observed(request, **kwargs):
+        if request["command"] != "search":
+            yield from events(request, **kwargs)
+            return
+        assert request["seed"] == seed and request["budget"]["previous"] == prefix
+        for event in events(request, **kwargs):
+            if event["event"] == "complete":
+                summaries.append(event)
+                if drop_complete:
+                    continue
+            yield event
+
+    monkeypatch.setattr(workflow, "tower_game_day", lambda: day)
+    monkeypatch.setattr(workflow, "Archive", archive)
+    monkeypatch.setattr(worker, "events", observed)
+    options = Options("search", deck=deck.id, seconds=2, threads=2)
+    with pytest.raises(ValueError, match="未取得完整搜索结果") if drop_complete else nullcontext():
+        workflow.run_task(options, lambda: pytest.fail("unexpected controller"), lambda: False, lambda _: None)
+
+    summary, = summaries
+    assert summary["tail_nodes"] > 0
+    with closing(archive(1)) as store:
+        best = store.best(deck, day, seed, "score")
+        assert previous.score <= best.score == summary["score"]
+        assert store.checkpoint_info() == checkpoint
+        TowerEngine(doc).verify(seed, best)
