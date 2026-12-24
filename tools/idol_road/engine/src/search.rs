@@ -370,6 +370,20 @@ impl Planner<'_> {
     }
 }
 
+// Spread one wave over the saved line, including cuts inside a combo.
+// Omit both the empty prefix and the terminal position. On short routes
+// multiple workers can explore the same cut with independent solver seeds.
+fn cached_cuts(steps: usize, workers: usize, salt: u32) -> Vec<usize> {
+    let gaps = steps.saturating_sub(1);
+    if gaps == 0 {
+        return Vec::new();
+    }
+    let offset = salt as usize % gaps;
+    (0..workers)
+        .map(|i| 1 + (offset + i * gaps / workers) % gaps)
+        .collect()
+}
+
 pub fn run(tower: &Tower, options: Budget) -> Result<()> {
     if !(1..=99999).contains(&options.seconds) || !(1..=64).contains(&options.workers) {
         return Err("搜索时间或线程数无效".into());
@@ -415,6 +429,18 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
     };
     let jobs = vec![first; options.workers * 3];
     let mut seed = 1_143_157u32.wrapping_add(options.salt);
+    if let Some(saved) = planner.archive.first() {
+        // Spend at most one refinement wave inside the opening allocation.
+        // At least two thirds remain available to entirely fresh starts.
+        let warm_end = start + (opening_end - start) / 3;
+        let suffixes: Vec<_> = cached_cuts(saved.moves.len(), options.workers, options.salt)
+            .into_iter()
+            .filter_map(|cut| prefix(&planner.root, &saved.moves[..cut], i32::MAX))
+            .collect();
+        if !suffixes.is_empty() {
+            planner.batch(&suffixes, 5100, "refine", warm_end, seed.wrapping_add(77_751))?;
+        }
+    }
     while opening_end.saturating_duration_since(Instant::now()) > Duration::from_millis(45) {
         let results = planner.batch(&jobs, 11_000, "opening", opening_end, seed)?;
         if results.is_empty() {
@@ -470,6 +496,21 @@ mod tests {
                 }],
             })
             .collect()
+    }
+
+    #[test]
+    fn cached_cuts_keep_an_actual_prefix_and_leave_a_suffix() {
+        assert!(cached_cuts(0, 2, 0).is_empty());
+        assert!(cached_cuts(1, 2, 0).is_empty());
+        assert_eq!(cached_cuts(2, 3, u32::MAX), [1, 1, 1]);
+        assert_eq!(cached_cuts(9, 4, 0), [1, 3, 5, 7]);
+        assert_eq!(cached_cuts(9, 4, 7), [8, 2, 4, 6]);
+        for workers in [1, 2, 16, 64] {
+            let cuts = cached_cuts(54, workers, u32::MAX);
+            assert_eq!(cuts.len(), workers);
+            assert!(cuts.iter().all(|n| (1..54).contains(n)));
+            assert_eq!(cuts.iter().collect::<HashSet<_>>().len(), workers.min(53));
+        }
     }
 
     #[test]
