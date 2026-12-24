@@ -1,8 +1,12 @@
 //! Fixed-seed search adapted from the local tower-assistant Rust planner.
 //! Split the budget between independent GNRPA runs, full-turn alternatives
 //! (including copy targets), and a bounded depth-first endgame.
-use crate::branches::{distinct, expand_turn, prefix, Branch, Tail};
-use crate::{replay, tower::Tower, Move, Result};
+use crate::branches::{distinct, expand_turn, prefix, rank, Branch, Tail};
+use crate::{
+    replay,
+    tower::{Objective, Tower},
+    Move, Result,
+};
 use engine_core::sim::{gnrpa_solve_fast_engine, FastEngine};
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -134,13 +138,8 @@ fn refinement_slots(jobs: &[Branch], ranked: &[usize], workers: usize) -> Vec<us
 }
 
 impl Planner<'_> {
-    fn rank(&self, state: &FastEngine) -> (u8, i32) {
-        let stars = if self.stars {
-            self.tower.stars(state)
-        } else {
-            0
-        };
-        (stars, state.score_of())
+    fn objective(&self) -> Option<&Objective> {
+        self.stars.then_some(&self.tower.objective)
     }
 
     fn verified(&self, moves: &[Move]) -> Option<Line> {
@@ -152,7 +151,7 @@ impl Planner<'_> {
             return None;
         }
         Some(Line {
-            rank: self.rank(&end.state),
+            rank: rank(&end.state, self.objective()),
             moves: end.moves,
         })
     }
@@ -333,9 +332,7 @@ impl Planner<'_> {
             .par_iter_mut()
             .map(|branch| {
                 let mut tail = Tail::new(deadline.min(Instant::now() + slice), threshold);
-                tail.visit(&mut branch.state, &mut branch.moves, &|state| {
-                    self.rank(state)
-                });
+                tail.visit(&mut branch.state, &mut branch.moves, self.objective());
                 (tail.moves, tail.nodes, Instant::now() >= tail.deadline)
             })
             .collect();

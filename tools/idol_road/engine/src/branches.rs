@@ -1,7 +1,8 @@
 //! Full-turn expansion and explicit Select branching adapted from tower-assistant.
-use crate::Move;
+use crate::{tower::Objective, Move};
 use engine_core::sim::{
     AutoSelect, CapturedSelect, EndgameCaptureSelect, ExplicitQueueSelect, FastEngine, FastErr,
+    NoopObserver, SelectDriver, SimCore,
 };
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -81,11 +82,14 @@ fn combinations(
     }
 }
 
-fn variants(
+type CapturedState = SimCore<NoopObserver, EndgameCaptureSelect>;
+
+fn variants<T>(
     state: &FastEngine,
     action: i32,
     selections: &mut Vec<Vec<usize>>,
-    children: &mut Vec<(FastEngine, Move)>,
+    children: &mut Vec<(T, Move)>,
+    project: &mut impl FnMut(&CapturedState) -> T,
     deadline: Instant,
 ) {
     if selections.len() > 12 || children.len() >= MAX_VARIANTS || Instant::now() >= deadline {
@@ -101,7 +105,7 @@ fn variants(
                 action,
                 selects: selections.clone(),
             };
-            children.push((child.clone_with_selector(AutoSelect), movement));
+            children.push((project(&child), movement));
         }
         Err(FastErr::SelectRequired) => {
             let mut options = Vec::new();
@@ -114,7 +118,7 @@ fn variants(
             }
             for choice in options {
                 selections.push(choice);
-                variants(state, action, selections, children, deadline);
+                variants(state, action, selections, children, project, deadline);
                 selections.pop();
                 if children.len() >= MAX_VARIANTS || Instant::now() >= deadline {
                     break;
@@ -126,12 +130,23 @@ fn variants(
     }
 }
 
-fn children(state: &mut FastEngine, deadline: Instant) -> Vec<(FastEngine, Move)> {
+fn children<T>(
+    state: &mut FastEngine,
+    deadline: Instant,
+    mut project: impl FnMut(&CapturedState) -> T,
+) -> Vec<(T, Move)> {
     let mut actions = Vec::new();
     state.legal_actions(|action| actions.push(action), None);
     let mut results = Vec::new();
     for action in actions {
-        variants(state, action, &mut Vec::new(), &mut results, deadline);
+        variants(
+            state,
+            action,
+            &mut Vec::new(),
+            &mut results,
+            &mut project,
+            deadline,
+        );
     }
     results
 }
@@ -175,7 +190,9 @@ pub fn expand_turn(start: Branch, guide: &[Move], deadline: Instant) -> Vec<Bran
         if branch.moves.len() >= 256 {
             continue;
         }
-        let mut next = children(&mut branch.state, deadline);
+        let mut next = children(&mut branch.state, deadline, |child| {
+            child.clone_with_selector(AutoSelect)
+        });
         // Near the visit limit, also finish alternatives that changed
         // only a menu answer. Generate legal moves from each actual state.
         // Only an exact prefix can prioritize a recorded command.
@@ -270,6 +287,35 @@ fn reserve_alternatives<'a>(
     }
 }
 
+pub fn rank<S: SelectDriver>(
+    state: &SimCore<NoopObserver, S>,
+    objective: Option<&Objective>,
+) -> (u8, i32) {
+    (
+        objective.map_or(0, |goal| goal.stars(state)),
+        state.score_of(),
+    )
+}
+
+struct Candidate {
+    order: Reverse<(i32, i32)>,
+    next: Successor,
+}
+
+// Rust 1.93 uses insertion sort through 20 entries. For longer menus,
+// shrinking each entry can change how the unstable sort breaks ties.
+fn needs_full_order(entries: &[(Candidate, Move)]) -> bool {
+    entries.len() > 20
+        && entries
+            .windows(2)
+            .any(|pair| pair[0].0.order == pair[1].0.order)
+}
+
+enum Successor {
+    Finished((u8, i32)),
+    Live(usize),
+}
+
 pub struct Tail {
     pub deadline: Instant,
     pub nodes: u64,
@@ -289,22 +335,32 @@ impl Tail {
         }
     }
 
+    fn enter(&mut self, depth: usize) -> bool {
+        if depth > 256 || Instant::now() >= self.deadline {
+            return false;
+        }
+        self.nodes += 1;
+        true
+    }
+
+    fn finish(&mut self, path: &[Move], candidate: (u8, i32)) {
+        if candidate > self.best && candidate.1 > self.best.1 {
+            self.best = candidate;
+            path.clone_into(&mut self.moves);
+        }
+    }
+
     pub fn visit(
         &mut self,
         state: &mut FastEngine,
         path: &mut Vec<Move>,
-        rank: &impl Fn(&FastEngine) -> (u8, i32),
+        objective: Option<&Objective>,
     ) {
-        if Instant::now() >= self.deadline || path.len() > 256 {
+        if !self.enter(path.len()) {
             return;
         }
-        self.nodes += 1;
         if state.is_finished() {
-            let candidate = rank(state);
-            if candidate > self.best && candidate.1 > self.best.1 {
-                self.best = candidate;
-                self.moves.clone_from(path);
-            }
+            self.finish(path, rank(state, objective));
             return;
         }
         if let Some(key) = state.exact_tt_key(true) {
@@ -319,11 +375,48 @@ impl Tail {
                 self.seen.insert(key, state.score_of());
             }
         }
-        let mut next = children(state, self.deadline);
-        next.sort_unstable_by_key(|(game, _)| Reverse((game.score_of(), game.review())));
-        for (mut child, movement) in next {
+        // Sort the move and rank for each terminal without carrying its whole simulator.
+        // Keep the original traversal order, including ties and menu choices.
+        let mut live = Vec::new();
+        let mut next = children(state, self.deadline, |child| {
+            let order = Reverse((child.score_of(), child.review()));
+            let next = if child.is_finished() {
+                Successor::Finished(rank(child, objective))
+            } else {
+                let slot = live.len();
+                live.push(child.clone_with_selector(AutoSelect));
+                Successor::Live(slot)
+            };
+            Candidate { order, next }
+        });
+        next.sort_unstable_by_key(|(candidate, _)| candidate.order);
+        if needs_full_order(&next) {
+            // A large tied menu can have a different unstable permutation
+            // with small records. Use the original simulator-sized ordering.
+            let mut full = children(state, self.deadline, |child| {
+                child.clone_with_selector(AutoSelect)
+            });
+            full.sort_unstable_by_key(|(game, _)| Reverse((game.score_of(), game.review())));
+            for (mut child, movement) in full {
+                path.push(movement);
+                self.visit(&mut child, path, objective);
+                path.pop();
+                if Instant::now() >= self.deadline {
+                    break;
+                }
+            }
+            return;
+        }
+        for (candidate, movement) in next {
             path.push(movement);
-            self.visit(&mut child, path, rank);
+            match candidate.next {
+                Successor::Finished(rank) => {
+                    if self.enter(path.len()) {
+                        self.finish(path, rank);
+                    }
+                }
+                Successor::Live(i) => self.visit(&mut live[i], path, objective),
+            }
             path.pop();
             if Instant::now() >= self.deadline {
                 break;
@@ -335,6 +428,49 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finished_branches_respect_rank_depth_and_deadline() {
+        let now = Instant::now();
+        let play = |action| Move {
+            action,
+            selects: vec![vec![1]],
+        };
+        let mut past = Tail::new(now, (2, 80));
+        assert!(!past.enter(1));
+        assert_eq!(past.nodes, 0);
+
+        let mut tail = Tail::new(now + std::time::Duration::from_secs(5), (2, 80));
+        assert!(!tail.enter(257));
+        assert!(tail.enter(256));
+        tail.finish(&[play(1)], (1, 100));
+        tail.finish(&[play(2)], (3, 80));
+        assert!(tail.moves.is_empty());
+        tail.finish(&[play(3)], (3, 81));
+        tail.finish(&[play(4)], (3, 81));
+        assert_eq!(tail.best, (3, 81));
+        assert_eq!(tail.moves, [play(3)]);
+        assert_eq!(tail.nodes, 1);
+    }
+
+    #[test]
+    fn tied_menu_keeps_the_original_sort_when_record_size_changes_order() {
+        let choices: Vec<_> = (0..21)
+            .map(|i| {
+                let movement = Move {
+                    action: 1,
+                    selects: vec![vec![i]],
+                };
+                let choice = Candidate {
+                    order: Reverse((8, 1)),
+                    next: Successor::Finished((2, 8)),
+                };
+                (choice, movement)
+            })
+            .collect();
+        assert!(!needs_full_order(&choices[..20]));
+        assert!(needs_full_order(&choices));
+    }
 
     #[test]
     fn spread_keeps_new_openings_late_choices_and_the_recorded_target() {
