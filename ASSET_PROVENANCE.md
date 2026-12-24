@@ -231,3 +231,9 @@ The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF4
 - [第 58 期开赛公告](https://x.com/gkmas_official/status/2135571345945878630)与[赛季配置](https://github.com/vertesan/gakumasu-diff/blob/0ba551c6c3f80abbc17ff046393c5a7461cf4167/PvpRateConfig.yaml#L2969-L3024)用于核对已开放期数、计分权重、回合总数和舞台道具。客户端按规则编写本地三场定义，不附原始主表。游戏规则、名称及素材权利归原权利人。
 - [unoeins 的舞台表](https://github.com/unoeins/gakumas-tools/blob/master/packages/gakumas-data/csv/stages.csv)用于对照模拟中的属性回合分配和起始属性。这两项为模拟假设。客户端在需要下一期时可按数据读取并核对完整性，不加载外部可执行代码。本地赛季定义与下载的资料均独立于 RIS 的发布标识，优先采用 RIS 的正式舞台。
 - 高分塔使用上版固定的 0.6.0 上游、主表与锁种程序。本版重新构建搜索适配器和引擎补丁，配套输入及许可证随对应源码附件提供。
+
+### v1.0.8 竞技场与偶像之路
+
+- [RIS 正式部署 f55a751b](https://github.com/gakumas-tools/gakumas-tools/commit/f55a751b178bc5aa43a6160e30619dbcf2e7e982)沿用原许可证。保留原始表，在已核对的 [stages.csv](https://github.com/gakumas-tools/gakumas-tools/blob/f55a751b178bc5aa43a6160e30619dbcf2e7e982/packages/gakumas-data/csv/stages.csv) 中仅对解析器的输入恢复 220 和 221 之间的换行。随包组件和独立更新使用同一转换，组件清单标明转换方式。
+- 上述表的第 58 期仍为预览。客户端沿用上版正式三场定义，保留历史期数和 RIS 正式数据优先规则。牌面 933、934 使用该部署中的技能效果修正。
+- 高分塔使用原有 0.6.0 引擎、主表和锁种程序。相邻回合重排在本项目的搜索适配器中完成，构建输入随对应源码提供。
