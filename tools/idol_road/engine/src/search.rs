@@ -7,7 +7,7 @@ use crate::{
     tower::{Objective, Tower},
     Move, Result,
 };
-use engine_core::sim::{gnrpa_solve_fast_engine, FastEngine};
+use engine_core::sim::{gnrpa::gnrpa_solve_tower, FastEngine};
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -218,14 +218,13 @@ impl Planner<'_> {
                 if !job.state.is_finished() {
                     let level = if index % 4 == 0 { 3 } else { 2 };
                     let worker_seed = seed.wrapping_add((index as u32).wrapping_mul(701));
-                    let (rank, actions, selects, count, _) = gnrpa_solve_fast_engine(
+                    let (rank, actions, selects, count, _) = gnrpa_solve_tower(
                         &job.state,
                         budget.min(left),
                         1,
                         level,
                         12,
                         worker_seed,
-                        None,
                     )?;
                     if actions.is_empty() || selects.len() != actions.len() {
                         return None;

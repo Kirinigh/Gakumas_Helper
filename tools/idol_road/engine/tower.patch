@@ -320,6 +320,363 @@
              score,
              capped,
              drinks_remaining: dr,
+@@ -375,7 +382,97 @@
+     }
+ }
+
++// One deterministic, unfiltered MaxScore root per worker. Each child denotes
++// exactly one ordered action prefix. Never retain dynamic overflow storage.
++const PREFIX_LIMIT: usize = 512;
++
++struct PrefixNode {
++    state: Box<FastEngine>,
++    menu: Box<[PrefixOption]>,
++}
++
++struct PrefixOption {
++    action: i32,
++    key: u64,
++    bias: f32,
++    next: usize, // Zero is the root, never a child.
++}
++
++fn remember(nodes: &mut Vec<PrefixNode>, state: &FastEngine) -> Option<usize> {
++    if nodes.len() >= PREFIX_LIMIT || state.overflow.is_some() || state.st.unsupported {
++        return None;
++    }
++    // Runtime duration growth can detach a variable-sized copy of the
++    // round tables. Only retain snapshots sharing the worker root's tables.
++    if nodes.first().is_some_and(|root| !std::sync::Arc::ptr_eq(&state.round, &root.state.round)) {
++        return None;
++    }
++    let mut state = Box::new(state.clone());
++    let mut menu = Vec::new();
++    if !state.is_finished() {
++        let has_card = state.legal_actions(
++            |action| menu.push(PrefixOption { action, key: 0, bias: 0.0, next: 0 }),
++            None,
++        );
++        if menu.is_empty() || state.st.unsupported || state.overflow.is_some() {
++            return None;
++        }
++        if menu.len() > 1 {
++            let mctx = move_context(&state);
++            for item in &mut menu {
++                item.key = move_key(&state, item.action, mctx, false);
++                item.bias = move_bias(&state, item.action, has_card, false);
++            }
++        }
++    }
++    let index = nodes.len();
++    nodes.push(PrefixNode { state, menu: menu.into_boxed_slice() });
++    Some(index)
++}
++
++// Both menu sources use the same policy, sampling order and adaptation record.
++#[inline(always)]
++fn sample_slot(
++    pol: &FastPolicy,
++    prng: &mut u64,
++    weights: &mut Vec<f32>,
++    seq: &mut FastSeq,
++    options: impl ExactSizeIterator<Item = (u64, f32)>,
++) -> usize {
++    let n_act = options.len();
++    if n_act == 1 {
++        return 0;
++    }
++    let mut max_w = f32::NEG_INFINITY;
++    weights.clear();
++    for (code, bias) in options {
++        let w = pol.get(code) + bias;
++        if w > max_w {
++            max_w = w;
++        }
++        weights.push(w);
++        seq.options.push((code, bias));
++    }
++    let mut sum = 0.0f32;
++    for w in weights.iter_mut() {
++        *w = fast_exp_neg(*w - max_w);
++        sum += *w;
++    }
++    let mut r = rand_f32(prng) * sum;
++    let mut chosen = n_act - 1;
++    for (i, &w) in weights.iter().enumerate() {
++        r -= w;
++        if r <= 0.0 {
++            chosen = i;
++            break;
++        }
++    }
++    seq.menus.push((seq.options.len(), chosen));
++    chosen
++}
++
+ struct WorkerCtx<'a> {
++    prefixes: Vec<PrefixNode>,
+     root: &'a FastEngine,
+     work: FastEngine,
+     prng: u64,
+@@ -417,6 +514,7 @@
+         Self {
+             root,
+             work: root.clone(),
++            prefixes: Vec::new(),
+             prng: s,
+             deadline,
+             root_filter,
+@@ -452,70 +550,74 @@
+
+     fn playout_inner<const HAS_TARGET: bool>(&mut self, pol_idx: usize) {
+         self.rollouts += 1;
+-        self.work.reset_from(self.root);
+         self.scratch_line.rank = FastRank::MIN;
+         self.scratch_line.actions.clear();
+         self.scratch_line.seq.clear();
+
+-        let actions = &mut self.actions;
+-        let weights = &mut self.weights;
+-        while !self.work.is_finished() {
++        let mut prefix = (!self.prefixes.is_empty()).then_some(0usize);
++        if prefix.is_none() {
++            self.work.reset_from(self.root);
++        }
++        loop {
++            if let Some(id) = prefix {
++                let node = &self.prefixes[id];
++                if node.menu.is_empty() {
++                    self.work.reset_from(&node.state);
++                    break;
++                }
++            } else if self.work.is_finished() {
++                break;
++            }
+             let depth = self.scratch_line.actions.len();
+             // Bound pathological long lines by the worker deadline, not by a narrow action count.
+             if depth != 0 && depth % 128 == 0 && Instant::now() >= self.deadline {
+                 return;
+             }
+-            let filter = if depth == 0 { self.root_filter } else { None };
+-            actions.clear();
+-            let has_card = self.work.legal_actions(|a| actions.push(a), filter);
+-            let n_act = actions.len();
+-            if self.work.st.unsupported {
+-                self.hit_unsupported = true;
+-                return;
+-            }
+-            if n_act == 0 {
+-                return;
+-            }
+-            let act = if n_act == 1 {
+-                actions[0]
++            let mut link = None;
++            let act = if let Some(id) = prefix.take() {
++                let node = &self.prefixes[id];
++                let slot = sample_slot(
++                    &self.policies[pol_idx], &mut self.prng, &mut self.weights,
++                    &mut self.scratch_line.seq, node.menu.iter().map(|item| (item.key, item.bias)),
++                );
++                let item = &node.menu[slot];
++                if item.next != 0 {
++                    self.steps += 1;
++                    self.scratch_line.actions.push(item.action);
++                    prefix = Some(item.next);
++                    continue;
++                }
++                // First divergence. Resume the original simulator with the exact
++                // game RNG and full state, and grow by at most one node this line.
++                self.work.reset_from(&node.state);
++                link = Some((id, slot));
++                item.action
+             } else {
+-                let mctx = move_context(&self.work);
+-                let target_met = if HAS_TARGET {
+-                    self.objective.is_achieved(self.work.score_of())
++                let filter = if depth == 0 { self.root_filter } else { None };
++                let actions = &mut self.actions;
++                actions.clear();
++                let has_card = self.work.legal_actions(|a| actions.push(a), filter);
++                if self.work.st.unsupported {
++                    self.hit_unsupported = true;
++                    return;
++                }
++                if actions.is_empty() {
++                    return;
++                }
++                if actions.len() == 1 {
++                    actions[0]
+                 } else {
+-                    false
+-                };
+-                let mut max_w = f32::NEG_INFINITY;
+-                let pol = &self.policies[pol_idx];
+-                weights.clear();
+-                for &a in actions.iter() {
+-                    let code = move_key(&self.work, a, mctx, target_met);
+-                    let bias = move_bias(&self.work, a, has_card, target_met);
+-                    let w = pol.get(code) + bias;
+-                    if w > max_w {
+-                        max_w = w;
+-                    }
+-                    weights.push(w);
+-                    self.scratch_line.seq.options.push((code, bias));
+-                }
+-                let mut sum = 0.0f32;
+-                for i in 0..n_act {
+-                    let p = fast_exp_neg(weights[i] - max_w);
+-                    weights[i] = p;
+-                    sum += p;
+-                }
+-                let mut r = rand_f32(&mut self.prng) * sum;
+-                let mut chosen = n_act - 1;
+-                for i in 0..n_act {
+-                    r -= weights[i];
+-                    if r <= 0.0 {
+-                        chosen = i;
+-                        break;
+-                    }
+-                }
+-                let end_off = self.scratch_line.seq.options.len();
+-                self.scratch_line.seq.menus.push((end_off, chosen));
+-                actions[chosen]
++                    let mctx = move_context(&self.work);
++                    let target_met = HAS_TARGET && self.objective.is_achieved(self.work.score_of());
++                    let slot = sample_slot(
++                        &self.policies[pol_idx], &mut self.prng, &mut self.weights,
++                        &mut self.scratch_line.seq, actions.iter().map(|&a| (
++                            move_key(&self.work, a, mctx, target_met),
++                            move_bias(&self.work, a, has_card, target_met),
++                        )),
++                    );
++                    actions[slot]
++                }
+             };
+
+             self.steps += 1;
+@@ -531,6 +633,11 @@
+                 }
+                 Err(FastErr::Illegal | FastErr::SelectRequired | FastErr::InvalidSelect | FastErr::HistoryMismatch | FastErr::MissingIdentity) => {
+                     return;
++                }
++            }
++            if let Some((id, slot)) = link {
++                if let Some(next) = remember(&mut self.prefixes, &self.work) {
++                    self.prefixes[id].menu[slot].next = next;
+                 }
+             }
+         }
+@@ -715,6 +822,33 @@
+     root_filter: Option<&[i32]>,
+     objective: SearchObjective,
+ ) -> Option<(FastRank, Vec<i32>, Vec<Vec<Vec<usize>>>, u64, u64)> {
++    solve_fast_engine(root, budget_ms, threads, level, inner_iter, seed, root_filter, objective, false)
++}
++
++/// Tower high-score search only. No filtered root or target-dependent menus.
++pub fn gnrpa_solve_tower(
++    root: &FastEngine,
++    budget_ms: u64,
++    threads: usize,
++    level: u8,
++    inner_iter: usize,
++    seed: u32,
++) -> Option<(FastRank, Vec<i32>, Vec<Vec<Vec<usize>>>, u64, u64)> {
++    solve_fast_engine(root, budget_ms, threads, level, inner_iter, seed, None, SearchObjective::MaxScore, true)
++}
++
++#[allow(clippy::too_many_arguments)]
++fn solve_fast_engine(
++    root: &FastEngine,
++    budget_ms: u64,
++    threads: usize,
++    level: u8,
++    inner_iter: usize,
++    seed: u32,
++    root_filter: Option<&[i32]>,
++    objective: SearchObjective,
++    reuse: bool,
++) -> Option<(FastRank, Vec<i32>, Vec<Vec<Vec<usize>>>, u64, u64)> {
+     let t0 = Instant::now();
+     let deadline = t0 + Duration::from_millis(budget_ms.max(10));
+     let t_count = threads.clamp(1, 32);
+@@ -740,6 +874,9 @@
+     let results: Vec<(FastLine, u64, u64, bool)> = if t_count == 1 {
+         let lvl = (level as usize).min(3);
+         let mut ctx = WorkerCtx::new(root_ref, seed, deadline, lvl, 1.0, rf_opt, objective);
++        if reuse {
++            remember(&mut ctx.prefixes, root_ref);
++        }
+         let best = ctx.run_until_deadline(lvl, inner_iter);
+         vec![(best, ctx.rollouts, ctx.steps, ctx.hit_unsupported)]
+     } else {
+@@ -762,6 +899,9 @@
+                 handles.push(scope.spawn(move || {
+                     let mut ctx =
+                         WorkerCtx::new(root_ref, s, deadline, t_lvl, alpha, rf_opt, objective);
++                    if reuse {
++                        remember(&mut ctx.prefixes, root_ref);
++                    }
+                     let best = ctx.run_until_deadline(t_lvl, t_iter);
+                     (best, ctx.rollouts, ctx.steps, ctx.hit_unsupported)
+                 }));
+@@ -986,6 +1126,56 @@
+         FastEngine::try_from_engine(&b).unwrap()
+     }
+
++    #[test]
++    fn tower_prefixes_resample_each_menu_and_preserve_feedback() {
++        let root = wide_hand(3);
++        let deadline = Instant::now() + Duration::from_secs(10);
++        let make = || WorkerCtx::new(
++            &root, 3907, deadline, 1, 1.0, None, SearchObjective::MaxScore,
++        );
++        let mut plain = make();
++        let mut cached = make();
++        assert_eq!(remember(&mut cached.prefixes, &root), Some(0));
++        for _ in 0..64 {
++            for worker in [&mut plain, &mut cached] {
++                worker.playout(0);
++                assert!(!worker.hit_unsupported);
++                let line = &worker.scratch_line;
++                assert_ne!(line.rank, FastRank::MIN);
++                assert!(!line.seq.menus.is_empty());
++                WorkerCtx::adapt(&mut worker.policies[0], &line.seq, 1., &mut worker.weights);
++            }
++            let a = &plain.scratch_line;
++            let b = &cached.scratch_line;
++            assert_eq!(a.actions, b.actions);
++            assert_eq!(a.rank, b.rank);
++            assert_eq!(a.seq.menus, b.seq.menus);
++            assert_eq!(a.seq.options, b.seq.options);
++            assert_eq!(plain.work.st.rng, cached.work.st.rng);
++            assert_eq!(plain.prng, cached.prng);
++            assert_eq!(plain.steps, cached.steps);
++            assert_eq!(plain.policies[0].keys, cached.policies[0].keys);
++            assert_eq!(plain.policies[0].vals, cached.policies[0].vals);
++        }
++        assert!(plain.prefixes.is_empty());
++        assert!(cached.prefixes.len() > 1);
++        assert!(cached.prefixes[0].menu.iter().any(|option| option.next != 0));
++    }
++
++    #[test]
++    fn tower_prefixes_leave_extended_and_private_states_to_the_engine() {
++        let root = wide_hand(1);
++        let mut entries = Vec::new();
++        assert_eq!(remember(&mut entries, &root), Some(0));
++        let mut detached = root.clone();
++        Arc::make_mut(&mut detached.round);
++        assert_eq!(remember(&mut entries, &detached), None);
++        let mut extended = root.clone();
++        extended.promote_pools_to_overflow();
++        assert_eq!(remember(&mut entries, &extended), None);
++        assert_eq!(entries.len(), 1);
++    }
++
+     #[test]
+     fn late_winning_hand_slot_is_sampled_and_reinforced() {
+         for (winner, filtered) in [(27, false), (27, true), (256, true)] {
 --- a/crates/engine-core/src/sim/master.rs
 +++ b/crates/engine-core/src/sim/master.rs
 @@ -241,6 +241,7 @@
