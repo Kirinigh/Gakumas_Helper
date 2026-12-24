@@ -15,8 +15,8 @@ if (ROOT / "runtimes/win-x64/native").is_dir():
 
 from agent.idol_road_search.store import Archive
 from tools.idol_road.route_import import convert_route
-from agent.idol_road_search.engine import TowerEngine
-from agent.idol_road_search.search import search
+from agent.idol_road_search.engine import TowerEngine, require_seed
+from agent.idol_road_search.search import search, preview
 
 
 def show_decks(store):
@@ -126,35 +126,6 @@ def search_saved(store, deck_id, seconds, threads, goal):
     return search(engine, seed, goal, seconds, threads, previous=previous, publish=save, check=check, report=print)
 
 
-def preview(engine, seed, route):
-    """Describe a completely replayed trace. Do not infer any live hand positions."""
-    engine.verify(seed, route)
-    state = engine.open(seed)
-    lines = []
-    for step, move in enumerate(route.moves, 1):
-        frame = state.frame
-        kind = move.token[0]
-        after, menus = engine.advance(state, move)
-        if kind == "play":
-            slot = move.token[1]
-            face = frame.hand[slot]
-            label = f"模拟手牌 {slot + 1} · {engine.name(face)}"
-        elif kind == "drink":
-            label = f"饮料 {move.token[1] + 1}"
-        elif kind == "end":
-            label = "结束回合"
-        else:
-            raise ValueError("无法预览未知动作")
-        for menu, choice in zip(menus, move.choices, strict=True):
-            names = {guid: engine.name((cid, grade)) for guid, cid, grade, _ in menu[-1]}
-            label += " → " + ("、".join(names[target] for target in choice.targets) or "不选")
-        lines.append(f"{step:02d}  T{frame.turn} {frame.attribute}  {label}  {state.score:,} → {after.score:,}")
-        state = after
-    if not state.ended or engine.finish(state, route.moves) != route:
-        raise ValueError("路线复演未正常结算")
-    return lines
-
-
 def show_route(engine, seed, route):
     lines = preview(engine, seed, route)
     print(f"路线预览，共 {len(lines)} 步，预计 {route.score:,} 分，{route.stars} 星")
@@ -172,8 +143,7 @@ def preview_saved(store, deck, goal):
 
 def simulate(document, seed, seconds, threads, goal):
     """Try a hypothetical deal without attaching a controller or writing a daily record."""
-    if type(seed) is not int or not 0 < seed < 2**32:
-        raise ValueError("种子超出有效范围")
+    require_seed(seed)
     engine = TowerEngine(document)
     print(f"离线假设局，种子 {seed}。仅供比较，不写入今日记录，不能直接用于实机。")
     route = search(engine, seed, goal, seconds, threads, previous=None, publish=lambda result: result,
@@ -182,22 +152,8 @@ def simulate(document, seed, seconds, threads, goal):
     return route
 
 
-def checkpoint_info(store):
-    """Read the current checkpoint for the local archive manager."""
-    row = store.db.execute("SELECT deck, day, version, state FROM checkpoint WHERE slot=1").fetchone()
-    return (*row[:3], json.loads(row[3])) if row else None
-
-
-def clear_reviewed(store, snapshot):
-    """Local manager only. Refuse to clear a job that advanced during review."""
-    with store._transaction():
-        if not snapshot or checkpoint_info(store) != snapshot:
-            raise ValueError("待核对进度已变化，请重新检查")
-        store.db.execute("DELETE FROM checkpoint WHERE slot=1")
-
-
 def review_pending(store):
-    snapshot = checkpoint_info(store)
+    snapshot = store.checkpoint_info()
     if not snapshot:
         print("没有待核对的操作。")
         return
@@ -205,7 +161,7 @@ def review_pending(store):
     print(f"{day}  {store.get(deck_id).name}  {progress.get('phase')}  版本 {version}")
     print("请先停止相关任务，并人工确认游戏中没有待处理的点击或挑战。清除进度不会退回游戏或重试次数。")
     if input("确认已核对并放弃该进度请输入 CLEAR > ").strip() == "CLEAR":
-        clear_reviewed(store, snapshot)
+        store.clear_reviewed(snapshot)
 
 
 def file_input(message):

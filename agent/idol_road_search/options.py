@@ -4,9 +4,37 @@ import json
 from dataclasses import dataclass
 
 
+def _mapping(value):
+    if isinstance(value, str):
+        value = json.loads(value)
+    if not isinstance(value, dict):
+        raise ValueError("偶像之路任务参数格式错误")
+    return value
+
+
+def _parameter_values(node):
+    if node is None:
+        return
+    node = _mapping(node)
+    if node.get("custom_action_param") is not None:
+        yield _mapping(node["custom_action_param"])
+    action = node.get("action")
+    nested = _mapping(action.get("param", {})) if isinstance(action, dict) else {}
+    if nested.get("custom_action_param") is not None:
+        yield _mapping(nested["custom_action_param"])
+
+
 def _parameters(node):
-    params = node.get("custom_action_param") or node.get("action", {}).get("param", {}).get("custom_action_param", {})
-    return json.loads(params) if isinstance(params, str) else params
+    # PR 5 uses the short form first, even when Maa also supplies an expanded node.
+    return next((params for params in _parameter_values(node) if params), {})
+
+
+def tower_action_params(node):
+    """Keep the ordinary tower's existing handling of conflicting overrides."""
+    values = list(_parameter_values(node))
+    if len(values) == 2 and json.dumps(values[0], sort_keys=True) != json.dumps(values[1], sort_keys=True):
+        raise ValueError("偶像之路任务的两处操作参数不一致")
+    return values[0] if values else {}
 
 
 @dataclass(frozen=True)
@@ -34,26 +62,25 @@ class Options:
 
     @classmethod
     def from_maa(cls, context, argv):
-        action = context.get_node_data("IdolRoadSearch") or {}
-        settings = context.get_node_data("IdolRoadSearchSettings") or {}
-        navigation = context.get_node_data("IdolRoadNavigate") or {}
-        args = argv.custom_action_param
-        if isinstance(args, str):
-            args = json.loads(args)
+        action = _mapping(context.get_node_data("IdolRoadSearch"))
+        settings = _mapping(context.get_node_data("IdolRoadSearchSettings"))
+        navigation = _mapping(context.get_node_data("IdolRoadNavigate") or {})
+        args = _mapping(argv.custom_action_param)
         return cls._from_nodes(args["mode"], action, settings, navigation)
 
     @classmethod
     def from_offline_task(cls, nodes):
-        action = nodes["IdolRoadSearch"]
-        settings = nodes["IdolRoadSearchSettings"]
+        nodes = _mapping(nodes)
+        action = _mapping(nodes["IdolRoadSearch"])
+        settings = _mapping(nodes["IdolRoadSearchSettings"])
         if (_parameters(action).get("mode") != "search" or settings.get("enabled", False) is not False
-                or nodes["IdolRoad"].get("next") != ["IdolRoadSearch"]):
+                or _mapping(nodes["IdolRoad"]).get("next") != ["IdolRoadSearch"]):
             raise ValueError("离线任务只支持关闭重新锁种的「仅搜索」")
         return cls._from_nodes("search", action, settings, nodes.get("IdolRoadNavigate", {}))
 
     @classmethod
     def _from_nodes(cls, mode, action, settings, navigation):
-        inputs = settings["attach"]
+        inputs = _mapping(settings["attach"])
         return cls(
             mode=mode, idol=_parameters(navigation).get("idol", ""),
             layer=int(inputs["layer"]), deck=int(inputs["deck"]), profile=int(inputs["profile"]),

@@ -185,12 +185,37 @@ def test_copy_rejects_different_edits_and_costs(first, second):
     assert not player.battle.events
 
 
-def test_feedback_mismatch_shows_the_expected_hand_and_observed_ids():
+@pytest.mark.parametrize("algorithm,letter,title,left,playable", [
+    ("recorded", True, 240, 20, True),
+    ("recorded", False, 240, 20, False),
+    ("recorded", True, 120, 20, False),
+    ("recorded", True, 0, 20, False),
+    ("recorded", True, 240, 185, False),
+    ("gakumas-engine", True, 240, 20, False),
+])
+def test_recorded_dark_art_uses_current_letter_and_own_title(monkeypatch, algorithm, letter, title, left, playable):
+    from agent.live_decision import exam_hand
+
+    image = np.zeros((1280, 720, 3), np.uint8)
+    image[1100:1132, left:left + 163] = title
+    host = object.__new__(IdolRoadMaaBattle)
+    host.algorithm = algorithm
+    boxes = tuple((x, 884, 192, 248) for x in (18, 182, 347, 511))
+    rows = [exam_hand.ExamHandRow(box, "cards" if i else "useless", .95) for i, box in enumerate(boxes)]
+    host.recognition = lambda *args: SimpleNamespace(all_results=rows)
+    monkeypatch.setattr(exam_hand, "_letter_hand", lambda *_: (
+        boxes, dict(enumerate(boxes)), (letter, True, True, True)))
+    found, usable = host.hand_boxes(image)
+    assert found == boxes
+    assert usable == ((0, 1, 2, 3) if playable else (1, 2, 3))
+
+
+def test_feedback_mismatch_shows_both_card_names_and_stays_paused():
     battle = Battle()
     player = playback.Playback(battle, Engine(), Mock(), Mock())
     player.faces["b"] = Face("アイドル宣言+", 1)
     frame = replace(battle.state.frame, hand=(Face("left", 1), Face("眠気", 0)))
-    with pytest.raises(ValueError, match="第 19 步反馈.*眠気.*画面为.*手牌.*[' ]b") as error:
+    with pytest.raises(ValueError, match="第 19 步反馈.*眠気.*アイドル宣言") as error:
         player.wait("第 19 步反馈", expected=[frame])
     assert "已暂停" in str(error.value)
     assert not battle.events

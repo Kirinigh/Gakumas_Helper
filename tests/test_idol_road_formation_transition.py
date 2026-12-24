@@ -22,6 +22,7 @@ def reader(monkeypatch):
     battle.sequence = 10
     battle.image = frame()
     battle.tower_navigation = True
+    battle.algorithm = 'recorded'
     battle.log = lambda _: None
     events = []
     jobs = iter([101, 102])
@@ -65,36 +66,37 @@ def reader(monkeypatch):
     return battle, events, clock
 
 
-def test_page_back_waits_for_destination_without_an_extra_tap(reader):
+def test_page_back_uses_reobserved_arrow_only_once(reader):
     battle, events, _ = reader
     battle.image = frame(2)
     battle.frames = [(0.1, frame(2)), (2.1, frame(2)), (2.6, frame(2, x=264)),
                      (4., frame(2)), (5., frame(2)), (6., frame(0))]
     assert battle.show_page((262, 673), 1) is battle.frames[-1][1]
-    assert events == [('formation-page-1', (262, 673))]
+    assert events == [('formation-page-1', (262, 673)), ('formation-page-1', (264, 673))]
 
 
 @pytest.mark.parametrize('down', [False, True])
-def test_single_swipe_needs_stable_destination(reader, down):
+def test_recovered_swipe_still_needs_stable_destination(reader, down):
     battle, events, _ = reader
     start, end = (1, 2) if down else (2, 1)
     battle.image = frame(start)
     battle.frames = [(2.1, frame(start)), (2.6, frame(start)), (4., frame(start)), (5., frame(start)),
                      (6., frame(end)), (6.2, frame(end)), (6.5, frame(end))]
     assert battle.scroll_formation_deck(down) is battle.frames[-1][1]
-    start_y, end_y = (583, 430) if down else (430, 583)
-    assert events == [('swipe', (550, start_y, 550, end_y, 350))]
+    assert len(events) == 2 and events[0] == events[1]
 
 
 @pytest.mark.parametrize('block', [
-    'ordinary-engine', 'different-layer', 'wrong-edge', 'changed-grid', 'dialog', 'tooltip',
+    'normal', 'ordinary-engine', 'different-layer', 'wrong-edge', 'changed-grid', 'dialog', 'tooltip',
     'no-row', 'stopping', 'lost-frame', 'late', 'day-change', 'not-stable', 'no-swipe',
 ])
 def test_never_blindly_resend(reader, monkeypatch, block):
     battle, events, clock = reader
     last = frame()
     battle.frames = [(2.1, frame()), (2.6, last)]
-    if block == 'ordinary-engine':
+    if block == 'normal':
+        del battle.algorithm
+    elif block == 'ordinary-engine':
         battle.algorithm = 'gakumas-engine'
     elif block == 'different-layer':
         last[0, 0, 1] = 25
@@ -130,6 +132,15 @@ def test_never_blindly_resend(reader, monkeypatch, block):
     assert len(events) == int(block != 'no-swipe')
 
 
+@pytest.mark.parametrize('receipt', [True, 0, None])
+def test_page_change_can_finish_without_optional_retry_id(reader, receipt):
+    battle, events, _ = reader
+    battle.frames = [(2.1, frame()), (2.6, frame()), (3., frame(0))]
+    battle.click = lambda point, *, purpose: events.append(point) or receipt
+    assert battle.show_page((262, 673), 1) is battle.frames[-1][1]
+    assert events == [(262, 673)]
+
+
 def test_controller_failure_stops_without_swiping_or_tapping_again(reader):
     battle, events, _ = reader
 
@@ -141,3 +152,53 @@ def test_controller_failure_stops_without_swiping_or_tapping_again(reader):
     with pytest.raises(ValueError, match="formation_deck_scroll_failed"):
         battle.scroll_formation_deck(True)
     assert len(events) == 1
+
+
+@pytest.mark.parametrize('algorithm,stopping,second_ok,attempts', [
+    ('recorded', False, True, 2),
+    ('recorded', False, False, 2),
+    ('recorded', True, True, 1),
+    ('gakumas-engine', False, True, 1),
+])
+def test_discard_only_a_resized_capture(algorithm, stopping, second_ok, attempts):
+    from unittest.mock import Mock
+
+    from agent.live_decision.hif_capture_adapter import HifCaptureAdapter, HifCaptureAdapterError
+
+    first, second = frame(), frame(2)
+    raw = Mock()
+    raw.post_screencap.side_effect = [Mock(succeeded=True, get=Mock(return_value=img)) for img in (first, second)]
+    adapter = HifCaptureAdapter(raw)
+    size = (720, 1280)
+    adapter.bind_window_size(Mock(side_effect=[size, (0, 0), size, size if second_ok else (0, 0)]))
+    adapter._hif_screen = SimpleNamespace(frame=lambda image: image)
+    host = object.__new__(tower.IdolRoadMaaBattle)
+    host.context = SimpleNamespace(tasker=SimpleNamespace(controller=adapter, stopping=stopping))
+    host.algorithm, host.sequence, host._live_reads = algorithm, 0, {}
+    host.check_tower_date = Mock()
+    if attempts == 2 and second_ok:
+        assert host.capture() is second
+        host.check_tower_date.assert_called_once_with(second)
+        assert host.sequence == 1
+    else:
+        with pytest.raises(HifCaptureAdapterError, match='窗口尺寸'):
+            host.capture()
+        assert host.sequence == 0
+        host.check_tower_date.assert_not_called()
+    assert raw.post_screencap.call_count == attempts
+    raw.post_click.assert_not_called()
+    raw.post_swipe.assert_not_called()
+
+
+@pytest.mark.parametrize('footer,expected', [
+    (['NOW', 'LOADING…'], None),
+    (['OK'], ('dialog', None)),
+    ([], ('dialog', None)),
+])
+def test_loading_comic_is_not_a_dialog(monkeypatch, footer, expected):
+    from agent.idol_road_search import navigation as pages
+
+    monkeypatch.setattr(pages, 'battle_choice_buttons', lambda _: None)
+    monkeypatch.setattr(pages, 'tower_entry_header', lambda _: (738, 778))
+    battle = SimpleNamespace(ocr=lambda image, *, roi: [SimpleNamespace(text=s) for s in footer])
+    assert pages.visible_page(battle, frame(), '') == expected

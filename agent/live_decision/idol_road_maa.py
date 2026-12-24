@@ -72,7 +72,7 @@ from .idol_road_runtime import (
     tower_observed_extra_action,
 )
 from .idol_road_timeline import tower_field_rule, complete_formation_effects, read_formation_effects_page
-from .hif_capture_adapter import adapt_hif_context
+from .hif_capture_adapter import HifWindowSizeChanged, adapt_hif_context
 from .idol_road_formation import (
     read_formation_items,
     local_formation_items,
@@ -262,11 +262,21 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def _authorized(self):
         return not self.context.tasker.stopping and self.verify_input(self.context.tasker.controller) is True
 
-    def capture(self):
+    def _capture_image(self):
         job = self.context.tasker.controller.post_screencap().wait()
         image = job.get() if job.succeeded else None
         if image is None:
             raise ValueError('idol_road_maa_capture_failed')
+        return image
+
+    def capture(self):
+        try:
+            image = self._capture_image()
+        except HifWindowSizeChanged:
+            # A resize during capture invalidates only that frame, never retry an input.
+            if getattr(self, 'algorithm', None) != 'recorded' or self.context.tasker.stopping:
+                raise
+            image = self._capture_image()
         self.sequence += 1
         self.image = image
         self._captured_at = time.monotonic()
@@ -601,30 +611,125 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         goal = '未满三星' if target_stars == 3 else '未通关'
         raise ValueError(f'偶像之路总览未找到可挑战的{goal}楼层')
 
+    def _formation_navigation_retry(self, source, receipt, send, *, source_bottom=None):
+        """One reversible move from an unchanged high-score grid, within the original poll."""
+        if (getattr(self, 'algorithm', None) != 'recorded' or not self.tower_navigation
+                or getattr(source, 'shape', None) != (1280, 720, 3)):
+            return None
+        from .idol_road_navigation import tower_game_day
+
+        # A missing job ID skips only the optional recovery, not a successful transition.
+        if type(receipt) is not int or receipt <= 0:
+            return None
+        day = tower_game_day()
+        start, sequence = time.monotonic(), self.sequence
+        previous = None
+        enabled = True
+
+        def position(image):
+            if tower_entry_header(image) is not None or not has_fourth_formation_memory(image):
+                return None
+            top = formation_deck_at_edge(image, False)
+            bottom = formation_deck_at_edge(image, True)
+            if top == bottom or (source_bottom is not None and bottom != source_bottom):
+                return None
+            row = scrolled_formation_row_top(image, bottom)
+            if row is not None:
+                return bottom, row
+            return None
+
+        def observe(frame, overview=None):
+            nonlocal enabled, previous, sequence
+            if not enabled or self.context.tasker.stopping:
+                return
+            # A moving card row, obscured page or a communication recovery
+            # breaks the uninterrupted evidence for this particular gesture.
+            if (frame.shape != source.shape or self.sequence != sequence + 1
+                    or cv2.absdiff(source[365:650, 14:710], frame[365:650, 14:710]).mean() >= 2.5):
+                enabled = False
+                return
+            sequence = self.sequence
+            now = time.monotonic()
+            if now - start < 2. or (previous and now - previous[0] < hiro_module('exec.exam').STABLE_GAP):
+                return
+            from agent.idol_road_search.formation import tooltip, same_grid
+
+            enabled = False
+            if tooltip(source) is not None or not same_grid(frame, source):
+                return
+            anchor = position(source)
+            if anchor is None or position(frame) != anchor:
+                return
+            original = read_formation_overview(self.formation_ocr(source))
+            current = overview or read_formation_overview(self.formation_ocr(frame))
+            if (not original or not current or not original.layer or current.layer != original.layer
+                    or original.page != 2 or current.page != 2 or not current.previous_page):
+                return
+            x, y = current.previous_page
+            if not (245 <= x <= 278 and 655 <= y <= 690):
+                return
+            if previous is None:
+                previous = (now, frame)
+                enabled = True
+                return
+            if (self.sequence != sequence or not same_grid(frame, previous[1]) or tower_game_day() != day
+                    or self.context.tasker.stopping
+                    or time.monotonic() - start >= 12.):
+                return
+            send(current, anchor)
+
+        return observe
+
     def show_page(self, point, page):
-        self.click(point, purpose=f'formation-page-{page}')
+        source = getattr(self, 'image', None)
+        purpose = f'formation-page-{page}'
+        receipt = self.click(point, purpose=purpose)
+        retry = self._formation_navigation_retry(
+            source, receipt, lambda current, _: self.click(current.previous_page, purpose=purpose)
+        ) if page == 1 else None
 
         def read(image):
             found = read_formation_overview(self.formation_ocr(image))
-            return image if found and found.page == page else None
+            if found and found.page == page:
+                return image
+            if retry:
+                retry(image, found)
+            return None
 
-        return self.poll(read, f'formation-page-{page}')
+        return self.poll(read, purpose)
 
     def scroll_formation_deck(self, toward_bottom, *, swipe=True):
-        if swipe:
+        def slide(_overview=None, anchor=None):
             start, end = (583, 430) if toward_bottom else (430, 583)
+            if anchor is not None:
+                # Move within the reobserved grid, not a stale row position.
+                bottom, row = anchor
+                offset = row - (460 if bottom else 375)
+                start, end = start + offset, end + offset
             job = self.context.tasker.controller.post_swipe(550, start, 550, end, 350).wait()
             self.log(dict(event='idol_road_maa_input', purpose='scroll-formation-deck', frame_id=self.frame_id,
                           job_id=job.job_id, succeeded=job.succeeded))
             if not job.succeeded:
                 raise ValueError('idol_road_formation_deck_scroll_failed')
+            return job.job_id
+
+        retry = None
+        if swipe:
+            retry = self._formation_navigation_retry(
+                getattr(self, 'image', None), slide(), slide, source_bottom=not toward_bottom)
 
         gap = hiro_module('exec.exam').STABLE_GAP
         previous = None
 
         def stable_rows(frame):
-            nonlocal previous
-            row = scrolled_formation_row_top(frame, toward_bottom) if formation_deck_at_edge(frame, toward_bottom) else None
+            nonlocal previous, retry
+            if formation_deck_at_edge(frame, toward_bottom):
+                retry = None
+                row = scrolled_formation_row_top(frame, toward_bottom)
+            else:
+                if retry:
+                    retry(frame)
+                row = None
             if row is None:
                 previous = None
                 return None
@@ -1653,7 +1758,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         boxes = tuple(tuple(box) for box, _ in self._hif_card_boxes(expanded))
         playable = tuple(i for i, box in enumerate(boxes) if any(
             row.label in ('cards', 'suggestions') and self._hif_duplicate_box(box, row.box) for row in rows))
-        anchored = anchor_exam_hand(image, rows, self)
+        anchored = anchor_exam_hand(image, rows, self,
+                                    recover_bright_cards=getattr(self, 'algorithm', None) == 'recorded')
         if anchored is not None:
             return tuple(row.box for row in anchored), tuple(i for i, row in enumerate(anchored)
                                                              if row.label != 'useless')

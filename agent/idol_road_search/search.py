@@ -45,5 +45,34 @@ def search(engine: TowerEngine, seed: int, objective: str, seconds: int, threads
     if summary is None or best is None or best.score < summary["score"]:
         raise ValueError("未取得完整搜索结果，已验证的纪录仍保留")
     report(f"本次完成 {summary['rollouts']:,} 次推演，评估 {summary['tail_nodes']:,} 个尾局节点，"
-           f"今日最高分 {best.score:,}")
+           f"本次最佳 {best.score:,}")
     return best
+
+
+def preview(engine, seed, route):
+    """Describe a completely replayed trace. Do not infer any live hand positions."""
+    engine.verify(seed, route)
+    state = engine.open(seed)
+    lines = []
+    for step, move in enumerate(route.moves, 1):
+        frame = state.frame
+        kind = move.token[0]
+        after, menus = engine.advance(state, move)
+        if kind == "play":
+            slot = move.token[1]
+            face = frame.hand[slot]
+            label = f"模拟手牌 {slot + 1} · {engine.name(face)}"
+        elif kind == "drink":
+            label = f"饮料 {move.token[1] + 1}"
+        elif kind == "end":
+            label = "结束回合"
+        else:
+            raise ValueError("无法预览未知动作")
+        for menu, choice in zip(menus, move.choices, strict=True):
+            names = {guid: engine.name((cid, grade)) for guid, cid, grade, _ in menu[-1]}
+            label += " → " + ("、".join(names[target] for target in choice.targets) or "不选")
+        lines.append(f"{step:02d}  T{frame.turn} {frame.attribute}  {label}  {state.score:,} → {after.score:,}")
+        state = after
+    if not state.ended or engine.finish(state, route.moves) != route:
+        raise ValueError("路线复演未正常结算")
+    return lines

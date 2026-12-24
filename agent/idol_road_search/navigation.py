@@ -52,6 +52,11 @@ def visible_page(battle, frame, target):
     if buttons is not None and buttons[0] is None:
         return "choice", None
     if tower_entry_header(frame) is not None:
+        # A loading comic can contain the same orange stripe as a dialog.
+        if buttons is None:
+            footer = battle.ocr(frame, roi=(400, 1150, 320, 130))
+            if "NOWLOADING" in _clean("".join(row.text for row in footer)).upper():
+                return None
         return "dialog", None
     if buttons is not None:
         if _home_visible(frame):

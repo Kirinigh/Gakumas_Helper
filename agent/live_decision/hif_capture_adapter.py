@@ -16,6 +16,10 @@ class HifCaptureAdapterError(ValueError):
     """The current HIF capture context cannot safely map this operation."""
 
 
+class HifWindowSizeChanged(HifCaptureAdapterError):
+    """Discard this frame. Any pending input still belongs to the old capture."""
+
+
 class _Forwarder:
     def __init__(self, wrapped):
         object.__setattr__(self, '_hif_wrapped', wrapped)
@@ -116,7 +120,7 @@ class HifCaptureAdapter(_Forwarder):
         if self._hif_window_size is not None:
             current = self._hif_window_size()
             if current != expected or min(current) <= 0:
-                raise HifCaptureAdapterError(f'{MAA_CAPTURE_ERROR_PREFIX}窗口尺寸已变化，请重新读取画面')
+                raise HifWindowSizeChanged(f'{MAA_CAPTURE_ERROR_PREFIX}窗口尺寸已变化，请重新读取画面')
 
     @property
     def _gkh_hif_capture_adapter(self):

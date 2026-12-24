@@ -12,6 +12,11 @@ from .setup import card_name, build_setup
 ATTRIBUTES = ("Vo", "Da", "Vi")
 
 
+def require_seed(seed):
+    if type(seed) is not int or not 0 < seed < 2**32:
+        raise ValueError("种子超出有效范围")
+
+
 class Face(NamedTuple):
     card_id: str
     upgrade: int
@@ -188,8 +193,7 @@ class TowerEngine:
         return card_name(face)
 
     def _load(self, seed, commands, *, skip=False):
-        if type(seed) is not int or not 0 < seed < 2**32:
-            raise ValueError("种子超出有效范围")
+        require_seed(seed)
         if skip:
             response = worker.request("skip", self.setup, seed)
             actions = [-1] * len(response["menus"])

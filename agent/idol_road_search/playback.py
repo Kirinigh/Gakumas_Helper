@@ -2,6 +2,7 @@
 
 import time
 from collections import Counter
+from dataclasses import replace
 
 from agent.live_decision.exam_hud import battle_choice_buttons
 from agent.live_decision.exam_loop import ExamNoProgress
@@ -40,10 +41,51 @@ class Playback:
         self.dialog_confirmed = False
 
     def hand(self, screen):
-        hand = tuple(self.faces[cid] for cid in screen.observation.hand)
-        if len(hand) >= 4:
-            return visible_grades(self.engine.faces, hand)
-        return hand
+        obs = screen.observation
+        try:
+            hand = tuple(self.faces[cid] for cid in obs.hand)
+        except KeyError as exc:
+            raise ValueError("当前手牌未绑定主表") from exc
+        if len(hand) < 4:
+            return hand
+        inferred = visible_grades(self.engine.faces, hand)
+        visible = screen.visible_titles | obs.explicit_upgrade_slots
+        return tuple(face if slot in visible else inferred[slot] for slot, face in enumerate(hand))
+
+    def _overlaps(self, image, screen, expected):
+        # The card passed to Maa must be the same one compared to the route. Never
+        # use the forecast to erase an explicit title or a confirmed upgrade.
+        obs = screen.observation
+        if len(obs.hand) < 4:
+            return screen
+        visible = screen.visible_titles | obs.explicit_upgrade_slots
+        catalog = self.battle.native_rules.cards
+        if len(expected) == 1 and Counter(self.faces.get(cid) for cid in obs.hand) != Counter(expected[0].hand):
+            groups = [catalog.get(face, ()) for face in expected[0].hand]
+            if len(groups) == len(obs.hand) and all(len(group) == 1 for group in groups):
+                forms = Counter(group[0] for group in groups)
+                corrected = self.battle.read_overlapping_forms(image, screen, forms).observation
+                if len(corrected.hand) != len(obs.hand):
+                    return screen
+                bound = tuple(old if i in visible else new for i, (old, new) in enumerate(
+                    zip(obs.hand, corrected.hand, strict=True)))
+                confirmed = obs.explicit_upgrade_slots | (corrected.explicit_upgrade_slots - visible)
+                changed = {i for i, cid in enumerate(bound) if cid != obs.hand[i]}
+                obs = replace(obs, hand=bound, explicit_upgrade_slots=confirmed,
+                              estimated_upgrade_slots=(obs.estimated_upgrade_slots | changed) - confirmed)
+                screen = replace(screen, observation=obs)
+        hand = list(obs.hand)
+        estimated = set()
+        for slot, face in enumerate(self.hand(screen)):
+            if self.faces[hand[slot]] != face:
+                ids = catalog.get(face, ())
+                if len(ids) == 1:
+                    hand[slot] = ids[0]
+                    estimated.add(slot)
+        if not estimated:
+            return screen
+        return replace(screen, observation=replace(
+            obs, hand=tuple(hand), estimated_upgrade_slots=obs.estimated_upgrade_slots | estimated))
 
     def matches(self, screen, frame):
         observed = screen.observation
@@ -81,12 +123,13 @@ class Playback:
             if not screen:
                 previous = None
                 return None
+            screen = self._overlaps(image, screen, expected)
             obs = screen.observation
             if remaining is not None and obs.turns != remaining:
                 return None
             now = time.monotonic()
             key = (obs.turns, obs.attribute, obs.hand, obs.score, obs.stamina, obs.genki, obs.playable)
-            last = f"剩余 {obs.turns} 回合，{obs.score} 分，体力 {obs.stamina}，手牌 {obs.hand}"
+            last = obs
             if expected and not any(self.matches(screen, frame) for frame in expected):
                 previous = None
                 return None
@@ -105,13 +148,19 @@ class Playback:
         try:
             screen = battle.poll(read, purpose, duration=duration)
         except ExamNoProgress as error:
-            if last:
+            if last is not None:
                 detail = "未取得连续一致的识别结果"
                 if expected:
                     frame = expected[0]
                     detail = (f"预计剩余 {frame.remaining} 回合，{frame.score} 分，体力 {frame.stamina}，"
                               f"元气 {frame.block}，手牌 {[self.engine.name(card) for card in frame.hand]}")
-                raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。画面为{last}") from error
+                try:
+                    cards = [self.engine.name(self.faces[cid]) for cid in last.hand]
+                except KeyError:
+                    cards = last.hand
+                actual = (f"实读剩余 {last.turns} 回合，{last.score} 分，体力 {last.stamina}，"
+                          f"元气 {last.genki}，手牌 {cards}")
+                raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。{actual}") from error
             raise
         self.pending_action = None
         if hasattr(screen, "observation"):
@@ -144,6 +193,10 @@ class Playback:
             # Two identical thumbnails with different customizations cannot be
             # distinguished by a face-only menu.
             identity = before.hand.get(guid, (cid, level))
+            # The engine writes "[]" for an unedited opening card and null
+            # for a generated one. Keep applied growth and panic cost distinct.
+            if len(identity) == 5 and identity[2:4] == (0, None):
+                identity = (*identity[:3], "[]", identity[4])
             if local_id in forms and forms[local_id] != identity:
                 if any(other[0] in selection.targets and other[1:3] == (cid, level) for other in options):
                     raise ValueError("存在同名异定制卡，无法安全选择目标")

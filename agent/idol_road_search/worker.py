@@ -16,7 +16,7 @@ def _asset(name: str) -> Path:
     installed = Path("data/idol_road") / name
     path = resolve_packaged_runtime_path(source, installed)
     if not path.is_file():
-        raise ValueError(f"缺少 gakumas-engine 组件 {name}，请安装完整开发包")
+        raise ValueError(f"缺少偶像之路高分组件 {name}，请核对引擎与塔主表是否配套")
     return path
 
 
@@ -28,9 +28,13 @@ def _read_output(stream, output):
         output.put(None)
 
 
+def engine_paths():
+    return str(_asset("idol-road-engine.exe")), str(_asset("tower-master.gkmp"))
+
+
 @contextmanager
 def _process(payload):
-    args = [str(_asset("idol-road-engine.exe")), str(_asset("tower-master.gkmp"))]
+    args = engine_paths()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, creationflags=flags) as child:
@@ -45,7 +49,7 @@ def _process(payload):
             if child.poll() is None:
                 child.kill()
                 child.wait()
-            reader.join()
+            reader.join(timeout=5)
 
 
 def events(request, *, check=None, timeout=30):
@@ -73,7 +77,11 @@ def events(request, *, check=None, timeout=30):
             if not isinstance(event, dict):
                 raise ValueError("gakumas-engine 返回的记录不是对象")
             yield event
-        if child.wait(timeout=5):
+        try:
+            status = child.wait(timeout=5)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("gakumas-engine 未在输出结束后退出") from error
+        if status:
             raise ValueError(f"gakumas-engine 异常退出，代码 {child.returncode}")
 
 

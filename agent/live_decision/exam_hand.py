@@ -72,7 +72,7 @@ def _letter_hand(image, detected, detector):
     return boxes, matched, [slot.available for slot in slots]
 
 
-def anchor_exam_hand(image, rows, detector):
+def anchor_exam_hand(image, rows, detector, *, recover_bright_cards=False):
     """Prefer badge positions and preserve actual Maa recommendations and scores."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return None
@@ -97,10 +97,20 @@ def anchor_exam_hand(image, rows, detector):
         return None
     boxes, matched, available = binding
     seen = {slot: by_box[box] for slot, box in matched.items()}
+    bright = None
     restored = []
     for i, box in enumerate(boxes):
         row = seen.get(i)
         label, score = (row.label, row.score) if row is not None else ('cards', 0.)
+        # Dark artwork can fool the detector. Use only this frame's enabled
+        # letter and the white title plate belonging to this physical slot.
+        if recover_bright_cards and label == 'useless' and available[i]:
+            from .hif_visual import _hif_slot_title_plate, _hif_unselected_title_plates
+
+            if bright is None:
+                bright = _hif_unselected_title_plates(image, gray_plates=())
+            if _hif_slot_title_plate(ExamHandRow(box, label, score), bright):
+                label = 'cards'
         restored.append(ExamHandRow(box, label if available[i] else 'useless', score))
     return tuple(restored)
 

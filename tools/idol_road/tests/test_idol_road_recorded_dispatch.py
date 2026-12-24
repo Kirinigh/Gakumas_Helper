@@ -145,6 +145,33 @@ def test_overlap_uses_deck_grades_without_overwriting_raw_observations():
     assert screen.observation.hand == ("base",) * 4
 
 
+def test_hidden_grade_updates_screen_passed_to_maa_without_overwriting_visible_titles():
+    battle = Battle()
+    battle.native_rules.cards[("left", 0)] = ["base"]
+    player = playback.Playback(battle, Engine(), Mock(), Mock())
+    screen = current(battle, hand=("base", "base", "base", "base"), explicit_upgrade_slots=frozenset({1}))
+    boxes = ((10, 100, 100, 120), (70, 100, 100, 120), (130, 100, 100, 120), (270, 100, 100, 120))
+    screen = replace(screen, boxes=boxes)
+    assert screen.visible_titles == {2, 3}
+    resolved = player._overlaps(None, screen, ())
+    assert resolved.observation.hand == ("a", "base", "base", "base")
+    assert resolved.observation.estimated_upgrade_slots == {0}
+    assert screen.observation.hand[0] == "base"
+
+
+def test_common_overlap_reader_rechecks_faces_and_keeps_explicit_titles(driver):
+    player, battle = driver
+    screen = current(battle, hand=("a", "a", "b", "b"), explicit_upgrade_slots=frozenset({1}))
+    expected = replace(battle.state.frame, hand=(Face("left", 1),) + (Face("right", 1),) * 3)
+    corrected = replace(screen, observation=replace(screen.observation, hand=("b",) * 4))
+    battle.read_overlapping_forms = Mock(return_value=corrected)
+    result = player._overlaps("pixels", screen, [expected])
+    battle.read_overlapping_forms.assert_called_once_with("pixels", screen, Counter(a=1, b=3))
+    assert result.observation.hand == ("b", "a", "b", "b")
+    assert result.observation.estimated_upgrade_slots == {0}
+    assert player.matches(result, expected)
+
+
 def test_copy_uses_the_shared_choice_handler_after_parent_input(driver, monkeypatch):
     player, battle = driver
     before = battle.state

@@ -272,10 +272,8 @@ def test_offline_task_uses_saved_deck_id_and_rejects_window_operations():
             Options.from_offline_task(nodes)
 
 
-def test_normal_tower_still_accepts_short_and_expanded_maa_parameters():
-    from produce_action_stub import load_produce_module
-
-    tower_action_params = load_produce_module()._tower_action_params
+def test_normal_and_high_score_share_short_and_expanded_maa_parameters():
+    from agent.idol_road_search.options import tower_action_params
 
     params = {"idol": "花海咲季"}
     node = {"action": {"param": {"custom_action_param": json.dumps(params)}}}
@@ -284,6 +282,25 @@ def test_normal_tower_still_accepts_short_and_expanded_maa_parameters():
     assert tower_action_params({"custom_action_param": params}) == params
     with pytest.raises(ValueError, match="不一致"):
         tower_action_params(dict(node, custom_action_param={"idol": "有村麻央"}))
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_high_score_reads_serialized_nodes_and_keeps_nano_parameter_priority(encoded):
+    nodes = {
+        "IdolRoadSearch": {"attach": {"objective": "stars"}},
+        "IdolRoadSearchSettings": {
+            "enabled": True,
+            "attach": json.dumps({"layer": 27, "deck": 5, "profile": 7, "seconds": 70, "threads": 8}),
+        },
+        "IdolRoadNavigate": {
+            "action": {"param": json.dumps({"custom_action_param": {"idol": "花海咲季"}})},
+        },
+    }
+    context = SimpleNamespace(get_node_data=lambda key: json.dumps(nodes[key]) if encoded else nodes[key])
+    argv = SimpleNamespace(custom_action_param='{"mode":"auto"}')
+    assert Options.from_maa(context, argv) == Options("auto", "花海咲季", 27, 5, 7, 70, 8, "stars", True)
+    nodes["IdolRoadNavigate"]["custom_action_param"] = {"idol": "有村麻央"}
+    assert Options.from_maa(context, argv).idol == "有村麻央"
 
 
 def test_read_normalized_maa_overrides():
@@ -472,18 +489,16 @@ def test_maa_checks_ranges_after_parsing_options(name, value):
 
 
 def test_review_cannot_clear_a_newer_checkpoint(store, document, tmp_path):
-    from tools.idol_road.manage import clear_reviewed, checkpoint_info
-
     deck = store.save(document)
     store.checkpoint(deck, "today", dict(phase="play", in_flight=True))
     with closing(Archive(root=tmp_path, clock=lambda: "today")) as peer:
-        stale = checkpoint_info(peer)
+        stale = peer.checkpoint_info()
         current = dict(phase="play", in_flight=False, offset=1)
         store.checkpoint(deck, "today", current)
         with pytest.raises(ValueError, match="进度已变化"):
-            clear_reviewed(peer, stale)
+            peer.clear_reviewed(stale)
         assert peer.pending("today") == (deck, current)
-        clear_reviewed(peer, checkpoint_info(peer))
+        peer.clear_reviewed(peer.checkpoint_info())
     assert store.pending("today") is None
     assert store.db.execute("SELECT count(*) FROM results").fetchone()[0] == 0
 

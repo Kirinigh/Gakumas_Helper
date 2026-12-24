@@ -10,13 +10,14 @@ from .idol_road_navigation import tower_game_day
 
 def require_public_engine():
     """Reject an old worker or an unreadable pack before any challenge input."""
-    from agent.idol_road_search.worker import events
+    from agent.idol_road_search.worker import events, engine_paths
 
     from .high_score.policy_factory import build_battle_policy
 
     try:
         if not callable(build_battle_policy('gakumas-engine', backend='native').open_search):
             raise ValueError('idol_road_engine_unavailable')
+        engine_paths()
         replies = list(events({'command': 'capabilities'}, timeout=10))
     except (ImportError, OSError, ValueError) as error:
         raise ValueError('idol_road_engine_unavailable') from error
