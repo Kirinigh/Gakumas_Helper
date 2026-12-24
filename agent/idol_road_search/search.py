@@ -8,7 +8,13 @@ from . import worker
 from .engine import Route, TowerEngine
 from .seedlock import thread_count
 
-STAGES = {"opening": "整局搜索", "turn": "出牌顺序与复制目标", "refine": "分支优化", "tail": "尾局精算"}
+STAGES = {
+    "opening": "整局搜索",
+    "turn": "出牌顺序与复制目标",
+    "refine": "分支优化",
+    "tail": "尾局精算",
+    "reorder": "相邻回合重排",
+}
 
 
 def search(engine: TowerEngine, seed: int, objective: str, seconds: int, threads: int, *,

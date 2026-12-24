@@ -1,4 +1,4 @@
-//! Only the selected line is replayed with observers. Searches stay on FastEngine.
+//! Replay selected lines with observers. Search batches stay on FastEngine.
 use crate::tower::Tower;
 use crate::{Move, Result};
 use engine_core::sim::{
@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+
+pub(crate) mod reorder;
 
 #[derive(Deserialize)]
 pub struct Command {
@@ -31,8 +33,9 @@ impl From<&Move> for Command {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Instances {
+    births: Vec<reorder::Birth>,
     effects: Vec<String>,
     cards: HashMap<u16, Arc<str>>,
     identities: HashMap<u16, String>,
@@ -76,9 +79,22 @@ impl SimObserver for Monitor {
         }
     }
 
+    fn on_generated_card(&mut self, card: u16, form: u16, by_id: bool) {
+        let mut state = self.0.borrow_mut();
+        let effect = state.effects.last().cloned();
+        state
+            .births
+            .push(reorder::Birth::Generated(card, form, by_id, effect));
+    }
+
     fn on_card_dup(&mut self, source: u16, dest: u16) {
         let mut state = self.0.borrow_mut();
-        if let Some(identity) = state.identities.get(&source).cloned() {
+        let effect = state.effects.last().cloned();
+        let growth = state.identities.get(&source).cloned();
+        state
+            .births
+            .push(reorder::Birth::Copy(source, dest, growth.clone(), effect));
+        if let Some(identity) = growth {
             state.identities.insert(dest, identity);
         }
     }
@@ -107,6 +123,8 @@ struct Choices {
     explicit: ExplicitQueueSelect,
     zones: HashMap<u16, &'static str>,
     menus: Vec<Value>,
+    // Only the local reorder pass needs the in-memory target evidence.
+    bindings: Option<Vec<reorder::Prompt>>,
 }
 
 impl SelectDriver for Choices {
@@ -169,6 +187,15 @@ impl SelectDriver for Choices {
             .explicit
             .select_indexes(candidates, minimum, maximum, meta, forms)?;
         if let SelectOutcome::Picked(slots) = &pick {
+            if let Some(bindings) = &mut self.bindings {
+                bindings.push(reorder::Prompt::capture(
+                    &state,
+                    &self.zones,
+                    (minimum, maximum),
+                    candidates,
+                    slots,
+                )?);
+            }
             let targets: Vec<_> = slots.iter().map(|&index| &ids[index]).collect();
             self.menus.push(json!({
                 "effect": effect, "minimum": minimum, "maximum": maximum,
@@ -211,11 +238,8 @@ fn frame(tower: &Tower, state: &Board) -> Value {
     })
 }
 
-pub fn trace(tower: &Tower, commands: &[Command]) -> Result<Value> {
-    if commands.len() > 256 {
-        return Err("路线超出 256 步".into());
-    }
-    let mut state: Board = tower.start()?;
+fn opening(tower: &Tower) -> Result<Board> {
+    let state: Board = tower.start()?;
     let instances = state.observer().0.clone();
     let opening_cards = instances.borrow().cards.clone();
     for (handle, guid) in opening_cards {
@@ -223,29 +247,48 @@ pub fn trace(tower: &Tower, commands: &[Command]) -> Result<Value> {
             instances.borrow_mut().identities.insert(handle, identity);
         }
     }
+    Ok(state)
+}
+
+fn legal(state: &mut Board, action: i32) -> bool {
+    let mut found = false;
+    state.legal_actions(|a| found |= a == action, None);
+    !state.is_finished() && found
+}
+
+fn card_zones(state: &Board) -> HashMap<u16, &'static str> {
+    let mut zones = HashMap::new();
+    for (pool, zone) in ["hand", "deck", "grave", "lost", "hold"]
+        .into_iter()
+        .enumerate()
+    {
+        for index in 0..state.pool_len(pool) {
+            zones.insert(state.pool_card_at(pool, index), zone);
+        }
+    }
+    zones
+}
+
+pub fn trace(tower: &Tower, commands: &[Command]) -> Result<Value> {
+    if commands.len() > 256 {
+        return Err("路线超出 256 步".into());
+    }
+    let mut state = opening(tower)?;
+    let instances = state.observer().0.clone();
     let mut frames = vec![frame(tower, &state)];
     let mut menus = Vec::new();
     for (step, command) in commands.iter().enumerate() {
-        let mut legal = false;
-        state.legal_actions(|action| legal |= action == command.action, None);
-        if state.is_finished() || !legal {
+        if !legal(&mut state, command.action) {
             return Err(format!("第 {} 步动作不可用", step + 1).into());
         }
-        let mut zones = HashMap::new();
-        for (pool, zone) in ["hand", "deck", "grave", "lost", "hold"]
-            .into_iter()
-            .enumerate()
-        {
-            for index in 0..state.pool_len(pool) {
-                zones.insert(state.pool_card_at(pool, index), zone);
-            }
-        }
+        let zones = card_zones(&state);
         *state.selector_mut() = Choices {
             instances: instances.clone(),
             requested: command.targets.clone(),
             explicit: ExplicitQueueSelect::new(command.selects.clone()),
             zones,
             menus: Vec::new(),
+            bindings: None,
         };
         state.step(command.action).map_err(|error| {
             format!(

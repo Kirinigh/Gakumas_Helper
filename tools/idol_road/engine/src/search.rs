@@ -1,6 +1,7 @@
 //! Fixed-seed search adapted from the local tower-assistant Rust planner.
 //! Split the budget between independent GNRPA runs, full-turn alternatives
 //! (including copy targets), and a bounded depth-first endgame.
+//! After those deadlines, reorder adjacent turns of the published winner only.
 use crate::branches::{distinct, expand_turn, prefix, rank, Branch, Tail};
 use crate::{
     replay,
@@ -15,6 +16,9 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
+
+// Allow slower machines to finish a pass. No improvement ends this phase early.
+const REORDER_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
 pub struct Budget {
@@ -37,7 +41,9 @@ struct Planner<'a> {
     workers: usize,
     stars: bool,
     archive: Vec<Line>,
-    published: (u8, i32),
+    // Star-first ranking can evict the published line from the 104 candidates
+    // without improving its score. Retain the exact moves that passed replay.
+    published: Line,
     rollouts: u64,
     checked: u64,
     nodes: u64,
@@ -160,7 +166,7 @@ impl Planner<'_> {
         if self.archive.iter().any(|other| other.moves == line.moves) {
             return Ok(());
         }
-        if line.rank > self.published && line.rank.1 > self.published.1 {
+        if line.rank > self.published.rank && line.rank.1 > self.published.rank.1 {
             // The output path must also be executable with explicit menu
             // choices and deterministic card identities in the live runner.
             let commands: Vec<_> = line.moves.iter().map(replay::Command::from).collect();
@@ -173,7 +179,7 @@ impl Planner<'_> {
                 self.rejected += 1;
                 return Ok(());
             }
-            self.published = line.rank;
+            self.published.clone_from(&line);
             println!(
                 "{}",
                 json!({"event": "route", "stage": stage, "moves": line.moves,
@@ -324,7 +330,7 @@ impl Planner<'_> {
         let nodes_before = self.nodes;
         let mut timed_out = false;
         let mut jobs = self.turn_jobs(turn, None, deadline);
-        let threshold = self.published;
+        let threshold = self.published.rank;
         let waves = jobs.len().div_ceil(self.workers).max(1) as u32;
         let slice = deadline.saturating_duration_since(Instant::now()) / waves;
         let results: Vec<_> = jobs
@@ -347,6 +353,28 @@ impl Planner<'_> {
             elapsed: started.elapsed(),
             timed_out,
         })
+    }
+
+    // Finalize only the published winner. Feeding a rearrangement into the
+    // archive earlier would change the guide, the retained roots and tail
+    // pruning, and could displace a better result in the last search wave.
+    fn reorder_published(&mut self) -> Result<()> {
+        let winner = &self.published;
+        let deadline = Instant::now() + REORDER_LIMIT;
+        let Some(candidate) = replay::reorder::improve(
+            self.tower,
+            &winner.moves,
+            winner.rank.1,
+            self.stars,
+            deadline,
+        ) else {
+            return Ok(());
+        };
+        let expected = (if self.stars { candidate.stars } else { 0 }, candidate.score);
+        if let Some(line) = self.verified(&candidate.moves).filter(|v| v.rank == expected) {
+            self.retain(line, "reorder")?;
+        }
+        Ok(())
     }
 
     fn tail(&mut self, start: i32, deadline: Instant) -> Result<()> {
@@ -400,7 +428,7 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
         workers: options.workers,
         stars: options.stars,
         archive: Vec::new(),
-        published: (0, -1),
+        published: Line { rank: (0, -1), moves: Vec::new() },
         rollouts: 0,
         checked: 0,
         nodes: 0,
@@ -410,7 +438,7 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
         let line = planner
             .verified(&options.previous)
             .ok_or("缓存路线不能用于搜索")?;
-        planner.published = line.rank;
+        planner.published.clone_from(&line);
         planner.archive.push(line);
     }
     let start = Instant::now();
@@ -452,12 +480,13 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
     planner.tail(tail_start, deadline)?;
     // Use the original deadline and resume the next turn with its own seed.
     planner.refine(&mut order, deadline, options.salt)?;
-    if planner.published.1 < 0 {
+    if planner.published.rank.1 < 0 {
         return Err("所有路线都未通过逐步选牌复演".into());
     }
+    planner.reorder_published()?;
     println!(
         "{}",
-        json!({"event": "complete", "score": planner.published.1, "checked": planner.checked,
+        json!({"event": "complete", "score": planner.published.rank.1, "checked": planner.checked,
         "rollouts": planner.rollouts, "tail_nodes": planner.nodes, "tail_start": tail_start,
         "rejected": planner.rejected})
     );
@@ -492,6 +521,37 @@ mod tests {
                 }],
             })
             .collect()
+    }
+
+    #[test]
+    fn reorder_uses_the_published_line_even_after_archive_eviction() {
+        let tower = replay::reorder::tests::simple(1);
+        let mut root: FastEngine = tower.start().unwrap();
+        tower.objective.enable_stars(&mut root);
+        let hit = (0..root.hand_len()).find(|&i| root.hand_card_id(i) == "hit").unwrap();
+        let original = [hit as i32, 0].map(|action| Move { action, selects: vec![] });
+        let mut planner = Planner {
+            tower: &tower,
+            root,
+            workers: 1,
+            stars: true,
+            archive: Vec::new(),
+            published: Line { rank: (0, -1), moves: vec![] },
+            rollouts: 0,
+            checked: 0,
+            nodes: 0,
+            rejected: 0,
+        };
+        let first = planner.verified(&original).unwrap();
+        planner.retain(first, "opening").unwrap();
+        assert_eq!(planner.published.rank, (3, 30));
+        planner.archive.clear();
+        planner.reorder_published().unwrap();
+        assert_eq!(planner.published.rank, (3, 38));
+        let best = planner.published.moves.clone();
+        planner.reorder_published().unwrap();
+        assert_eq!(planner.published.moves, best);
+        assert_eq!((planner.rollouts, planner.nodes, planner.rejected), (0, 0, 0));
     }
 
     #[test]

@@ -94,6 +94,25 @@ def test_cached_commands_and_thread_limit_reach_worker(native, monkeypatch):
     publish.assert_not_called()
 
 
+def test_adjacent_reorder_reports_only_a_replayed_improvement(native, monkeypatch):
+    game, _ = native
+    commands = [dict(action=1, selects=[[1]])]
+    expected = game.from_commands(12, commands)
+    messages = []
+    publish = Mock(side_effect=lambda route: route)
+
+    def events(request, **kwargs):
+        assert request["budget"]["seconds"] == 30
+        yield dict(event="route", stage="reorder", moves=commands, score=200, stars=3)
+        yield dict(event="complete", score=200, rollouts=100, tail_nodes=13)
+
+    monkeypatch.setattr(worker, "events", events)
+    best = search(game, 12, "score", 30, 3, previous=None, publish=publish, check=Mock(), report=messages.append)
+    assert best == expected
+    publish.assert_called_once_with(expected)
+    assert [m for m in messages if "相邻回合重排" in m] == ["相邻回合重排，已复演最高分 200，预计 3 星"]
+
+
 def test_timer_mapping_only_changes_exam_entry():
     effect = dict(id="delayed", effectType="ProduceExamEffectType_ExamEffectTimer", effectValue1=3, effectTurn=0)
     tables = {
