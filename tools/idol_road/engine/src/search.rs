@@ -107,7 +107,7 @@ fn refinement_slots(jobs: &[Branch], ranked: &[usize], workers: usize) -> Vec<us
     let mut slots: Vec<_> = remaining.by_ref().take(TOP).collect();
     let copy = remaining.clone().find(|&i| {
         jobs[i]
-            .moves
+            .turn_moves()
             .iter()
             .any(|movement| !movement.selects.is_empty())
     });
@@ -258,24 +258,33 @@ impl Planner<'_> {
         Ok(ranked.into_iter().map(|(index, _)| index).collect())
     }
 
-    fn turn_jobs(&self, turn: i32, sweep: usize, deadline: Instant) -> Vec<Branch> {
+    fn turn_jobs(&self, turn: i32, sweep: Option<usize>, deadline: Instant) -> Vec<Branch> {
         let mut roots = HashSet::new();
         let mut leaves = HashSet::new();
         let mut distinct_roots: Vec<_> = self
             .archive
             .iter()
             .take_while(|_| Instant::now() < deadline)
-            .filter_map(|line| prefix(&self.root, &line.moves, turn))
-            .filter(|branch| !branch.state.is_finished() && distinct(&branch.state, &mut roots))
+            .filter_map(|line| {
+                let branch = prefix(&self.root, &line.moves, turn)?;
+                // The tail keeps the original enumeration without a route guide.
+                let guide = if sweep.is_some() {
+                    &line.moves[branch.moves.len()..]
+                } else {
+                    &[]
+                };
+                Some((branch, guide))
+            })
+            .filter(|(branch, _)| !branch.state.is_finished() && distinct(&branch.state, &mut roots))
             .collect();
         if distinct_roots.len() > 2 {
-            let alternate = 1 + sweep % (distinct_roots.len() - 1);
+            let alternate = 1 + sweep.unwrap_or(0) % (distinct_roots.len() - 1);
             distinct_roots.swap(1, alternate);
             distinct_roots.truncate(2);
         }
         distinct_roots
             .into_iter()
-            .flat_map(|branch| expand_turn(branch, deadline))
+            .flat_map(|(branch, guide)| expand_turn(branch, guide, deadline))
             .filter(|branch| distinct(&branch.state, &mut leaves))
             .collect()
     }
@@ -286,7 +295,7 @@ impl Planner<'_> {
             let Some((sweep, turn)) = order.next() else {
                 break;
             };
-            let jobs = self.turn_jobs(turn, sweep, deadline);
+            let jobs = self.turn_jobs(turn, Some(sweep), deadline);
             let seed = (97_315 + turn as u32 * 3_503)
                 .wrapping_add(salt)
                 .wrapping_add((sweep as u32).wrapping_mul(8_219));
@@ -316,7 +325,7 @@ impl Planner<'_> {
         let started = Instant::now();
         let nodes_before = self.nodes;
         let mut timed_out = false;
-        let mut jobs = self.turn_jobs(turn, 0, deadline);
+        let mut jobs = self.turn_jobs(turn, None, deadline);
         let threshold = self.published;
         let waves = jobs.len().div_ceil(self.workers).max(1) as u32;
         let slice = deadline.saturating_duration_since(Instant::now()) / waves;
@@ -401,6 +410,7 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
     let refinement_end = start + duration.mul_f64(0.90);
     let first = Branch {
         state: planner.root.clone(),
+        turn_start: 0,
         moves: Vec::new(),
     };
     let jobs = vec![first; options.workers * 3];
@@ -453,6 +463,7 @@ mod tests {
         (0..count)
             .map(|i| Branch {
                 state: state.clone(),
+                turn_start: 0,
                 moves: vec![Move {
                     action: i as i32,
                     selects: Vec::new(),
@@ -525,6 +536,23 @@ mod tests {
         let all = refinement_slots(&jobs, &ranked, 24);
         assert_eq!(all.len(), 24);
         assert_eq!(all.iter().collect::<HashSet<_>>().len(), 24);
+    }
+
+    #[test]
+    fn refinement_copy_slot_only_uses_prompts_from_the_expanded_turn() {
+        let mut jobs = jobs(12);
+        let ranked: Vec<_> = (0..jobs.len()).collect();
+        for job in &mut jobs {
+            job.moves.insert(0, Move { action: 0, selects: vec![vec![1]] });
+            job.turn_start = 1;
+        }
+        // Historical menus alone never add the optional eighth job.
+        assert_eq!(refinement_slots(&jobs, &ranked, 4), ranked[..7]);
+        jobs[10].moves.push(Move { action: 1, selects: vec![vec![2]] });
+        let expected = [0, 1, 2, 3, 4, 5, 6, 10];
+        assert_eq!(refinement_slots(&jobs, &ranked, 4), expected);
+        assert_eq!(refinement_slots(&jobs, &ranked, 8), expected);
+        assert_eq!(&refinement_slots(&jobs, &ranked, 16)[..8], &expected);
     }
 
     #[test]

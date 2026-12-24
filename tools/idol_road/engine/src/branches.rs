@@ -15,6 +15,14 @@ const MAX_VARIANTS: usize = 256;
 pub struct Branch {
     pub state: FastEngine,
     pub moves: Vec<Move>,
+    /// Start of this expansion, excluding choices inherited from earlier turns.
+    pub turn_start: usize,
+}
+
+impl Branch {
+    pub fn turn_moves(&self) -> &[Move] {
+        &self.moves[self.turn_start..]
+    }
 }
 
 pub fn prefix(root: &FastEngine, route: &[Move], until: i32) -> Option<Branch> {
@@ -35,13 +43,16 @@ pub fn prefix(root: &FastEngine, route: &[Move], until: i32) -> Option<Branch> {
     Some(Branch {
         state: state.clone_with_selector(AutoSelect),
         moves: route[..length].to_vec(),
+        turn_start: length,
     })
 }
 
 pub fn distinct(state: &FastEngine, seen: &mut HashSet<(u64, u64, i32)>) -> bool {
-    state
-        .exact_tt_key(true)
-        .is_none_or(|(a, b)| seen.insert((a, b, state.score_of())))
+    state_key(state).is_none_or(|key| seen.insert(key))
+}
+
+fn state_key(state: &FastEngine) -> Option<(u64, u64, i32)> {
+    state.exact_tt_key(true).map(|(a, b)| (a, b, state.score_of()))
 }
 
 fn combinations(
@@ -125,7 +136,25 @@ fn children(state: &mut FastEngine, deadline: Instant) -> Vec<(FastEngine, Move)
     results
 }
 
-pub fn expand_turn(start: Branch, deadline: Instant) -> Vec<Branch> {
+/// A different copy of the same card can produce an equivalent child.
+/// Put the recorded answer first only within that exact state, before
+/// deduplication. Keep other choices and their solver slots in order.
+fn prefer_recorded_copy(next: &mut [(FastEngine, Move)], recorded: &Move) {
+    let Some(i) = next.iter().position(|(_, m)| m == recorded) else {
+        return;
+    };
+    let Some(key) = state_key(&next[i].0) else {
+        return;
+    };
+    if let Some(j) = next[..i].iter().position(|(state, movement)| {
+        movement.action == recorded.action && state_key(state) == Some(key)
+    }) {
+        next.swap(i, j);
+    }
+}
+
+pub fn expand_turn(start: Branch, guide: &[Move], deadline: Instant) -> Vec<Branch> {
+    let turn_start = start.moves.len();
     let turn = start.state.turn();
     let mut queue = VecDeque::from([start]);
     let mut seen = HashSet::new();
@@ -146,12 +175,37 @@ pub fn expand_turn(start: Branch, deadline: Instant) -> Vec<Branch> {
         if branch.moves.len() >= 256 {
             continue;
         }
-        for (state, movement) in children(&mut branch.state, deadline) {
+        let mut next = children(&mut branch.state, deadline);
+        // Keep breadth-first order until the queue comes within one
+        // sample of the visit limit. Then move only the known path's
+        // legal children forward, pushing the recorded command last
+        // so it is first in the deque. Menu answers are part of a Move.
+        let depth = branch.moves.len() - turn_start;
+        let on_route = depth < guide.len() && guide.starts_with(&branch.moves[turn_start..]);
+        let urgent = on_route && visited + queue.len() + next.len() > MAX_FRONTIER - MAX_LEAVES;
+        if urgent {
+            next.sort_by_key(|(_, movement)| movement == &guide[depth]);
+        } else if on_route && !guide[depth].selects.is_empty() {
+            prefer_recorded_copy(&mut next, &guide[depth]);
+        }
+        for (state, movement) in next {
             let mut moves = branch.moves.clone();
             moves.push(movement);
-            queue.push_back(Branch { state, moves });
-            if queue.len() >= MAX_FRONTIER {
-                break;
+            let child = Branch {
+                state,
+                moves,
+                turn_start,
+            };
+            if urgent {
+                if queue.len() == MAX_FRONTIER {
+                    queue.pop_back();
+                }
+                queue.push_front(child);
+            } else {
+                queue.push_back(child);
+                if queue.len() >= MAX_FRONTIER {
+                    break;
+                }
             }
         }
     }
@@ -168,11 +222,49 @@ pub fn expand_turn(start: Branch, deadline: Instant) -> Vec<Branch> {
         ))
     });
     let half = MAX_LEAVES / 2;
-    let mut retained = leaves[..half].to_vec();
-    for index in 0..half {
-        retained.push(leaves[half + index * (leaves.len() - half) / half].clone());
+    let mut slots: Vec<_> = (0..half)
+        .chain((0..half).map(|i| half + i * (leaves.len() - half) / half))
+        .collect();
+    if !guide.is_empty() {
+        reserve_alternatives(leaves.iter().map(Branch::turn_moves), guide, &mut slots[half..]);
     }
-    retained
+    slots.into_iter().map(|i| leaves[i].clone()).collect()
+}
+
+/// Keep the strongest half untouched. Cover both different first moves
+/// and late deviations without expanding the number of solver jobs.
+fn reserve_alternatives<'a>(
+    moves: impl Iterator<Item = &'a [Move]>,
+    guide: &[Move],
+    spread: &mut [usize],
+) {
+    // Distinguish each opening action, then each deviation point. A new
+    // answer to the same menu gets its own group alongside changing cards.
+    let groups: Vec<_> = moves
+        .map(|path| {
+            let shared = path.iter().zip(guide).take_while(|(a, b)| a == b).count();
+            let first = (shared == 0).then_some(path[0].action);
+            let menu = path.get(shared).zip(guide.get(shared))
+                .is_some_and(|(a, b)| a.action == b.action);
+            (shared, first, menu)
+        })
+        .collect();
+    let half = MAX_LEAVES / 2;
+    let mut seen: HashSet<_> = groups[..half].iter().copied().collect();
+    let mut keep: Vec<_> = spread.iter().map(|&i| seen.insert(groups[i])).collect();
+    for (rank, &group) in groups.iter().enumerate().skip(half) {
+        if !seen.insert(group) {
+            continue;
+        }
+        let Some(slot) = (0..spread.len())
+            .filter(|&i| !keep[i])
+            .min_by_key(|&i| spread[i].abs_diff(rank))
+        else {
+            break;
+        };
+        spread[slot] = rank;
+        keep[slot] = true;
+    }
 }
 
 pub struct Tail {
@@ -234,5 +326,33 @@ impl Tail {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spread_keeps_new_openings_late_choices_and_the_recorded_target() {
+        let play = |action| Move { action, selects: vec![] };
+        let copy = |slot| Move { action: 2, selects: vec![vec![0], vec![slot]] };
+        let guide = [play(0), copy(1), play(3)];
+        let half = MAX_LEAVES / 2;
+        let mut ranked = vec![vec![play(1)]; half * 3];
+        // Even ranks in the spread are already sampled. Keep the only
+        // representative of a new opening as well as the strong half.
+        ranked[half] = vec![play(4)];
+        ranked[half + 1] = vec![play(0), copy(2), play(3)];
+        ranked[half + 3] = vec![play(0), play(3)];
+        ranked[half + 5] = vec![play(0), copy(1), play(4)];
+        ranked[half + 7] = guide.to_vec();
+        let mut slots: Vec<_> = (half..ranked.len()).step_by(2).collect();
+        reserve_alternatives(ranked.iter().map(Vec::as_slice), &guide, &mut slots);
+        for offset in [0, 1, 3, 5, 7] {
+            assert!(slots.contains(&(half + offset)));
+        }
+        assert_eq!(slots.iter().collect::<HashSet<_>>().len(), half);
+        assert!(slots.into_iter().all(|slot| slot >= half));
     }
 }
