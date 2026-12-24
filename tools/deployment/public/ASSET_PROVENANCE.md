@@ -177,3 +177,9 @@ game accuracy and complete produce-flow acceptance remain unverified.
 - 选用 [gakumas-engine 0.6.0](https://github.com/huochai67/gakumas-engine/tree/b9d8a91a6326a56b91e7497f2e20f805179469fa)。扫描器和对局引擎各自附带 MIT 许可。塔主表从固定 Hiro `204f5d88` 及其主表 `928da0de` 派生。MFAAvalonia 2.15.2 沿用 v1.0.5 基础补丁，再应用编成界面补丁。成品所用的界面与引擎源码、补丁、构建记录及说明见本版对应源码附件。引擎许可不改变游戏素材及主表的权利归属。
 - 竞技场使用 [gakumas-tools 的正式部署](https://github.com/gakumas-tools/gakumas-tools/tree/0b83e4870bce88284ac43909a8269c892615b07f)。技能卡目录截至 959，启用 941 项。942–959 与 P 道具 532–539 仅保留身份，缺图占位不进入候选。P 道具图库 466 项，正文 v15 在当前 397 项中覆盖 389 项，其他 8 项停用。
 - 千奈 HIF8 菜单、V3 考试与旧版策略均为自备资料的可选适配。源码中的准备和检查工具不附带作者模型、求解器、联调包或个人档案。HIF11 只提供数据检查，不提供推理接管。共享局面跟踪器限离线评估，不打入客户端。
+
+### v1.0.7 竞技场与偶像之路
+
+- [第 58 期开赛公告](https://x.com/gkmas_official/status/2135571345945878630)与[赛季配置](https://github.com/vertesan/gakumasu-diff/blob/0ba551c6c3f80abbc17ff046393c5a7461cf4167/PvpRateConfig.yaml#L2969-L3024)用于核对已开放期数、计分权重、回合总数和舞台道具。客户端按规则编写本地三场定义，不附原始主表。游戏规则、名称及素材权利归原权利人。
+- [unoeins 的舞台表](https://github.com/unoeins/gakumas-tools/blob/master/packages/gakumas-data/csv/stages.csv)用于对照模拟中的属性回合分配和起始属性。这两项为模拟假设。客户端在需要下一期时可按数据读取并核对完整性，不加载外部可执行代码。本地赛季定义与下载的资料均独立于 RIS 的发布标识，优先采用 RIS 的正式舞台。
+- 高分塔使用上版固定的 0.6.0 上游、主表与锁种程序。本版重新构建搜索适配器和引擎补丁，配套输入及许可证随对应源码附件提供。
