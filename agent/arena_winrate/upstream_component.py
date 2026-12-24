@@ -60,6 +60,14 @@ from .component_builder import (
     missing_ris_source_paths,
 )
 from .github_rate_limit import GitHubRateLimit, GitHubRateLimitError
+from .season_supplement import (
+    STAGES_URL,
+    MAX_STAGE_BYTES,
+    SeasonView,
+    build_view,
+    save_supplement,
+    next_contest_rows,
+)
 from .p_item_text_component import (
     GitHubPItemTextSource,
     bind_reference,
@@ -102,6 +110,7 @@ PRODUCTION_DEPLOYMENT_PAGE_SIZE = 100
 HTTP_ATTEMPTS = 3
 FAILED_CHECK_RETRIES = 1
 DEFAULT_UPDATE_TIMEOUT_SECONDS = 90.0
+SEASON_FETCH_SECONDS = 5.0
 DIRECTORY_MOVE_RETRY_DELAYS = (0.1, 0.3, 0.6)
 SOURCE_PREFIXES = (
     "packages/gakumas-engine/",
@@ -370,6 +379,8 @@ class ArenaComponentResolution:
     status: str
     update_activated: bool
     warnings: tuple[str, ...] = ()
+    season_view: SeasonView | None = None
+    season_cached: bool = False
 
 
 @dataclass(frozen=True)
@@ -393,6 +404,8 @@ class _CheckOutcome:
     warnings: tuple[str, ...]
     p_item_coverage_update_failed: bool = False
     failure: Exception | None = None
+    view: SeasonView | None = None
+    season_cached: bool = False
 
 
 class GitHubProductionSource:
@@ -794,12 +807,14 @@ class ArenaComponentManager:
         text_source: Any | None = None,
         text_reference_path: Path | None = None,
         update_timeout_seconds: float = DEFAULT_UPDATE_TIMEOUT_SECONDS,
+        season_fetch: Callable[[], bytes] | None = None,
     ) -> None:
         if not math.isfinite(update_timeout_seconds) or update_timeout_seconds <= 0:
             raise ValueError("update timeout must be finite and positive")
         self.update_timeout_seconds = update_timeout_seconds
         self.cache_root = cache_root.resolve()
         self.source = source or GitHubProductionSource()
+        self.season_fetch = season_fetch
         self.host_revision = host_revision or _detect_host_revision()
         self.builder = builder
         self._uses_default_validator = validator is None
@@ -948,6 +963,90 @@ class ArenaComponentManager:
             return _validate_component_bundle(bundle, commit, enforce_p_item_reverse_compatibility=False)
         return self.validator(bundle, commit)
 
+    def _start_season_check(self, budget: _UpdateBudget) -> Future[bytes] | None:
+        if self.season_fetch is None:
+            return None
+        result: Future[bytes] = Future()
+
+        def fetch():
+            try:
+                # Separate from RIS discovery/retries. A late result can never publish a view.
+                token = _UPDATE_BUDGET.set(_UpdateBudget(min(SEASON_FETCH_SECONDS, budget.check())))
+                try:
+                    result.set_result(self.season_fetch())
+                finally:
+                    _UPDATE_BUDGET.reset(token)
+            except Exception as error:
+                result.set_exception(error)
+
+        threading.Thread(target=fetch, name="Arena season table", daemon=True).start()
+        return result
+
+    def _with_season_supplement(
+        self, outcome: _CheckOutcome, pending: Future[bytes] | None, budget: _UpdateBudget, selection: str | int,
+    ) -> _CheckOutcome:
+        base = outcome.bundle
+        if (pending is None or outcome.p_item_coverage_update_failed
+                or (outcome.remote_latest_season or 0) > base.latest_season
+                or base.catalog.resolve().preview or not budget.remaining()):
+            return outcome
+        number = base.latest_season + 1
+        cache = self.cache_root / "unoeins-contest.csv"
+        cached = False
+        try:
+            try:
+                # The backup HTTP deadline starts with the original update, not
+                # after it. Never hold up a newly published original season.
+                available = budget.remaining()
+                left = max(0.0, SEASON_FETCH_SECONDS - (budget.timeout - available))
+                if type(selection) is int and selection < base.latest_season:
+                    left = 0.0
+                data = pending.result(timeout=min(available, left))
+            except Exception as error:
+                _log_component_failure("season_source", error)
+                if not cache.is_file():
+                    return outcome
+                data = cache.read_bytes()
+                cached = True
+            rows = next_contest_rows(data, number)
+            if not rows:
+                return outcome
+            # Stage parser work also counts towards the existing update deadline.
+            prepared: Future[SeasonView] = Future()
+
+            def prepare():
+                try:
+                    prepared.set_result(build_view(
+                        base.path, self.cache_root, rows, number, timeout=min(4.0, budget.check()),
+                    ))
+                except Exception as error:
+                    prepared.set_exception(error)
+
+            threading.Thread(target=prepare, name="Arena contest stages", daemon=True).start()
+            view = prepared.result(timeout=min(budget.remaining(), 5.0))
+            budget.check()
+            if not cached:
+                try:
+                    save_supplement(cache, rows)
+                except OSError as error:
+                    _log_component_failure("season_cache", error)
+            # The production version, active pointer and remote season retain their RIS identities.
+            return replace(
+                outcome, bundle=replace(base, catalog=view.catalog, path=view.path), view=view,
+                season_cached=cached,
+            )
+        except Exception as error:
+            _log_component_failure("season_supplement", error, season=number)
+            return outcome
+
+    def begin_task(self) -> None:
+        """While borrowing a season, give RIS one chance to reclaim it at the next task."""
+        with self._lock:
+            self._checks = {
+                path: check for path, check in self._checks.items()
+                if check.view is None or check.failure is not None
+            }
+
     def reset_failed_checks(self) -> None:
         """Explicit maintenance reset; ordinary arena tasks never call this."""
 
@@ -1004,6 +1103,7 @@ class ArenaComponentManager:
             else:
                 started = time.monotonic()
                 budget = _UpdateBudget(self.update_timeout_seconds)
+                season_check = self._start_season_check(budget)
                 if announce_check:
                     _log_component_update_notice("正在检查 RIS 竞技场资源；版本未变化时复用本地组件。", recovered=True)
                 packaged = self._prepare_packaged_refresh()
@@ -1026,6 +1126,7 @@ class ArenaComponentManager:
                         outcome, update_activated=outcome.update_activated or local_text.update_activated,
                         warnings=tuple(dict.fromkeys(local_text.warnings + outcome.warnings)),
                     )
+                outcome = self._with_season_supplement(outcome, season_check, budget, selection)
                 self._checks[baseline] = outcome
                 if outcome.failure is not None:
                     limited = outcome.failure
@@ -1064,11 +1165,12 @@ class ArenaComponentManager:
                         recovered=True,
                     )
                 if announce_check and outcome.failure is None:
-                    latest = outcome.bundle.catalog.resolve("latest")
+                    latest = outcome.bundle.catalog.resolve(outcome.bundle.latest_season)
                     action = "已更新" if outcome.update_activated else "已是当前生产版本"
                     _log_component_update_notice(
                         f"RIS 竞技场资源{action}，最新第 {latest.season} 期"
-                        f"（{'预览' if latest.preview else '正式'}）；检查用时 {time.monotonic() - started:.1f} 秒。",
+                        f"（{'预览' if latest.preview else '正式'}）；检查用时 {time.monotonic() - started:.1f} 秒。"
+                        + (_supplement_notice(outcome) if outcome.view else ""),
                         recovered=True,
                     )
         return _resolve_selection(outcome, selection)
@@ -1913,11 +2015,28 @@ def _resolve_selection(outcome: _CheckOutcome, selection: str | int) -> ArenaCom
         remote_latest_season=outcome.remote_latest_season,
         status=outcome.status,
         update_activated=outcome.update_activated,
-        warnings=outcome.warnings,
+        warnings=outcome.warnings + (
+            (_supplement_notice(outcome),) if outcome.view and season == outcome.view.season else ()
+        ),
+        season_view=outcome.view,
+        season_cached=outcome.season_cached,
     )
 
 
-_DEFAULT_MANAGER = ArenaComponentManager()
+def _supplement_notice(outcome: _CheckOutcome) -> str:
+    assert outcome.view is not None
+    season = outcome.view.season
+    status = "预览，回合分配待核实" if season.preview else "非预览"
+    source = "unoeins 本地缓存" if outcome.season_cached else "unoeins"
+    detail = " 已按第 2 次进入全力触发校正计数。" if outcome.view.count_adjusted else ""
+    return f" 第 {season.season} 期仅补用 {source} 舞台（{status}），计算仍使用 RIS。{detail}"
+
+
+def _fetch_unoeins_stages() -> bytes:
+    return GitHubProductionSource._request_bytes(STAGES_URL, timeout=3.0, maximum=MAX_STAGE_BYTES)
+
+
+_DEFAULT_MANAGER = ArenaComponentManager(season_fetch=_fetch_unoeins_stages)
 _DEFAULT_SEASON_UI = ArenaSeasonUiSynchronizer(PROJECT_ROOT / "interface.json")
 
 
@@ -1933,7 +2052,9 @@ def _sync_default_season_ui(info: _BundleInfo) -> None:
 
 
 def reset_failed_arena_component_checks() -> None:
-    """Retry only UI synchronization at task entry, never renew network checks."""
+    """Keep normal RIS checks cached. Revisit temporary seasons at the next arena use."""
+
+    _DEFAULT_MANAGER.begin_task()
 
     _DEFAULT_SEASON_UI.reset_failed()
 

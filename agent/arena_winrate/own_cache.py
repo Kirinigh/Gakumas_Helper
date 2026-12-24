@@ -518,7 +518,11 @@ def _score_key(record: Mapping[str, Any]) -> tuple[object, object, object]:
 class OwnScoreCacheStore:
     """Persist one own lineup and its raw member samples for the active season."""
 
-    def __init__(self, path: str | Path, *, summary_path: str | Path | None = None) -> None:
+    def __init__(
+        self, path: str | Path, *, summary_path: str | Path | None = None,
+        season_view=None,
+    ) -> None:
+        self._supplement_rules = season_view.score_rules if season_view is not None else {}
         self.path = Path(path).resolve()
         self.summary_path = (
             Path(summary_path).resolve()
@@ -736,6 +740,9 @@ class OwnScoreCacheStore:
                     "raw_team_distribution": stage["own_raw_team_distribution"],
                 }
             )
+            rules = self._supplement_rules.get(stage["stage_id"])
+            if rules is not None:
+                stages[-1]["unoeins_rules"] = rules
         record = {
             "schema_version": CACHE_SCHEMA_VERSION,
             "grade_override": grade_override,
@@ -805,7 +812,7 @@ class OwnScoreCacheStore:
             self.last_summary_error_detail = f"summary_path={self.summary_path!s}; {error!r}"
         return record
 
-    def needs_season_refresh(self, season: int) -> bool:
+    def needs_season_refresh(self, season: int, expected_stage_ids: tuple[int, ...] | None = None) -> bool:
         """Distinguish a missing or other-season lineup from an invalid cache."""
         try:
             self.path.stat()
@@ -823,7 +830,9 @@ class OwnScoreCacheStore:
                 raise _CacheSummaryError("own-score cache and lineup identity do not match")
         except (SnapshotValidationError, _CacheSummaryError) as error:
             raise OwnScoreCacheError("cached own lineup identity is invalid; use manual recalculation") from error
-        return cached_season != season
+        return cached_season != season or (
+            expected_stage_ids is not None and stage_ids != list(expected_stage_ids)
+        )
 
     def load_for_match(
         self,
@@ -882,6 +891,10 @@ class OwnScoreCacheStore:
                 raise TypeError
             cache_stages: list[dict[str, Any]] = []
             for index, stage in enumerate(stages):
+                if not isinstance(stage, Mapping):
+                    raise TypeError
+                if stage.get("unoeins_rules") != self._supplement_rules.get(stage_ids[index]):
+                    raise OwnScoreResimulationRequired("contest rules changed; resimulate the cached lineup")
                 scores = stage["member_scores"]
                 if not isinstance(scores, list) or not scores:
                     raise TypeError

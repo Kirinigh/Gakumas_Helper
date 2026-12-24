@@ -307,7 +307,7 @@ class ArenaOwnScoreRecalculate(CustomAction):
                 cancel_check=cancellation_for(context).check,
                 load_catalog=lambda: _own_score_cache_catalog(context, component.bundle_dir),
             )
-            cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE)
+            cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE, season_view=getattr(component, "season_view", None))
             reset_prepared_own_score_cache(cache_store)
             backend = MaaArenaReaderBackend(
                 context, season, component.bundle_dir, standalone_own_score=True,
@@ -912,14 +912,21 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
         return state.daily_formal_component
 
     component = resolve_arena_component(config.bundle_dir, config.season)
+    # Keep the original remote metadata intact. Only fresh, complete non-preview
+    # rows may extend the daily selection beyond the confirmed RIS season.
+    view = getattr(component, "season_view", None)
+    target = getattr(component, "remote_latest_season", None)
+    if (view is not None and not component.season_cached and not view.season.preview
+            and target is not None and view.season.season == target + 1):
+        target = view.season.season
     if (
         state is None
         or not isinstance(config.season, int)
         or component.status not in {"current", "updated", "text_updated"}
         or not component.remote_commit
         or component.remote_commit != component.commit
-        or component.remote_latest_season is None
-        or component.remote_latest_season <= config.season
+        or target is None
+        or target <= config.season
     ):
         return component
 
@@ -931,11 +938,11 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
         return component
 
     # The second selection shares the first production check and activated bundle.
-    latest = resolve_arena_component(config.bundle_dir, "latest")
+    latest = resolve_arena_component(config.bundle_dir, target if view is not None else "latest")
     if (
         latest.bundle_dir != component.bundle_dir
         or latest.commit != component.commit
-        or latest.season.season != component.remote_latest_season
+        or latest.season.season != target
         or latest.season.preview
     ):
         return component
@@ -949,7 +956,8 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
         logger.warning(f"每日挑战正式期保存失败：{error}")
         user_logger.warning(f"本次每日挑战使用第 {latest.season.season} 期，客户端未确认保存期数。")
     else:
-        user_logger.info(f"RIS 最新正式期为第 {latest.season.season} 期，每日挑战已从第 {config.season} 期切换。")
+        source = "unoeins" if view is not None and latest.season == view.season else "RIS"
+        user_logger.info(f"{source} 最新正式期为第 {latest.season.season} 期，每日挑战已从第 {config.season} 期切换。")
     cancellation_for(context).check()
     state.daily_formal_component = latest
     return latest
@@ -971,6 +979,8 @@ class ChallengeAdvancePreparationSeason(CustomAction):
             component = resolve_arena_component(config.bundle_dir, "latest")
             if component.remote_commit != component.commit:
                 raise ArenaComponentError("本次未确认 RIS 生产版本已启用")
+            if getattr(component, "season_cached", False) is True:
+                raise ArenaComponentError("未刷新备用赛季表，保留原期数")
             upcoming = ContestStageCatalog.from_bundle(component.bundle_dir).resolve_upcoming_preview()
             if upcoming != component.season:
                 raise ArenaComponentError("当前 RIS 组件的预览期不一致")
@@ -1037,7 +1047,7 @@ class ChallengePrepareOwnScore(CustomAction):
                 cancel_check=cancellation_for(context).check,
                 load_catalog=lambda: _own_score_cache_catalog(context, component.bundle_dir),
             )
-            cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE)
+            cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE, season_view=getattr(component, "season_view", None))
             return bool(_prepare_daily_own_score_cache(
                 context,
                 season=season,
@@ -1236,7 +1246,7 @@ class ChallengeAuto(CustomAction):
                 )
             if season.preview:
                 logger.warning(
-                    "RIS 目录将所选赛季标为预览；将继续运行并保留警告，用户可在 UI 手动选择其他期数"
+                    "所选赛季为预览；将继续运行并保留警告，用户可在 UI 手动选择其他期数"
                 )
             try:
                 contest_day = contest_day_key()
@@ -1246,7 +1256,7 @@ class ChallengeAuto(CustomAction):
                     cancel_check=cancellation_for(context).check,
                     load_catalog=lambda: _own_score_cache_catalog(context, component.bundle_dir),
                 )
-                cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE)
+                cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE, season_view=getattr(component, "season_view", None))
                 if mode == "win_rate_recalculate_own":
                     backend = MaaArenaReaderBackend(context, season, component.bundle_dir)
                     reader = ArenaLineupReader(backend, season)
@@ -1355,7 +1365,7 @@ class ChallengeAuto(CustomAction):
                             ),
                         )
                 if (cached is None and own_cache_evaluation is None and not prepared_own_score
-                        and cache_store.needs_season_refresh(season.season)):
+                        and cache_store.needs_season_refresh(season.season, season.stage_ids)):
                     if contest_day_key() != contest_day:
                         return _stop_with_error(
                             context, "竞技场已跨过每日 04:00 刷新边界，未重读己方阵容，请重新运行任务",

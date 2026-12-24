@@ -37,6 +37,7 @@ class ContestStageDefinition:
     turn_counts: tuple[int, ...]
     first_turns: tuple[float, ...]
     effects: str
+    season_source: str = "ris"
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "ContestStageDefinition":
@@ -71,6 +72,7 @@ class ContestStageDefinition:
             turn_counts=turn_counts,
             first_turns=first_turns,
             effects=effects,
+            season_source="unoeins" if value.get("seasonSource") == "unoeins" else "ris",
         )
 
 
@@ -78,6 +80,10 @@ class ContestStageDefinition:
 class ContestSeasonDefinition:
     season: int
     stages: tuple[ContestStageDefinition, ...]
+
+    @property
+    def supplemental(self) -> bool:
+        return bool(self.stages) and all(stage.season_source == "unoeins" for stage in self.stages)
 
     @property
     def stage_ids(self) -> tuple[int, int, int]:
