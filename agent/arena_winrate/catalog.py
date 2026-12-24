@@ -18,7 +18,7 @@ else:
     from utils.effect_text import normalize_score_effect_text
 
 from .card_cost import GenericCostReferenceError, majority_generic_cost_value
-from ._reader_evidence import _DetailIdentityProof
+from ._reader_evidence import _EffectRowText, _DetailIdentityProof
 from ._p_item_detail_text import PItemDetailTextIndex, PItemDetailTextResult
 from ._p_item_eligibility import ArenaPItemEligibility
 from ._skill_card_eligibility import ArenaSkillCardEligibility
@@ -271,6 +271,10 @@ def _normalise_effect_text(value: object) -> str:
 
     if not isinstance(value, str):
         return ""
+    if isinstance(value, _EffectRowText) and value.confirmed_additions:
+        # Normalize the plain string once, preserving the proof separately
+        # from the OCR characters (including any downstream label aliases).
+        return _EffectRowText(_normalise_effect_text(str(value)), value.confirmed_additions)
     translated = value.translate(_TEXT_TRANSLATION)
     # OCR lines are independent lexical tokens.  Joining every whitespace
     # boundary can turn a valid value followed by an unrelated numeric line
@@ -287,6 +291,15 @@ def _normalise_effect_text(value: object) -> str:
     protected = _TARGET_GROWTH_VALUE_ATOM_END.sub(r"\g<value>" + _OCR_NUMERIC_TOKEN_BOUNDARY, protected)
     compact = "".join(protected.split())
     return normalize_score_effect_text(compact)
+
+
+@dataclass(frozen=True)
+class _RepeatedAddition:
+    customization_id: int
+    token: str
+    pattern: re.Pattern[str]
+    base_values: frozenset[str]
+    required_rows: int
 
 
 def _numeric_effect_label_pattern(prefix: str) -> str:
@@ -611,6 +624,7 @@ class ArenaEntityCatalog:
             int, tuple[dict[str, tuple[int, ...]], dict[str, str]]
         ] = {}
         self._effective_detail_matchers: dict[tuple[int, int], Any] = {}
+        self._repeated_additions: dict[int, tuple[_RepeatedAddition, ...]] = {}
         self._p_items = tuple(dict(row) for row in p_items)
         self._p_item_text_reference = p_item_text_reference
         self._arena_p_item_eligibility: ArenaPItemEligibility | None = None
@@ -2514,9 +2528,9 @@ class ArenaEntityCatalog:
             addition is not None and addition[2] == "literal_addition"
             and addition[1] in _all_literal_integer_increments(card.get("actions"), addition[0])
         ):
-            # Identical added/base text is a genuine unresolved carrier. Its
-            # existence does not prove which of the two counts is visible.
-            return "badge_constraint_only"
+            # Only the extra physical row supplies positive evidence. A single
+            # base occurrence never proves that an addition is absent.
+            return "detail_positive" if level > 0 else "badge_constraint_only"
         if self._pure_generic_cost_delta(customization_id) is not None:
             return "card_face_generic_cost"
         if _normalise_text(definition.get("actions")) == "upgradeHand":
@@ -4675,6 +4689,14 @@ class ArenaEntityCatalog:
             checked.append((customization_id, matcher, maximum, positive_matches))
 
         merged = f"\n{_OCR_EFFECT_VIEW_BOUNDARY}\n".join(views)
+        # Identical text can have different box layouts. Transfer only proofs
+        # earned within one input, even if its text was deduplicated above.
+        additions = frozenset(
+            key for view in detail_texts if isinstance(view, _EffectRowText)
+            for key in view.confirmed_additions if key[0] == card_id
+        )
+        if additions:
+            merged = _EffectRowText(merged, additions)
         if not checked:
             return merged
         merged_compact = compact_views[0] if len(views) == 1 else _normalise_effect_text(merged)
@@ -5966,6 +5988,19 @@ class ArenaEntityCatalog:
                     f"malformed good-impression buff effect: card {card_id}, view {view_index}"
                 )
 
+    def repeated_action_literals(self, card_id: int) -> tuple[_RepeatedAddition, ...]:
+        """Cache only catalog descriptors, never OCR observations or counts."""
+        if card_id not in self._repeated_additions:
+            card = self._cards_by_id[card_id]
+            self._repeated_additions[card_id] = tuple(
+                literal
+                for cid in self.available_customization_ids(card_id)
+                if (literal := getattr(
+                    self._cached_effective_detail_matcher(card, cid), "repeated_literal", None,
+                )) is not None
+            )
+        return self._repeated_additions[card_id]
+
     def _cached_effective_detail_matcher(
         self,
         card: Mapping[str, Any],
@@ -6373,7 +6408,8 @@ class ArenaEntityCatalog:
         if added_contract is not None and added_contract[0] in simple_action_labels:
             field, added_value, contract_kind = added_contract
             prefix, suffix = simple_action_labels[field]
-            base_has_same_token = added_value in _all_literal_integer_increments(card.get("actions"), field)
+            base_values = _all_literal_integer_increments(card.get("actions"), field)
+            base_has_same_token = added_value in base_values
             if base_has_same_token and contract_kind != "literal_addition":
                 # A replacement sharing one literal needs its own descriptor;
                 # compatibility must not admit a new ambiguous base pairing.
@@ -6397,12 +6433,24 @@ class ArenaEntityCatalog:
                     suffix,
                 )
                 if base_has_same_token:
-                    # A pure added row can genuinely duplicate a base row.
-                    # Keep this unresolved for the existing badge constraint;
-                    # never claim empty text is evidence for either state.
-                    return visible
+                    # Bare text, overlapping boxes and repeated crops of a
+                    # single line are still ambiguous. A separately located
+                    # addition excludes zero for inference AND certification.
+                    confirmed = isinstance(compact, _EffectRowText) and (
+                        card.get("id"), customization_id
+                    ) in compact.confirmed_additions
+                    return visible and (count == 1 or not confirmed)
                 return visible is (count > 0)
 
+            if base_has_same_token:
+                match_added_action.repeated_literal = _RepeatedAddition(
+                    customization_id, f"{prefix}{added_value}{suffix}",
+                    re.compile(
+                        rf"{_numeric_effect_label_pattern(prefix)}(-?[0-9]+)"
+                        rf"(?!\d|[.,．，。]\d){re.escape(suffix)}"
+                    ),
+                    frozenset(map(str, base_values)), base_values.count(added_value) + 1,
+                )
             match_added_action.action_contract = contract_kind
             return match_added_action
 

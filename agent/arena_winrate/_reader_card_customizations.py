@@ -23,6 +23,7 @@ from .reader import _NATIVE_GENERIC_COST_CANDIDATE
 from .catalog import _OCR_EFFECT_VIEW_BOUNDARY, ConflictingEffectTiers
 from ._reader_errors import ArenaSessionInvalid
 from ._detail_effect_ocr import _SkillDetailTextWithNumericFragments
+from ._detail_effect_layout import bind_repeated_action_rows
 
 
 class CardCustomizationsReaderPort(Protocol):
@@ -552,7 +553,7 @@ class CardCustomizationsReader:
                 )
 
             try:
-                return resolve(text)
+                return resolve(bind_repeated_action_rows(self.port, card_id, text, key=key))
             except ConflictingEffectTiers:
                 if (key is None or getattr(self.port, "_card_detail_texts", {}).get(key) is not text
                         or _OCR_EFFECT_VIEW_BOUNDARY in text):

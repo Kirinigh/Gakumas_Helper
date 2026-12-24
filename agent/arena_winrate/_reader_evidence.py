@@ -88,7 +88,18 @@ class _SourceBackgroundOcrBudget:
     remaining: int = 2
 
 
-class _TitleBoundEffectRoiText(str):
+class _EffectRowText(str):
+    """Only completed (card, addition) proofs survive a merge, never partial row counts."""
+
+    confirmed_additions: frozenset[tuple[int, int]]
+
+    def __new__(cls, text: str, additions: frozenset[tuple[int, int]]):
+        value = super().__new__(cls, text)
+        value.confirmed_additions = additions
+        return value
+
+
+class _TitleBoundEffectRoiText(_EffectRowText):
     """Merged ROI text and the separate scoped body evidence from its crop."""
 
     observation_count: int
@@ -103,7 +114,7 @@ class _TitleBoundEffectRoiText(str):
         scoped_body_text: str = "",
         scoped_native_text: str = "",
     ) -> "_TitleBoundEffectRoiText":
-        instance = str.__new__(cls, value)
+        instance = super().__new__(cls, value, getattr(value, "confirmed_additions", frozenset()))
         instance.observation_count = observation_count
         instance.recovered_full_text = recovered_full_text
         instance.source_binding = source_binding

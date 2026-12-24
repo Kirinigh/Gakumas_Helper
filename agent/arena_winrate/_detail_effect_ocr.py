@@ -26,7 +26,7 @@ from .catalog import (
 )
 from ._reader_errors import ArenaReaderError
 from ._reader_visual import _box, _text
-from ._reader_evidence import _EffectRoiSourceBinding, _TitleBoundEffectRoiText, _SourceBackgroundOcrBudget
+from ._reader_evidence import _EffectRowText, _EffectRoiSourceBinding, _TitleBoundEffectRoiText, _SourceBackgroundOcrBudget
 from .recognition_probe import RecognitionProbe
 from ._detail_text_layout import NUMERIC_TOKEN_BOUNDARY, ErrorNumericLayoutRecovery, ErrorWrappedSignedRecovery, _inside_roi
 from ._skill_detail_domain import SkillDetailDomain, project_domain_items, attribute_skill_detail
@@ -585,9 +585,14 @@ class DetailEffectOcr:
             if self._native_omission_operand_conflicts(tuple((_text(item), _box(item)) for item in body_items)):
                 return False
             body = self._scoped_omission_body_text(body_items, title_box, roi)
+            body = layout.bind_repeated_action_rows(
+                self.port, card_id, body, items=body_items, title=title_box, roi=roi,
+            )
             if not catalog.has_complete_skill_card_effect_view(card_id, body):
                 return False
             text = "\n".join((title, body))
+            if isinstance(body, _EffectRowText):
+                text = _EffectRowText(text, body.confirmed_additions)
             customizations = catalog.resolve_effective_customizations_unconstrained(card_id, text)
             if customizations != expected.customizations:
                 return False
@@ -665,6 +670,9 @@ class DetailEffectOcr:
             if self._numeric_fragment_pairs(local):
                 return False
             body = self._scoped_omission_body_text(local, title_box, roi)
+            body = layout.bind_repeated_action_rows(
+                self.port, card_id, body, items=local, title=title_box, roi=roi,
+            )
             if self.port.catalog.has_complete_skill_card_effect_view(card_id, body):
                 return True
             if "ターン後、元気の" in body and "%分スコア上昇" in body:
@@ -975,9 +983,14 @@ class DetailEffectOcr:
             native_items=native_roi_items, native_title=title_box, card_id=card_id,
         )
         scoped_native_body = self._scoped_omission_body_text(native_roi_items, title_box, roi)
+        native_text = layout.bind_repeated_action_rows(
+            self.port, card_id, native_text, items=native_roi_items, title=title_box, roi=roi,
+        )
+        enlarged_text = layout.bind_repeated_action_rows(
+            self.port, card_id, enlarged_text, items=derived_items, title=title_box, roi=roi,
+        )
         observations = tuple(value for value in (native_text if scoped_native_body else "", enlarged_text) if value.strip())
-        texts = tuple(dict.fromkeys(observations))
-        if not texts:
+        if not observations:
             raise ArenaReaderError(
                 "skill_card_detail_effect_roi_empty",
                 "title-bound native and enlarged OCR views were both empty",
@@ -985,7 +998,7 @@ class DetailEffectOcr:
         try:
             if layout.unresolved_split_tiers(self.port, card_id, native_roi_items, projected, title_box, roi):
                 raise layout.native_operand_effect_view_conflict()
-            merged = self.port._merge_skill_card_effect_detail_views(card_id, (*texts, full_text))
+            merged = self.port._merge_skill_card_effect_detail_views(card_id, (*observations, full_text))
         except ArenaReaderError as error:
             if error.code != "skill_card_detail_effect_view_conflict":
                 raise
@@ -1112,7 +1125,10 @@ class DetailEffectOcr:
                 else:
                     layout.check_enhanced_tiers(self.port, image, card_id, matches[0], roi, native_items, projected)
                 return _TitleBoundEffectRoiText(
-                    self._repair_derived_effect_text(projected, title_pattern, roi), 1,
+                    layout.bind_repeated_action_rows(
+                        self.port, card_id, self._repair_derived_effect_text(projected, title_pattern, roi),
+                        items=projected, title=title_box, roi=roi,
+                    ), 1,
                     recovered_full_text=full_text,
                     scoped_body_text=self._scoped_omission_body_text(projected, title_box, roi),
                 )

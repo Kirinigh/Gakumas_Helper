@@ -22,6 +22,7 @@ from .catalog import (
 )
 from ._reader_errors import ArenaReaderError
 from ._reader_visual import _box, _text
+from ._reader_evidence import _EffectRowText
 from ._detail_text_layout import NUMERIC_TOKEN_BOUNDARY
 from ._effect_tier_evidence import TierDispute, tier_dispute, _same_position, split_tier_conflict, possible_split_tiers
 from ._detail_capture_evidence import _FullFrameOcrEvidence
@@ -274,6 +275,79 @@ def native_view_numeric_fragment_conflicts(port: DetailEffectOcrPort, items, ima
 def assert_scoped_numeric_fragments(port: DetailEffectOcrPort, items, image, title, roi, *, pairs=None):
     if scoped_numeric_fragment_conflicts(port, items, image, title, roi, pairs=pairs):
         raise numeric_boundary_error()
+
+
+def _action_row_spans(atoms):
+    """Join adjacent fragments within one physical row, preserving columns."""
+    spans = []
+    for text, box in atoms:
+        if spans and neighboring_effect_atoms(spans[-1][1], box):
+            first, (x, y, _, h) = spans.pop()
+            box = x, y, box[0] + box[2] - x, h
+            text = first + text
+        spans.append((text, box))
+    return spans
+
+
+def _distinct_addition(rows, literal):
+    """Count each physical row once, including overlapping or nested boxes."""
+    matches = []
+    for row_index, (line, _, atoms) in enumerate(rows):
+        if "重複不可" in line or any(label in line for label in _ONCE_PER_STAGE_LABELS):
+            break
+        for text, box in _action_row_spans(atoms):
+            compact = _normalise_operand_atom(text)
+            for token in literal.pattern.finditer(compact):
+                if token[1] not in literal.base_values:
+                    return False
+                if token[0] == literal.token:
+                    matches.append((row_index, box, compact.lstrip("★☆✦") == literal.token))
+
+    # A base occurrence can end a conditional clause. For each possible
+    # standalone addition, count only rows aligned to that operand. A second
+    # column on the same line must neither supply nor displace a matching box.
+    for index, (x, y, width, height), standalone in matches:
+        if not standalone:
+            continue
+        aligned = {
+            row for row, (left, top, w, h), _ in matches
+            if left < x + width and x < left + w
+            and (row >= index or top + h - y <= .25 * min(height, h))
+        }
+        if len(aligned) == literal.required_rows and max(aligned) == index:
+            return True
+    return False
+
+
+def bind_repeated_action_rows(port, card_id, text, *, key=None, items=None, title=None, roi=None):
+    """Use existing boxes only. Never infer multiplicity from serialized OCR."""
+    describe = getattr(port.catalog, "repeated_action_literals", None)
+    if describe is None or not (literals := describe(card_id)):
+        return text
+    if items is None:
+        if key is None or getattr(port, "_card_detail_texts", {}).get(key) is not text:
+            return text
+        image = port._card_detail_images.get(key)
+        if image is None:
+            return text
+        evidence = port._cached_full_frame_ocr_evidence(image)
+        if (evidence is None or evidence.image is not image
+                or evidence.kind != "detail_capture" or not evidence.hit):
+            return text
+        items = evidence.all_items
+        pattern = port.catalog.skill_card_title_anchor_pattern(card_id)
+        titles = [_box(item) for item in items if re.fullmatch(pattern, _text(item).strip())]
+        if len(titles) != 1:
+            return text
+        title = titles[0]
+        height, width = image.shape[:2]
+        roi = port._title_anchored_effect_roi_without_background_parameters(width, height, title, items)
+    body = tuple(item for item in items if inside_detail_body(_box(item), title, roi))
+    rows = port._spatial_ocr_rows(body)
+    confirmed = frozenset(
+        (card_id, literal.customization_id) for literal in literals if _distinct_addition(rows, literal)
+    )
+    return _EffectRowText(text, confirmed) if confirmed else text
 
 
 def inside_detail_body(box, title, roi):
