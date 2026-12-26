@@ -65,6 +65,7 @@ from .season_supplement import (
     MAX_STAGE_BYTES,
     SeasonView,
     build_view,
+    _check_stages,
     save_supplement,
     released_58_rows,
     next_contest_rows,
@@ -146,6 +147,7 @@ class _UpdateBudget:
         self.deadline = time.monotonic() + timeout
         self.remote: tuple[str | None, int | None] = (None, None)
         self.active: _BundleInfo | None = None
+        self.packaged: _BundleInfo | None = None
         self.p_item_coverage_update_failed = False
 
     def remaining(self) -> float:
@@ -409,6 +411,8 @@ class _CheckOutcome:
     view: SeasonView | None = None
     season_cached: bool = False
     formal_season: int | None = None
+    pending_packaged: _BundleInfo | None = None
+    packaged_fallback: _CheckOutcome | None = None
 
 
 class GitHubProductionSource:
@@ -987,6 +991,59 @@ class ArenaComponentManager:
         threading.Thread(target=fetch, name="Arena season table", daemon=True).start()
         return result
 
+    def _checked_outcome(self, baseline: Path, selection: str | int) -> _CheckOutcome:
+        """Under the manager lock, check the fallback at most once and only for the missing season."""
+        outcome = self._checks[baseline]
+        packaged = outcome.pending_packaged
+        if packaged is None or selection not in ("latest", packaged.latest_season):
+            return outcome
+
+        target = packaged.latest_season
+        outcome = replace(outcome, pending_packaged=None)
+        try:
+            if packaged.host_revision not in (None, self.host_revision):
+                raise ArenaComponentError("packaged RIS host revision is incompatible")
+            warnings = self._packaged_reference_warnings(packaged, outcome.bundle)
+            # Keep the failed update and its remote identity. Use the entire inspected
+            # bundle and ordinary formal-season checks, without extending the older engine.
+            fallback = self._with_packaged_season(replace(
+                outcome, bundle=packaged, status="update_failed_using_packaged", update_activated=False,
+                warnings=warnings + (
+                    f"RIS 更新未成功，第 {target} 期使用随包组件 {packaged.commit[:12]}，保留原独立组件。",
+                ),
+            ))
+            season = fallback.bundle.catalog.resolve(target)
+            if fallback.formal_season != target or season.preview:
+                raise ArenaComponentError(f"no validated formal rules for packaged season {target}")
+            if fallback.view is None:
+                # A packaged view already loaded its engine. Native rows need the same check.
+                _check_stages(packaged.path, season, timeout=4.0)
+        except Exception as error:
+            # Failure of the optional bundle must leave previously supported requests usable.
+            _log_component_failure("packaged_fallback", error, commit=packaged.commit)
+        else:
+            outcome = replace(outcome, packaged_fallback=fallback)
+        self._checks[baseline] = outcome
+        return outcome
+
+    def _packaged_reference_warnings(self, packaged: _BundleInfo, active: _BundleInfo) -> tuple[str, ...]:
+        """Check the shipped host pairing read-only, without publishing or refreshing anything."""
+        warnings = (
+            _validate_component_reference_coverage(packaged.path)
+            if self._uses_default_validator else packaged.reference_warnings
+        )
+        if not self._manages_text:
+            return warnings
+        bound = bundle_reference_path(active.path)
+        if bound is not None:
+            reference = load_reference(bundle_reference_path(packaged.path) or self.text_reference_path)
+            selected = choose_reference(
+                read_p_item_rows(packaged.path), active=load_reference(bound), packaged=reference, published=None,
+            )
+            if selected != reference:
+                raise ArenaPItemCoverageError("packaged RIS would discard active P-item text bindings")
+        return warnings + coverage_warnings(packaged.path, self.text_reference_path)
+
     def _with_packaged_season(self, outcome: _CheckOutcome) -> _CheckOutcome:
         """Select live game rules without changing any RIS identity or remote observation."""
         base = outcome.bundle
@@ -1094,8 +1151,9 @@ class ArenaComponentManager:
         baseline = baseline_bundle.resolve()
         with self._lock:
             self._validate_shared_card_embeddings()
-            outcome = self._checks.get(baseline)
-            if outcome is None:
+            if baseline in self._checks:
+                outcome = self._checked_outcome(baseline, selection)
+            else:
                 info = self._load_active() or _inspect_bundle(baseline)
                 outcome = _CheckOutcome(
                     bundle=info,
@@ -1133,9 +1191,9 @@ class ArenaComponentManager:
                 selection,
             )
         with self._lock:
-            outcome = self._checks.get(baseline)
-            if outcome is not None:
+            if baseline in self._checks:
                 self._validate_shared_card_embeddings()
+                outcome = self._checked_outcome(baseline, selection)
             else:
                 started = time.monotonic()
                 budget = _UpdateBudget(self.update_timeout_seconds)
@@ -1164,8 +1222,14 @@ class ArenaComponentManager:
                     )
                 outcome = self._with_packaged_season(outcome)
                 outcome = self._with_season_supplement(outcome, season_check, budget, selection)
+                packaged = budget.packaged
+                if (self.include_packaged_seasons and outcome.failure is not None
+                        and not outcome.p_item_coverage_update_failed and packaged is not None
+                        and outcome.bundle.latest_season < packaged.latest_season == outcome.remote_latest_season):
+                    outcome = replace(outcome, pending_packaged=packaged)
                 self._checks[baseline] = outcome
                 if outcome.failure is not None:
+                    outcome = self._checked_outcome(baseline, selection)
                     limited = outcome.failure
                     seen_errors: set[int] = set()
                     while limited is not None and not isinstance(limited, GitHubRateLimitError):
@@ -1175,8 +1239,9 @@ class ArenaComponentManager:
                         seen_errors.add(id(limited))
                         limited = limited.__cause__
                     prefix = "重试后仍未成功" if retried else "未成功"
+                    selected_commit = outcome.bundle.commit
                     try:
-                        _resolve_selection(outcome, selection)
+                        selected_commit = _resolve_selection(outcome, selection).commit
                     except ArenaComponentError:
                         message = (
                             f"RIS 资源更新{prefix}，本地组件无法满足所选期数。"
@@ -1184,12 +1249,12 @@ class ArenaComponentManager:
                         )
                     else:
                         message = (
-                            f"RIS 资源更新{prefix}，本次继续使用本地组件 {outcome.bundle.commit[:12]}。"
+                            f"RIS 资源更新{prefix}，本次继续使用本地组件 {selected_commit[:12]}。"
                             "资源可能不是最新，请核对使用期数；稍后重启客户端可再次检查更新。"
                         )
                     if limited is not None:
                         message = (
-                            f"RIS 更新暂缓：{limited} 本地组件 {outcome.bundle.commit[:12]} 保留，"
+                            f"RIS 更新暂缓：{limited} 本地组件 {selected_commit[:12]} 保留，"
                             "请核对使用期数；到期后重启客户端可再次检查。"
                         )
                     else:
@@ -1338,6 +1403,7 @@ class ArenaComponentManager:
         active = self._load_active()
         try:
             baseline = _inspect_bundle(baseline_bundle)
+            budget.packaged = baseline
         except ArenaComponentError as error:
             if active is None:
                 raise
@@ -2021,6 +2087,8 @@ def _detect_host_revision() -> str:
 
 
 def _resolve_selection(outcome: _CheckOutcome, selection: str | int) -> ArenaComponentResolution:
+    if outcome.packaged_fallback is not None and selection in ("latest", outcome.remote_latest_season):
+        outcome = outcome.packaged_fallback
     try:
         requested = outcome.formal_season if selection == "latest" and outcome.formal_season else selection
         season = outcome.bundle.catalog.resolve(requested)
@@ -2116,6 +2184,6 @@ def resolve_arena_component(
         result = _DEFAULT_MANAGER.resolve(baseline, selection, check_updates=False)
     if is_default:
         outcome = _DEFAULT_MANAGER._checks.get(baseline)
-        if outcome is not None:
-            _sync_default_season_ui(outcome.bundle)
+        if outcome is not None and outcome.pending_packaged is None:
+            _sync_default_season_ui((outcome.packaged_fallback or outcome).bundle)
     return result

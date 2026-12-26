@@ -628,3 +628,156 @@ def test_offline_58_obeys_process_retry_budget_and_official_release_can_reclaim_
     assert newer.season_view is None and newer.commit == REMOTE_COMMIT
     assert component.resolve_arena_component(a.base, 58).season.stages[0].effects == "official"
     assert first.season.packaged and first.bundle_dir.is_dir()
+
+
+@pytest.fixture
+def upgraded(setup, monkeypatch):
+    """An independent RIS 57 survives a host upgrade that ships a complete RIS 58."""
+    a = setup
+    manager = a.manager
+    monkeypatch.setattr(component, "_check_stages", a.probe)
+    manager.include_packaged_seasons = True
+    active = "c" * 40
+    version = manager.cache_root / "versions" / component._component_version_key(active, "host")
+    primary(version, active, 57, "host")
+    manager._activate(inspect_validator(version, active))
+    manifest = a.base / "manifest.json"
+    manifest.write_text(json.dumps({
+        **json.loads(manifest.read_bytes()),
+        "component_update": {"schema_version": 1, "host_revision": "host"},
+    }), encoding="utf-8")
+    rows = [dict(row, preview=row["season"] == 58) for row in primary_rows(58)]
+    (a.base / CATALOG_RELATIVE_PATH).write_text(json.dumps(rows), encoding="utf-8")
+    a.source.commit, a.source.latest = REMOTE_COMMIT, 58
+    a.download = a.source.materialize_source
+    a.source.materialize_source = Mock(side_effect=component.ArenaComponentError("EffectManager.js unavailable"))
+    a.pointer = manager.cache_root / "active.json"
+    a.active = inspect_validator(version, active)
+    return a
+
+
+@pytest.mark.parametrize("first", [58, "latest", 57])
+def test_failed_download_can_use_the_matching_whole_bundle_without_replacing_active(upgraded, first):
+    a = upgraded
+    records = [a.pointer, a.base / CATALOG_RELATIVE_PATH, a.active.path / CATALOG_RELATIVE_PATH]
+    before = [p.read_bytes() for p in records]
+    actions = issued_actions()
+    context = Mock()
+    context.get_node_data.return_value = {"attach": {"advance_formal_season": False}}
+
+    def daily(number):
+        return actions.daily(context, SimpleNamespace(bundle_dir=a.base, season=number))
+
+    initial = daily(first)
+    assert initial.season.season == (57 if first == 57 else 58)
+    if first == 57:
+        a.probe.assert_not_called()
+        assert a.manager.resolve_local(a.base, 57).commit == a.active.commit
+        a.probe.assert_not_called()
+        assert a.manager.resolve_local(a.base, 58).commit == BASE_COMMIT
+    component.reset_failed_arena_component_checks()
+    selected = daily(58)
+    assert selected.season.season == selected.formal_season == selected.remote_latest_season == 58
+    assert selected.season.stage_ids == (221, 222, 223) and not selected.season.preview
+    assert selected.season.packaged and selected.season.stages[0].effects != "official"
+    assert selected.commit == BASE_COMMIT and selected.remote_commit == REMOTE_COMMIT
+    assert not selected.update_activated and selected.status == "update_failed_using_packaged"
+    assert json.loads((selected.bundle_dir / "manifest.json").read_bytes())["commit"] == BASE_COMMIT
+    assert any(BASE_COMMIT[:12] in message for message in selected.warnings)
+    assert not any(a.active.commit[:12] in message for message in selected.warnings)
+    if first != 57:
+        notice = component._log_component_update_notice.call_args.args[0]
+        assert BASE_COMMIT[:12] in notice and a.active.commit[:12] not in notice
+    assert daily("latest").bundle_dir == a.manager.resolve_local(a.base, 58).bundle_dir == selected.bundle_dir
+    historical = daily(57)
+    assert historical.season.stage_ids == (218, 219, 220)
+    assert historical.commit == a.active.commit and historical.bundle_dir == a.active.path
+    assert a.manager.resolve_local(a.base, 57).bundle_dir == a.active.path
+    assert [p.read_bytes() for p in records] == before
+    assert a.source.discovery_calls == a.source.materialize_source.call_count == a.probe.call_count == 1
+    actions.save.assert_not_called()
+    with pytest.raises(component.ArenaComponentError):
+        daily(59)
+
+
+def test_valid_production_can_reclaim_after_packaged_fallback(upgraded):
+    a = upgraded
+    first = component.resolve_arena_component(a.base, 58)
+    assert first.commit == BASE_COMMIT
+    a.manager.reset_failed_checks()
+    a.source.materialize_source = a.download
+    new = component.resolve_arena_component(a.base, "latest")
+    assert new.update_activated and new.commit == new.remote_commit == REMOTE_COMMIT
+    assert new.season.season == 58 and not new.season.supplemental
+    assert a.manager._load_active().commit == REMOTE_COMMIT
+    assert first.bundle_dir.is_dir()
+
+
+@pytest.mark.parametrize("failure", ["older", "newer", "preview", "mixed", "wrong_host", "rules", "p_item"])
+def test_packaged_fallback_cannot_mask_a_missing_or_incompatible_season(upgraded, failure):
+    a = upgraded
+    before = a.pointer.read_bytes()
+    catalog = a.base / CATALOG_RELATIVE_PATH
+    if failure == "older":
+        catalog.write_text(json.dumps(primary_rows(57)), encoding="utf-8")
+    elif failure == "newer":
+        a.source.latest = 59
+    elif failure == "preview":
+        a.source.latest = 59
+        rows = [dict(row, preview=row["season"] == 59) for row in primary_rows(59)]
+        catalog.write_text(json.dumps(rows), encoding="utf-8")
+    elif failure == "mixed":
+        rows = [dict(row, preview=row["id"] == 223) for row in primary_rows(58)]
+        catalog.write_text(json.dumps(rows), encoding="utf-8")
+    elif failure == "wrong_host":
+        path = a.base / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["component_update"]["host_revision"] = "incompatible"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+    elif failure == "rules":
+        a.probe.side_effect = ValueError("unusable stage")
+    elif failure == "p_item":
+        a.source.materialize_source.side_effect = component.ArenaPItemCoverageError("incompatible P-item catalog")
+    for selected in [a.source.latest, "latest"]:
+        with pytest.raises(component.ArenaComponentError):
+            component.resolve_arena_component(a.base, selected)
+    assert component.resolve_arena_component(a.base, 57).commit == a.active.commit
+    assert a.pointer.read_bytes() == before
+    assert a.probe.call_count == (1 if failure == "rules" else 0)
+
+
+@pytest.mark.parametrize("loadable", [False, True])
+def test_native_packaged_season_must_load_without_changing_its_rules(upgraded, loadable):
+    a = upgraded
+    path = a.base / CATALOG_RELATIVE_PATH
+    path.write_text(json.dumps(primary_rows(58)), encoding="utf-8")
+    if loadable:
+        resolved = component.resolve_arena_component(a.base, 58)
+        assert resolved.commit == BASE_COMMIT and resolved.season_view is None
+        assert resolved.season.stages[0].effects == "official"
+    else:
+        a.probe.side_effect = OSError("missing engine module")
+        for selected in (58, "latest"):
+            with pytest.raises(component.ArenaComponentError):
+                component.resolve_arena_component(a.base, selected)
+    a.probe.assert_called_once()
+    assert component.resolve_arena_component(a.base, 57).commit == a.active.commit
+
+
+def test_failed_download_still_rejects_incompatible_packaged_p_items(upgraded, monkeypatch):
+    a = upgraded
+    a.manager._uses_default_validator = True
+    checks = []
+
+    def coverage(path, *, enforce_p_item_reverse_compatibility=True):
+        checks.append((path, enforce_p_item_reverse_compatibility))
+        if enforce_p_item_reverse_compatibility:
+            raise component.ArenaPItemCoverageError("unknown gallery id")
+        return ()
+
+    monkeypatch.setattr(component, "_validate_component_reference_coverage", coverage)
+    with pytest.raises(component.ArenaComponentError):
+        component.resolve_arena_component(a.base, 58)
+    assert checks == [(a.active.path, False), (a.base, True)]
+    assert component.resolve_arena_component(a.base, 57).commit == a.active.commit
+    a.probe.assert_not_called()
