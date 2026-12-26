@@ -2,11 +2,12 @@
 
 import time
 from collections import Counter
-from dataclasses import replace
+from dataclasses import replace, dataclass
 
 from agent.live_decision.exam_hud import battle_choice_buttons
 from agent.live_decision.exam_loop import ExamNoProgress
-from agent.live_decision.idol_road_maa import _CHOICE_CONFIRMS, _NATIVE_TARGET_EFFECTS, _center
+from agent.live_decision.hiro_maa_exam import confirmed_tower_job
+from agent.live_decision.idol_road_maa import _CHOICE_CONFIRMS, _NATIVE_TARGET_EFFECTS, TowerScreen, _center
 from agent.live_decision.hif_choice_panel import hif_choice_grid, _choice_selected_slot
 from agent.live_decision.idol_road_choice import execute_native_choice
 from agent.live_decision.idol_road_native import NativeChoice
@@ -16,6 +17,17 @@ from .engine import Face
 from .seedlock import visible_grades
 
 ATTRS = {"vocal": "Vo", "dance": "Da", "visual": "Vi"}
+# Same no-effect window as pinned Hiro exec.exam.CHANGE_TIMEOUT.
+SKIP_CHANGE_TIMEOUT = 8.
+
+
+@dataclass
+class _RouteSkip:
+    """One acknowledged tap, valid only while observing that dispatch."""
+    source: TowerScreen
+    job: int
+    last_frame: str
+    unchanged_since: float | None = None
 
 
 def choose_slot(expected, observed, slot):
@@ -34,11 +46,18 @@ class Playback:
         self.check = check
         self.report = report
         self.faces = {}
-        for form, local_ids in battle.native_rules.cards.items():
+        self.catalog = battle.native_rules
+        for form, local_ids in self.catalog.cards.items():
             for card_id in local_ids:
                 self.faces[card_id] = Face(*form)
         self.pending_action = None
         self.dialog_confirmed = False
+        self._route_skip = None
+
+    def _check_host(self):
+        if (self.battle.algorithm != "recorded" or self.battle.native_session is not None
+                or self.battle.native_rules is not self.catalog or not self.battle.guard_tower_controls):
+            raise ValueError("重放只允许在独立的偶像之路重放会话执行")
 
     def hand(self, screen):
         obs = screen.observation
@@ -97,6 +116,8 @@ class Playback:
         if self.pending_action is None or self.dialog_confirmed:
             return False
         response = self.battle.pending_dialog_button(image, self.pending_action)
+        if response:
+            self._route_skip = None
         if not response or response[1] != "dialog-confirm":
             return False
         self.check()
@@ -104,25 +125,83 @@ class Playback:
         self.dialog_confirmed = True
         return True
 
+    def _observe_skip(self, image, screen):
+        tap = self._route_skip
+        battle = self.battle
+        prior = tap.source.observation
+        if screen is None:
+            # During payouts the turn counter can advance before the hand
+            # and score. That is enough to rule out a retry, never to advance.
+            turns = battle.remaining_turns(image)
+            if turns is not None and turns != prior.turns:
+                self._route_skip = None
+            tap.unchanged_since = None
+            return
+        obs = screen.observation
+        if (not battle.same_live(tap.source, screen) or not obs.end_available
+                or obs.playable != prior.playable or obs.available_drinks != prior.available_drinks
+                or obs.rejected_score is not None):
+            self._route_skip = None
+            return
+        if not obs.frame_id or obs.frame_id in (tap.last_frame, prior.frame_id) or obs.frame_id != battle.frame_id:
+            tap.unchanged_since = None
+            return
+        tap.last_frame = obs.frame_id
+        now = time.monotonic()
+        if tap.unchanged_since is None:
+            tap.unchanged_since = now
+            return
+        if now - tap.unchanged_since < SKIP_CHANGE_TIMEOUT:
+            return
+        # Consume the allowance before any further input, even on a lost
+        # receipt. Never reuse the original button coordinates.
+        self._route_skip = None
+        self._check_host()
+        skip = battle.current_skip(image, prior.turns)
+        if (not skip or battle_choice_buttons(image) or not battle.recognition("ProduceRecognitionHealthFlag", image)
+                or obs.frame_id != battle.frame_id):
+            return
+        self.check()
+        job = confirmed_tower_job(battle.click(_center(skip), purpose="tower-route-skip-retry"))
+        if job == tap.job:
+            raise ValueError("结束回合的补点回执重复，已暂停")
+
     def wait(self, purpose, *, expected=(), remaining=None, settlement=False):
         previous = None
         last = None
         battle = self.battle
+        route_skip = self._route_skip
+        if route_skip and not settlement:
+            if len(expected) != 1 or expected[0].remaining == route_skip.source.observation.turns:
+                route_skip = self._route_skip = None
+        transitioning = False
 
         def read(image):
-            nonlocal previous, last
+            nonlocal previous, last, transitioning
             self.check()
             if self._confirm(image):
+                previous = None
+                transitioning = True
                 return None
             if settlement:
                 result = battle.read_hiro_tower_settlement(image)
-                if result and (result.score is not None or result.failed):
-                    return result
+                if result:
+                    self._route_skip = None
+                    return result if result.score is not None or result.failed else None
+                if self._route_skip is not None:
+                    self._observe_skip(image, battle.observe_live(image))
                 return None
             screen = battle.observe_live(image)
+            if self._route_skip is not None:
+                self._observe_skip(image, screen)
             if not screen:
+                transitioning = True
                 previous = None
                 return None
+            if route_skip:
+                # A SKIP may already have restored stamina while the old
+                # turn number, score and hand are still on the screen.
+                transitioning = not battle.same_live(route_skip.source, screen)
             screen = self._overlaps(image, screen, expected)
             obs = screen.observation
             if remaining is not None and obs.turns != remaining:
@@ -145,8 +224,20 @@ class Playback:
         duration = 90 if battle.live_screen is None else 32
         if settlement:
             duration = 60
+        def poll():
+            try:
+                return battle.poll(read, purpose, duration=duration)
+            except ExamNoProgress:
+                if not route_skip or not transitioning or settlement:
+                    raise
+                # Allow one observation-only window at the timeout boundary.
+                self.check()
+                self._route_skip = None
+                self.pending_action = None
+                return battle.poll(read, purpose, duration=SKIP_CHANGE_TIMEOUT)
+
         try:
-            screen = battle.poll(read, purpose, duration=duration)
+            screen = poll()
         except ExamNoProgress as error:
             if last is not None:
                 detail = "未取得连续一致的识别结果"
@@ -162,6 +253,8 @@ class Playback:
                           f"元气 {last.genki}，手牌 {cards}")
                 raise ValueError(f"{purpose} 已暂停，画面与预期不符。{detail}。{actual}") from error
             raise
+        finally:
+            self._route_skip = None
         self.pending_action = None
         if hasattr(screen, "observation"):
             battle.live_screen = screen
@@ -179,7 +272,7 @@ class Playback:
             raise ValueError("跳过前回合或按钮发生变化")
         self.pending_action = GameAction(ActionKind.END_TURN)
         self.dialog_confirmed = False
-        battle.click(_center(skip), purpose=purpose)
+        return battle.click(_center(skip), purpose=purpose)
 
     def _bind_menu(self, menu, selection, before):
         effect, effect_type, destination, minimum, maximum, options = menu
@@ -265,7 +358,8 @@ class Playback:
             raise ValueError("出牌前画面与路线不符")
         operation = move.token[0]
         if operation == "end":
-            self.skip_current(screen.observation.turns, purpose="tower-route-skip")
+            job = self.skip_current(screen.observation.turns, purpose="tower-route-skip")
+            self._route_skip = _RouteSkip(screen, confirmed_tower_job(job), self.battle.frame_id)
             return
         if operation == "play":
             source = move.token[1]
