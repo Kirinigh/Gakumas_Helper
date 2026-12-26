@@ -11,6 +11,7 @@ from .seedlock import thread_count
 
 STAGES = {
     "opening": "整局搜索",
+    "beam": "流派引导搜索",
     "turn": "出牌顺序与复制目标",
     "refine": "分支优化",
     "tail": "尾局精算",
@@ -31,7 +32,7 @@ def search(engine: TowerEngine, seed: int, objective: str, seconds: int, threads
     # Re-searching a cached route should explore a different batch.
     salt = secrets.randbits(32) if previous else 0
     budget = dict(seconds=seconds, workers=workers, stars=objective == "stars", salt=salt,
-                  previous=prefix, opening=opening)
+                  previous=prefix, opening=opening, mechanic=engine.document.get("mechanic", ""))
     request = dict(command="search", seed=seed, setup=engine.setup, budget=budget)
     report(f"整局主搜采用{OPENINGS[opening]}，使用 {workers} 个线程")
     summary = None

@@ -2,6 +2,7 @@
 //! Split the budget between independent GNRPA runs, full-turn alternatives
 //! (including copy targets), and a bounded depth-first endgame.
 //! Edit complete lines, then reorder adjacent turns of several different finalists.
+mod beam;
 mod edits;
 
 use crate::branches::{distinct, expand_turn, prefix, rank, Branch, Tail};
@@ -58,6 +59,8 @@ pub struct Budget {
     previous: Vec<Move>,
     #[serde(default)]
     opening: Opening,
+    #[serde(default)]
+    mechanic: beam::Mechanic,
 }
 
 #[derive(Clone)]
@@ -95,6 +98,7 @@ struct Planner<'a> {
     root: FastEngine,
     workers: usize,
     opening: Opening,
+    mechanic: beam::Mechanic,
     stars: bool,
     archive: Vec<Line>,
     // Star-first ranking can evict the published line from the 104 candidates
@@ -234,7 +238,8 @@ impl Planner<'_> {
             if end["ended"] != true
                 || end["score"] != line.rank.1
                 || (self.stars && trace["stars"] != line.rank.0)
-                || (stage == "edit" && replay::same_targets(self.tower, &mut commands, &trace).is_none())
+                || (matches!(stage, "edit" | "beam")
+                    && replay::same_targets(self.tower, &mut commands, &trace).is_none())
             {
                 self.rejected += 1;
                 return Ok(());
@@ -269,6 +274,8 @@ impl Planner<'_> {
         if budget < 12 {
             return Ok(Vec::new());
         }
+        let guided = stage == "opening" && !self.stars && self.mechanic.supports(self.root.plan_code());
+        let compound = guided && self.mechanic == beam::Mechanic::Review && beam::compounds(&self.root);
         let candidates: Vec<_> = jobs
             .par_iter()
             .enumerate()
@@ -284,9 +291,22 @@ impl Planner<'_> {
                 if !job.state.is_finished() {
                     let level = self.opening.level(stage, index);
                     let worker_seed = seed.wrapping_add((index as u32).wrapping_mul(701));
+                    let ms = budget.min(left);
+                    let stop = deadline.min(Instant::now() + Duration::from_millis(ms));
+                    let share = if guided {
+                        beam::allocation(compound, index, jobs.len(), ms)
+                    } else {
+                        0
+                    };
+                    if compound && share == ms {
+                        let (trial, count) = beam::explore(&job.state, worker_seed, stop);
+                        let trial = trial?;
+                        let line = self.verified(&trial.moves)?;
+                        return (line.rank == trial.rank).then_some((index, line, count, "beam"));
+                    }
                     let (rank, actions, selects, count, _) = gnrpa_solve_tower(
                         &job.state,
-                        budget.min(left),
+                        ms - share,
                         1,
                         level,
                         12,
@@ -306,17 +326,30 @@ impl Planner<'_> {
                     if line.rank != (rank.tower_stars, rank.score) {
                         return None;
                     }
-                    return Some((index, line, rollouts));
+                    if share != 0 && Instant::now() < stop {
+                        let (trial, count) = if compound {
+                            beam::explore(&job.state, worker_seed, stop)
+                        } else {
+                            beam::continue_line(&job.state, &line, self.mechanic, worker_seed, stop)
+                        };
+                        rollouts += count;
+                        if let Some(trial) = trial.filter(|t| t.rank > line.rank) {
+                            if let Some(better) = self.verified(&trial.moves).filter(|b| b.rank == trial.rank) {
+                                return Some((index, better, rollouts, "beam"));
+                            }
+                        }
+                    }
+                    return Some((index, line, rollouts, stage));
                 }
-                Some((index, self.verified(&path)?, rollouts))
+                Some((index, self.verified(&path)?, rollouts, stage))
             })
             .collect();
         self.checked += candidates.len() as u64;
         let mut ranked = Vec::new();
-        for (index, line, count) in candidates {
+        for (index, line, count, source) in candidates {
             ranked.push((index, line.rank));
             self.rollouts += count;
-            self.retain(line, stage)?;
+            self.retain(line, source)?;
         }
         ranked.sort_by_key(|(_, rank)| Reverse(*rank));
         Ok(ranked.into_iter().map(|(index, _)| index).collect())
@@ -511,6 +544,7 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
         tower,
         workers: options.workers,
         opening: options.opening,
+        mechanic: options.mechanic,
         stars: options.stars,
         archive: Vec::new(),
         published: Line { rank: (0, -1), moves: Vec::new() },
@@ -623,6 +657,7 @@ mod tests {
             root,
             workers: 1,
             opening: Opening::default(),
+            mechanic: beam::Mechanic::default(),
             stars: true,
             archive: Vec::new(),
             published: Line { rank: (0, -1), moves: vec![] },
@@ -681,6 +716,7 @@ mod tests {
             root,
             workers: 1,
             opening: Opening::default(),
+            mechanic: beam::Mechanic::default(),
             stars: false,
             archive: Vec::new(),
             published: Line { rank: (0, -1), moves: vec![] },

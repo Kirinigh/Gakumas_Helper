@@ -94,7 +94,7 @@
                  .as_object_mut()
 --- a/crates/engine-core/src/sim/exec/accessors.rs
 +++ b/crates/engine-core/src/sim/exec/accessors.rs
-@@ -7,6 +7,64 @@
+@@ -7,7 +7,190 @@
  use crate::s;
 
  impl<O: SimObserver, S: SelectDriver> SimCore<O, S> {
@@ -157,9 +157,135 @@
 +    }
 +
      // ------------------------------------------------------------------
++    /// Read-only features for fixed-seed tower search. These are ordering
++    /// hints only; the normal step and menu code still decides every effect.
++    pub fn tower_condition(&self) -> (i32, i32, i32) {
++        (self.layer_turns(StatusKind::parameterBuffPerTurn),
++         self.round.settings.parameter_buff_permil,
++         self.round.settings.parameter_buff_multiple_per_turn_permil)
++    }
++
++    pub fn tower_review(&self, mut layer: impl FnMut(bool, i32, i32)) {
++        for i in 0..self.layer_count() {
++            let l = self.layer_ref(i);
++            let count = l.kind == StatusKind::reviewCountAdd as u8;
++            if (count || l.kind == StatusKind::reviewMultiple as u8) && l.turns > 0 {
++                // tick_statuses skips the first tick for a fresh, non-item play.
++                let fresh = l.grant_turn == self.st.turn as i16 && l.flags & LAYER_TICK_ON_GRANT == 0;
++                layer(count, l.value, i32::from(l.turns) + i32::from(fresh));
++            }
++        }
++    }
++
++    pub fn tower_review_spent(&self) -> i32 { self.st.review_consumption_sum }
++
++    pub fn tower_zeal(&self) -> i32 { self.zeal() + self.st.gimmick_zeal }
++
++    pub fn tower_focus(&self) -> f32 {
++        self.st.concentration as f32 * self.lesson_buff_mult()
++    }
++
++    pub fn tower_power_threshold(&self) -> Option<i32> {
++        let locked = self.has_layer(StatusKind::stanceLock)
++            || self.layer_val(StatusKind::stanceLockFullPower) > 0;
++        (!locked && self.st.turn < self.st.limit_turn)
++            .then_some(self.round.settings.full_power_auto_entry)
++    }
++
++    /// Direct parameters for a card in this state. The hit delta only
++    /// applies to the opcodes that use effect_lesson_hits.
++    pub fn tower_attacks(&self, card: u16, mut visit: impl FnMut(EffectOp, i32, i32, i32)) {
++        use EffectOp::*;
++        let source = self.card_ref(card);
++        self.visit_play_effects(card, |e| {
++            if !e.op.is_lesson_effect() || e.op == ExamLessonFix { return; }
++            let hits = match e.op {
++                ExamLesson | ExamLessonAddMultipleParameterBuff | ExamMultipleEnthusiasticLesson
++                | ExamMultipleConcentrationLesson | ExamMultipleFullPowerLesson | ExamLessonAddBlock
++                | ExamLessonFullPowerPoint => i32::from(e.lesson_count)
++                    + i32::from(source.lesson_hit_add) + i32::from(source.granted_lesson_hits),
++                ExamLessonPerSearchCount => 1,
++                _ => i32::from(e.count).max(1),
++            };
++            let value = e.v1 + i32::from(match e.op {
++                ExamLessonDependBlock => source.dep_block_add,
++                ExamLessonDependExamCardPlayAggressive => source.dep_aggr_add,
++                ExamLessonDependExamReview => source.dep_review_add,
++                _ => 0,
++            });
++            visit(e.op, value, e.v2, hits.max(0));
++        });
++    }
++
++    pub fn tower_form(&self, card: u16) -> u16 {
++        self.card_ref(card).form_idx
++    }
++
++    fn tower_periodic(def: FastEnchantDef) -> bool {
++        matches!(def.phase, PhaseKind::ExamStartTurn | PhaseKind::ExamEndTurn)
++            && def.clauses_len == 0 && def.play_search_idx == NONE16 && def.lesson_attr == 0
++    }
++
++    /// The two flags distinguish direct, triggered, and regular turn effects.
++    pub fn tower_card_effects(
++        &self, card: u16, mut visit: impl FnMut(EffectOp, i32, i32, bool, bool),
++    ) {
++        self.visit_play_effects(card, |effect| {
++            visit(effect.op, effect.v1, effect.turns, false, false);
++            if matches!(effect.op, EffectOp::ExamStatusEnchant | EffectOp::ExamStatusEnchantEncore)
++                && effect.enchant_idx != NONE16
++            {
++                let def = self.fm().enchants[effect.enchant_idx as usize];
++                let start = def.effects_start as usize;
++                for &idx in &self.fm().enchant_effects[start..start + def.effects_len as usize] {
++                    if idx != NONE16 {
++                        let (nested, _) = self.get_effect(idx);
++                        visit(nested.op, nested.v1, effect.turns, true, Self::tower_periodic(def));
++                    }
++                }
++            }
++        });
++    }
++
++    /// The current turn has already started. Start-of-turn growth only
++    /// counts future turns; an item with no charges cannot supply a copy.
++    pub fn tower_active_effects(
++        &self, mut visit: impl FnMut(EffectOp, i32, i32, i32, i32, bool),
++    ) {
++        for i in 0..self.enchant_count() {
++            let e = self.enchant_ref(i);
++            if e.flags & ENC_DEAD != 0 || e.charges == 0 || self.st.turn > i32::from(e.expires_turn) {
++                continue;
++            }
++            let def = self.enchant_def(e);
++            let remaining = i32::from(e.expires_turn) - self.st.turn
++                + i32::from(def.phase != PhaseKind::ExamStartTurn);
++            let start = def.effects_start as usize;
++            for k in start..start + def.effects_len as usize {
++                let idx = if e.flags & ENC_IS_OPENING != 0 {
++                    self.round.opening_enchant_effects[k]
++                } else {
++                    self.fm().enchant_effects[k]
++                };
++                if idx != NONE16 {
++                    let (effect, _) = self.get_effect(idx);
++                    let progress = if matches!(def.phase, PhaseKind::ExamPlayCountInterval
++                        | PhaseKind::ExamPlayCountIntervalAfter) && def.value > 1 {
++                        i32::from(e.count).rem_euclid(def.value)
++                    } else { 0 };
++                    visit(effect.op, effect.v1, remaining, i32::from(e.charges), progress,
++                          Self::tower_periodic(def) && e.fire_turns_mask == 0);
++                }
++            }
++        }
++    }
++
++    // ------------------------------------------------------------------
++
      // Read-only accessors for GKNet (`nn.rs`) & search integration
      // ------------------------------------------------------------------
-@@ -313,10 +371,26 @@
+     #[inline(always)]
+@@ -313,10 +496,26 @@
      /// Run audition exam-entry pipeline: ExamStartExam enchants -> Initial-aware opening deal
      /// -> support-card upgrades -> StartPlay (if hosted) -> ExamStartTurn / ExamTurnTimer / StartExamPlay.
      pub fn fire_opening_audition_entry(&mut self) -> FR {
@@ -187,7 +313,7 @@
              let deck_len = self.deck_len();
              // Seed recovery can deal the same template millions of times.
              // Keep both partitions inline on ordinary boards, including the
-@@ -336,7 +410,15 @@
+@@ -336,7 +535,15 @@
                  }
              }
              order.as_mut_slice().reverse();
@@ -203,7 +329,7 @@
              let (hand, new_deck) = order.as_slice().split_at(count.min(deck_len));
              if self.has_pool_overflow()
                  || hand.len() > self.st.hand.len()
-@@ -378,7 +460,7 @@
+@@ -378,7 +585,7 @@
              let ne = self.enchant_count();
              for i in 0..ne {
                  let ph = self.enchant_ref(i).phase;
@@ -680,6 +806,15 @@
          for (winner, filtered) in [(27, false), (27, true), (256, true)] {
 --- a/crates/engine-core/src/sim/master.rs
 +++ b/crates/engine-core/src/sim/master.rs
+@@ -172,7 +172,7 @@
+
+ #[repr(u8)]
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+-pub(crate) enum EffectOp {
++pub enum EffectOp {
+     Unsupported = 0,
+     ExamAggressive,
+     ExamLesson,
 @@ -241,6 +241,7 @@
      ExamGimmickParameterDebuff,
      ExamGimmickSlump,
@@ -720,3 +855,13 @@
              select_menu_limit: cfg.select_menu_limit,
              extend_last_target: cfg.extend_last_target,
              delay_mode,
+--- a/crates/engine-core/src/sim/mod.rs
++++ b/crates/engine-core/src/sim/mod.rs
+@@ -12,6 +12,7 @@
+ mod tests;
+
+ pub use exec::FastErr;
++pub use master::EffectOp;
+ pub(crate) use gnrpa::gnrpa_solve_fast_deadline;
+ pub use gnrpa::{
+     gnrpa_solve_board_fast, gnrpa_solve_board_fast_with_objective, gnrpa_solve_fast_engine,

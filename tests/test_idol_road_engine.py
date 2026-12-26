@@ -29,7 +29,7 @@ def native(monkeypatch):
     reply = dict(frames=[frame(False), frame(True)], menus=[[menu]], stars=3)
     process = Mock(return_value=reply)
     monkeypatch.setattr(worker, "request", process)
-    return TowerEngine({}), process
+    return TowerEngine({"mechanic": "exam_parameter_buff"}), process
 
 
 def test_replay_projects_slot_to_instance_and_reuses_frames(native):
@@ -92,11 +92,12 @@ def test_cached_commands_and_thread_limit_reach_worker(native, monkeypatch, open
     budget = received[0]["budget"]
     assert budget["workers"] == 3 and budget["seconds"] == 2 and budget["stars"]
     assert budget["opening"] == opening
+    assert budget["mechanic"] == "exam_parameter_buff"
     assert budget["previous"] == tuple(commands)
     publish.assert_not_called()
 
 
-@pytest.mark.parametrize("stage,label", [("edit", "全局改牌"), ("reorder", "相邻回合重排")])
+@pytest.mark.parametrize("stage,label", [("beam", "流派引导搜索"), ("edit", "全局改牌"), ("reorder", "相邻回合重排")])
 def test_final_search_reports_only_a_replayed_improvement(native, monkeypatch, stage, label):
     game, _ = native
     commands = [dict(action=1, selects=[[1]])]
@@ -116,7 +117,7 @@ def test_final_search_reports_only_a_replayed_improvement(native, monkeypatch, s
     assert [m for m in messages if label in m] == [f"{label}，已复演最高分 200，预计 3 星"]
 
 
-@pytest.mark.parametrize("stage", ["edit", "reorder"])
+@pytest.mark.parametrize("stage", ["beam", "edit", "reorder"])
 def test_unverified_final_search_result_cannot_replace_saved_moves(native, monkeypatch, stage):
     game, _ = native
     commands = [dict(action=1, selects=[[1]])]

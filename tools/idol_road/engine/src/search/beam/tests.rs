@@ -1,0 +1,132 @@
+use super::*;
+use crate::{branches::prefix, replay, tower::Setup};
+use engine_core::{data, master_pack::REQUIRED_TABLES, Master};
+use serde_json::json;
+
+#[test]
+fn validated_mechanics_select_six_different_profiles() {
+    use Mechanic::*;
+    for (name, expected, plan) in [
+        ("exam_parameter_buff", Condition, 1),
+        ("exam_lesson_buff", Focus, 1),
+        ("exam_review", Review, 2),
+        ("exam_card_play_aggressive", Energy, 2),
+        ("exam_concentration", Stance, 3),
+        ("exam_full_power", FullPower, 3),
+        ("new_mechanic", Unknown, 0),
+    ] {
+        let parsed: Mechanic = serde_json::from_value(json!(name)).unwrap();
+        assert_eq!(parsed, expected);
+        for code in 1..=3 {
+            assert_eq!(parsed.supports(code), plan == code);
+        }
+    }
+    assert_eq!(Mechanic::default(), Unknown);
+}
+
+#[test]
+fn beam_time_is_part_of_the_worker_budget_and_leaves_independent_starts() {
+    for workers in 1..=64 {
+        let jobs = 3 * workers;
+        for compound in [true, false] {
+            for ms in [12, 149, 150, 300, 11000] {
+                let shares: Vec<_> = (0..jobs).map(|i| allocation(compound, i, jobs, ms)).collect();
+                assert!(shares.iter().sum::<u64>() <= jobs as u64 * ms / 5);
+                assert!(shares.iter().all(|&s| s == ms || s + 12 <= ms));
+                assert!(shares.iter().any(|&s| s < ms));
+                if ms == 12 {
+                    assert!(shares.iter().all(|&s| s == 0));
+                }
+                if compound && ms == 11000 {
+                    assert_eq!(shares.iter().sum::<u64>(), jobs as u64 * ms / 5);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cutoff_returns_no_partial_candidate_and_no_equal_replacement() {
+    let tower = replay::reorder::tests::simple(1);
+    let root: FastEngine = tower.start().unwrap();
+    let (line, n) = explore(&root, 5, Instant::now());
+    assert!(line.is_none());
+    assert_eq!(n, 0);
+    let mut beam = Beam::new(&root, 5, Instant::now() + Duration::from_secs(5));
+    let mut winner = None;
+    beam.expand(&root, 32, 0., &mut winner);
+    let line = winner.unwrap();
+    assert_eq!(line.rank, (0, 38));
+    let trace = prefix(&root, &line.moves, i32::MAX).unwrap();
+    assert!(trace.state.is_finished());
+    assert_eq!(trace.state.score_of(), line.rank.1);
+    assert!(!features::compounds(&root));
+    let (empty, n) = continue_line(&root, &line, Mechanic::Focus, 3, Instant::now());
+    assert!(empty.is_none());
+    assert_eq!(n, 0);
+}
+
+fn board() -> FastEngine {
+    let mut tables = data!({});
+    for &name in REQUIRED_TABLES {
+        tables[name] = data!([]);
+    }
+    tables["ProduceExamEffect"] = data!([
+        {"id":"good", "effectType":"ExamParameterBuff", "effectTurn":20},
+        {"id":"excellent", "effectType":"ExamParameterBuffMultiplePerTurn", "effectTurn":1},
+        {"id":"extra", "effectType":"ExamReviewCountAdd", "effectValue1":1, "effectTurn":2},
+        {"id":"boost", "effectType":"ExamReviewMultiple", "effectValue1":1000, "effectTurn":2},
+        {"id":"burst", "effectType":"ExamLesson", "effectValue1":10, "effectCount":2}
+    ]);
+    tables["ProduceCard"] = data!([
+        {"id":"build", "playEffects":[{"produceExamEffectId":"good"}]},
+        {"id":"convert", "playEffects":[{"produceExamEffectId":"excellent"}]},
+        {"id":"status", "playEffects":[{"produceExamEffectId":"extra"}, {"produceExamEffectId":"boost"}]},
+        {"id":"hit", "playEffects":[{"produceExamEffectId":"burst"}]}
+    ]);
+    let rules: engine_core::Cell =
+        serde_json::from_value(engine_core::master_pack::default_rules_json()).unwrap();
+    let master = Master::from_pack(data!({"version":2, "tables":tables, "rules":rules})).unwrap();
+    let setup: Setup = serde_json::from_value(json!({
+        "opening": {
+            "planType":"ProducePlanType_Plan1",
+            "skipInitialTurnStart":true, "drawPerTurn":4, "playPerTurn":4,
+            "startTurn":1, "limitTurn":1, "stamina":20, "maxStamina":20,
+            "attributePermils":{"vocal":1000,"dance":1000,"visual":1000},
+            "deck":[{"id":"build","guid":"A"}, {"id":"convert","guid":"B"},
+                    {"id":"status","guid":"C"}, {"id":"hit","guid":"D"}]
+        },
+        "order":[1,2,3], "counts":[1,0,0], "npc_draws":0,
+        "gimmick":"", "effect_count":0, "objective":{"rivals":[1]}
+    })).unwrap();
+    setup.board(master.into(), 42).unwrap().start().unwrap()
+}
+
+fn play(state: &mut FastEngine, id: &str) {
+    let index = (0..state.hand_len()).find(|&i| state.hand_card_id(i) == id).unwrap();
+    state.step(index as i32).unwrap();
+}
+
+#[test]
+fn the_engine_applies_every_good_layer_to_each_actual_hit() {
+    let mut state = board();
+    let mut features = Features::new(&state);
+    play(&mut state, "build");
+    assert_eq!(state.param_buff_turns(), 20);
+    assert_eq!(state.parameter_multiplier(), 1500.);
+    let pending = features.setup(&mut state, Mechanic::Condition);
+    play(&mut state, "convert");
+    assert_eq!(state.tower_condition(), (1, 1500, 100));
+    assert_eq!(state.parameter_multiplier(), 3500.);
+    assert!(features.setup(&mut state, Mechanic::Condition) > pending);
+    play(&mut state, "status");
+    let mut layers = Vec::new();
+    state.tower_review(|count, value, duration| layers.push((count, value, duration)));
+    assert!(layers.contains(&(false, 1000, 3)));
+    assert!(layers.contains(&(true, 1, 3)));
+    let mut direct = Vec::new();
+    state.tower_attacks(state.hand_card_handle(0), |_, _, _, n| direct.push(n));
+    assert_eq!(direct, [2]);
+    play(&mut state, "hit");
+    assert_eq!(state.score_of(), 70);
+}
