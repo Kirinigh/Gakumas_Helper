@@ -183,7 +183,8 @@ def _native_chinai(_profile, *, model=None, exam=None):
     from agent.route.chinai77_policy import IDOL
 
     campaign = current_campaign()
-    if (campaign is None or not isinstance(exam, dict) or exam.get('idol') != IDOL
+    idol = campaign.idol if getattr(campaign, 'package_mode', False) else IDOL
+    if (campaign is None or not isinstance(exam, dict) or exam.get('idol') != idol
             or exam.get('produce') not in ('produce-007', 'produce-008') or exam.get('lesson')):
         raise ValueError('chinai77_requires_active_hif_exam')
     if getattr(campaign, 'strict', False):
