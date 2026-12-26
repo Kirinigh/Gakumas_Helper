@@ -1,10 +1,56 @@
-//! Offline binding inside engine-bench::seedlock. There is no action dispatcher here.
+//! Read-only binding inside engine-bench::seedlock. There is no action dispatcher here.
 use super::ReplayScreen;
 use crate::policy::{hydrate_with_shadow, ObsTracker};
 use crate::problem::BenchMasterIndex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+
+/// Use a small spread of keys *only* to demonstrate that a prefix of
+/// subsequent draws had to come from the top. The upstream verifier
+/// declines the proof on searches, reshuffles, extra RNG or unsafe effects.
+/// Its witness keys never enter the bank used for certification.
+fn prepare_draw_filter(
+    tracker: &mut super::SeedTracker, idx: &BenchMasterIndex, initial: &Value,
+    events: &[Event], loadout: &Value,
+) {
+    if tracker.expanded_opening || events.is_empty() || !tracker.candidates.is_empty() {
+        return;
+    }
+    let Some(scan) = tracker.scan_state.as_ref() else { return };
+    let mut witness = Vec::new();
+    for i in 0..16 {
+        let lo = scan.next_seed + (scan.end_seed - scan.next_seed) * i / 16;
+        scan.kernel.scan(lo, (lo + 4096).min(scan.end_seed + 1), &mut witness);
+        if witness.len() >= 64 { break; }
+    }
+    if witness.is_empty() { return; }
+    // Only the scratch tracker sees the recorded suffix here. The actual
+    // tracker must still process *each* observation in order, including
+    // public gauge reconciliation and select receipts after lock.
+    let mut scratch = tracker.clone();
+    let mut before = initial;
+    for event in events {
+        if event.after.get("result_score").is_some() { break; }
+        if event.actions.is_empty() || screen(&event.after).is_err() { return; }
+        for (i, action) in event.actions.iter().enumerate() {
+            if check_action(before, action, i).is_err() { return; }
+            scratch.record_action(before, action);
+        }
+        // Expired slice registers this screen without enumerating the bank.
+        scratch.sync_obs(idx, &event.after, loadout, Instant::now(), None);
+        if scratch.failed { return; }
+        before = &event.after;
+    }
+    scratch.candidates = witness;
+    let strips = scratch.proven_queue_strips(Instant::now() + Duration::from_millis(700));
+    drop(scratch);
+    if let Some(scan) = tracker.scan_state.as_mut() {
+        if let Some(kernel) = std::sync::Arc::get_mut(&mut scan.kernel) {
+            kernel.include_draws(&tracker.deck_id_idx, &tracker.is_init_flags, &strips);
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,11 +155,12 @@ pub(super) fn tower_template(
     opening["turnPermils"] = json!(bonuses);
     let bytes = serde_json::to_vec(&opening).map_err(|e| e.to_string())?;
     let engine = engine_core::Engine::from_json(idx.master.clone(), &bytes)?;
-    // drawDown is applied by the tower entry itself. The scanner must not demand
-    // three cards on a two-card floor or omit a guaranteed initial card.
+    // Only the engine's deal precedes StartPlay draws and searches. Expanded
+    // openings use the separate upstream shortage kernel and its own checks.
     let hand = obs["hand"].as_array().ok_or("hand")?.len();
-    let extra = (hand + obs["deck"].as_array().ok_or("deck")?.len()).saturating_sub(cards.len());
-    let draw = hand.checked_sub(extra).filter(|&n| n > 0).ok_or("unresolved tower draw")?;
+    let total = hand + obs["deck"].as_array().ok_or("deck")?.len();
+    let draw = if total > cards.len() { hand } else { engine.tower_opening_draw()? };
+    if draw == 0 || draw > hand { return Err("unresolved tower draw".into()); }
     Ok((engine, cards, [0; 3], turns, draw as i32))
 }
 
@@ -291,6 +338,7 @@ fn replay(idx: &BenchMasterIndex, input: Replay) -> Result<Value, String> {
     }
     let mut tracked = ObsTracker::default();
     tracked.seed_tracker.online_hosted = true;
+    tracked.seed_tracker.bounded_opening = true;
     if mode == Mode::Verify {
         let exam = &initial["exam"];
         if exam.get("_pool").is_some() { return Err("unexpected pool".into()); }
@@ -342,17 +390,27 @@ fn replay(idx: &BenchMasterIndex, input: Replay) -> Result<Value, String> {
                 "faces":super::public_face_difference(board, &obs)
             }))
         });
+        let at_frontier = events.get(step).is_none_or(|e| e.after.get("result_score").is_some());
         if mode == Mode::Verify {
-            // Same slice as policy::replay_check. A slice is resumable compute,
-            // never an input timeout. No issued search plan is being confirmed.
             let slice = || Instant::now() + Duration::from_millis(700);
-            tracker.sync_obs(idx, &obs, &loadout, slice(), None);
+            if step == 0 {
+                tracker.sync_obs(idx, &obs, &loadout, Instant::now(), None);
+                prepare_draw_filter(tracker, idx, &obs, &events, &loadout);
+            } else {
+                tracker.sync_obs(idx, &obs, &loadout, slice(), None);
+            }
             loop {
                 tracker.finish_probe_audit(&obs, slice());
                 if tracker.failed || tracker.is_locked() ||
                     (tracker.scan_state.is_none() && tracker.replay_cursor == 0) {
                     break;
                 }
+            }
+            if tracker.bank_overflow {
+                return Ok(json!({
+                    "status":"incomplete", "reason":"opening_bank_overflow",
+                    "limit":super::MAX_EXPANDED, "trace":trace, "scan_ms":tracker.scan_ms
+                }));
             }
             if let Some(ref board) = public {
                 corrected |= tracker.sync_public_gauges(board, obs["v"] == "uiobs.v2");
@@ -365,15 +423,16 @@ fn replay(idx: &BenchMasterIndex, input: Replay) -> Result<Value, String> {
             }
         }
         trace.push(json!({
-            "step":step, "turn":obs["exam"]["turn"], "candidates":tracker.candidate_count(),
-            "verified":verified, "turn_score":tracked.turn_score(),
+            "step":step, "turn":obs["exam"]["turn"], "candidates":at_frontier.then(|| tracker.candidate_count()),
+            "verified":verified && at_frontier, "turn_score":tracked.turn_score(),
             "public_state":public.as_ref().map(|b| json!({
                 "piles_match":super::public_face_difference(b, &obs).is_none(),
                 "stamina":b.stamina, "score":b.score_of(), "block":b.block,
                 "review":b.status_value("review"), "concentration":b.status_value("concentration")
             }))
         }));
-        if tracked.seed_tracker.failed || tracked.seed_tracker.waiting_for_select() || tracked.seed_tracker.scan_state.is_some() {
+        if tracked.seed_tracker.failed || tracked.seed_tracker.waiting_for_select() ||
+            tracked.seed_tracker.scan_state.is_some() {
             return Ok(json!({
                 "status":if tracked.seed_tracker.failed {"unverified"} else {"incomplete"},
                 "trace":trace, "difference":difference

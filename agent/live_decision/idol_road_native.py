@@ -287,7 +287,9 @@ class NativeTowerRules(TowerCardCatalog):
         request = replace(request, snapshot_id=frame.frame_id, card_slots=slots, capabilities=_READY)
         request.validate()
         observed_types.extend(raw['observed_types'])
-        return request, NativeTowerSession(self, native, model, loadout, observed_types)
+        session = NativeTowerSession(self, native, model, loadout, observed_types)
+        session.from_checkpoint = True
+        return request, session
 
 
 _OBSERVED_STATUS = {
@@ -453,6 +455,8 @@ class ObservedMoveDeck:
 class NativeTowerSession:
     """Only a matching host receipt may replace the committed Rust position."""
 
+    tracker = None
+    from_checkpoint = False
     move_deck: ObservedMoveDeck | None = None
     moved_to_hand: frozenset[str] = frozenset()
 
@@ -494,6 +498,8 @@ class NativeTowerSession:
                 or not choice.minimum <= len(selected) <= choice.maximum):
             raise ValueError('idol_road_native_invalid_choice_receipt')
         self.choice_receipts.append(receipt)
+        if self.tracker is not None:
+            self.tracker.notice('choice', choice, receipt)
         if choice.effect_type == 9 and choice.destination == 1:
             self.moved_to_hand |= frozenset(selected)
 

@@ -8,6 +8,8 @@ from functools import wraps
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 
+from agent.exam_tracker import observe_exam
+
 from .upgrade import compact_ocr_text
 from .exam_hud import battle_dialog_header, battle_choice_buttons
 from .exam_hand import hiro_hand_click_box
@@ -284,6 +286,8 @@ def recover_communication(host, image):
 
 
 class MaaExam:
+    tracker = None
+
     def __init__(self, exam, host, box, legal):
         self.exam, self.host, self.box, self.legal = exam, host, box, legal
         self.frame = None
@@ -541,6 +545,8 @@ class MaaExam:
             _, _, frame, slot = checked
             self.frame = frame
             self.card_target = frame.screen.boxes[slot]
+            if self.tracker is not None:
+                self.tracker.notice('target', action, slot, frame.screen)
             if slot != decision.slot:
                 decision = replace(decision, action=f'play:{slot}')
         elif action.kind is ActionKind.USE_DRINK:
@@ -705,6 +711,9 @@ class MaaExam:
                 self.end_turn_job = self.last_job
             if self.dispatch_taps is not None and not deselect:
                 self.dispatch_taps.append(list(point))
+            if self.tracker is not None and not deselect and (
+                    self.executing or forced_skip or self.retapping_card or phase):
+                self.tracker.notice('sent', self.box.request, self.box.pending_action, self.last_job)
             if phase == 'dialog-confirm' and self.last_job is not None:
                 self.dialog_confirmation_sent = True
             if phase == 'drink-use' and self.last_job is not None:
@@ -817,11 +826,15 @@ class MaaExam:
                 self.box.record_final_score(observed.score)
             self.settlement = ExamSettlement(observed.rank, self.box.final_score, self.box.request.state.score,
                                              failed=observed.failed)
+            if self.tracker is not None:
+                self.tracker.notice('accepted', request, action)
         elif isinstance(observed, ExamReobserved):
             self.box.reobserve_unsubmitted(request, action, observed.request)
         elif observed is not None:
             self.box.observe_transition(request.state, action, observed)
             self.action_applied = True
+            if self.tracker is not None:
+                self.tracker.notice('accepted', request, action)
         elif fresh:
             if self.dispatched_effect_pending() or self.pending_tower_creation():
                 return False
@@ -1268,6 +1281,7 @@ def run_maa_exam(host, box, legal, *, label, session=None, formation_max_stamina
     config = strategy.Strategy()
     with (hiro_binding(binding), hiro_maa_vision(host.ocr), _guard_exam_clicks(host, label),
           maa_exam_session(host.log, session) as session,
+          observe_exam(bridge, label, session),
           _perception(strategy, current=lambda: config)):
         execute, persistent_select, wait_change = exam._execute, exam._select_retap, exam._wait_change
         stale_before_tap, stale_limit = exam._stale_before_tap, exam.STALE_MAX

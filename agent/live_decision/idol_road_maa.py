@@ -166,6 +166,12 @@ def _same_ranking_points(first, second):
     return cv2.absdiff(first, second).mean() <= 6
 
 
+class _PartialDrinks(dict):
+    """Keep the existing slot mapping while distinguishing unread and truly empty slots."""
+
+    fully_observed = False
+
+
 @dataclass(frozen=True)
 class TowerScreen:
     observation: TowerFrame
@@ -779,6 +785,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def prepare(self, algorithm, *, cached=None, remember=None):
         self.algorithm = algorithm
         self.rust_stage = None
+        binding = None
         hiro_tables = None
         if algorithm == 'recorded':
             # Recorded runs only need the card catalog and screen reader.
@@ -948,6 +955,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             from .idol_road_native import NativeTowerRules
 
             self.native_rules = NativeTowerRules(self.kernel, stage, items=native_items)
+            # Reuse the row checked at formation without passing a search
+            # backend to a policy (e.g. UINet) that did not request one.
+            self.native_rules.formation_stage = binding
         self.log(dict(event='idol_road_formation_items', items=self.item_uses))
         inverse_forms = self.native_rules.cards if native else {}
         if not native:
@@ -1822,18 +1832,20 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def read_live_drinks(self, image, blocked_slot=None):
         observed = self.drink_reader.read_slots(image)
         occupied = {}
+        complete = True
         for slot, row in enumerate(observed):
             if row['state'] == 'OCCUPIED':
                 occupied[slot] = row
             elif row['state'] == 'UNKNOWN':
                 if self.live_screen is None or slot == blocked_slot:
                     return None
+                complete = False
                 previous = self.live_screen.drinks.get(slot)
                 if previous is not None:
                     # The current action did not touch this bottle. Keep its identity
                     # in the observation but require a readable icon before using it.
                     occupied[slot] = dict(previous, available=False)
-        return occupied
+        return occupied if complete else _PartialDrinks(occupied)
 
     def read_audition_attribute(self, image, roi):
         labels = self.ocr(image, roi=roi, expected=r'ボーカル|ダンス|ビジュアル')
