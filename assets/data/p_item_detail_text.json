@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task410-p-item-text-v15",
+  "revision": "task410-p-item-text-v16",
   "source": {
     "repository": "https://github.com/vertesan/gakumasu-diff",
     "revision": "5b8969e363ae60cd1d9bf64560783b4b445f7da6",
@@ -153,8 +153,8 @@
       }
     ],
     "compilation": {
-      "source_revision": "146d0c031b582da049c3b1ef6d7bf48aadcffaa0",
-      "catalog_revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
+      "source_revision": "41a909eeb117262a7b768d7c94dadc653a22cac1",
+      "catalog_revision": "9a022b037cc90df9001e46d0d06e730412d674a1",
       "generator_revision": "task410-p-item-text-compiler-v1"
     },
     "binding_updates": [
@@ -9306,6 +9306,95 @@
         "pIdolId": 171,
         "welfare": false,
         "effects": "at:activeCardUsed { moveRandomToHand[active & (deck | discarded)](2); cardUsesRemaining+=1; genki+=2; limit:1 }"
+      }
+    },
+    {
+      "id": 534,
+      "source_id": "pitem_01-3-335-0",
+      "name": "燃え上がる輝き",
+      "paragraphs": [
+        "好調状態の場合、好調効果のスキルカードを2回使用するごとに、",
+        "皆さんを夢中に（輝）を山札の一番上に生成"
+      ],
+      "active": {
+        "id": 534,
+        "name": "燃え上がる輝き",
+        "rarity": "SSR",
+        "upgraded": false,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 173,
+        "welfare": false,
+        "effects": ""
+      }
+    },
+    {
+      "id": 535,
+      "source_id": "pitem_01-3-335-1",
+      "name": "燃え上がる輝き+",
+      "paragraphs": [
+        "好調状態の場合、好調効果のスキルカードを2回使用するごとに、",
+        "皆さんを夢中に（輝）を山札の一番上に生成",
+        "元気+1"
+      ],
+      "active": {
+        "id": 535,
+        "name": "燃え上がる輝き+",
+        "rarity": "SSR",
+        "upgraded": true,
+        "plan": "sense",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 173,
+        "welfare": false,
+        "effects": "at:cardUsed { if:goodConditionTurns>=1 & cardHasEffect(goodConditionTurns) { effectCounter+=1; if:effectCounter%2==1 { addCardToTopOfDeck(950); genki+=1 } } }"
+      }
+    },
+    {
+      "id": 536,
+      "source_id": "pitem_02-3-331-0",
+      "name": "夢中にさせる輝き",
+      "paragraphs": [
+        "試験・ステージ開始時、",
+        "次に使用する伝われ～～～っ！の効果をもう1回発動（1回）",
+        "固定体力消費1",
+        "（試験・ステージ内1回）"
+      ],
+      "active": {
+        "id": 536,
+        "name": "夢中にさせる輝き",
+        "rarity": "SSR",
+        "upgraded": false,
+        "plan": "logic",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 174,
+        "welfare": false,
+        "effects": ""
+      }
+    },
+    {
+      "id": 537,
+      "source_id": "pitem_02-3-331-1",
+      "name": "夢中にさせる輝き+",
+      "paragraphs": [
+        "試験・ステージ開始時、",
+        "やる気+1",
+        "次に使用する伝われ～～～っ！の効果をもう1回発動（1回）",
+        "（試験・ステージ内1回）"
+      ],
+      "active": {
+        "id": 537,
+        "name": "夢中にさせる輝き+",
+        "rarity": "SSR",
+        "upgraded": true,
+        "plan": "logic",
+        "mode": "stage",
+        "sourceType": "pIdol",
+        "pIdolId": 174,
+        "welfare": false,
+        "effects": "at:startOfStage { motivation+=1; limit:1 }; at:beforeCardUsed { if:usedCardBaseId==954 { doubleCardEffectCards+=1; limit:1 } }"
       }
     }
   ]
