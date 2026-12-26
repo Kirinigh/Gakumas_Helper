@@ -130,6 +130,25 @@ fn variants<T>(
     }
 }
 
+/// The edit search filters by action first. Regenerate every prompt from
+/// the resulting position, including choices that change later menus.
+pub(crate) fn action_children(
+    state: &FastEngine,
+    action: i32,
+    deadline: Instant,
+) -> Vec<(FastEngine, Move)> {
+    let mut results = Vec::new();
+    variants(
+        state,
+        action,
+        &mut Vec::new(),
+        &mut results,
+        &mut |child| child.clone_with_selector(AutoSelect),
+        deadline,
+    );
+    results
+}
+
 fn children<T>(
     state: &mut FastEngine,
     deadline: Instant,

@@ -346,20 +346,7 @@ fn confirmed(tower: &Tower, candidate: &Outcome) -> Option<()> {
     {
         return None;
     }
-    for (i, m) in commands.iter_mut().enumerate() {
-        let menus = by_slot["menus"][i].as_array()?;
-        if menus.len() != m.selects.len() {
-            return None;
-        }
-        for (menu, slots) in menus.iter().zip(&m.selects) {
-            if menu["slots"] != json!(slots) {
-                return None;
-            }
-            m.targets.push(serde_json::from_value(menu["targets"].clone()).ok()?);
-        }
-        m.selects.clear();
-    }
-    (trace(tower, &commands).ok()? == by_slot).then_some(())
+    same_targets(tower, &mut commands, &by_slot)
 }
 
 pub(crate) fn improve(

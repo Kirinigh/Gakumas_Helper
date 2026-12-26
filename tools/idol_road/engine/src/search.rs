@@ -1,7 +1,9 @@
 //! Fixed-seed search adapted from the local tower-assistant Rust planner.
 //! Split the budget between independent GNRPA runs, full-turn alternatives
 //! (including copy targets), and a bounded depth-first endgame.
-//! After those deadlines, reorder adjacent turns of the published winner only.
+//! Edit complete lines, then reorder adjacent turns of several different finalists.
+mod edits;
+
 use crate::branches::{distinct, expand_turn, prefix, rank, Branch, Tail};
 use crate::{
     replay,
@@ -19,6 +21,13 @@ use std::time::{Duration, Instant};
 
 // Allow slower machines to finish a pass. No improvement ends this phase early.
 const REORDER_LIMIT: Duration = Duration::from_secs(1);
+const FINALISTS: usize = 4;
+
+fn edit_budget(duration: Duration) -> Duration {
+    // Reserve part of the final tenth, never shorten the independent runs
+    // or the first refinement sweeps. Five seconds caps the cost on re-runs.
+    duration.mul_f64(0.03).min(Duration::from_secs(5))
+}
 
 #[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -55,6 +64,30 @@ pub struct Budget {
 struct Line {
     rank: (u8, i32),
     moves: Vec<Move>,
+}
+
+// Keep the published route even if it left the archive. Equivalent scores
+// often share most of their moves, so sample different scores first.
+fn finalists<'a>(winner: &'a Line, archive: &'a [Line]) -> Vec<&'a Line> {
+    let mut lines = vec![winner];
+    let mut ranks = HashSet::from([winner.rank]);
+    for line in archive {
+        if ranks.insert(line.rank) {
+            lines.push(line);
+            if lines.len() == FINALISTS {
+                return lines;
+            }
+        }
+    }
+    for line in archive {
+        if !lines.iter().any(|other| other.moves == line.moves) {
+            lines.push(line);
+            if lines.len() == FINALISTS {
+                break;
+            }
+        }
+    }
+    lines
 }
 
 struct Planner<'a> {
@@ -192,13 +225,17 @@ impl Planner<'_> {
         if line.rank > self.published.rank && line.rank.1 > self.published.rank.1 {
             // The output path must also be executable with explicit menu
             // choices and deterministic card identities in the live runner.
-            let commands: Vec<_> = line.moves.iter().map(replay::Command::from).collect();
+            let mut commands: Vec<_> = line.moves.iter().map(replay::Command::from).collect();
             let Ok(trace) = replay::trace(self.tower, &commands) else {
                 self.rejected += 1;
                 return Ok(());
             };
             let end = &trace["frames"][line.moves.len()];
-            if end["ended"] != true || end["score"] != line.rank.1 {
+            if end["ended"] != true
+                || end["score"] != line.rank.1
+                || (self.stars && trace["stars"] != line.rank.0)
+                || (stage == "edit" && replay::same_targets(self.tower, &mut commands, &trace).is_none())
+            {
                 self.rejected += 1;
                 return Ok(());
             }
@@ -378,23 +415,47 @@ impl Planner<'_> {
         })
     }
 
-    // Finalize only the published winner. Feeding a rearrangement into the
-    // archive earlier would change the guide, the retained roots and tail
-    // pruning, and could displace a better result in the last search wave.
+    fn edit(&mut self, deadline: Instant) -> Result<()> {
+        let mut radius = 1;
+        while radius <= edits::MAX_EDITS && Instant::now() < deadline {
+            let previous = self.published.rank;
+            if let Some(line) = edits::improve(
+                &self.root,
+                &self.published,
+                self.objective(),
+                radius,
+                deadline,
+            ) {
+                self.retain(line, "edit")?;
+            }
+            // A change of route opens a different neighborhood.
+            radius = if self.published.rank != previous { 1 } else { radius + 1 };
+        }
+        Ok(())
+    }
+
+    // One shared deadline, not one second per finalist. Finish all search
+    // phases before changing the archive used to seed the turn sweeps.
     fn reorder_published(&mut self) -> Result<()> {
-        let winner = &self.published;
         let deadline = Instant::now() + REORDER_LIMIT;
-        let Some(candidate) = replay::reorder::improve(
-            self.tower,
-            &winner.moves,
-            winner.rank.1,
-            self.stars,
-            deadline,
-        ) else {
-            return Ok(());
-        };
-        let expected = (if self.stars { candidate.stars } else { 0 }, candidate.score);
-        if let Some(line) = self.verified(&candidate.moves).filter(|v| v.rank == expected) {
+        let best = finalists(&self.published, &self.archive)
+            .into_par_iter()
+            .filter_map(|line| {
+                let candidate = replay::reorder::improve(
+                    self.tower,
+                    &line.moves,
+                    line.rank.1,
+                    self.stars,
+                    deadline,
+                )?;
+                let expected = (if self.stars { candidate.stars } else { 0 }, candidate.score);
+                if expected <= self.published.rank || candidate.score <= self.published.rank.1 {
+                    return None;
+                }
+                self.verified(&candidate.moves).filter(|v| v.rank == expected)
+            })
+            .max_by_key(|line| line.rank);
+        if let Some(line) = best {
             self.retain(line, "reorder")?;
         }
         Ok(())
@@ -501,12 +562,15 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
     }
     let mut order = TurnOrder::new(tail_start - 1);
     planner.refine(&mut order, refinement_end, options.salt)?;
-    planner.tail(tail_start, deadline)?;
-    // Use the original deadline and resume the next turn with its own seed.
-    planner.refine(&mut order, deadline, options.salt)?;
+    let before_edits = deadline - edit_budget(duration);
+    planner.tail(tail_start, before_edits)?;
+    planner.refine(&mut order, before_edits, options.salt)?;
     if planner.published.rank.1 < 0 {
         return Err("所有路线都未通过逐步选牌复演".into());
     }
+    planner.edit(deadline)?;
+    // A small or already exhausted neighborhood returns its unused time.
+    planner.refine(&mut order, deadline, options.salt)?;
     planner.reorder_published()?;
     println!(
         "{}",
@@ -577,6 +641,61 @@ mod tests {
         planner.reorder_published().unwrap();
         assert_eq!(planner.published.moves, best);
         assert_eq!((planner.rollouts, planner.nodes, planner.rejected), (0, 0, 0));
+    }
+
+    #[test]
+    fn edit_reserve_stays_inside_the_existing_last_tenth() {
+        for (seconds, ms) in [(1, 30), (24, 720), (45, 1350), (300, 5000), (1500, 5000)] {
+            let duration = Duration::from_secs(seconds);
+            let reserve = edit_budget(duration);
+            assert_eq!(reserve, Duration::from_millis(ms));
+            assert!(duration - reserve > duration.mul_f64(0.90));
+        }
+    }
+
+    #[test]
+    fn finalists_prefer_different_scores_and_fill_remaining_slots_with_ties() {
+        let line = |points, slot| Line {
+            rank: (0, points),
+            moves: vec![Move { action: slot, selects: vec![] }],
+        };
+        let winner = line(40, 0);
+        let archive = vec![
+            winner.clone(), line(40, 1), line(39, 2), line(39, 3), line(38, 4), line(37, 5),
+        ];
+        let chosen = |lines: &[Line]| {
+            finalists(&winner, lines).iter().map(|l| l.moves[0].action).collect::<Vec<_>>()
+        };
+        assert_eq!(chosen(&archive), [0, 2, 4, 5]);
+        assert_eq!(chosen(&archive[..4]), [0, 2, 1, 3]);
+        assert_eq!(chosen(&[]), [0]);
+    }
+
+    #[test]
+    fn another_finalist_can_improve_a_winner_that_cannot_be_reordered() {
+        let tower = replay::reorder::tests::simple(1);
+        let root: FastEngine = tower.start().unwrap();
+        let hit = (0..root.hand_len()).find(|&i| root.hand_card_id(i) == "hit").unwrap() as i32;
+        let mut planner = Planner {
+            tower: &tower,
+            root,
+            workers: 1,
+            opening: Opening::default(),
+            stars: false,
+            archive: Vec::new(),
+            published: Line { rank: (0, -1), moves: vec![] },
+            rollouts: 0,
+            checked: 0,
+            nodes: 0,
+            rejected: 0,
+        };
+        let path = |last| [hit, last].map(|action| Move { action, selects: vec![] });
+        planner.published = planner.verified(&path(-1)).unwrap();
+        planner.reorder_published().unwrap();
+        assert_eq!(planner.published.rank.1, 30);
+        planner.archive.push(planner.verified(&path(0)).unwrap());
+        planner.reorder_published().unwrap();
+        assert_eq!(planner.published.rank.1, 38);
     }
 
     #[test]

@@ -96,7 +96,8 @@ def test_cached_commands_and_thread_limit_reach_worker(native, monkeypatch, open
     publish.assert_not_called()
 
 
-def test_adjacent_reorder_reports_only_a_replayed_improvement(native, monkeypatch):
+@pytest.mark.parametrize("stage,label", [("edit", "全局改牌"), ("reorder", "相邻回合重排")])
+def test_final_search_reports_only_a_replayed_improvement(native, monkeypatch, stage, label):
     game, _ = native
     commands = [dict(action=1, selects=[[1]])]
     expected = game.from_commands(12, commands)
@@ -105,14 +106,30 @@ def test_adjacent_reorder_reports_only_a_replayed_improvement(native, monkeypatc
 
     def events(request, **kwargs):
         assert request["budget"]["seconds"] == 30
-        yield dict(event="route", stage="reorder", moves=commands, score=200, stars=3)
+        yield dict(event="route", stage=stage, moves=commands, score=200, stars=3)
         yield dict(event="complete", score=200, rollouts=100, tail_nodes=13)
 
     monkeypatch.setattr(worker, "events", events)
     best = search(game, 12, "score", 30, 3, previous=None, publish=publish, check=Mock(), report=messages.append)
     assert best == expected
     publish.assert_called_once_with(expected)
-    assert [m for m in messages if "相邻回合重排" in m] == ["相邻回合重排，已复演最高分 200，预计 3 星"]
+    assert [m for m in messages if label in m] == [f"{label}，已复演最高分 200，预计 3 星"]
+
+
+@pytest.mark.parametrize("stage", ["edit", "reorder"])
+def test_unverified_final_search_result_cannot_replace_saved_moves(native, monkeypatch, stage):
+    game, _ = native
+    commands = [dict(action=1, selects=[[1]])]
+    old = game.from_commands(12, commands)
+    publish = Mock()
+
+    def events(request, **kwargs):
+        yield dict(event="route", stage=stage, moves=commands, score=201, stars=3)
+
+    monkeypatch.setattr(worker, "events", events)
+    with pytest.raises(ValueError, match="终分或星数不符"):
+        search(game, 12, "score", 30, 3, previous=old, publish=publish, check=Mock(), report=Mock())
+    publish.assert_not_called()
 
 
 def test_timer_mapping_only_changes_exam_entry():

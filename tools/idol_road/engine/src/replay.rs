@@ -269,6 +269,24 @@ fn card_zones(state: &Board) -> HashMap<u16, &'static str> {
     zones
 }
 
+/// Reopen by recorded instance IDs. Reject a different menu, state or finish.
+pub(crate) fn same_targets(tower: &Tower, commands: &mut [Command], by_slot: &Value) -> Option<()> {
+    for (i, m) in commands.iter_mut().enumerate() {
+        let menus = by_slot["menus"][i].as_array()?;
+        if menus.len() != m.selects.len() {
+            return None;
+        }
+        for (menu, slots) in menus.iter().zip(&m.selects) {
+            if menu["slots"] != json!(slots) {
+                return None;
+            }
+            m.targets.push(serde_json::from_value(menu["targets"].clone()).ok()?);
+        }
+        m.selects.clear();
+    }
+    (trace(tower, commands).ok()? == *by_slot).then_some(())
+}
+
 pub fn trace(tower: &Tower, commands: &[Command]) -> Result<Value> {
     if commands.len() > 256 {
         return Err("路线超出 256 步".into());
