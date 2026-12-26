@@ -107,10 +107,11 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
     pipeline = load("assets/resource/base/pipeline/ProduceHifAdvance.json")
     assert pipeline["ProduceHiroLiveSettings"] == {"enabled": False, "attach": {"mode": "default"}}
     schemes = options["HIF 全程方案"]
-    custom, chinai = schemes["cases"]
+    custom, chinai, package = schemes["cases"]
     assert schemes["default_case"] == custom["name"] == "custom"
     assert custom["option"] == ["Hiro 培育选卡", "HIF 选拔出牌策略", "HIF Hiro 本战策略"]
     assert chinai["name"] == "chinai-77" and chinai["option"] == ["HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式"]
+    assert package["name"] == "local-package" and package["option"] == ["HIF 本机策略包"]
     menus = options["HIF 千奈培育菜单"]
     assert menus["default_case"] == "legacy"
     assert [(c["name"], c["pipeline_override"]["ProduceChinaiMenuSettings"]["attach"])

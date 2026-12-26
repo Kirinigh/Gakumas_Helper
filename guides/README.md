@@ -9,6 +9,7 @@
 | 安装前 | [与上游的区别](UPSTREAM_DIFFERENCES.md) | 这个派生版新增什么、哪些仍沿用上游 |
 | 第一次运行 | [首次使用](GETTING_STARTED.md) | 下载、校验、管理员启动、首次己方重算 |
 | 使用竞技场 | [竞技场胜率功能](ARENA_WIN_RATE.md) | 计分规则、缓存、参数、真实挑战边界 |
+| 普通 H.I.F. | [本机策略包](HIF_PACKAGES.md) | 为当前偶像选择配套的培育模型和规则 91 考试进程 |
 | 遇到错误 | [故障排查](TROUBLESHOOTING.md) | 按界面提示和错误码恢复，不盲目重试 |
 | 更新前后 | [更新与回滚](UPDATE_AND_ROLLBACK.md) | MFA 内置完整包、pip 与 RIS 边界、首次安装和故障恢复 |
 | 反馈之前 | [隐私与安全](PRIVACY_AND_SAFETY.md) | 哪些数据只留本机，Issue 如何脱敏 |

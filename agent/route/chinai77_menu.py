@@ -107,7 +107,8 @@ class _Page:
         self.mode = state.produce['mode']
         # Hiro normally keeps idol_card_id in the active formation/profile.
         # The tracker must independently bind this run to the correct idol.
-        _require(self.mode in (_SELECTION, _MAIN) and state.produce.get('idol_card_id') in (None, _IDOL), '非适用编成')
+        idol = getattr(tracker, 'idol_id', _IDOL)
+        _require(self.mode in (_SELECTION, _MAIN) and state.produce.get('idol_card_id') in (None, idol), '非适用编成')
         _require(origin == page or (page in _TARGETS and origin == 'CONSULT'), f'观测页与决策页不一致（{origin} → {page}）')
         _require(state.pending_page is None, '页面尚未稳定')
         self.guidance_window = (self.mode == _SELECTION and page == 'SPECIAL_GUIDANCE'
@@ -138,7 +139,7 @@ class _Page:
         if page in ('SELECT_DRINK', 'PDRINK_MAX'):
             state = self.drink_observation(state)
         s = tracker.build(state, stage=self.stage, page=page)
-        _require(s['idol'] == _IDOL and s.get('produce_id', self.mode) == self.mode, '编成或阶段不匹配')
+        _require(s['idol'] == idol and s.get('produce_id', self.mode) == self.mode, '编成或阶段不匹配')
         self.s = {**s, 'shop': dict(s['shop'])}
         self.step = _number(s['step'])
         _require(1 <= self.step <= (20 if self.mode == _SELECTION else 9))
@@ -256,7 +257,7 @@ class _Page:
             if row['purchased'] and (row.get('price') is None or not (row.get('card_id') or row.get('drink_id'))
                                      or role != 'drink' and row.get('upgrade') is None):
                 # Sold cells can lose their ID or price. They keep occupying a slot.
-                shelf.append(dict(bought=True))
+                shelf.append(dict(what=role, bought=True))
                 continue
             key, up = (_id(row['drink_id']), 0) if role == 'drink' else _card_key(row)
             shelf.append(dict(what=role, id=key, up=up, price=_number(row['price']), bought=row['purchased']))
@@ -286,7 +287,18 @@ class _Page:
         opts.extend([dict(refresh=True, disabled=refresh == 0), dict(leave=True)])
         # Hiro _consult_drinks: at capacity 交換する is disabled. The
         # PDRINK_MAX reward dialog cannot make a shelf purchase executable.
-        op = self.choose(task, opts, masked=range(4, 8) if full else ())
+        masked = set(range(4, 8)) if full else set()
+        if self.kw.get('chinai_strict') is True and getattr(self.policy, 'allow_consult_discard', False) is True:
+            from .consult_discard import can_discard, discard_args
+
+            # Append after the twelve original slots. Never repurpose a store
+            # purchase or a reward overflow as a voluntary inventory operation.
+            if not can_discard(s):
+                masked.update(range(len(opts), len(opts) + len(s['drinks'])))
+            opts.extend(dict(drop_drink=True, i=i, id=key) for i, key in enumerate(s['drinks']))
+        op = self.choose(task, opts, masked=masked)
+        if op.get('drop_drink'):
+            return self.action('DISCARD_DRINK', **discard_args(s, op['i']))
         if 'buy' in op:
             return self.action('SHOP_BUY', index=op['buy'])
         if op.get('refresh'):
@@ -933,6 +945,11 @@ class _Page:
             labels[row['id']] = ' '.join(parts)
         return labels
 
+    def plan_number(self):
+        plan = re.fullmatch(r'ProducePlanType_Plan([123])', self.tracker.idol['planType'])
+        _require(plan is not None, '未识别当前偶像的方针')
+        return plan[1]
+
     def suggestion_ids(self):
         master = self.tracker.master
         if self.page == 'EVENT_CHOICE':
@@ -948,10 +965,11 @@ class _Page:
             selection = self.mode == _SELECTION
             if self.page == 'STUDY':
                 attr = _AXES[self.s['visit']['attr']]
-                prefix = f'event-detail-school-{attr}-003-produce_008-plan1-'
+                plan = self.plan_number()
+                prefix = f'event-detail-school-{attr}-003-produce_008-plan{plan}-'
                 if selection:
                     stage = {3: '1st', 6: '1st', 10: '3rd', 17: '3rd'}[self.step]
-                    prefix = f'event-detail-school-{attr}-003-produce_007-plan1-before_{stage}-'
+                    prefix = f'event-detail-school-{attr}-003-produce_007-plan{plan}-before_{stage}-'
                 else:
                     _require(self.step in (1, 4))
             elif selection:
@@ -1036,9 +1054,9 @@ class _Page:
         _indices(rows, 'slot', self.n)
         _require(len(rows) == 3)
         master = self.tracker.master
-        # This idol uses PLAN1. Hiro's default pitem.custom_id builds PLAN2
-        # identifiers, including a plan-specific suffix on plushes.
-        catalog = {r['id']: r for r in master.table('ProduceCustomizeItem') if r['id'].startswith('customize_pitem-01-')}
+        # The same colour pouch has different identifiers for each plan.
+        prefix = f'customize_pitem-0{self.plan_number()}-'
+        catalog = {r['id']: r for r in master.table('ProduceCustomizeItem') if r['id'].startswith(prefix)}
         held = self.s['citems']
         if held:
             parent = _unique(held)
@@ -1088,7 +1106,8 @@ def decide(page, state, *, n_options, kw, tracker, policy, on_decline=None):
         ctx = _Page(page, state, n_options, kw, tracker, policy)
         action = ctx.run()
         if action is not None:
-            decision = ctx.contracts.Decision(action, 'rule77 ' + ' → '.join(ctx.path), 'plugin', decider=page)
+            source = getattr(policy, 'menu_label', 'rule77')
+            decision = ctx.contracts.Decision(action, f'{source} ' + ' → '.join(ctx.path), 'plugin', decider=page)
             if ctx.preview:
                 candidate = hiro_module('contracts.decision').Candidate
                 decision.candidates = [candidate(action, preview={'chinai77': ctx.preview})]

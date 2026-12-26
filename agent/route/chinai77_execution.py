@@ -25,6 +25,14 @@ def receipt_events(page, action, produce, observed, *, seq):
             seq=seq, kind=name, origin='action', basis='observe_only', ref={'decision_seq': seq},
             args={k: v for k, v in facts.items() if v is not None}))
 
+    if page == 'CONSULT' and kind == 'DiscardDrink' and args.get('scope') == 'consult':
+        # The executor has observed exactly one removal. There is no incoming
+        # item, exchange, debit or other acquisition to attribute to this step.
+        index, = args['discard']
+        events = [e for e in events if e.kind not in ('DRINK_DISCARD', 'DRINK_ACQUIRE', 'SHOP_BUY')]
+        add('DRINK_DISCARD', discard=[index], index=index, drink_id=args['drink_id'])
+        return events
+
     if page == 'SELECT_PITEM' and kind == 'ActivateEffect' and args.get('custom_item_id'):
         # Hiro's shortcut builds the bag for plan 2. The chooser matched the
         # actual bag/effect against the active plan before using its slot.
@@ -511,7 +519,7 @@ def guidance(advisor):
     def read(image):
         state = _action_parameters(image, action_select(image))
         advisor.wappen_left = None
-        counts = [] if getattr(advisor, 'hif8', False) is True else None
+        counts = [] if getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True else None
         if counts is not None:
             advisor.item_icons = counts
         if state.complete and not state.exam_next and getattr(image, 'shape', ())[:2] == (1280, 720):

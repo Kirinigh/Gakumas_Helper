@@ -181,7 +181,8 @@ def product_formation(rt, segment, context, device, settings, report, *, skin, f
         if segment == 'qualify' and (advisor := current_campaign()) is not None:
             from agent.route.chinai77_formation import watch_formation
 
-            if getattr(advisor, 'hif8', False) is True and not (plan or {}).get('memory'):
+            needs_roster = getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True
+            if needs_roster and not (plan or {}).get('memory'):
                 from agent.route.chinai77_finals import account_memories
 
                 advisor.formation['manual'] = account_memories(rt, skin)
@@ -506,6 +507,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         config = dict(config, chinai_opening=options.get('engine', 'solver'),
                       chinai_menu=menu.get('model', 'legacy'),
                       chinai_strict=options.get('strict') is True)
+        if config['chinai_menu'] == 'package':
+            config['hif_package_id'] = menu.get('hif_package_id')
     advisor = prepare_chinai(full=campaign and hif_segment is None, idol=idol,
         qualifier=None if hif_segment == 'main' else adviser_source, finals=profile, settings=config)
     prices = {row['id']: row['actionPointQuantity'] for row in master.rows('Produce')}
@@ -631,6 +634,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         scope.enter_context(hif_result_anchors() if campaign else nullcontext())
         legacy_round = None
         prior = _latest_hiro_cultivation(runtime, game) if resume else None
+        if campaign and prior and prior[1]:
+            from .hif_package_menu import check_resume
+
+            check_resume(prior[1], advisor, idol)
         if inherit_policy:
             source, profile, legacy = _inherited_hif_finals(path, runtime, game, idol, master, prior)
             report['inherited_finals_source'] = source
@@ -748,7 +755,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                         collect_selected(runtime, advisor, inventory)
 
                 checks = {}
-                if segment == 'qualify' and getattr(advisor, 'hif8', False) is True:
+                if segment == 'qualify' and (getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True):
                     checks['before_start'] = advisor.verify_formation
                 opening.enter(rt, segment, skin=skin, difficulty=difficulty, memory=memory, formation=formation,
                               setup=setup, verify_idol=verify_idol if hif_segment == 'main' else None,
@@ -798,6 +805,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                         opening_submitted=opening_submitted, reward_policy=reward, resume_qualifier=resume,
                         resume_segment=report.get('resume_segment'), standalone_memory=report.get('qualifier_memory'),
                         trace_root=trace_root)
+                    if code == 0 and getattr(advisor, 'package_mode', False) is True:
+                        advisor.verify_completion()
                     report['status'] = 'settled' if code == 0 else 'stopped'
                 else:
                     run_hiro_cultivation(device, ocr, mode=mode, skin=skin, main_attr=main_attr,
