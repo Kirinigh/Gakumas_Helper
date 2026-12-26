@@ -273,7 +273,28 @@ def append_arrays(arrays, rows, groups, image, *, vector=None):
     return result
 
 
-def append_retained_disabled(arrays, proof):
+def validate_replacements(replaced, cards, proof, sources):
+    """Require complete families with real identities in all three accepted galleries."""
+    families = {}
+    for bid in sorted(replaced):
+        card = cards[bid]
+        family = proof["references"][bid]["visual_group_id"]
+        identity = (card.get("internal_id"), card.get("asset_id"))
+        require(all(isinstance(value, str) and value.strip() for value in identity)
+                and not identity[0].startswith("provisional:")
+                and "temporary_placeholder" not in card["source"], "replacement needs a native identity and asset")
+        require(families.setdefault(family, identity) == identity, "replacement family identities disagree")
+        for _, _, arrays in sources:
+            ids = arrays["card_ids"] if "card_ids" in arrays else arrays["business_ids"]
+            mask = ids.astype(int) == bid
+            require(mask.any() and np.all(arrays["visual_group_ids"][mask] == identity[0]),
+                    "replacement visual group differs from native identity")
+            if "upgrade_counts" in arrays:
+                require(np.all(arrays["upgrade_counts"][mask] == int(card["upgraded"])),
+                        "replacement upgrade state differs from classification")
+
+
+def append_retained_disabled(arrays, proof, rows):
     """Keep old references by identity and reuse the exact disabled row payloads."""
     old = proof["arrays"]
     require(set(old) - {"reference_enabled"} == set(arrays), "retained placeholder array contract differs")
@@ -287,13 +308,15 @@ def append_retained_disabled(arrays, proof):
     require(positions == sorted(positions), "retained active reference order changed")
     for field in arrays:
         require(np.array_equal(arrays[field][positions], old[field][proof["flags"]]), f"retained active {field} changed")
+    keep = ~proof["flags"] & np.isin(proof["ids"], [row["id"] for row in rows])
+    require(proof["ids"][keep].tolist() == [row["id"] for row in rows], "retained disabled row order differs")
     result = {}
     for field, value in arrays.items():
-        extra = old[field][~proof["flags"]]
+        extra = old[field][keep]
         appended = extra.astype(value.dtype, copy=False)
         require(np.array_equal(appended, extra), f"retained {field} cannot preserve its values")
         result[field] = np.concatenate((value, appended), axis=0)
-    result["reference_enabled"] = np.concatenate((np.ones(len(current_names), np.bool_), np.zeros(len(proof["disabled_ids"]), np.bool_)))
+    result["reference_enabled"] = np.concatenate((np.ones(len(current_names), np.bool_), np.zeros(len(rows), np.bool_)))
     return result
 
 
@@ -311,7 +334,7 @@ def candidate_component(source, output, rows, groups, image, image_sha, catalog_
         embedder = embedder_factory(inside(root, original["model"]["path"]), expected_model_sha256=original["model"]["sha256"], source_color_order="RGB")
         # Reuse the runtime encoder preprocessing for this neutral rendered image.
         vector = embedder.embed(np.asarray(image), (0, 0, image.width, image.height))
-    extended = (append_retained_disabled(arrays, retained_proof) if retained_proof is not None
+    extended = (append_retained_disabled(arrays, retained_proof, rows) if retained_proof is not None
                 else append_arrays(arrays, rows, groups, image, vector=vector))
     output.mkdir()
     # Preserve the exact validated parent, including full-UI dataset lineage and
@@ -496,6 +519,7 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         inputs.append(Path(retained_classification_path))
     require(all(not path.resolve().is_relative_to(output) and not output.is_relative_to(path.resolve()) for path in inputs), "output overlaps an input")
     proofs = None
+    replaced = set()
     require(retained_placeholder_roots is not None or retained_classification_path is None, "retained classification requires parent component proofs")
     if retained_placeholder_roots is not None:
         require(len(retained_placeholder_roots) == 3, "three retained placeholder parents are required")
@@ -515,13 +539,22 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         require(all(by_id.get(row["id"]) == row for row in accepted), "accepted catalog history changed")
         accepted_set = {row["id"] for row in accepted}
         new = [row for row in current if row["id"] not in accepted_set]
-        require([row["id"] for row in new] == list(proofs[0]["disabled_ids"]), "retained placeholder delta differs from parent proof")
+        disabled = set(proofs[0]["disabled_ids"])
+        replaced = accepted_set & disabled
+        require({row["id"] for row in new} == disabled - replaced, "retained placeholder delta differs from parent proof")
+        previous_placeholders = [by_id[bid] for bid in proofs[0]["disabled_ids"]]
         for proof in proofs:
             old_active = set(proof["evidence"]["enabled_business_ids"])
             require(old_active < accepted_set, "retained parent has no newly accepted identity")
             added = accepted_set - old_active
-            require(min(added) > max(proof["ids"]), "new accepted identities must follow the retained parent scope")
-            for row in new:
+            if replaced:
+                require(added == replaced, "replacement must preserve the parent's business ID scope")
+                groups = {bid: proof["references"][bid]["visual_group_id"] for bid in disabled}
+                require({groups[bid] for bid in replaced}.isdisjoint(groups[bid] for bid in disabled - replaced),
+                        "replacement cannot split a placeholder family")
+            else:
+                require(min(added) > max(proof["ids"]), "new accepted identities must follow the retained parent scope")
+            for row in previous_placeholders:
                 reference = proof["references"][row["id"]]
                 require((row["name"], row["upgraded"]) == (reference["name"], reference["upgraded"]), "retained placeholder catalog identity changed")
     decoded = read(decoded_master) if decoded_master else None
@@ -542,7 +575,7 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         for name, proof in zip(("skill-base", "skill-arena", "badge-reference"), proofs, strict=True):
             require(coverage[name]["manifest_sha256"] == proof["evidence"]["manifest_sha256"] and coverage[name]["gallery_sha256"] == proof["evidence"]["gallery_sha256"], "retained classification is not bound to the supplied parent components")
             require(all(current_cards.get(bid) == retained_cards[bid] for bid in proof["evidence"]["enabled_business_ids"]), "accepted classification history differs from retained parent")
-            for card in new:
+            for card in previous_placeholders:
                 row = retained_cards[card["id"]]
                 temporary = row["source"]["temporary_placeholder"]
                 require((row["name"], row["upgraded"]) == (card["name"], card["upgraded"]) and all(row[k] == v for k, v in labels(card).items()), "retained classification identity/facets differ")
@@ -558,6 +591,8 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         require(all(index_row[k] == v for k, v in labels(catalog_row).items()), "accepted classification facets changed")
     sources = [load_component(root, accepted_ids, embedding=embedding) for root, embedding in ((base_root, True), (arena_root, True), (badge_root, False))]
     require(len({str(source[0]) for source in sources}) == 3, "duplicate input component roots")
+    if replaced:
+        validate_replacements(replaced, current_cards, proofs[0], sources)
     preserved = preserved_badge_files(sources[2], sources[1], accepted_ids)
     if preserved:
         coverage_rows = old["gallery_coverage"]
