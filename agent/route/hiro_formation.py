@@ -617,7 +617,7 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
         memory_inventory=memories,
         support_set=slots.get('support'), memory_set=slots.get('memory'),
         main_attr=main_attr, fixed_main=not auto_main_attr, mode=produce)
-    if advisor is not None:
+    if advisor is not None and not getattr(advisor, 'package_mode', False):
         from agent.route.chinai77_lineup import apply_reference
 
         apply_reference(plan, supports, memories, advisor)

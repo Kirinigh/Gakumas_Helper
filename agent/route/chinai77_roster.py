@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
-from .chinai77_state_master import IDOL, number, _ability_text
+from .chinai77_state_master import PANEL, number, _ability_text
 
 
 class MemorySkills:
@@ -133,8 +133,9 @@ def support_rank(*observations):
 
 def issued(tracker, team, inventory, seen, written, icons):
     """Preserve physical order, gift phase and customizations. Keep unknown unlocks absent."""
-    account = tracker.export_state()['account']
-    idol = dict(id=IDOL, level_limit_rank=number(account.get('level_limit_rank'), '特训', 0, 6),
+    state = tracker.export_state()
+    account = state['account']
+    idol = dict(id=state['idol'], level_limit_rank=number(account.get('level_limit_rank'), '特训', 0, 6),
                 potential_rank=number(account.get('potential_rank'), '才能开花', 0, 4))
     profile = dict(dearness_level=number(account.get('dearness_level'), '亲爱度', 1, 37),
                    growth_panel=account.get('growth_panel', {}))
@@ -149,18 +150,25 @@ def issued(tracker, team, inventory, seen, written, icons):
         if (rank := support_rank(info)) is not None:
             row['limit_rank'] = rank
         supports.append(row)
-    if not inventory or sorted(x['slot'] for x in seen) != list(range(4)):
+    if sorted(number(x['slot'], '回忆槽', 0, 3) for x in seen) != list(range(4)):
         raise ValueError('缺少四格回忆核对')
     confirmed = {x['slot']: x['to'] for x in written if not x.get('dry_run') and x.get('to')}
+    # An unread inventory is not proof of an empty formation. Only the final
+    # four confirmed, empty physical slots can establish that fact.
+    if not inventory:
+        if (not getattr(tracker, 'history', False) or confirmed
+                or any(x.get('empty') is not True or x.get('card') or x.get('plan_mismatch') for x in seen)):
+            raise ValueError('缺少四格回忆核对')
+        inventory = []
     keyed = {icons.card_key(m['card']['card_id']): m for m in inventory}
     if None in keyed or len(keyed) != len(inventory):
         raise ValueError('回忆卡图对应多个实带分支')
     memories = []
     for slot in sorted(seen, key=lambda x: x['slot']):
         key = slot.get('card')
-        if slot.get('empty') and not key:
-            continue
         target = confirmed.get(slot['slot'])
+        if slot.get('empty') is True and not key and not target and not slot.get('plan_mismatch'):
+            continue
         if (slot.get('plan_mismatch') or slot.get('empty') or key not in keyed
                 or (target and target != key) or (not slot.get('known') and target != key)):
             raise ValueError('回忆最终槽位与编成不一致')
@@ -177,3 +185,82 @@ def issued(tracker, team, inventory, seen, written, icons):
     if keyed:
         raise ValueError('实带回忆未全部确认')
     return dict(idol=idol, account=profile, supports=supports, memories=memories)
+
+
+def _check_memories(tracker, memories):
+    if not isinstance(memories, list) or len(memories) > 4:
+        raise ValueError('回忆数量未知或超过四格')
+    seen = set()
+    for entry in memories:
+        gift = tracker.card(entry['produce_card'])
+        if gift['id'] in seen:
+            raise ValueError('回忆赠牌重复，无法确认实际副本')
+        seen.add(gift['id'])
+        number(entry['produce_card_phase_type'], '回忆发放时点', 1, 2)
+        abilities = entry['abilities']
+        if not isinstance(abilities, list) or len(abilities) > 5:
+            raise ValueError('回忆能力数量未知或超出范围')
+        special = 0
+        for ability in abilities:
+            if (not isinstance(ability, dict) or not ability.get('id') or ability.get('disabled')
+                    or ability.get('active') is False or ability.get('truncated')):
+                raise ValueError('回忆能力身份或启用状态不明')
+            level = number(ability['level'], '回忆能力等级', 1)
+            row = tracker._by_id('MemoryAbility', ability['id'], level=level)
+            if row['produceGroupIds'] and 'produce_group-003' not in row['produceGroupIds']:
+                raise ValueError('回忆能力不适用于 H.I.F.')
+            special += bool(tracker.memory_enchants([ability]))
+        if special > 1 or (special and len(abilities) > 4):
+            raise ValueError('单槽回忆能力数超出范围')
+
+
+def preflight_formation(tracker, form):
+    """Validate the actual selection roster before AP submission and return public gift evidence."""
+    before = tracker.export_state()
+    try:
+        idol, profile = form['idol'], form['account']
+        account = before['account']
+        if idol['id'] != tracker.idol_id or before['idol'] != tracker.idol_id:
+            raise ValueError('编成偶像与当前策略不符')
+        for source, key, lo, hi in ((idol, 'level_limit_rank', 0, tracker.max_rank),
+                                    (idol, 'potential_rank', 0, 4),
+                                    (profile, 'dearness_level', 1, 37)):
+            if number(source[key], key, lo, hi) != number(account[key], key, lo, hi):
+                raise ValueError('编成偶像等级与开局资料不符')
+        if profile['dearness_level'] not in tracker.dearness:
+            raise ValueError('当前偶像亲爱度未匹配规则表')
+        tracker.own_cards(idol['level_limit_rank'])
+        for index in ('04', '06'):
+            key = PANEL + index
+            if key not in profile.get('growth_panel', {}) or key not in account.get('growth_panel', {}):
+                raise ValueError(f'开局前需填写成长面板 {index} 等级，未解锁请填写 0')
+            level = number(profile['growth_panel'][key], key)
+            if level != number(account['growth_panel'][key], key):
+                raise ValueError('成长面板与开局资料不符')
+            tracker.panel(index, level)
+        team = form['supports']
+        if not isinstance(team, list) or len(team) != 6 or len({s['id'] for s in team}) != 6:
+            raise ValueError('需要六张不同的实带支援')
+        for index, support in enumerate(team):
+            if support.get('rental') is not (index == 5) or not support['id']:
+                raise ValueError('支援与第六格借位未核齐')
+            rank = support_rank(support)
+            card = tracker._by_id('SupportCard', support['id'])
+            limits = tracker.db.by_id('SupportCardLevelLimit', card['supportCardLevelLimitId'])
+            # Unread breaks can only bound the level by the card's absolute cap.
+            # The catalogue labels the explicit zero-break row as Unknown.
+            if rank is not None:
+                key = f'SupportCardLevelLimitRank__{rank}' if rank else 'SupportCardLevelLimitRank_Unknown'
+                limits = [row for row in limits if row['rank'] == key]
+            cap = max((row['levelLimit'] for row in limits), default=0)
+            tracker.support(support['id'], number(support['level'], '支援等级与突破', 1, cap))
+        _check_memories(tracker, form['memories'])
+        tracker.bind_formation(form)
+        facts = tracker.export_state()['facts']
+        return {key: facts[key] for key in ('memory_cards', 'memory_enchants')}
+    except (LookupError, TypeError, ValueError, AttributeError) as error:
+        if tracker.export_state() != before:
+            tracker.restore_state(before)
+        if isinstance(error, ValueError):
+            raise
+        raise ValueError('缺少实带编成、成长面板或回忆核验资料') from error

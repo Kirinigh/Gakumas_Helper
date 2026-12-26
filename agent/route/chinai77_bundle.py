@@ -130,7 +130,7 @@ class Bundle:
         return reply
 
 
-def public_menu(stage, game, slots):
+def public_menu(stage, game, slots, *, history=False):
     """Detach one GKH menu. Never serialize future tasks, random state or simulator handles."""
     state = game.s
     if stage not in ('selection', 'main', 'interval') or state['produce_id'] != (
@@ -156,11 +156,22 @@ def public_menu(stage, game, slots):
             'excluded idol_customize cz_discount_now auditions shop visit formation at_start rest_up lesson_pp_up '
             'log event_up').split()
     public = {key: state[key] for key in keys if key in state}
-    # Simulator archives contain unrelated bookkeeping inside an otherwise public
-    # exam result and may attach later effects to this task. GKH uses only these
-    # three settlement fields and the current, materialized menu.
-    public['auditions'] = {key: {k: row[k] for k in ('score', 'rank', 'threshold') if k in row}
-                           for key, row in state.get('auditions', {}).items()}
+    # Never pass the simulator's full result rows, future tasks or random state.
+    if history:
+        from .hif_history import project
+
+        public.update(project(stage, state))
+        # The host binds the actual opening separately, before spending AP.
+        public.pop('formation', None)
+        public['log'] = [
+            {key: value for key, value in entry.items()
+             if key in ('kind', 'step', 'text', 'src', 'card') and (type(value) is int or isinstance(value, str))}
+            for entry in state.get('log', ())
+            if isinstance(entry, dict) and type(entry.get('step')) is int and 0 <= entry['step'] <= state['step']
+        ]
+    else:
+        public['auditions'] = {key: {k: row[k] for k in ('score', 'rank', 'threshold') if k in row}
+                               for key, row in state.get('auditions', {}).items()}
     public['queue'] = [{k: v for k, v in task.items() if k not in ('after', 'queue')}]
     quotes = {}
     if task['t'] in ('customize', 'customize_pick_card', 'customize_pick', 'interval'):
