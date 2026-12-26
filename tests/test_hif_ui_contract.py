@@ -15,6 +15,21 @@ def load(relative):
     return json.loads((ROOT / relative).read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("selection, expected", [("default", None), ("skip", "auto")])
+def test_hiro_live_option_resolves_with_the_base_pipeline(selection, expected):
+    from types import SimpleNamespace
+
+    from agent.route.hiro_product import selected_hiro_live_mode
+
+    nodes = load("assets/resource/base/pipeline/ProduceHifAdvance.json")
+    option = load("assets/tasks/produce.json")["option"]["Hiro 培育演出"]
+    case = next(case for case in option["cases"] if case["name"] == selection)
+    for name, override in case["pipeline_override"].items():
+        nodes[name].update(override)
+    context = SimpleNamespace(get_node_data=nodes.get)
+    assert selected_hiro_live_mode(context) == expected
+
+
 def test_both_resource_variants_share_the_safe_hif_entry():
     base = load("assets/tasks/produce.json")
     localized = load("assets/tasks/produce_cn.json")

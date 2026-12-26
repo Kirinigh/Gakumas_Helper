@@ -58,7 +58,9 @@ _HAJIME_HELD_DECK_STOPS = (
 def selected_hiro_live_mode(context):
     settings = (context.get_node_data('ProduceHiroLiveSettings') or {}).get('attach') or {}
     mode = settings.get('mode')
-    if mode is not None and mode != 'auto':
+    if mode in (None, 'default'):
+        return None
+    if mode != 'auto':
         raise ValueError('unsupported Hiro cultivation performance setting')
     return mode
 
