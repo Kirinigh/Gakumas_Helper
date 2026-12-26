@@ -237,3 +237,12 @@ The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF4
 - [RIS 正式部署 f55a751b](https://github.com/gakumas-tools/gakumas-tools/commit/f55a751b178bc5aa43a6160e30619dbcf2e7e982)沿用原许可证。保留原始表，在已核对的 [stages.csv](https://github.com/gakumas-tools/gakumas-tools/blob/f55a751b178bc5aa43a6160e30619dbcf2e7e982/packages/gakumas-data/csv/stages.csv) 中仅对解析器的输入恢复 220 和 221 之间的换行。随包组件和独立更新使用同一转换，组件清单标明转换方式。
 - 上述表的第 58 期仍为预览。客户端沿用上版正式三场定义，保留历史期数和 RIS 正式数据优先规则。牌面 933、934 使用该部署中的技能效果修正。
 - 高分塔使用原有 0.6.0 引擎、主表和锁种程序。相邻回合重排在本项目的搜索适配器中完成，构建输入随对应源码提供。
+
+### v1.0.9 竞技场与考试诊断
+
+- 竞技场使用 [RIS 正式部署 6b4d4ae5](https://github.com/gakumas-tools/gakumas-tools/commit/6b4d4ae5f004ca26f39856b4468b34f5baf5b25c) 的引擎与数据。在安装候选前，按同一提交的文件清单核对每个复用或下载的文件。原始上游文件和许可证见对应源码附件。
+- 塔与 HIF 的后台复演程序使用同一份 [gakumas-engine 0.6.0](https://github.com/huochai67/gakumas-engine/tree/b9d8a91a6326a56b91e7497f2e20f805179469fa) 的 Rust 代码。上游使用 MIT 许可证。适配源码见 `tools/task275/engine_tracker`，第三方许可见 `data/idol_road/LICENSE.gakumas-engine` 与 `THIRD_PARTY_NOTICES/IDOL-ROAD-RUST.txt`。
+- 塔复用已有的 `tower-master.gkmp`。HIF 以同版主数据 `928da0de728506cac1e90deeffd4e0f9aa56fa27` 生成 `hif.gkmp`，不应用爬塔专用的开场计时修正。资料归属和适用范围沿用本清单的游戏数据说明。个人牌组、游戏记录和用户自备的千奈模型不随包提供。
+- 技能卡 950、951 的身份和界面素材来自已核对的正式目录与 PC 清单 `705100:0112`。本版只追加手牌、竞技场和徽标的数值参考、两个强化标记与七组 HIF 遮挡视图的索引。旧卡特征保留，未附训练原图。固定塔主表及其编成缩略图范围保持不变。
+- P 道具 534 至 537 的正文取自同版公开详情，按道具、角色和强化关系核对。正文 v16 保留既有 389 项，增加 4 项。编号 532、533、538、539 暂无已核对的正文。图像、文字和主数据的权利归各自权利人。
+- 高分搜索在同一上游版本上使用本版 `tower.patch` 和搜索适配代码。主表与锁种程序保持原版本。界面使用已固定的 MFAAvalonia 2.15.2、原始发行补丁和本版的偶像之路控件重建。该组件对应的输入和构建记录见源码附件。

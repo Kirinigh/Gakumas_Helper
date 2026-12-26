@@ -1,6 +1,6 @@
 Idol Road | Rust dependency notices
 
-Windows x64 build of idol-road-engine.exe. Includes the licenses of the
+Windows x64 builds of idol-road-engine.exe, tracker-tower.exe and tracker-hif.exe. Includes the licenses of the
 registry packages compiled for this build, including build dependencies.
 Versions and checksums are pinned in tools/idol_road/engine/Cargo.lock.
 The scanner and engine upstream license texts are in data/idol_road/.
