@@ -87,6 +87,13 @@ def test_isolated_rule77_reopens_and_translates_both_drinks(native):
     assert not any(module.split('.')[0] in ('GakumasCLI', 'uinet') for module in set(sys.modules) - before)
 
 
+def test_shared_quota_uses_the_declared_idol(native):
+    request, _, _ = _case()
+    request['loadout']['idol_card_id'] = 'i_card-amao-1-000'
+    # The final uses criteria 1960/1089/1307 for this idol.
+    assert handoff.hif_pool(request['loadout']) == dict(order=[1, 3, 2], counts=[5, 2, 2])
+
+
 def test_numeric_controls_do_not_authorize_handoff(native):
     request, result, _ = _case()
     del request['binding']['handoff']
@@ -117,6 +124,8 @@ def test_rule77_stops_at_first_wrong_status(native):
     ('request.events.0.after.select', {}, 'pending'),
     ('request.events.1.after', dict(result_score=20), 'already_closed'),
     ('request.events.0.after.exam.types.0', 3, 'schedule'),
+    ('request.loadout.idol_card_id', 'i_card-amao-1-000', 'not_chinai'),
+    ('request.initial.exam.idol', 'i_card-amao-1-000', 'not_chinai'),
     ('request.loadout.round', 'mid1', 'stage'),
     ('result.binding.attempt', 'two', 'binding'),
     ('result.binding.handoff.placed.0', 0, 'binding'),
@@ -185,13 +194,22 @@ def test_process_is_busy_or_times_out_without_exposing_inputs(monkeypatch, tmp_p
 
     monkeypatch.setattr(handoff.subprocess, 'run', timeout)
     answer = handoff.assess_handoff(req, result, selections=choices)
-    assert answer == dict(eligible=False, reason='rule77_unavailable', steps=0,
+    assert answer == dict(eligible=False, reason='rule77_timeout', steps=0,
                           compared=False, difference=None, missing=[])
     assert len(calls) == 1 and not handoff._BUSY.locked()
     command, options = calls[0]
     assert {'-I', '-B', '-S'} <= set(command) and 'candidate' not in str(command)
     assert json.loads(options['input'])['candidate'] == result['candidate']
     assert set(options['env']) <= {'SystemRoot', 'WINDIR'}
+    assert not options['creationflags'] & getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
+
+
+def test_absent_resource_remains_distinct_from_a_timeout(monkeypatch, tmp_path):
+    request, result, choices = _case()
+    monkeypatch.setattr('agent.route.chinai77_policy.resource_root', lambda: tmp_path)
+    monkeypatch.setattr(handoff.subprocess, 'run', lambda *a, **k: pytest.fail('requires verified resources'))
+    assert handoff.assess_handoff(request, result, selections=choices)['reason'] == 'rule77_unavailable'
+    assert not handoff._BUSY.locked()
 
 
 def _host(request):

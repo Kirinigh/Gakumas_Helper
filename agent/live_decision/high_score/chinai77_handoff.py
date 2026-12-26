@@ -87,6 +87,7 @@ def _gate(request, result, selections):
     _require(trace[-1].get('verified') is True and type(trace[-1].get('candidates')) is int
              and trace[-1]['candidates'] == 1, 'not_unique')
     doc = request['loadout']
+    _require(doc['idol_card_id'] == _IDOL and request['initial']['exam']['idol'] == _IDOL, 'not_chinai')
     _require((doc['produce_id'], doc['round']) == _STAGES[binding['stage']], 'stage')
     measured = request['initial']['exam']['types']
     _require(isinstance(measured, list) and measured and all(
@@ -128,7 +129,7 @@ def assess_handoff(request: dict, result: dict, *, selections=None) -> dict:
 
 
 def hif_pool(loadout: dict) -> dict:
-    """Stage quota only. Neither validates the deck nor proves its order."""
+    """Shared HIF quota by idol and stage. Neither validates the deck nor proves its order."""
     return _isolated(dict(pool=loadout))
 
 
@@ -148,7 +149,9 @@ def _isolated(payload):
         python = getattr(sys, '_base_executable', None) or sys.executable
         command = [python, '-I', '-B', '-S', '-X', 'utf8', str(script), str(root)]
         env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR') if k in os.environ}
-        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
+        # Match the existing 77 interpreter. A below-normal Windows process
+        # can starve even on a quota lookup while the host is under load.
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         run = subprocess.run(command, cwd=script.parent, env=env, timeout=30, check=True,
                              input=json.dumps(payload, allow_nan=False, separators=(',', ':')).encode('ascii'),
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=flags)
@@ -158,6 +161,8 @@ def _isolated(payload):
         return row
     except _Mismatch:
         raise
+    except subprocess.TimeoutExpired:
+        raise _Mismatch('rule77_timeout') from None
     except (OSError, subprocess.SubprocessError, ValueError, TypeError):
         raise _Mismatch('rule77_unavailable') from None
     finally:
@@ -182,7 +187,7 @@ def _stage(doc):
     from GakumasCLI import paths
     from GakumasCLI.scenario import hif
 
-    _require(doc.get('schema') == 'gkms.hif_loadout.v1' and doc['idol_card_id'] == _IDOL
+    _require(doc.get('schema') == 'gkms.hif_loadout.v1' and _name(doc.get('idol_card_id'))
              and (doc['produce_id'], doc['round']) in _STAGES.values(), 'loadout')
     _require(not doc.get('include_produce_default') and doc.get('resolve_initial_cards', True) is True and not {
         'seed', 'burn', 'rng', 'randomState', 'action_path', 'future_hands', 'battle_record',
@@ -190,7 +195,7 @@ def _stage(doc):
     }.intersection(doc), 'opening_override')
     declared = doc['deck_cards']
     _require(isinstance(declared, list) and declared, 'opening_deck')
-    key = hif.difficulty_id_for_idol_card(paths.MASTER_DIR, _IDOL)
+    key = hif.difficulty_id_for_idol_card(paths.MASTER_DIR, doc['idol_card_id'])
     _require(doc.get('difficulty_id', key) == key, 'difficulty')
     return key
 
@@ -218,6 +223,7 @@ def _opening(doc, candidate):
     from GakumasCLI.scenario.exam_session import deferred_open
 
     _stage(doc)
+    _require(doc['idol_card_id'] == _IDOL, 'not_chinai')
     declared = doc['deck_cards']
     master = solver.master()
     with deferred_open():
