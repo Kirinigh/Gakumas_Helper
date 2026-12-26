@@ -51,6 +51,10 @@ def missing_ris_source_paths(paths: Iterable[str]) -> set[str]:
 # Keep its source intact. Only this exact file needs a newline before parsing.
 _JOINED_STAGE_CSV = "296c49128eb8b343ad0c1e51efbac52ec95938f0a2bbe72976da3272165e64c2"
 _STAGE_BOUNDARY = "221,シーズン58 ステージ1,contest,TRUE,58,1,".encode()
+_STAGE_HEADER = (
+    "id", "name", "type", "preview", "season", "stage", "round", "plan",
+    "criteria", "turnCounts", "firstTurns", "effects", "linkTurnCounts",
+)
 
 
 def _stage_csv_input(data: bytes) -> bytes:
@@ -70,14 +74,20 @@ def parse_ris_csv_rows(data: bytes) -> list[dict[str, object]]:
     if not rows:
         raise ArenaComponentBuildError("RIS CSV header is missing")
     header, *records = rows
+    is_stage_table = tuple(header) == _STAGE_HEADER
     result = []
     for row in records:
-        if len(row) != len(header):
+        fields = header
+        if is_stage_table and len(row) == len(header) - 1:
+            # csv.js returns undefined for an omitted linkTurnCounts. JSON.stringify
+            # drops that key; an explicit trailing comma still yields "".
+            fields = header[:-1]
+        elif len(row) != len(header):
             raise ArenaComponentBuildError("RIS CSV row width differs from its header")
         result.append({
             key: (True if value == "TRUE" else False if value == "FALSE"
                   else int(value) if re.fullmatch(r"[0-9]+", value) else value)
-            for key, value in zip(header, row, strict=True)
+            for key, value in zip(fields, row, strict=True)
         })
     return result
 

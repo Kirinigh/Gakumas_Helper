@@ -1,4 +1,4 @@
-"""Test the narrowly scoped correction for a joined pair of contest stages."""
+"""Keep the RIS catalog query in sync with the official stage CSV conversion."""
 
 import hashlib
 
@@ -24,6 +24,33 @@ def test_only_the_known_joined_file_is_split(monkeypatch):
     assert component._stage_csv_input(normal) == normal
     with pytest.raises(component.ArenaComponentBuildError, match="row width"):
         component.parse_ris_csv_rows(joined.replace(b"previous", b"something else"))
+
+
+def test_omitted_link_counts_match_official_json_without_changing_the_input():
+    # csv.js uses undefined for the missing last value. JSON.stringify omits
+    # that key, while an explicit trailing comma produces an empty string.
+    data = HEADER + b"\n".join([LEFT[:-1], RIGHT, RIGHT.replace(b"221,", b"222,") + b'"3,1"'])
+    assert component._stage_csv_input(data) == data
+    previous, empty, linked = component.parse_ris_csv_rows(data)
+    assert previous["id"] == 220 and previous["effects"] == "effects"
+    assert "linkTurnCounts" not in previous
+    assert empty["id"] == 221 and empty["linkTurnCounts"] == ""
+    assert linked["id"] == 222 and linked["linkTurnCounts"] == "3,1"
+    assert previous["preview"] is False and empty["preview"] is True
+    assert "linkTurnCounts" not in component.parse_ris_csv_rows(HEADER + RIGHT[:-1])[0]
+
+
+@pytest.mark.parametrize("data", [
+    HEADER + LEFT.removesuffix(b"effects,").removesuffix(b","),  # required effects also missing
+    HEADER + LEFT + b",",
+    HEADER.replace(b"linkTurnCounts", b"other") + LEFT[:-1],
+    HEADER.replace(b"effects,linkTurnCounts", b"linkTurnCounts,effects") + LEFT[:-1],
+    b"id,name,description\n7,fixture",
+    b"id,name,linkTurnCounts\n7,fixture",
+])
+def test_other_ragged_rows_still_fail(data):
+    with pytest.raises(component.ArenaComponentBuildError, match="row width"):
+        component.parse_ris_csv_rows(data)
 
 
 @pytest.mark.parametrize("corrected", [False, True])
