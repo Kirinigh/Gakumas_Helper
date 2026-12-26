@@ -1,6 +1,6 @@
 {
   "build": {
-    "base_dataset_manifest_sha256": "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172",
+    "base_dataset_manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
     "base_dataset_lineage_manifest_sha256s": [
       "98418ECC67AF1DA574766C5CB060AEECDB9692A798CCC453A733D9061492BBF1",
       "06148F80D44FCEA0F053047AB546E6CCBDB51BD1809D2C1A8B8ADAA4291F0667",
@@ -20,13 +20,14 @@
       "E3C73345BCB4AE37673CADD9B9E4B7FEFE8A16AAAF8A6512EFA3F59E77F3526B",
       "72762BF61E609526C71CA7C012F53B7312E57582F0443D3F1E14A4B4C3D329DC",
       "FAF06670AE7EE19444B5C0DE9CC9342DF08020B36288F8ACCB3375463B4A0397",
-      "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172"
+      "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172",
+      "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1"
     ],
     "tool_contract": "task095-arena-full-ui-union-v1",
     "mode": "GALLERY_ONLY",
-    "base_manifest_sha256": "EC04AFA9FB64AA4F6EAEC1C13508FC165C801B8658014E17EA80BDE5AE6D7CE0",
-    "base_gallery_sha256": "5B597ABC6951C301DC8D13C24A649E8255AA73C2D524EC745141AD348BA3017C",
-    "preserved_rows": 4387,
+    "base_manifest_sha256": "8FDA07FA98BB876865454C15989CE97515F8C8E4C0CEAA5112F5271233751736",
+    "base_gallery_sha256": "3FD36791FA53DCA93F39783E90E4CB06DB01815DCE669DBC2F81759F90861C0D",
+    "preserved_rows": 4389,
     "appended_rows": 4176,
     "frozen_gallery_sha256": "674B3B995926EC36D3743E41E544ADF0DF52A9A3EC99CBDC1126DE3BB0B65FF9",
     "reference_manifest_sha256s": [
@@ -41,14 +42,14 @@
   },
   "component": "arena_custom_card_embedding",
   "gallery": {
-    "bytes": 10766128,
-    "class_table_bytes": 154283,
+    "bytes": 10771744,
+    "class_table_bytes": 154303,
     "class_table_path": "arena_card_embedding_classes.json",
-    "class_table_sha256": "2CB8A453C6ED14E66318818A4696C7C2DBF86DA9ADB62F6E3433FF4AD062305A",
+    "class_table_sha256": "DFEE36F0917E74516F939124984FB64F950911E22608C4BCF20BF59522731B92",
     "distance": "cosine_similarity",
     "embedding_dim": 128,
     "path": "arena_card_embedding_gallery.npz",
-    "sha256": "F60C4D5646063EDC4AEEAEFB9ECC52B362FBE01E73429FC63754CA3179AC03D5"
+    "sha256": "1A3B43E6871B843BD3D94F8A5E6C3D286D8FB9243918F8730E50665619406E3A"
   },
   "model": {
     "bytes": 441780,
@@ -71,8 +72,8 @@
   },
   "schema_version": 1,
   "source": {
-    "business_card_id_count": 941,
-    "business_card_id_set_sha256": "249A8F22F1F679E9081A51C7EF91E8E63DB1644A381D49C8D91DA229C155CC1F",
+    "business_card_id_count": 943,
+    "business_card_id_set_sha256": "E4F87E6A65247DC134052AECFE6175A6CBF4B486C997675F65DC8CA944025C1B",
     "business_card_ids": [
       1,
       2,
@@ -1014,21 +1015,23 @@
       938,
       939,
       940,
-      941
+      941,
+      950,
+      951
     ],
-    "dataset_id": "task095-skill-card-extension-pc-705100-0100-940-941-20261216",
+    "dataset_id": "task095-skill-card-extension-pc-705100-0112-950-951-20261226",
     "dataset_manifest_mode": "EXTENSION",
-    "dataset_manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
-    "dataset_revision": "pc-705100-0100-940-941-20261216",
+    "dataset_manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4",
+    "dataset_revision": "pc-705100-0112-950-951-20261226",
     "extension_business_card_id_count": 2,
     "extension_business_card_ids": [
-      940,
-      941
+      950,
+      951
     ],
-    "image_class_count": 8563,
+    "image_class_count": 8565,
     "source_domain": "OFFICIAL_RAW_CARD_ART_WITH_FROZEN_FULL_UI_REFERENCES",
     "training_target": "encoder unchanged; gallery reference augmentation only",
-    "visual_identity_count": 483
+    "visual_identity_count": 484
   },
   "validation": {
     "state": "USER_AUTHORIZED_ENABLE_VALIDATION_PENDING",

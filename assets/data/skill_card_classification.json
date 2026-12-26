@@ -5,9 +5,9 @@
   "classification_rule": "game_facets_v1_all_legend_other",
   "runtime_filtering_enabled": false,
   "sources": {
-    "catalog_revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
-    "catalog_sha256": "A31770094AB019711606222F0A6FFF9C9337B05D31F029506383D6A85CA90F2F",
-    "decoded_master_sha256": "88AC06144E70C5D78041BDCB31C548DCD601F21E8CB80AAAD009BB76A1031AC8",
+    "catalog_revision": "9a022b037cc90df9001e46d0d06e730412d674a1",
+    "catalog_sha256": "743DD107A11DF580986CF877A33FF8299B88485A3E1DA7D01D02D9C05A8BFF5E",
+    "decoded_master_sha256": "3E794ED6D91BD17D1C4811E6DFF1CDCE71A736AB57F329166BF8DD929215DBF3",
     "datasets": [
       {
         "dataset_id": "task075-authoritative-705100:0036",
@@ -64,6 +64,10 @@
       {
         "dataset_id": "task095-skill-card-extension-pc-705100-0100-940-941-20261216",
         "manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1"
+      },
+      {
+        "dataset_id": "task095-skill-card-extension-pc-705100-0112-950-951-20261226",
+        "manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4"
       }
     ],
     "temporary_placeholder_catalog": {
@@ -22117,76 +22121,46 @@
       "business_id": 950,
       "name": "皆さんを夢中に（輝）",
       "upgraded": false,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-01-ido-3_340",
+      "asset_id": "img_general_skillcard_ido-3_340",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 173,
         "catalog_rarity": "SSR",
         "card_type": "active",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:950",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "catalog_pIdol_source"
       }
     },
     {
       "business_id": 951,
       "name": "皆さんを夢中に（輝）+",
       "upgraded": true,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-01-ido-3_340",
+      "asset_id": "img_general_skillcard_ido-3_340",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 173,
         "catalog_rarity": "SSR",
         "card_type": "active",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:950",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "catalog_pIdol_source"
       }
     },
     {
@@ -25429,32 +25403,32 @@
   "gallery_coverage": [
     {
       "component": "skill-base",
-      "manifest_sha256": "D7B6F81462F1F5CBA23D0B3A401C38E704BC82324C228F140244F71590F6D40A",
-      "gallery_sha256": "BECAC2A3713F84776138B664F238B2BDDCA3C79FD8D7AEF578EA776744AE9377",
+      "manifest_sha256": "FB6E90735A8435E19521E04D765E5A2A440B200301C0C0F21133FB55D9BC3305",
+      "gallery_sha256": "3248E69D4EA412718548B9662B25E09EA68D5B5DEE04C527DBFE80D0BC262DC0",
       "row_count": 4405,
       "business_id_count": 959,
-      "enabled_business_id_count": 941,
-      "temporary_placeholder_business_id_count": 18,
+      "enabled_business_id_count": 943,
+      "temporary_placeholder_business_id_count": 16,
       "join_key": "business_id"
     },
     {
       "component": "skill-arena",
-      "manifest_sha256": "623CC0D28E47ABFE4B0325491EDDAF9381F5EC037CDA273C2CCEB218FAFA2DEC",
-      "gallery_sha256": "9443F3AE52A155B3BBC923342EC618DCC98401767ACCDC811B0D6A46E13CAE6F",
+      "manifest_sha256": "C7014FF04732DDB8D4BDADA58F40DA516CEA3948EBAB53C17AB9D5213340E7BE",
+      "gallery_sha256": "9E768996B111E339CF045CC4CA99403994F8F85EECE4522926FF697AAE3EFF59",
       "row_count": 8581,
       "business_id_count": 959,
-      "enabled_business_id_count": 941,
-      "temporary_placeholder_business_id_count": 18,
+      "enabled_business_id_count": 943,
+      "temporary_placeholder_business_id_count": 16,
       "join_key": "business_id"
     },
     {
       "component": "badge-reference",
-      "manifest_sha256": "3D8AEC553E717AFF10BBD745FAB8BB6DD7A7261947D1FB6C7ED0A80B49732989",
-      "gallery_sha256": "5E5A927D12D0A4E05ED670D7E704ED8ECEB05E886226A4CA6FA2FD087E2B6D01",
+      "manifest_sha256": "92611DFEBE03485E0CBF5371114C8E4B015528626053DD2AEFA4B36D5E4058FD",
+      "gallery_sha256": "7E1EE232188A2A6FD4CD7CA862024C4AC660911609E631C69CF44FA1984CE6ED",
       "row_count": 3638,
       "business_id_count": 959,
-      "enabled_business_id_count": 941,
-      "temporary_placeholder_business_id_count": 18,
+      "enabled_business_id_count": 943,
+      "temporary_placeholder_business_id_count": 16,
       "join_key": "business_id"
     }
   ]

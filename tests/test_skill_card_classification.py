@@ -195,14 +195,26 @@ def test_complete_artifact_and_partitions():
             assert "temporary_placeholder" not in source
     assert cards[923]["name"] == "柔らかな光の中で"
     assert cards[923]["rarity"] != "L"  # The historical alternate label now has formal ID 935.
-    assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == list(range(942, 960))
+    for bid in (950, 951):
+        card = cards[bid]
+        assert card["name"] == "皆さんを夢中に（輝）" + ("+" if bid == 951 else "")
+        assert card["upgraded"] is (bid == 951)
+        assert (card["plan"], card["kind"], card["rarity"]) == ("sense", "p_idol", "SSR")
+        assert card["internal_id"] == "p_card-01-ido-3_340"
+        assert card["asset_id"] == "img_general_skillcard_ido-3_340"
+        assert card["source"]["catalog_p_idol_id"] == 173
+        # This skill is granted by an item. Preserve the empty native origin.
+        assert card["source"]["originIdolCardId"] == ""
+        assert card["source"]["kind_basis"] == "catalog_pIdol_source"
+        assert "temporary_placeholder" not in card["source"]
+    disabled_ids = [*range(942, 950), *range(952, 960)]
+    assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == disabled_ids
     assert index["status"] == "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
     for normal, name, owner in (
         (942, "未来に向かうために", 172),
         (944, "楽しさをみんなにも！", 172),
         (946, "叶えた夢は、いまも", 173),
         (948, "皆さんを夢中に", 173),
-        (950, "皆さんを夢中に（輝）", 173),
         (952, "夢みたいな現実", 174),
         (954, "伝われ～～～っ！", 174),
         (956, "ぜんぶを掴み取って", 175),

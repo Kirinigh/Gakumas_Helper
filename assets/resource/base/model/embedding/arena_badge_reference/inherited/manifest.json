@@ -13,19 +13,19 @@
   "component": "task410_arena_card_reference",
   "evaluation": {
     "path": "hard_negative_evaluation.json",
-    "sha256": "06DFD606C3094F94B0D6CE9E02B82791DC026DA0F1BB2613907B15A1DF19CE69",
+    "sha256": "C799F18EB26BC3062162152A3FA6750CC2DDE0B685A46BD529F4608A8031C4E9",
     "status": "PASS",
     "tool_contract": "task095-card-badge-hard-negative-evaluation-v1"
   },
   "gallery": {
-    "business_card_id_count": 941,
+    "business_card_id_count": 943,
     "normalization_size": [
       96,
       96
     ],
     "path": "badge_reference_gallery.npz",
-    "sha256": "CD2CBE548BEDF6B8F378E12CC1CC26FF514FE3FD433BEC5B6471B80E5646D1FA",
-    "visual_group_count": 483
+    "sha256": "E1334232E2FBD4867AB3C89AFE046C9B5B41EB6D46BF2CDB930656FB8B4AA611",
+    "visual_group_count": 484
   },
   "production_handoff": {
     "reason": "private-live target, inherited rows, geometry stress, and authoritative hard negatives passed offline; independent live holdout remains PENDING",
@@ -42,80 +42,80 @@
   "source": {
     "added_reference_file_count": 1,
     "arena_component": "arena_custom_card_embedding",
-    "arena_component_manifest_sha256": "EC04AFA9FB64AA4F6EAEC1C13508FC165C801B8658014E17EA80BDE5AE6D7CE0",
-    "arena_gallery_sha256": "5B597ABC6951C301DC8D13C24A649E8255AA73C2D524EC745141AD348BA3017C",
-    "base_manifest_sha256": "07561B4D7B9EC6910FB5F82EFB8A6737ED27F358259841AFFD7475457125D98E",
-    "base_reference_file_count": 3619,
+    "arena_component_manifest_sha256": "8FDA07FA98BB876865454C15989CE97515F8C8E4C0CEAA5112F5271233751736",
+    "arena_gallery_sha256": "3FD36791FA53DCA93F39783E90E4CB06DB01815DCE669DBC2F81759F90861C0D",
+    "base_manifest_sha256": "3001D8CDDB434C5B5ED32A3E77F2D12F2D9AC2DB45B8ECF3185B004B6AE6C538",
+    "base_reference_file_count": 3621,
     "catalog_license": "BSD-3-Clause",
     "catalog_repository": "https://github.com/surisuririsu/gakumas-tools",
-    "catalog_revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
-    "extension_dataset_id": "task095-skill-card-extension-pc-705100-0100-940-941-20261216",
-    "extension_dataset_manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
-    "fixed_icon_provenance_sha256": "1199121F729F2CBF8AF770EF176754F31B9B0BC44370AFF460A2B07A2AFCF807",
+    "catalog_revision": "9a022b037cc90df9001e46d0d06e730412d674a1",
+    "extension_dataset_id": "task095-skill-card-extension-pc-705100-0112-950-951-20261226",
+    "extension_dataset_manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4",
+    "fixed_icon_provenance_sha256": "272AD1AA4DC8DA749FF8E50A626203E95DBEDE348F6AB136CC4B9B8C3261AF0B",
     "fixed_icons": {
       "references": {
-        "940": {
-          "business_id": 940,
+        "950": {
+          "business_id": 950,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
-            0,
-            0,
-            222,
-            222
+            1100,
+            329,
+            1189,
+            418
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-12-16",
+          "frozen_at": "2026-12-26",
           "kind": "skill_card",
-          "name": "海底のゆりかご",
+          "name": "皆さんを夢中に（輝）",
           "original_dimensions": [
-            222,
-            222
+            1280,
+            720
           ],
-          "original_file": "skill-940.png",
-          "original_sha256": "F3B2F79A79C5137BE4EE2F398DD5377D1988577C0CC42F8DE88B1B7C154F0427",
-          "original_size": 95002,
-          "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-skill.png",
-          "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
-          "png_sha256": "BBEDEEE49D5894784F545C9F71C68548D6A31965FF6AC00BC843B41622BF48E0",
+          "original_file": "skill-950.jpg",
+          "original_sha256": "08337FA7CD13B73AC790ED5E2E3D8A74DC57D17125FC733C18FEF034EAE237F2",
+          "original_size": 243348,
+          "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/gkmas_official_2134987400288104830_1.jpg",
+          "page_url": "https://sakigames.jp/gacha-20261222/",
+          "png_sha256": "A89EB413CBFD2A5BECDE29E0A5F0373AD473A75006C0C6EDF82F4B328585882B",
           "publisher": "sakigames.jp",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "FD0C3161C97B4807EF9566C80D04F9929447AAD2A7D80EF843D89B101EE2C74A",
-          "size": 31025,
+          "rgb_pixel_sha256": "B2C236777BC44B0E13A1C405E6CDA58F8E4C33ACE1D4B21415EC020C6AF569EA",
+          "size": 36259,
           "upgraded": false
         },
-        "941": {
-          "business_id": 941,
+        "951": {
+          "business_id": 951,
           "capture_provenance": "UNKNOWN",
           "crop_box": [
             0,
             0,
-            222,
-            222
+            89,
+            89
           ],
           "dimensions": [
             130,
             130
           ],
-          "frozen_at": "2026-12-16",
+          "frozen_at": "2026-12-26",
           "kind": "skill_card",
-          "name": "海底のゆりかご",
+          "name": "皆さんを夢中に（輝）",
           "original_dimensions": [
-            222,
-            222
+            89,
+            89
           ],
-          "original_file": "skill-941.png",
-          "original_sha256": "541103C8647831B1DFF19E4393B9A18F7C18FC92CD82182A671699901A29A436",
-          "original_size": 95437,
-          "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-skill-after.png",
-          "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
-          "png_sha256": "33A61B4490EB55CD1D0CD5720AA395607FF75FF7824680938DB3A317CA29311C",
+          "original_file": "skill-951.jpg",
+          "original_sha256": "2E145904086C852FBCC66BB3773F6493DE0D92A22FF097E5C9537F94BC9FE1D4",
+          "original_size": 7430,
+          "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/garakutarodo-hanamiume-skill3-after.jpg",
+          "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/garakutarodo-hanamiume/",
+          "png_sha256": "867166638615E2E151C42AFDE733808CF967AEEE7858B959C56579177F3E48B8",
           "publisher": "sakigames.jp",
           "resampling": "PILLOW_BICUBIC",
-          "rgb_pixel_sha256": "77B50837C72081D5BBA53BC83BEE1DEA847D093341BBD1F281598E616387143A",
-          "size": 30974,
+          "rgb_pixel_sha256": "5DF683CAB45EBED4DB999BB914E5F98830913BFE51AEA7DED3C55D291433E44E",
+          "size": 35361,
           "upgraded": true
         }
       },
@@ -145,10 +145,10 @@
         ]
       }
     ],
-    "reference_file_count": 3620,
+    "reference_file_count": 3622,
     "reference_set_digest_contract": "sha256(base_reference_set_sha256 || public_dataset_id || NUL || public_dataset_revision || NUL || ordered(public_reference_name || NUL || business_id || NUL || visual_group_id || NUL || top_coarse_bytes || reused_green_mask_bytes))",
-    "reference_set_sha256": "A58D5F8168F10AF3C229AFAA7CD0E1578DA695973C1A4F73D06511B7F302ECE4",
+    "reference_set_sha256": "DFCD4DB74133885DE6175DC2A2619FC16EE8D91FAFD80F0A4942795C173C9D8A",
     "replaced_reference_file_count": 0,
-    "retained_reference_file_count": 3619
+    "retained_reference_file_count": 3621
   }
 }
