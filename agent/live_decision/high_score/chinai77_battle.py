@@ -403,6 +403,36 @@ def _position(session, request, bound, exam_provider=None):
     return observation
 
 
+def score_parts91(parts, before, after, current_turn_gain):
+    """Split one observed score delta at a turn boundary, never guess across missing turns."""
+    if (not before.turn_attributes or before.turn_attributes[0] not in _ATTRIBUTES
+            or type(before.score) is not int or type(after.score) is not int or after.score < before.score):
+        return None
+    old = _ATTRIBUTES.index(before.turn_attributes[0])
+    if parts is None and (before.turn == 1 or before.score == 0):
+        parts = [0, 0, 0]
+        parts[old] = before.score
+    if (not isinstance(parts, list) or len(parts) != 3 or any(type(n) is not int or n < 0 for n in parts)
+            or sum(parts) != before.score):
+        return None
+    updated = parts.copy()
+    delta = after.score - before.score
+    if after.turn == before.turn:
+        updated[old] += delta
+    elif after.turn == before.turn + 1 and after.turn_attributes and after.turn_attributes[0] in _ATTRIBUTES:
+        new = _ATTRIBUTES.index(after.turn_attributes[0])
+        if old == new or delta == 0:
+            updated[old] += delta
+        elif type(current_turn_gain) is int and 0 <= current_turn_gain <= delta:
+            updated[old] += delta - current_turn_gain
+            updated[new] += current_turn_gain
+        else:
+            return None
+    else:
+        return None
+    return updated
+
+
 class Chinai77Battle:
     """Proposal only. DecisionBox retains the ordinary NativeTowerSession as its rules owner."""
 
@@ -459,7 +489,15 @@ class Chinai77Battle:
         if not after.pending_choice:
             self.progress.pop('retrieval', None)
         parts = self.progress.get('parts', [0, 0, 0])
-        if (parts and sum(parts) == before.score and before.turn_attributes
+        if self.exam_provider is not None:
+            # The rules commit the accepted native snapshot before this callback.
+            gain = None
+            if after.turn != before.turn and not after.terminal:
+                native = self.session.native
+                if native.current_turn == after.turn and native.score == after.score:
+                    gain = json.loads(native.export_json())['counters'].get('currentTurnTotalAddParameter')
+            self.progress['parts'] = score_parts91(self.progress.get('parts'), before, after, gain)
+        elif (parts and sum(parts) == before.score and before.turn_attributes
                 and before.turn_attributes[0] in _ATTRIBUTES and after.score >= before.score):
             parts[_ATTRIBUTES.index(before.turn_attributes[0])] += after.score - before.score
             self.progress['parts'] = parts
