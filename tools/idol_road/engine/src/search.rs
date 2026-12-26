@@ -270,12 +270,16 @@ impl Planner<'_> {
         let available = deadline
             .saturating_duration_since(Instant::now())
             .as_millis() as u64;
-        let budget = cap.min(available / waves);
+        let guided = stage == "opening" && !self.stars && self.mechanic.supports(self.root.plan_code());
+        let compound = guided && self.mechanic == beam::Mechanic::Review && beam::compounds(&self.root);
+        let (budget, reserve) = if compound {
+            beam::split(available, cap, waves)
+        } else {
+            (cap.min(available / waves), 0)
+        };
         if budget < 12 {
             return Ok(Vec::new());
         }
-        let guided = stage == "opening" && !self.stars && self.mechanic.supports(self.root.plan_code());
-        let compound = guided && self.mechanic == beam::Mechanic::Review && beam::compounds(&self.root);
         let candidates: Vec<_> = jobs
             .par_iter()
             .enumerate()
@@ -293,17 +297,11 @@ impl Planner<'_> {
                     let worker_seed = seed.wrapping_add((index as u32).wrapping_mul(701));
                     let ms = budget.min(left);
                     let stop = deadline.min(Instant::now() + Duration::from_millis(ms));
-                    let share = if guided {
-                        beam::allocation(compound, index, jobs.len(), ms)
+                    let share = if guided && !compound {
+                        beam::continuation(index, ms)
                     } else {
                         0
                     };
-                    if compound && share == ms {
-                        let (trial, count) = beam::explore(&job.state, worker_seed, stop);
-                        let trial = trial?;
-                        let line = self.verified(&trial.moves)?;
-                        return (line.rank == trial.rank).then_some((index, line, count, "beam"));
-                    }
                     let (rank, actions, selects, count, _) = gnrpa_solve_tower(
                         &job.state,
                         ms - share,
@@ -327,11 +325,9 @@ impl Planner<'_> {
                         return None;
                     }
                     if share != 0 && Instant::now() < stop {
-                        let (trial, count) = if compound {
-                            beam::explore(&job.state, worker_seed, stop)
-                        } else {
-                            beam::continue_line(&job.state, &line, self.mechanic, worker_seed, stop)
-                        };
+                        let (trial, count) = beam::continue_line(
+                            &job.state, &line, self.mechanic, worker_seed, stop,
+                        );
                         rollouts += count;
                         if let Some(trial) = trial.filter(|t| t.rank > line.rank) {
                             if let Some(better) = self.verified(&trial.moves).filter(|b| b.rank == trial.rank) {
@@ -350,6 +346,25 @@ impl Planner<'_> {
             ranked.push((index, line.rank));
             self.rollouts += count;
             self.retain(line, source)?;
+        }
+        if reserve != 0 && Instant::now() < deadline {
+            let stop = deadline.min(Instant::now() + Duration::from_millis(reserve));
+            let trials: Vec<_> = (0..self.workers)
+                .into_par_iter()
+                .map(|lane| {
+                    let key = seed.wrapping_add((lane as u32).wrapping_mul(701));
+                    beam::explore(&self.root, key, lane, stop)
+                })
+                .collect();
+            for (trial, count) in trials {
+                self.rollouts += count;
+                if let Some(trial) = trial {
+                    if let Some(line) = self.verified(&trial.moves).filter(|b| b.rank == trial.rank) {
+                        self.checked += 1;
+                        self.retain(line, "beam")?;
+                    }
+                }
+            }
         }
         ranked.sort_by_key(|(_, rank)| Reverse(*rank));
         Ok(ranked.into_iter().map(|(index, _)| index).collect())

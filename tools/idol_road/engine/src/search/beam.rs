@@ -43,24 +43,21 @@ impl Mechanic {
     }
 }
 
-/// At most a fifth of fresh score-search worker time. Keep whole independent
-/// jobs for compounding decks; other decks start from their own full rollout.
-pub(super) fn allocation(compound: bool, index: usize, jobs: usize, ms: u64) -> u64 {
-    if ms < 150 {
-        return 0;
+/// Give every fresh start the same time. Pool the fifth reserved for
+/// compounding effects so the beam can finish a wide pass even in short jobs.
+pub(super) fn split(available: u64, cap: u64, waves: u64) -> (u64, u64) {
+    let normal = cap.min(available / waves);
+    if normal < 150 {
+        return (normal, 0);
     }
-    if !compound {
-        // Leave a full independent wave interleaved with the guided jobs.
-        // An every-third stride covers both depth schedules (periods 2 and 4).
-        return if index % 3 == 0 { 0 } else { (ms / 5).min(500) };
-    }
-    if index % 5 == 4 {
-        return ms;
-    }
-    if index + 1 == jobs {
-        return (jobs % 5) as u64 * ms / 5;
-    }
-    0
+    let independent = cap.min(available * 4 / 5 / waves);
+    (independent, independent * waves / 4)
+}
+
+/// Interleave untouched starts with guided continuations on other decks.
+/// The stride covers both depth schedules (periods 2 and 4).
+pub(super) fn continuation(index: usize, ms: u64) -> u64 {
+    if ms < 150 || index % 3 == 0 { 0 } else { (ms / 5).min(500) }
 }
 
 struct Candidate<K> {
@@ -202,12 +199,14 @@ fn trim(nodes: &mut Vec<Candidate<Priority>>, width: usize) {
 
 /// Start with a small, complete search and scale the next frontier to
 /// measured throughput. Bound storage per worker even for very long budgets.
-pub(super) fn explore(root: &FastEngine, seed: u32, stop: Instant) -> (Option<Line>, u64) {
+pub(super) fn explore(root: &FastEngine, seed: u32, lane: usize, stop: Instant) -> (Option<Line>, u64) {
     const LIMIT: usize = 3072;
     let mut beam = Beam::new(root, seed, stop);
     let mut best = None;
-    let mut width = 64;
-    let mut noise = 0.;
+    // Offset pilot widths and perturb only the ordering of candidates.
+    let mut width = [64, 48, 80, 96][lane % 4];
+    let offset = [0., 0.015, 0., 0.035][lane % 4];
+    let mut noise = offset;
     while stop.saturating_duration_since(Instant::now()) >= Duration::from_millis(10) {
         let start = Instant::now();
         let previous = beam.finishes;
@@ -221,7 +220,7 @@ pub(super) fn explore(root: &FastEngine, seed: u32, stop: Instant) -> (Option<Li
         if next < 32 {
             break;
         }
-        noise = if next <= width || width == LIMIT { 0.04 } else { 0. };
+        noise = if next <= width || width == LIMIT { 0.04 } else { offset };
         width = next.min(LIMIT);
     }
     (best, beam.finishes)

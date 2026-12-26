@@ -28,28 +28,28 @@ fn validated_mechanics_select_six_different_profiles() {
 fn beam_time_is_part_of_the_worker_budget_and_leaves_independent_starts() {
     for workers in 1..=64 {
         let jobs = 3 * workers;
-        for compound in [true, false] {
-            for ms in [12, 149, 150, 300, 11000] {
-                let shares: Vec<_> = (0..jobs).map(|i| allocation(compound, i, jobs, ms)).collect();
-                assert!(shares.iter().sum::<u64>() <= jobs as u64 * ms / 5);
-                assert!(shares.iter().all(|&s| s == ms || s + 12 <= ms));
-                assert!(shares.iter().any(|&s| s < ms));
-                if ms == 12 {
-                    assert!(shares.iter().all(|&s| s == 0));
-                }
-                if compound && ms == 11000 {
-                    assert_eq!(shares.iter().sum::<u64>(), jobs as u64 * ms / 5);
-                }
-            }
+        for ms in [12, 149, 150, 300, 11000] {
+            let shares: Vec<_> = (0..jobs).map(|i| continuation(i, ms)).collect();
+            assert!(shares.iter().sum::<u64>() <= jobs as u64 * ms / 5);
+            assert!(shares.iter().all(|&s| s + 12 <= ms && s <= 500));
+            assert!(shares.chunks(3).all(|group| group.contains(&0)));
         }
     }
+    for available in [36, 300, 450, 4812, 33000, 36000, 46000, 300000] {
+        let (independent, beam) = split(available, 11000, 3);
+        assert!(independent >= (available / 3).min(11000) * 4 / 5);
+        assert!(3 * independent + beam <= available);
+        assert!(beam * 4 <= 3 * independent);
+    }
+    assert_eq!(split(4800, 11000, 3), (1280, 960));
+    assert_eq!(split(46000, 11000, 3), (11000, 8250));
 }
 
 #[test]
 fn cutoff_returns_no_partial_candidate_and_no_equal_replacement() {
     let tower = replay::reorder::tests::simple(1);
     let root: FastEngine = tower.start().unwrap();
-    let (line, n) = explore(&root, 5, Instant::now());
+    let (line, n) = explore(&root, 5, 0, Instant::now());
     assert!(line.is_none());
     assert_eq!(n, 0);
     let mut beam = Beam::new(&root, 5, Instant::now() + Duration::from_secs(5));
