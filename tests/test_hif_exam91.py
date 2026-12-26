@@ -115,6 +115,39 @@ def _host(snapshot):
     return session, request
 
 
+@pytest.mark.parametrize("start, end, gain, expected", [
+    ((1, 20, "dance"), (1, 60, "dance"), 60, [0, 60, 0]),
+    ((1, 20, "dance"), (2, 60, "visual"), 13, [0, 47, 13]),
+    ((1, 20, "dance"), (2, 60, "dance"), None, [0, 60, 0]),
+    ((1, 20, "dance"), (2, 60, "visual"), None, None),
+    ((1, 20, "dance"), (2, 60, "visual"), 41, None),
+    ((1, 20, "dance"), (2, 60, "visual"), True, None),
+    ((1, 20, "dance"), (3, 60, "visual"), 5, None),
+    ((2, 20, "dance"), (3, 60, "visual"), 5, None),
+])
+def test_committed_turn_boundary_never_charges_next_turn_twice(start, end, gain, expected):
+    def state(values):
+        turn, score, attr = values
+        return SimpleNamespace(turn=turn, score=score, turn_attributes=(attr,))
+
+    assert battle.score_parts91(None, state(start), state(end), gain) == expected
+
+
+def test_native_commit_reads_new_turn_effects_only_after_receipt():
+    before = SimpleNamespace(turn=3, score=100, turn_attributes=('vocal', 'dance'))
+    after = SimpleNamespace(turn=4, score=150, turn_attributes=('dance',), pending_choice=False, terminal=False)
+    native = SimpleNamespace(current_turn=4, score=150,
+                             export_json=lambda: json.dumps({'counters': {'currentTurnTotalAddParameter': 30}}))
+    action = GameAction(ActionKind.END_TURN)
+    policy = battle.Chinai77Battle(SimpleNamespace(native=native), None, exam_provider=object(), progress={'parts': [50, 20, 30]})
+    policy.committed(before, action, after)
+    assert policy.progress['parts'] == [70, 50, 30]
+    native.current_turn = 3
+    policy.progress['parts'] = [50, 20, 30]
+    policy.committed(before, action, after)
+    assert policy.progress['parts'] is None
+
+
 def test_five_exams_share_one_provider_and_use_real_visible_slots(worker, monkeypatch):
     engine, stream = worker
     monkeypatch.setattr(battle, '_Worker', lambda *_: pytest.fail('unexpected legacy worker'))
