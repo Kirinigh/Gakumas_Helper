@@ -51,6 +51,7 @@ from .adapter import (
 )
 from .catalog import ArenaCatalogError, ArenaEntityCatalog
 from .season_ui import ArenaSeasonUiSynchronizer
+from ._ris_source import SourceBlob
 from .badge_reference import BadgeReferenceError, BadgeReferenceGallery
 from ._reader_resources import manifest_identity
 from .component_builder import (
@@ -149,6 +150,7 @@ class _UpdateBudget:
         self.active: _BundleInfo | None = None
         self.packaged: _BundleInfo | None = None
         self.p_item_coverage_update_failed = False
+        self.tree_query: Future[dict[str, int]] | None = None
 
     def remaining(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
@@ -172,6 +174,13 @@ def _check_update_budget() -> None:
     budget = _UPDATE_BUDGET.get()
     if budget is not None:
         budget.check()
+
+
+def _check_request() -> None:
+    _check_update_budget()
+    cancelled = _DOWNLOAD_CANCELLED.get()
+    if cancelled is not None and cancelled.is_set():
+        raise ArenaComponentError("RIS source download batch cancelled")
 
 
 def _limit_update_timeout(timeout: float) -> float:
@@ -415,6 +424,13 @@ class _CheckOutcome:
     packaged_fallback: _CheckOutcome | None = None
 
 
+@dataclass(frozen=True)
+class _SourceManifest:
+    commit: str
+    sizes: dict[str, int]
+    blobs: dict[str, SourceBlob]
+
+
 class GitHubProductionSource:
     """Read immutable RIS files selected by its latest successful deployment."""
 
@@ -434,15 +450,22 @@ class GitHubProductionSource:
         self.download_workers = download_workers
         # Immutable query results only; no partial downloads survive a retry.
         self._tree_reference: tuple[str, str] | None = None
-        self._source_manifest: tuple[str, dict[str, int]] | None = None
+        self._source_manifest: _SourceManifest | None = None
         self._stage_source: tuple[str, bytes] | None = None
         self._p_item_source: tuple[str, bytes] | None = None
 
     @staticmethod
-    def _request_bytes(url: str, *, timeout: float, maximum: int) -> bytes:
+    def _request_once(url: str, *, timeout: float, maximum: int, optional_api: bool = False) -> bytes | None:
         is_api = _is_github_api_url(url)
         token = get_launch_token() if is_api else ""
         rate_limit = _AUTHENTICATED_GITHUB_RATE_LIMIT if token else _GITHUB_RATE_LIMIT
+        if is_api:
+            try:
+                rate_limit.check()
+            except GitHubRateLimitError:
+                if optional_api:
+                    return None  # no request spent, use the normal attempt
+                raise
         request = urllib.request.Request(
             url,
             headers={
@@ -456,71 +479,92 @@ class GitHubProductionSource:
         if token:
             request.add_unredirected_header("Authorization", f"Bearer {token}")
             open_request = urllib.request.build_opener(_GitHubApiRedirectHandler()).open
-        last_error: Exception | None = None
-        attempts_made = 0
-        budget = _UPDATE_BUDGET.get()
-        cancelled = _DOWNLOAD_CANCELLED.get()
-
-        def check_request() -> None:
-            _check_update_budget()
-            if cancelled is not None and cancelled.is_set():
-                raise ArenaComponentError("RIS source download batch cancelled")
-
-        for attempt in range(1, HTTP_ATTEMPTS + 1):
-            check_request()
-            if is_api:
-                rate_limit.check()
-            attempts_made = attempt
-            attempt_timeout = _limit_update_timeout(timeout)
-            try:
-                with open_request(request, timeout=attempt_timeout) as response:
-                    if isinstance(response, http.client.HTTPResponse) and (budget is not None or cancelled is not None):
-                        received = bytearray()
-                        while len(received) <= maximum:
-                            check_request()
-                            chunk = response.read1(min(64 * 1024, maximum + 1 - len(received)))
-                            if not chunk:
-                                if response.length:
-                                    raise http.client.IncompleteRead(bytes(received), response.length)
-                                break
-                            received.extend(chunk)
-                        data = bytes(received)
-                    else:
-                        data = response.read(maximum + 1)
-                    if len(data) > maximum:
-                        raise ArenaComponentError(f"RIS response exceeds the accepted size: {url}")
-                    if is_api and response.headers.get("Content-Encoding", "").strip().lower() == "gzip":
-                        # Bound both transferred and decoded bytes; never inflate an
-                        # entire untrusted response before enforcing the existing limit.
-                        with gzip.GzipFile(fileobj=io.BytesIO(data)) as decoded:
-                            data = decoded.read(maximum + 1)
-                check_request()
+        try:
+            with open_request(request, timeout=_limit_update_timeout(timeout)) as response:
+                if isinstance(response, http.client.HTTPResponse) and (_UPDATE_BUDGET.get() is not None or _DOWNLOAD_CANCELLED.get() is not None):
+                    received = bytearray()
+                    while len(received) <= maximum:
+                        _check_request()
+                        chunk = response.read1(min(64 * 1024, maximum + 1 - len(received)))
+                        if not chunk:
+                            if response.length:
+                                raise http.client.IncompleteRead(bytes(received), response.length)
+                            break
+                        received.extend(chunk)
+                    data = bytes(received)
+                else:
+                    data = response.read(maximum + 1)
                 if len(data) > maximum:
                     raise ArenaComponentError(f"RIS response exceeds the accepted size: {url}")
-                return data
-            except urllib.error.HTTPError as error:
-                if is_api and error.code in (403, 429):
+                if is_api and response.headers.get("Content-Encoding", "").strip().lower() == "gzip":
+                    # Bound both transferred and decoded bytes.
+                    with gzip.GzipFile(fileobj=io.BytesIO(data)) as decoded:
+                        data = decoded.read(maximum + 1)
+        except urllib.error.HTTPError as error:
+            if is_api and error.code in (403, 429):
+                try:
                     try:
-                        try:
-                            data = error.read(8192)
-                            if error.headers.get("Content-Encoding", "").strip().lower() == "gzip":
-                                with gzip.GzipFile(fileobj=io.BytesIO(data)) as decoded:
-                                    data = decoded.read(8192)
-                            body = data.decode("utf-8", errors="replace")
-                        except (OSError, EOFError, zlib.error, http.client.HTTPException):
-                            body = ""
-                        _check_update_budget()
-                        rate_limit.reject(error.code, error.headers, f"{error.reason} {body}")
-                    finally:
-                        error.close()
-                elif token:
+                        data = error.read(8192)
+                        if error.headers.get("Content-Encoding", "").strip().lower() == "gzip":
+                            with gzip.GzipFile(fileobj=io.BytesIO(data)) as decoded:
+                                data = decoded.read(8192)
+                        body = data.decode("utf-8", errors="replace")
+                    except (OSError, EOFError, zlib.error, http.client.HTTPException):
+                        body = ""
+                    _check_update_budget()
+                    rate_limit.reject(error.code, error.headers, f"{error.reason} {body}")
+                finally:
                     error.close()
+            elif token:
+                error.close()
+            raise
+        _check_request()
+        if len(data) > maximum:
+            raise ArenaComponentError(f"RIS response exceeds the accepted size: {url}")
+        return data
+
+    @staticmethod
+    def _request_bytes(url: str, *, timeout: float, maximum: int, blob: SourceBlob | None = None) -> bytes:
+        last_error: Exception | None = None
+        cancelled = _DOWNLOAD_CANCELLED.get()
+        for attempt in range(1, HTTP_ATTEMPTS + 1):
+            _check_request()
+            # The optional API call replaces the middle attempt. Reserve room
+            # for the Base64 envelope and keep the last attempt on the raw host.
+            alternate = attempt == 2 and blob is not None and blob.size <= MAX_API_RESPONSE_BYTES // 2
+            try:
+                if alternate:
+                    payload = GitHubProductionSource._request_once(
+                        f"{API_BASE}/git/blobs/{blob.oid}", timeout=timeout, maximum=MAX_API_RESPONSE_BYTES, optional_api=True,
+                    )
+                    if payload is not None:
+                        return blob.from_api(payload)
+                    alternate = False
+                data = GitHubProductionSource._request_once(url, timeout=timeout, maximum=maximum)
+                assert data is not None
+                if blob is not None and not blob.matches(data):
+                    raise ValueError("RIS source contents differ from the production tree")
+                return data
+            except _UpdateTimeout:
+                raise
+            except urllib.error.HTTPError as error:
                 last_error = error
-                if error.code < 500 and error.code not in {408, 429}:
+                # An unindexed 404 is the legacy JSON-to-CSV probe. A pinned
+                # file may still be available through the Git object endpoint.
+                missing_blob = error.code == 404 and blob is not None
+                if not alternate and not missing_blob and error.code < 500 and error.code not in {408, 429}:
                     break
+            except (GitHubRateLimitError, ArenaComponentError) as error:
+                if not alternate:
+                    raise
+                last_error = error
+            except (ValueError, RecursionError) as error:
+                if blob is None:
+                    raise
+                last_error = error
             except (OSError, EOFError, zlib.error, urllib.error.URLError, http.client.IncompleteRead, http.client.RemoteDisconnected) as error:
                 last_error = error
-            check_request()
+            _check_request()
             if attempt < HTTP_ATTEMPTS:
                 delay = _limit_update_timeout(0.25 * attempt)
                 if cancelled is None:
@@ -528,8 +572,10 @@ class GitHubProductionSource:
                 else:
                     cancelled.wait(delay)
         failure = ArenaComponentError(
-            f"RIS request failed after {attempts_made} attempt(s): {url}: {last_error}"
+            f"RIS request failed after {attempt} attempt(s): {url}: {last_error}"
         )
+        if blob is not None and attempt == HTTP_ATTEMPTS:
+            failure._arena_component_retry_exhausted = True
         raise failure from last_error
 
     @classmethod
@@ -611,8 +657,15 @@ class GitHubProductionSource:
         csv_path = f"packages/gakumas-data/csv/{name}.csv"
         cached = getattr(self, cache_name)
         path = getattr(self, cache_name + "_path", json_path)
+        manifest = self._source_manifest
+        sizes = manifest.sizes if manifest is not None and manifest.commit == commit else {}
         if cached is not None and cached[0] == commit:
             data = cached[1]
+        elif json_path in sizes or csv_path in sizes:
+            path = json_path if json_path in sizes else csv_path
+            if sizes[path] > MAX_API_RESPONSE_BYTES:
+                raise ArenaComponentError(f"RIS catalog exceeds the accepted size: {path}")
+            data = self._source_bytes(commit, path, maximum=MAX_API_RESPONSE_BYTES)
         else:
             path = json_path
             try:
@@ -650,9 +703,28 @@ class GitHubProductionSource:
     def fetch_p_item_rows(self, commit: str) -> object:
         return self._fetch_catalog_rows(commit, "p_items", "_p_item_source")
 
+    def prepare_catalog(self, commit: str, budget: _UpdateBudget) -> None:
+        """Start the required cold-install lookup once, without starving the catalog."""
+        if self._source_manifest is not None and self._source_manifest.commit == commit:
+            return
+        pending: Future[dict[str, int]] = Future()
+
+        def lookup() -> None:
+            try:
+                pending.set_result(self._source_file_sizes(commit))
+            except Exception as error:
+                pending.set_exception(error)
+
+        thread = threading.Thread(target=copy_context().run, args=(lookup,), name="RIS file tree", daemon=True)
+        thread.start()
+        budget.tree_query = pending
+        # Usually the tree arrives first and both catalogs are local. For a slow or
+        # failed lookup, keep the existing direct catalog path and its season proof.
+        wait((pending,), timeout=min(self.check_timeout_seconds, budget.check() / 2))
+
     def _source_file_sizes(self, commit: str) -> dict[str, int]:
-        if self._source_manifest is not None and self._source_manifest[0] == commit:
-            return self._source_manifest[1]
+        if self._source_manifest is not None and self._source_manifest.commit == commit:
+            return self._source_manifest.sizes
         if self._tree_reference is not None and self._tree_reference[0] == commit:
             tree_sha = self._tree_reference[1]
         else:
@@ -676,6 +748,7 @@ class GitHubProductionSource:
             raise ArenaComponentError("RIS source tree entries are invalid")
 
         files: dict[str, int] = {}
+        blobs: dict[str, SourceBlob] = {}
         for entry in entries:
             if not isinstance(entry, Mapping) or entry.get("type") != "blob":
                 continue
@@ -692,7 +765,11 @@ class GitHubProductionSource:
                 raise ArenaComponentError(f"RIS source file size is invalid: {path}")
             if size > MAX_SOURCE_FILE_BYTES:
                 raise ArenaComponentError(f"RIS source file is unexpectedly large: {path}")
-            files[relative.as_posix()] = size
+            key = relative.as_posix()
+            files[key] = size
+            oid = entry.get("sha")
+            if isinstance(oid, str) and COMMIT_PATTERN.fullmatch(oid):
+                blobs[key] = SourceBlob(oid, size)
         unique_paths = tuple(files)
         if len(unique_paths) > MAX_SOURCE_FILES:
             raise ArenaComponentError("RIS source tree contains too many runtime package files")
@@ -701,15 +778,21 @@ class GitHubProductionSource:
         missing = missing_ris_source_paths(unique_paths)
         if missing:
             raise ArenaComponentError(f"RIS source tree is missing required files: {sorted(missing)}")
-        self._source_manifest = (commit, files)
+        self._source_manifest = _SourceManifest(commit, files, blobs)
         return files
 
     def materialize_source(self, commit: str, destination: Path) -> None:
         _validate_commit(commit)
         if destination.exists() and any(destination.iterdir()):
             raise ArenaComponentError(f"RIS source destination must be absent or empty: {destination}")
+        budget = _UPDATE_BUDGET.get()
         try:
-            files = self._source_file_sizes(commit)
+            if budget is not None and budget.tree_query is not None:
+                query, budget.tree_query = budget.tree_query, None
+                files = query.result(timeout=budget.check())
+                budget.check()
+            else:
+                files = self._source_file_sizes(commit)
         except Exception as error:
             raise _SourceTreeRequestError(f"RIS source tree could not be read: {error}") from error
         destination.mkdir(parents=True, exist_ok=True)
@@ -717,7 +800,6 @@ class GitHubProductionSource:
         executor = ThreadPoolExecutor(max_workers=self.download_workers)
         cancelled = threading.Event()
         token = _DOWNLOAD_CANCELLED.set(cancelled)
-        budget = _UPDATE_BUDGET.get()
         pending_paths = iter(files)
         futures = {}
         first_failure: Exception | None = None
@@ -776,8 +858,23 @@ class GitHubProductionSource:
             executor.shutdown(wait=False, cancel_futures=True)
             _DOWNLOAD_CANCELLED.reset(token)
 
-    def _download_source_file(self, commit: str, path: str, expected_size: int) -> bytes:
+    def _source_bytes(self, commit: str, path: str, *, maximum: int) -> bytes:
+        _check_request()
+        manifest = self._source_manifest
+        blob = manifest.blobs.get(path) if manifest is not None and manifest.commit == commit else None
+        budget = _UPDATE_BUDGET.get()
+        if blob is not None and budget is not None:
+            roots = dict.fromkeys(info.path for info in (budget.active, budget.packaged) if info is not None)
+            local = blob.local_bytes(path, roots, limit=maximum)
+            if local is not None:
+                return local
         encoded_path = urllib.parse.quote(path, safe="/")
+        return self._request_bytes(
+            f"{RAW_BASE}/{commit}/{encoded_path}",
+            timeout=self.download_timeout_seconds, maximum=maximum, blob=blob,
+        )
+
+    def _download_source_file(self, commit: str, path: str, expected_size: int) -> bytes:
         if (
             path == getattr(self, "_stage_source_path", "packages/gakumas-data/json/stages.json")
             and self._stage_source is not None
@@ -788,15 +885,18 @@ class GitHubProductionSource:
               and self._p_item_source is not None and self._p_item_source[0] == commit):
             data = self._p_item_source[1]
         else:
-            data = self._request_bytes(
-                f"{RAW_BASE}/{commit}/{encoded_path}",
-                timeout=self.download_timeout_seconds,
-                maximum=MAX_SOURCE_FILE_BYTES,
-            )
+            data = self._source_bytes(commit, path, maximum=MAX_SOURCE_FILE_BYTES)
         if len(data) != expected_size:
             raise ArenaComponentError(
                 f"RIS source file size changed for immutable commit {commit[:12]}: {path}"
             )
+        # A slow directory lookup may have let a direct catalog fetch finish first.
+        # It still has to be the requested object before it can enter the build.
+        manifest = self._source_manifest
+        if manifest is not None and manifest.commit == commit:
+            blob = manifest.blobs.get(path)
+            if blob is not None and not blob.matches(data):
+                raise ArenaComponentError(f"RIS source file differs from the production tree: {path}")
         return data
 
 
@@ -1480,6 +1580,11 @@ class ArenaComponentManager:
             ):
                 remote_latest = previous.remote_latest_season
             else:
+                if isinstance(self.source, GitHubProductionSource) and previous is None:
+                    # A locally installed version must still work without any tree request.
+                    prefix = _component_version_key(remote_commit, self.host_revision)
+                    if not any((self.cache_root / "versions").glob(prefix + "*")):
+                        self.source.prepare_catalog(remote_commit, budget)
                 remote_catalog = ContestStageCatalog.from_rows(self.source.fetch_stage_rows(remote_commit))
                 remote_latest = remote_catalog.resolve("latest").season
             _check_update_budget()

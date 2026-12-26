@@ -781,3 +781,25 @@ def test_failed_download_still_rejects_incompatible_packaged_p_items(upgraded, m
     assert checks == [(a.active.path, False), (a.base, True)]
     assert component.resolve_arena_component(a.base, 57).commit == a.active.commit
     a.probe.assert_not_called()
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_unchanged_or_installed_version_does_not_acquire_a_tree_dependency(setup, cached):
+    a = setup
+    source = component.GitHubProductionSource()
+    commit = REMOTE_COMMIT if cached else BASE_COMMIT
+    source.discover_production_commit = Mock(return_value=commit)
+    source.fetch_stage_rows = Mock(return_value=primary_rows(57))
+    source._request_json = Mock(side_effect=AssertionError("unexpected metadata download"))
+    source.materialize_source = Mock(side_effect=AssertionError("unexpected component download"))
+    a.manager.source = source
+    if cached:
+        name = component._component_version_key(REMOTE_COMMIT, "host")
+        primary(a.manager.cache_root / "versions" / name, REMOTE_COMMIT, 57, "host")
+    for _ in range(5):
+        result = a.manager.resolve(a.base, 57)
+        assert result.commit == commit and result.season.season == 57
+    source.discover_production_commit.assert_called_once()
+    assert source.fetch_stage_rows.call_count == int(cached)
+    source._request_json.assert_not_called()
+    source.materialize_source.assert_not_called()

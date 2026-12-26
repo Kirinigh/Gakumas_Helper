@@ -178,6 +178,29 @@ def rewrite_module_specifiers(path: Path) -> None:
     path.write_text(source, encoding="utf-8", newline="\n")
 
 
+def original_source_candidate(name: str, data: bytes) -> bytes | None:
+    """Undo our Node rewrites as a hint. Only an exact Git blob match is reusable."""
+    if name == "package.json":
+        package = json.loads(data)
+        if isinstance(package, dict) and package.get("main") == package.get("exports") == "./index.js":
+            del package["main"], package["exports"]
+            return (json.dumps(package, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    elif name.endswith(".js"):
+        def restore(match: re.Match[str]) -> str:
+            specifier = match["path"]
+            if specifier.endswith("/index.js"):
+                specifier = specifier.removesuffix("/index.js")
+            elif specifier.endswith(".js"):
+                specifier = specifier.removesuffix(".js")
+            elif specifier.endswith(".json") and "/json/" in specifier:
+                specifier = specifier.removesuffix(".json").replace("/json/", "/csv/") + ".csv"
+            return match["prefix"] + specifier + match["suffix"]
+
+        source = data.decode("utf-8").replace(' with { type: "json" };', ";")
+        return RELATIVE_SPECIFIER.sub(restore, source).encode("utf-8")
+    return None
+
+
 def _read_manifest(path: Path) -> Mapping[str, object]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
