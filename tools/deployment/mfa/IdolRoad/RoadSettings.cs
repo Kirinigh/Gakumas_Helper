@@ -72,6 +72,8 @@ internal sealed class RoadSettings : StackPanel
             Value = Number("road_profile"), HorizontalAlignment = HorizontalAlignment.Stretch
         };
         bind(profile);
+        var opening = OpeningSettings(bind);
+        SearchFields.Add(opening);
         Advanced = new Expander
         {
             Name = "RoadAdvanced", Header = "高级设置", IsExpanded = false,
@@ -82,6 +84,7 @@ internal sealed class RoadSettings : StackPanel
                 Spacing = 6, Margin = new Thickness(8),
                 Children =
                 {
+                    opening,
                     Columns("Auto,*", Text("本地档案编号", 13), profile),
                     Text("同一账号使用同一编号。切换档案会重置编成选择。", 12, muted: true)
                 }
@@ -116,6 +119,47 @@ internal sealed class RoadSettings : StackPanel
         {
             if (args.Property == IsEnabledProperty && _decks.IsEnabled && this.IsAttachedToVisualTree())
                 await Reload();
+        };
+    }
+
+    private Control OpeningSettings(Action<Control> bind)
+    {
+        const string field = "road_opening";
+        (string Key, string Label, string Hint)[] choices =
+        [
+            ("deep", "四层搜索（推荐）", "更充分地学习高分走法，不同起点可能找到相似的路线。"),
+            ("mixed", "三、四层各半", "多次搜索得到相似路线时可试。走法可能更多，同样时间内最高分也可能降低。"),
+            ("legacy", "沿用旧版", "每四个任务中一个用三层，三个用二层。只恢复整局搜索配比，不保证重现旧分数。")
+        ];
+        var picker = new ComboBox
+        {
+            Name = "RoadOpening",
+            ItemsSource = choices.Select(choice => choice.Label).ToArray(),
+            SelectedIndex = Array.FindIndex(choices, choice => choice.Key == _values.GetValueOrDefault(field)),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        bind(picker);
+        var hint = Text("", 12, muted: true);
+        void Refresh() => hint.Text = picker.SelectedIndex < 0
+            ? "请选择主搜方式。" : choices[picker.SelectedIndex].Hint;
+        Refresh();
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedIndex < 0) return;
+            Refresh();
+            var key = choices[picker.SelectedIndex].Key;
+            if (key == _values.GetValueOrDefault(field)) return;
+            _values[field] = key;
+            _save();
+        };
+        return new StackPanel
+        {
+            Spacing = 5,
+            Children =
+            {
+                Text("主搜方式", 13), picker, hint,
+                Text("只影响整局搜索。切换方式无需重新锁种，同一目标下保留今日高分。", 12, muted: true)
+            }
         };
     }
 

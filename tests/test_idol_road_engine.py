@@ -73,7 +73,8 @@ def test_replay_rejects_score_star_or_instance_drift(native, wrong):
         game.verify(12, wrong)
 
 
-def test_cached_commands_and_thread_limit_reach_worker(native, monkeypatch):
+@pytest.mark.parametrize("opening", ["deep", "mixed", "legacy"])
+def test_cached_commands_and_thread_limit_reach_worker(native, monkeypatch, opening):
     game, _ = native
     commands = [dict(action=1, selects=[[1]])]
     old = game.from_commands(12, commands)
@@ -86,10 +87,11 @@ def test_cached_commands_and_thread_limit_reach_worker(native, monkeypatch):
 
     monkeypatch.setattr(worker, "events", events)
     publish = Mock(side_effect=AssertionError("must not overwrite equal score"))
-    result = search(game, 12, "stars", 2, 3, previous=old, publish=publish, check=Mock(), report=Mock())
+    result = search(game, 12, "stars", 2, 3, opening=opening, previous=old, publish=publish, check=Mock(), report=Mock())
     assert result == old
     budget = received[0]["budget"]
     assert budget["workers"] == 3 and budget["seconds"] == 2 and budget["stars"]
+    assert budget["opening"] == opening
     assert budget["previous"] == tuple(commands)
     publish.assert_not_called()
 

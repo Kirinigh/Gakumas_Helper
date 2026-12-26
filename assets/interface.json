@@ -2881,6 +2881,13 @@
           "pipeline_type": "int",
           "verify": "^([0-9]|[1-5][0-9]|6[0-4])$",
           "pattern_msg": "$偶像之路参数提示"
+        },
+        {
+          "name": "road_opening",
+          "label": "$偶像之路主搜方式",
+          "default": "deep",
+          "verify": "^(deep|mixed|legacy)$",
+          "pattern_msg": "$偶像之路主搜提示"
         }
       ],
       "pipeline_override": {
@@ -2890,7 +2897,8 @@
             "deck": "{road_deck}",
             "profile": "{road_profile}",
             "seconds": "{road_seconds}",
-            "threads": "{road_threads}"
+            "threads": "{road_threads}",
+            "opening": "{road_opening}"
           }
         }
       }

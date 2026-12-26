@@ -50,7 +50,7 @@ def _plan(store, deck, engine, options, day, check, report):
 
     report(f"从 T1 开始搜索，预算 {options.seconds} 秒")
     search(engine, seed, options.objective, options.seconds, options.threads,
-           previous=best, publish=save, check=search_check, report=report)
+           opening=options.opening, previous=best, publish=save, check=search_check, report=report)
     check()
     # A separate offline search may have improved the record in the meantime.
     return store.best(deck, day, seed, options.objective)

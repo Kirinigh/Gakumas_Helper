@@ -3,6 +3,8 @@
 import json
 from dataclasses import dataclass
 
+OPENINGS = {"deep": "四层搜索", "mixed": "三、四层各半", "legacy": "旧版二、三层配比"}
+
 
 def _mapping(value):
     if isinstance(value, str):
@@ -48,12 +50,15 @@ class Options:
     threads: int = 0
     objective: str = "score"
     relock: bool = False
+    opening: str = "deep"
 
     def __post_init__(self):
         if self.mode not in ("read", "search", "play", "auto"):
             raise ValueError("请选择有效的偶像之路运行模式")
         if self.objective not in ("score", "stars"):
             raise ValueError("请选择有效的搜索目标")
+        if not isinstance(self.opening, str) or self.opening not in OPENINGS:
+            raise ValueError("请选择有效的主搜方式")
         for key, minimum, maximum in (("layer", 0, 999), ("deck", 0, 999999999), ("profile", 1, 999999),
                                       ("seconds", 1, 99999), ("threads", 0, 64)):
             value = getattr(self, key)
@@ -86,4 +91,5 @@ class Options:
             layer=int(inputs["layer"]), deck=int(inputs["deck"]), profile=int(inputs["profile"]),
             seconds=int(inputs["seconds"]), threads=int(inputs["threads"]),
             objective=action["attach"]["objective"], relock=settings.get("enabled", False) is True,
+            opening=inputs.get("opening", "deep") if mode in ("search", "auto") else "deep",
         )

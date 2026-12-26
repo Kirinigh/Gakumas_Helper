@@ -176,12 +176,13 @@ def test_search_uses_best_verified_cache_for_replay(monkeypatch, store, document
 
     def attempt(*args, previous, publish, **kwargs):
         assert previous == route(100)
+        assert kwargs["opening"] == "mixed"
         candidate = route(new_score, 3)
         publish(candidate)
         return candidate
 
     monkeypatch.setattr(workflow, "search", attempt)
-    best = workflow._plan(store, deck, engine, Options(mode), "today", Mock(), Mock())
+    best = workflow._plan(store, deck, engine, Options(mode, opening="mixed"), "today", Mock(), Mock())
     expected = route(new_score, 3) if new_score > 100 else route(100)
     assert best == expected
     assert store.best(deck, "today", 17, "score") == expected
@@ -210,7 +211,8 @@ def test_rebind_only_unique_reordered_target():
 
 
 @pytest.mark.parametrize("bad", [dict(mode="typo"), dict(layer=-1), dict(seconds=0), dict(profile=0),
-                                 dict(threads=65), dict(threads=True), dict(objective="other")])
+                                 dict(threads=65), dict(threads=True), dict(objective="other"),
+                                 dict(opening="5"), dict(opening=None)])
 def test_invalid_parameters(bad):
     with pytest.raises(ValueError):
         Options(**{"mode": "auto", **bad})
@@ -235,12 +237,17 @@ def test_pipeline_is_opt_in_and_localized():
     execution = interface["option"]["偶像之路高分操作"]
     assert execution["default_case"] == "search" == pipeline["IdolRoadSearch"]["custom_action_param"]["mode"]
     assert interface["option"]["偶像之路重新锁种"]["default_case"] == "No"
+    settings = interface["option"]["偶像之路搜索设置"]
+    opening = next(item for item in settings["inputs"] if item["name"] == "road_opening")
+    assert opening["default"] == pipeline["IdolRoadSearchSettings"]["attach"]["opening"] == "deep"
+    assert settings["pipeline_override"]["IdolRoadSearchSettings"]["attach"]["opening"] == "{road_opening}"
     assert [case["name"] for case in execution["cases"]] == ["search", "play", "auto"]
     for entry in execution["cases"]:
         assert entry["option"] == ["偶像之路重新锁种"]
         assert entry["pipeline_override"]["IdolRoadSearch"]["custom_action_param"]["mode"] == entry["name"]
     for locale in ("zh-CN", "zh-Hant"):
         labels = json.loads((root / "lang" / (locale + ".json")).read_bytes())
+        assert all(labels[opening[k].removeprefix("$")] for k in ("label", "pattern_msg"))
         for case in [*cases.values(), *execution["cases"]]:
             assert labels[case["label"].removeprefix("$")]
 
@@ -256,6 +263,9 @@ def test_offline_task_uses_saved_deck_id_and_rejects_window_operations():
         "IdolRoadNavigate": {"custom_action_param": {"idol": "花海咲季"}},
     }
     assert Options.from_offline_task(nodes) == Options("search", "花海咲季", 27, 5, 7, 70, 8, "stars")
+    for name in ("mixed", "legacy", "deep"):
+        nodes["IdolRoadSearchSettings"]["attach"]["opening"] = name
+        assert Options.from_offline_task(nodes).opening == name
     invalid = deepcopy(nodes)
     invalid["IdolRoad"]["next"].append("IdolRoadStart")
     with pytest.raises(ValueError, match="离线任务"):
@@ -315,6 +325,9 @@ def test_read_normalized_maa_overrides():
     context = SimpleNamespace(get_node_data=nodes.get)
     options = Options.from_maa(context, SimpleNamespace(custom_action_param='{"mode":"auto"}'))
     assert options == Options("auto", "花海咲季", 27, 5, 7, 70, 8, "stars", True)
+    nodes["IdolRoadSearchSettings"]["attach"]["opening"] = "legacy"
+    assert Options.from_maa(context, SimpleNamespace(custom_action_param='{"mode":"auto"}')).opening == "legacy"
+    assert Options.from_maa(context, SimpleNamespace(custom_action_param='{"mode":"play"}')).opening == "deep"
 
 
 @pytest.fixture

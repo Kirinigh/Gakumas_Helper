@@ -20,6 +20,26 @@ use std::time::{Duration, Instant};
 // Allow slower machines to finish a pass. No improvement ends this phase early.
 const REORDER_LIMIT: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Opening {
+    #[default]
+    Deep,
+    Mixed,
+    Legacy,
+}
+
+impl Opening {
+    fn level(self, stage: &str, index: usize) -> u8 {
+        // The short branch jobs and anchored re-searches keep their original policy.
+        match (stage, self) {
+            ("opening", Self::Deep) => 4,
+            ("opening", Self::Mixed) => [4, 3][index % 2],
+            _ => [3, 2, 2, 2][index % 4],
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Budget {
     seconds: u64,
@@ -27,6 +47,8 @@ pub struct Budget {
     stars: bool,
     salt: u32,
     previous: Vec<Move>,
+    #[serde(default)]
+    opening: Opening,
 }
 
 #[derive(Clone)]
@@ -39,6 +61,7 @@ struct Planner<'a> {
     tower: &'a Tower,
     root: FastEngine,
     workers: usize,
+    opening: Opening,
     stars: bool,
     archive: Vec<Line>,
     // Star-first ranking can evict the published line from the 104 candidates
@@ -222,7 +245,7 @@ impl Planner<'_> {
                 let mut path = job.moves.clone();
                 let mut rollouts = 0;
                 if !job.state.is_finished() {
-                    let level = if index % 4 == 0 { 3 } else { 2 };
+                    let level = self.opening.level(stage, index);
                     let worker_seed = seed.wrapping_add((index as u32).wrapping_mul(701));
                     let (rank, actions, selects, count, _) = gnrpa_solve_tower(
                         &job.state,
@@ -426,6 +449,7 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
         root,
         tower,
         workers: options.workers,
+        opening: options.opening,
         stars: options.stars,
         archive: Vec::new(),
         published: Line { rank: (0, -1), moves: Vec::new() },
@@ -534,6 +558,7 @@ mod tests {
             tower: &tower,
             root,
             workers: 1,
+            opening: Opening::default(),
             stars: true,
             archive: Vec::new(),
             published: Line { rank: (0, -1), moves: vec![] },
@@ -552,6 +577,28 @@ mod tests {
         planner.reorder_published().unwrap();
         assert_eq!(planner.published.moves, best);
         assert_eq!((planner.rollouts, planner.nodes, planner.rejected), (0, 0, 0));
+    }
+
+    #[test]
+    fn presets_only_change_fresh_whole_game_jobs() {
+        let mut request = json!({"seconds":2,"workers":2,"stars":false,"salt":0,"previous":[]});
+        let levels = |stage, mode: Opening| [0, 1, 2, 3].map(|i| mode.level(stage, i));
+        let old: Budget = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(levels("opening", old.opening), [4; 4]);
+        for (value, expected) in [
+            ("deep", [4; 4]),
+            ("mixed", [4, 3, 4, 3]),
+            ("legacy", [3, 2, 2, 2]),
+        ] {
+            request["opening"] = json!(value);
+            let mode: Budget = serde_json::from_value(request.clone()).unwrap();
+            assert_eq!(levels("opening", mode.opening), expected);
+            for stage in ["turn", "refine"] {
+                assert_eq!(levels(stage, mode.opening), [3, 2, 2, 2]);
+            }
+        }
+        request["opening"] = json!("invalid");
+        assert!(serde_json::from_value::<Budget>(request).is_err());
     }
 
     #[test]

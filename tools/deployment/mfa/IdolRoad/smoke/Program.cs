@@ -168,6 +168,15 @@ internal static class Program
         decks.IsDropDownOpen = false;
         advanced.IsExpanded = true;
         Pump(550);
+        var opening = Controls<ComboBox>(main).Single(item => item.Name == "RoadOpening");
+        if (opening.SelectedIndex != 0 || settings.Data["road_opening"] != "deep")
+            throw new InvalidOperationException("Default opening must use depth four");
+        opening.SelectedIndex = 2;
+        if (settings.Data["road_opening"] != "legacy")
+            throw new InvalidOperationException("Legacy opening was lost");
+        opening.SelectedIndex = 1;
+        if (settings.Data["road_opening"] != "mixed" || settings.Data["road_deck"] != "1")
+            throw new InvalidOperationException("Opening choice changed the deck or failed to save");
         var profile = Controls<NumericUpDown>(main).Single(item => item.Name == "RoadProfile");
         profile.Value = 2;
         WaitFor(() => settings.Data["road_profile"] == "2" && settings.Data["road_deck"] == "0"
@@ -188,7 +197,10 @@ internal static class Program
             throw new InvalidOperationException("Expected search only without forced sampling");
         Click(main, "仅搜索");
         CheckOfflineMode(mode, expected: true);
-        TestOfflineSearch(SearchPipeline(mode, settings));
+        var pipeline = SearchPipeline(mode, settings);
+        if (!pipeline.Contains("mixed"))
+            throw new InvalidOperationException("Opening choice did not reach the offline pipeline");
+        TestOfflineSearch(pipeline);
         Controls<ToggleSwitch>(main).Single().IsChecked = true;
         CheckOfflineMode(mode, expected: false);
         if (operation.Index != 0 || operation.SubOptions!.Single(o => o.Name == Relock).Index != 0)
@@ -196,12 +208,22 @@ internal static class Program
         CheckRender(main, "search");
         Click(main, "仅重放");
         CheckOfflineMode(mode, expected: false);
+        advanced.IsExpanded = true;
+        Pump(400);
+        if (opening.IsEffectivelyVisible)
+            throw new InvalidOperationException("Replay exposed search presets");
+        advanced.IsExpanded = false;
         if (operation.Index != 1 || Controls<ToggleSwitch>(main).Single().IsChecked != false
             || Controls<TextBox>(main).Any(box => box.Text == "300"))
             throw new InvalidOperationException("Replay must reset relock and hide search settings");
         CheckRender(main, "replay");
         Click(main, "搜索 + 重放");
         CheckOfflineMode(mode, expected: false);
+        advanced.IsExpanded = true;
+        Pump(400);
+        if (!opening.IsEffectivelyVisible || opening.SelectedIndex != 1)
+            throw new InvalidOperationException("Opening choice did not survive a mode change");
+        advanced.IsExpanded = false;
         if (!Controls<TextBox>(main).Any(box => box.Text == "300"))
             throw new InvalidOperationException("Search budget was lost");
         main.Width = 320;
@@ -302,6 +324,7 @@ internal static class Program
         var search = (Task<bool>)run.Invoke(null, [pipeline, log, log, CancellationToken.None])!;
         WaitFor(() => search.IsCompleted, "Offline search");
         if (!search.GetAwaiter().GetResult()
+            || !messages.Any(line => line.Contains("整局主搜采用三、四层各半"))
             || !messages.Any(line => line.Contains("已复演最高分"))
             || !messages.Any(line => line.StartsWith("本次完成") && line.Contains("本次最佳")))
             throw new InvalidOperationException(string.Join(Environment.NewLine, messages));

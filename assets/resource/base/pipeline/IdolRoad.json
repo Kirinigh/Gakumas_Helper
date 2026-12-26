@@ -647,7 +647,8 @@
       "deck": 0,
       "profile": 1,
       "seconds": 300,
-      "threads": 0
+      "threads": 0,
+      "opening": "deep"
     }
   },
   "IdolRoadSampleRetryConfirm": {

@@ -602,7 +602,8 @@
      let t_count = threads.clamp(1, 32);
 @@ -740,6 +874,9 @@
      let results: Vec<(FastLine, u64, u64, bool)> = if t_count == 1 {
-         let lvl = (level as usize).min(3);
+-        let lvl = (level as usize).min(3);
++        let lvl = (level as usize).min(if reuse { 4 } else { 3 });
          let mut ctx = WorkerCtx::new(root_ref, seed, deadline, lvl, 1.0, rf_opt, objective);
 +        if reuse {
 +            remember(&mut ctx.prefixes, root_ref);

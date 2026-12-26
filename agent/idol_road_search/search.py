@@ -6,6 +6,7 @@ from contextlib import closing
 
 from . import worker
 from .engine import Route, TowerEngine
+from .options import OPENINGS
 from .seedlock import thread_count
 
 STAGES = {
@@ -19,7 +20,7 @@ STAGES = {
 
 def search(engine: TowerEngine, seed: int, objective: str, seconds: int, threads: int, *,
            previous: Route | None, publish: Callable[[Route], Route], check: Callable[[], None],
-           report: Callable[[str], None]) -> Route:
+           report: Callable[[str], None], opening: str = "deep") -> Route:
     if not 1 <= seconds <= 99999 or objective not in ("score", "stars"):
         raise ValueError("搜索时长或目标无效")
     best = previous
@@ -28,9 +29,10 @@ def search(engine: TowerEngine, seed: int, objective: str, seconds: int, threads
     # The first run retains the old planner's reproducible opening seeds.
     # Re-searching a cached route should explore a different batch.
     salt = secrets.randbits(32) if previous else 0
-    budget = dict(seconds=seconds, workers=workers, stars=objective == "stars", salt=salt, previous=prefix)
+    budget = dict(seconds=seconds, workers=workers, stars=objective == "stars", salt=salt,
+                  previous=prefix, opening=opening)
     request = dict(command="search", seed=seed, setup=engine.setup, budget=budget)
-    report(f"gakumas-engine 使用 {workers} 个线程搜索")
+    report(f"整局主搜采用{OPENINGS[opening]}，使用 {workers} 个线程")
     summary = None
     with closing(worker.events(request, check=check, timeout=seconds + 30)) as stream:
         for event in stream:
