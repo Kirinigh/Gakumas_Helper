@@ -98,6 +98,9 @@ def test_double_signature_cards_use_independent_upgrades_and_keep_memory_positio
     deck[1]["up"] = 1 - second
     with pytest.raises(ValueError, match="opening deck"):
         t._deck(dict(deck=deck), True, rank)
+    t._run["started"] = True
+    with pytest.raises(ValueError, match="changed deck"):
+        t._deck({}, True, rank)
 
 
 @pytest.mark.parametrize("second", [None, "missing", "unique"])

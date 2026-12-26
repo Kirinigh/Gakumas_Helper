@@ -925,7 +925,9 @@ class ChinaiState(Rules):
         if not raw:
             if not opening or "1" not in memories:
                 raise ValueError("deck unknown")
-            raw = initial or [*self.initial_deck, self.own_card(rank), *memories["1"]]
+            if self.history and initial is None:
+                raise ValueError("cannot reconstruct a changed deck from the opening")
+            raw = initial if self.history else [*self.initial_deck, self.own_card(rank), *memories["1"]]
         old = self._run["deck"]
         current = [self.card(row) for row in self.confirmed_deck(raw, reviewed=reviewed) if not row.get("deleted")]
         if not current:
