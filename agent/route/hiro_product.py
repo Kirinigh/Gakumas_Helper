@@ -619,6 +619,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             report.setdefault('rental_events', []).append(data)
             if data['state'] in ('verified', 'observed'):
                 report['rental'] = {k: data[k] for k in ('mode', 'support_id', 'level', 'breaks')}
+        elif data['event'] == 'hif_rental_view':
+            history = report.setdefault('rental_views', [])
+            history.append(data)
+            del history[:-48]
         if data['event'] == 'hiro_live_performance_action':
             report.setdefault('live_performance_actions', []).append(data['action'])
         if data['event'] in ('cultivation_exam_result', 'finals_round_result',
@@ -862,6 +866,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 checks = {}
                 if package:
                     from .hif_preselect import verify_start_items
+
+                    checks['package_mode'] = True
 
                     def before_charge():
                         verify_start_items(rt.screen.frame, segment, formation)

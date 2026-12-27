@@ -200,7 +200,7 @@ def test_existing_exact_card_reused_no_scan(rt):
 def test_manual_wait_does_not_open_or_replace_a_card(rt):
     gate = rt.prepare(board(), board(), None, None, board(tile(OTHER)), board(tile(OTHER)), manual=True)
     assert gate.choose() == tile(OTHER) and rt.scans == 0 and not rt.taps
-    assert [row['state'] for row in rt.events] == ['waiting', 'verified']
+    assert [row['state'] for row in rt.events if row['event'] == 'hif_rental'] == ['waiting', 'verified']
     assert rt.advance(gate) and rt.taps == [NEXT]
 
 
@@ -314,3 +314,133 @@ def test_formation_wrapper_enforces_existing_rental_even_with_next_already_enabl
         assert opening._tap_next_once(rt, rt.shot(), None, rt.enabled(None, None), 2)
         assert rt.taps == [EMPTY, NEXT]
     assert steps.check_support is original and steps.rental_pick is forbid and opening._tap_next_once is tap
+
+
+def test_manual_readback_reports_an_occupied_unreadable_slot_then_recovers(rt):
+    unreadable = board(tile(score=.715, name='PRIVATE', comment='private alias'))
+    gate = rt.prepare(board(), board(), None, *([unreadable] * 11), board(tile()), board(tile()), manual=True)
+    assert gate.choose()['support_card_id'] == TARGET and not rt.taps
+    diagnostics = [event for event in rt.events if event['event'] == 'hif_rental_view']
+    assert any(row['evidence'] == 'art' and row['score'] == .715 for row in diagnostics)
+    assert any(row.get('state') == 'unverified' and '卡面' in row['message'] for row in rt.events)
+    assert 'PRIVATE' not in str(rt.events) and 'private alias' not in str(rt.events)
+    assert rt.advance(gate) and rt.taps == [NEXT]
+
+
+@pytest.mark.parametrize('bad,code', [
+    (dict(level=None), 'level'), (dict(level=60, breaks=1), 'rank'), (dict(margin=.001), 'art'),
+    (dict(attr_icon='Vi'), 'conflict'), (dict(support_card_id='s_card-3-0123'), 'unsupported'),
+])
+def test_manual_stays_read_only_and_explains_which_condition_failed(rt, monkeypatch, bad, code):
+    monkeypatch.setattr(rental, '_MANUAL_SECONDS', 10)
+    gate = rt.prepare(board(), board(), board(tile(**bad)), manual=True)
+    with pytest.raises(Blocked, match=rental._REASONS[code]):
+        gate.choose()
+    assert not rt.taps and not rt.scans
+    assert any(row.get('state') == 'unverified' and row.get('evidence') == code for row in rt.events)
+    assert sum(event['event'] == 'hif_rental_view' for event in rt.events) <= 3
+
+
+@pytest.mark.parametrize('pending,code', [(None, 'page'), (board(), 'missing')])
+def test_long_manual_pick_reports_progress_without_clicking_the_list(rt, pending, code):
+    gate = rt.prepare(board(), board(), *([pending] * 60), board(tile()), board(tile()), manual=True)
+    assert gate.choose()['support_card_id'] == TARGET
+    notices = [e for e in rt.events if e.get('state') == 'waiting_for_return']
+    assert len(notices) == 1 and notices[0]['evidence'] == code
+    assert not rt.taps and not rt.scans
+
+
+def test_repeated_observations_never_stitch_conflicting_levels(rt):
+    gate = rt.prepare(board(), board(), board(tile(level=55)), board(tile(level=60)),
+                      board(tile(level=59)), board(tile(level=60)), board(tile(level=60)), manual=True)
+    assert gate.choose()['level'] == 60 and rt.sequence == 7
+    assert not rt.taps and not rt.scans
+
+
+def test_missing_rank_does_not_turn_an_identical_valid_level_into_a_different_card(rt):
+    gate = rt.prepare(board(), board(), board(tile()), board(tile(breaks=None)), manual=True)
+    assert gate.choose()['breaks'] == 4 and rt.sequence == 4 and not rt.taps
+
+
+def test_wait_for_next_to_light_never_replaces_or_reconfirms_a_rental(rt, monkeypatch):
+    gate = rt.prepare(board(), board(), board(tile()), manual=True)
+    check = rt.modules['runtime.opening']._next_enabled
+    monkeypatch.setattr(rt.modules['runtime.opening'], '_next_enabled',
+                        lambda f, name: check(f, name) if rt.sequence >= 6 else None)
+    assert gate.choose() == tile() and rt.sequence == 7
+    assert any(row.get('evidence') == 'disabled' for row in rt.events)
+    assert not rt.taps and rt.advance(gate) and rt.taps == [NEXT]
+
+
+def test_manual_can_recover_weak_own_art_before_borrowed_card_is_confirmed(rt):
+    weak = board(tile())
+    weak['slots'][3]['margin'] = .025
+    gate = rt.prepare(board(), board(), weak, weak, board(tile()), board(tile()), manual=True)
+    assert gate.choose()['support_card_id'] == TARGET
+    assert any(r.get('evidence') == 'own' and r['weak_slots'] == [4] for r in rt.events)
+    assert rt.sequence == 6 and not rt.taps
+
+
+def test_manual_does_not_advance_on_a_single_good_frame_after_a_card_change(rt):
+    gate = rt.prepare(board(), board(), board(tile()), board(tile(OTHER)), board(tile(OTHER)), manual=True)
+    assert gate.choose()['support_card_id'] == OTHER and rt.sequence == 5
+    rt.refresh = board(tile())
+    with pytest.raises(Blocked):
+        rt.advance(gate)
+    assert not rt.taps
+
+
+def test_only_unambiguous_current_pixels_can_recover_card_art_and_level(monkeypatch):
+    from agent.route import hif_rental_art as art
+    from agent.route import hif_rental_level as digits
+
+    image = object()
+    paths = []
+
+    def see(img, value, x, y):
+        assert img is image and (x, y) == (483, 847) and value.get('level') is None
+        paths.append('art')
+        return tile(art_recovered=True, level=None, breaks=None, rect=[485, 849, 211, 118])
+
+    def read(img, value):
+        assert img is image and value['rect'] == [485, 849, 211, 118]
+        paths.append('level')
+        return value | {'level': 60, 'breaks': 4}
+
+    monkeypatch.setattr(art, 'recover_tile', see)
+    monkeypatch.setattr(digits, 'recover_level', read)
+    result = rental.refine_tile(image, {'support_card_id': None}, 483, 847, CARDS)
+    assert paths == ['art', 'level'] and result['level'] == 60 and result['breaks'] == 4
+    assert result['art_recovered'] and result['level_recovered']
+    other = tile(OTHER, score=.705, level=None)
+    assert rental.refine_tile(image, other, 483, 847, CARDS) is other
+    assert paths == ['art', 'level', 'art']
+
+
+def test_readthrough_never_replaces_an_existing_level_with_a_requested_one(monkeypatch):
+    from agent.route import hif_rental_level as digits
+
+    monkeypatch.setattr(digits, 'recover_level', lambda img, obs: tile(level=60))
+    unreadable = tile(level=57, breaks=2)
+    recovered = rental.refine_tile(object(), unreadable, 483, 847, CARDS)
+    assert recovered == unreadable
+    assert not rental.RentalRequest('fixed', TARGET, 60, CARDS).accepts(recovered)
+
+
+@pytest.mark.parametrize('same_id,rank,accepted', [(True, 4, True), (False, 4, False), (True, 3, False)])
+def test_missing_level_can_reanchor_a_strong_but_offset_id(monkeypatch, same_id, rank, accepted):
+    from agent.route import hif_rental_art as art
+    from agent.route import hif_rental_level as digits
+
+    old = tile(level=None, rect=[483, 855, 211, 118])
+    fresh = tile(TARGET if same_id else OTHER, level=None, breaks=None, rect=[483, 859, 211, 118], art_recovered=True)
+    monkeypatch.setattr(art, 'recover_tile', lambda *_: fresh)
+    monkeypatch.setattr(digits, 'recover_level',
+                        lambda _, t: dict(t, level=60, breaks=rank) if t['rect'][1] == 859 else None)
+    result = rental.refine_tile(object(), old, 483, 847, CARDS)
+    assert rental.RentalRequest('fixed', TARGET, 60, CARDS).accepts(result) is accepted
+    assert old['level'] is None and old['rect'][1] == 855
+    if accepted:
+        assert result['rect'] == fresh['rect'] and result['level_recovered']
+    else:
+        assert result['level'] is None

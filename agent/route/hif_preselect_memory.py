@@ -10,6 +10,7 @@ import unicodedata
 from contextlib import contextmanager
 
 import cv2
+import numpy as np
 
 from agent.live_decision.hiro_runtime import hiro_module
 
@@ -74,20 +75,43 @@ def _check_heading(rt, frame, step, phase):
     raise MemoryReadError(f'当前标题与编成第 {step} 步不符，已停止。')
 
 
+def _count_text(rows, *, allow_icon=False):
+    # A full-frame read may include the small icon just left of "N/20"
+    # (see Hiro read_support_formation). The cropped read may not.
+    text = ' '.join(unicodedata.normalize('NFKC', value).strip() for _, value, _ in sorted(rows))
+    if allow_icon:
+        text = re.sub(r'^[-−]\s+', '', text)
+    match = re.fullmatch(r'([1-9]|1[0-9]|20)\s*/\s*20', text)
+    if match and all(.8 <= conf <= 1 for _, _, conf in rows):
+        return int(match[1])
+    return None
+
+
+def _cropped_count(frame, prep, roi):
+    return _count_text([(row.rect.x1, row.text, row.conf) for row in prep.screen_texts(frame.img, roi)])
+
+
+def _whole_count(frame, roi):
+    x, y, w, h = roi
+    whole = [(left, raw, conf) for raw, conf, (left, top, right, bottom) in frame.boxes
+             if x <= (left + right) / 2 <= x + w and y <= (top + bottom) / 2 <= y + h]
+    return _count_text(whole, allow_icon=True)
+
+
 def _saved_number(rt, frame, step, prep, phase):
     _check_heading(rt, frame, step, phase)
     # This is the opening's count box, not the formation menu's bottom row.
     # Keep the slash and denominator. Never parse "920" as a page number.
     roi = prep.box('Produce.BoxSetCountIndicator').xywh
-    rows = sorted(prep.screen_texts(frame.img, roi), key=lambda row: row.rect.x1)
-    text = ' '.join(unicodedata.normalize('NFKC', row.text).strip() for row in rows)
-    match = re.fullmatch(r'([1-9]|1[0-9]|20)\s*/\s*20', text)
-    if not match or not all(.8 <= row.conf <= 1 for row in rows):
+    number = _cropped_count(frame, prep, roi)
+    if number is None:
         _set_view(rt, step, phase, 'set_number_unreadable', [str(step)])
         raise MemoryReadError('未能确认左侧套组编号和「/20」。')
-    number = int(match[1])
     # Ignore unrelated counters (e.g. 親愛度). Full-frame OCR can miss the
     # numerator or include a leading icon, but a contradictory number blocks.
+    if _whole_count(frame, roi) not in (None, number):
+        _set_view(rt, step, phase, 'set_number_conflict', [str(step)])
+        raise MemoryReadError('套组编号的两次识别结果冲突。')
     x, y, w, h = roi
     for raw, _, (left, top, right, bottom) in frame.boxes:
         if not (x <= (left + right) / 2 <= x + w and y <= (top + bottom) / 2 <= y + h):
@@ -218,8 +242,14 @@ def _safe_screen(frame):
 def _overview(frame):
     _safe_screen(frame)
     nav = hiro_module('runtime.nav')
-    if nav.find(frame, STEP) is not None:
-        return nav.find(frame, NEXT)
+    if nav.find(frame, STEP, region=_HEADING_REGION) is not None:
+        if nav.find(frame, 'Produce.TextAPInsufficient') is not None or any(
+                nav.find(frame, 'Produce.TextStepIndicator' + other, region=_HEADING_REGION) is not None
+                for other in ('1', '2', '4Or2')):
+            raise MemoryReadError('第 3 步回忆标题与当前页面不一致。')
+        button = nav.find(frame, NEXT)
+        if button is not None and hiro_module('vision.ui_templates').primary_button_enabled(frame.img, button):
+            return button
     return None
 
 
@@ -228,7 +258,10 @@ def _slots(frame, set_no):
         raise MemoryReadError('未确认第 3 步回忆编成页及「次へ」')
     check = hiro_module('produce.formation_check')
     numbers = {check.memory_set_number([(text, box)]) for text, _, box in frame.boxes} - {None}
-    if type(set_no) is not int or not 1 <= set_no <= 20 or numbers != {set_no}:
+    prep = hiro_module('produce.prep_steps')
+    roi = prep.box('Produce.BoxSetCountIndicator').xywh
+    if (type(set_no) is not int or not 1 <= set_no <= 20 or numbers - {set_no}
+            or _whole_count(frame, roi) != set_no or _cropped_count(frame, prep, roi) != set_no):
         raise MemoryReadError('回忆套组号不明或与配置不符')
     seen = hiro_module('vision.memory_icons').read_step3_icons(frame.img)
     if [row.get('slot') for row in seen] != list(range(4)) or any(type(row['slot']) is not int for row in seen):
@@ -324,6 +357,96 @@ def _wait_page(rt, picker, target=None):
     raise MemoryReadError(f'未确认回忆选择页及详情页码{f" {target}/2" if target else ""}')
 
 
+def _read_abilities(picker, frame):
+    """Read a full-width HIF effect separately from the two-column ordinary tiles."""
+    memory = hiro_module('vision.memory')
+    boxes = frame.boxes
+    details = memory.read_ability_page(frame.img, [(text, box) for text, _, box in boxes])
+    if details.get('ability_truncated') or any(tile.get('truncated') for tile in details['stats']):
+        raise MemoryReadError('回忆能力被截断。')
+    banner = details.get('ability')
+    body, tiles = [], []
+    badge = False
+    for text, score, box in boxes:
+        x1, y1, x2, y2 = box
+        cy = (y1 + y2) // 2
+        value = re.sub(r'\s+', '', unicodedata.normalize('NFKC', text))
+        if not 120 <= cy <= 515:
+            continue
+        if not banner or not memory.PANEL_Y[0] <= cy <= memory.ABILITY_Y[1]:
+            if re.search(r'試験[ごこ]とに|H\.?I\.?F|以降\d+回まで', value):
+                raise MemoryReadError('HIF 能力缺少完整横幅或跨越了普通能力区域。')
+            tiles.append((text, score, box))
+            continue
+        if (not .8 <= score <= 1 or not memory.PANEL_Y[0] <= y1 < y2 <= memory.ABILITY_Y[1]
+                or not 0 <= x1 < x2 <= 720):
+            raise MemoryReadError('HIF 能力横幅位置或读数不可靠。')
+        if x1 < 140:
+            if badge or x2 > 140 or value not in ('H.I.F', 'HIF', 'H.I.F専用'):
+                raise MemoryReadError('HIF 能力标识不明确。')
+            badge = True
+        else:
+            body.append((cy, value))
+    abilities = picker.read_ability_page(tiles)
+    if banner:
+        body.sort()
+        printed = ''.join(value for _, value in body)
+        # Never complete a suffix from the master. The full text still has
+        # to identify one HIF skill in MemorySkills.read before it is usable.
+        if (any(not 12 <= b[0] - a[0] <= memory.LINE_PITCH_MAX for a, b in zip(body, body[1:]))
+                or printed != re.sub(r'\s+', '', unicodedata.normalize('NFKC', banner))
+                or not re.fullmatch(r'試験ごとに、以降[1-9][0-9]*回まで、.+使用後、.+', printed)
+                or any(printed.count(mark) > 1 for mark in ('試験ごとに', 'H.I.F専用', '重複発動不可'))
+                or re.search(r'もっとみる|\.\.\.|(?<!重複)発動不可', printed)
+                or any(printed.endswith(row['text'].rstrip('.')) for row in abilities)):
+            raise MemoryReadError('HIF 能力横幅不完整或内容冲突。')
+        # Keep the effect in Hiro's content key as well as the independent
+        # banner field. Do not pass split banner fragments to the tile parser.
+        abilities = [dict(text=printed, disabled=False), *abilities]
+    if not abilities:
+        raise MemoryReadError('未读到回忆能力')
+    return dict(abilities=abilities, ability=banner, ability_truncated=details.get('ability_truncated'))
+
+
+def _custom_icon_matches(icons, memory, crop, read, expected):
+    """A custom badge can cover part of the rendered icon's comparison window.
+
+    Only recheck a unique first-place candidate that also matched the printed
+    title and the physical slot. Do not correct a different candidate or use a
+    lower score threshold. Every alternative artwork remains in the search.
+    """
+    if (read.get('method') != 'render' or read.get('card') != expected or not expected
+            or crop.shape != (148, 148, 3) or crop.dtype != np.uint8):
+        return False
+    limit, margin = icons.THRESHOLDS['render']
+    if (read.get('margin') or 0) < margin or cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).std() < icons.MIN_STD:
+        return False
+    index = icons._render_index()
+    if index is None:
+        return False
+    _, keys, templates, mask = index
+    if len(keys) != len(templates) or len(keys) < 2 or mask.shape != (icons.ICON, icons.ICON):
+        return False
+    x1, y1, x2, y2 = memory.CARD_ICON
+    top, bottom, left, right = memory.CUSTOM_BOX
+    dx, dy = icons.DETAIL_ICON[:2]
+    ys, xs = np.nonzero(mask)
+    scale = crop.shape[0] / icons.ICON
+    keep = (((ys + 1) * scale + dy <= y1 + top * (y2 - y1))
+            | (ys * scale + dy >= y1 + bottom * (y2 - y1))
+            | ((xs + 1) * scale + dx <= x1 + left * (x2 - x1))
+            | (xs * scale + dx >= x1 + right * (x2 - x1)))
+    if not len(keep) or keep.mean() < .70:
+        return False
+    query = icons._lab(cv2.resize(crop, mask.shape, interpolation=cv2.INTER_AREA))[mask][keep]
+    distance = np.linalg.norm(templates[:, keep] - query[None], axis=2).mean(axis=1)
+    same = np.asarray(keys) == expected
+    if not same.any() or same.all() or not np.isfinite(distance).all():
+        return False
+    best = float(distance[same].min())
+    return best <= limit and float(distance[~same].min()) - best >= margin
+
+
 def _entry(picker, pages, expected):
     memory = hiro_module('vision.memory')
     icons = hiro_module('vision.memory_icons')
@@ -336,19 +459,16 @@ def _entry(picker, pages, expected):
     if not card or card != row.get('card') or icons.card_key(card['card_id']) != expected:
         raise MemoryReadError('详情卡名或强化与回忆槽位不符')
     x1, y1, x2, y2 = icons.DETAIL_ICON
-    icon = icons.read_icon(first.img[y1:y2, x1:x2])
-    if not icon.get('known') or icon.get('card') != expected:
+    crop = first.img[y1:y2, x1:x2]
+    icon = icons.read_icon(crop)
+    customized = memory._customized(first.img)
+    if icon.get('card') != expected or not (icon.get('known') or
+            customized is True and _custom_icon_matches(icons, memory, crop, icon, expected)):
         raise MemoryReadError('详情大图标与回忆槽位不符')
     if row.get('timing') not in ('start', 'mid'):
         raise MemoryReadError('未确认回忆赠牌发放时机')
-    abilities = picker.read_ability_page(second.boxes)
-    if not abilities:
-        raise MemoryReadError('未读到回忆能力')
-    details = memory.read_ability_page(second.img, [(text, box) for text, _, box in second.boxes])
-    if any(tile.get('truncated') for tile in details['stats']):
-        raise MemoryReadError('回忆普通能力被截断')
-    return dict(**row, stats=picker.read_stats(first.boxes), customized=memory._customized(first.img),
-                abilities=abilities, ability=details['ability'], ability_truncated=details['ability_truncated'])
+    return dict(**row, stats=picker.read_stats(first.boxes), customized=customized,
+                **_read_abilities(picker, second))
 
 
 def _inspect(rt, frame, row, set_no, reference):

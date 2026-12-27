@@ -243,7 +243,12 @@ def opening_review(battle):
     if advisor is None or getattr(battle, 'recovered_position', None) is not None:
         return None
     state = battle.session.state
-    if (not {'produce.deck', 'produce.deck_size'}.intersection(state.pending_review)
+    # A verified daily deck does not certify the current combat zones, the
+    # opening hand or its temporary support upgrades. Only OpeningReview.apply
+    # binds those observations to a complete native deck for the strict package.
+    package = getattr(advisor, 'package_mode', False) is True
+    if (not package
+            and not {'produce.deck', 'produce.deck_size'}.intersection(state.pending_review)
             and state.field_status.get('produce.deck') == 'verified' and advisor.opening is None):
         return None
     if (getattr(battle, 'opening_panel', None) or {}).get('current_turn') not in (None, 1):
@@ -251,8 +256,11 @@ def opening_review(battle):
     device = hiro_module('devices.active').device
     plan = f'ProducePlanType_Plan{PLAN_CODES[battle.loadout.idol.plan.value] - 1}'
     deck = hiro_module('vision.deck')
+    # Package review is required on every fresh exam. Do not implicitly opt
+    # the user into Hiro's optional, separate archive of raw deck screenshots.
+    capture_dir = None if package else battle.session.trace.dir / 'exam-deck'
     with _replace(deck, 'read_card_grid', _badge_grid(battle, advisor.tracker, deck)):
-        review = _review_hif_deck(battle.session.trace.dir / 'exam-deck', plan, shoot=device.screenshot,
+        review = _review_hif_deck(capture_dir, plan, shoot=device.screenshot,
                                   click=device.click, swipe=device.swipe)
     if review['opened'] and not review['closed']:
         raise ValueError('Hiro did not confirm closing the HIF deck panel')
@@ -279,6 +287,17 @@ def opening_review(battle):
         battle.log(dict(event='chinai77_exam_review', exam=battle.label, status='partial',
                         problems=review['problems'], unread=unread))
         return None
+    if package:
+        # Deck size alone cannot attest a physical deal. The public merged
+        # zones and their counters must agree, including empty off-hand zones.
+        observed = [card for group in zones.values() for card in group['cards']]
+        if (not review['opened'] or not review['closed'] or not {'hand', 'deck', 'grave'} <= zones.keys()
+                or len(cards) != page.get('total_cards')
+                or any(group['count'] != len(group['cards']) or not group.get('aligned') for group in zones.values())
+                or any(type(c.get('customized')) is not bool for c in observed)
+                or Counter(map(_form, observed)) != Counter(map(_form, cards))):
+            battle.log(dict(event='chinai77_exam_review', exam=battle.label, status='unverified_zones'))
+            return None
     hand = zones['hand']['cards']
     rows = tuple(dict(card_id=cid, upgrade=up, customized=custom)
                  for cid, up, custom in sorted(map(_form, cards)))

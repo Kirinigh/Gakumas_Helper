@@ -219,8 +219,8 @@ def test_success_stable_single_taps_no_personal_data(game):
     assert game.taps == [(360, 638), DECIDE] and game.decided
     assert result['support_card_id'] == TARGET and result['level'] == 60
     assert 'PRIVATE' not in json.dumps([result, game.events])
-    assert [e['state'] for e in game.events] == ['searching', 'selecting']
-    assert all(e['event'] == 'hif_rental' for e in game.events)
+    assert [e['state'] for e in game.events if e['event'] == 'hif_rental'] == ['searching', 'selecting']
+    assert all(e['event'] in ('hif_rental', 'hif_rental_view') for e in game.events)
 
 
 def test_already_selected_does_not_toggle(game):
@@ -383,6 +383,213 @@ def test_swipe_blocked_when_capture_changes_during_checkpoint(game):
     with pytest.raises(Blocked, match='滑动前'):
         game.run()
     assert not game.actions
+
+
+def animate(game, frames):
+    """Each dictionary entry describes a new observation before the guard may dispatch."""
+    original = game.shot
+
+    def shot():
+        action = frames.get(game.raw_device.sequence + 1)
+        if callable(action):
+            action()
+        elif action is not None:
+            game.pages[game.position] = action
+        return original()
+
+    game.screen.shot = game.shot = shot
+
+
+def evidence(game):
+    return [e['evidence'] for e in game.events if e['event'] == 'hif_rental_view']
+
+
+def test_relocate_after_inertia_without_a_stale_coordinate(game):
+    animate(game, {2: [offer(y=682)], 3: [offer(y=708)], 4: [offer(y=709)]})
+    assert game.run()['support_card_id'] == TARGET
+    assert game.taps == [(360, 739), DECIDE]
+    assert 'moving' in evidence(game)
+    assert [e['frame'] for e in game.events if e.get('evidence') == 'dispatched'] == [4, 6]
+
+
+def test_plv_anchor_is_independent_of_art_matcher_rectangle_jitter(game):
+    a, b = offer(), offer()
+    a['card']['rect'] = [36, 600, 211, 118]
+    b['card']['rect'] = [52, 616, 211, 118]
+    animate(game, {1: [a], 2: [b]})
+    game.run()
+    assert game.taps == [(360, 638), DECIDE] and game.raw_device.sequence == 4
+
+
+def test_every_matcher_offset_uses_the_same_anchored_reference(game):
+    frame = game.shot()
+    rows = [offer() for _ in range(81)]
+    shifts = [(dx, dy) for dx in range(-8, 9, 2) for dy in range(-8, 9, 2)]
+    for row, (dx, dy) in zip(rows, shifts, strict=True):
+        row['card']['rect'] = [44+dx, 608+dy, 211, 118]
+    reference = scan._art(frame, rows[0])
+    for row in rows:
+        assert scan._visible(row) and np.array_equal(scan._art(frame, row), reference)
+        assert scan._difference(frame, row, rows[0], reference) is None
+
+
+def test_constant_template_with_dynamic_border_is_not_identity_evidence(game):
+    frame = game.shot()
+    row = offer()
+    art = np.full((18, 64), 90, np.uint8)
+    art[:2, :] = 255
+    assert art.std() > 5
+    assert scan._difference(frame, row, row, art) == 'art_changed'
+
+
+def test_no_permission_to_retry_if_the_sdk_loses_its_receipt(game):
+    game.after = 'lost_decision'
+    with pytest.raises(Blocked, match='不重试'):
+        game.run()
+    assert game.taps == [(360, 638), DECIDE]
+    assert [(v['phase'], v['evidence']) for v in game.events if v['event'] == 'hif_rental_view'][-2:] == [
+        ('confirm_guard', 'authorized'), ('stopped', 'observation_or_dispatch_failed')]
+
+
+@pytest.mark.parametrize('temporary', [
+    [offer(OTHER)], [offer(covered=True)], [offer(level=None)], [offer(level=49)],
+    [offer(breaks=None)], [offer(breaks=3)], [offer(), offer(y=625)],
+])
+def test_transient_absence_or_conflict_requires_the_new_visible_offer_twice(game, temporary):
+    animate(game, {2: temporary, 3: [offer(y=736)], 4: [offer(y=737)]})
+    result = game.run()
+    assert game.taps == [(360, 767), DECIDE] and len(game.actions) == 2
+    assert result['level'] == 60 and result['breaks'] == 4
+
+
+def test_low_level_at_first_read_is_not_a_confirmed_candidate(game):
+    animate(game, {1: [offer(level=None)], 2: [offer(level=None)], 3: [offer(y=711)]})
+    assert game.run()['level'] == 60
+    assert game.taps == [(360, 741), DECIDE] and len(game.actions) == 2
+
+
+def test_initial_and_intermediate_toolbar_transition_requires_two_new_observations(game):
+    animate(game, {
+        2: lambda: setattr(game, 'buttons', 0), 4: lambda: setattr(game, 'buttons', 1),
+        7: lambda: setattr(game, 'fault', 'no_toolbar'), 8: lambda: setattr(game, 'fault', None),
+    })
+    game.run()
+    assert game.taps == [(360, 638), DECIDE]
+    assert [e['frame'] for e in game.events if e.get('evidence') == 'dispatched'] == [5, 9]
+
+
+def test_back_to_front_reordering_with_equal_instances_does_not_use_player_name(game):
+    first, second = offer(), offer(y=795)
+    first['player'], second['player'] = 'PRIVATE-SAME-A', 'PRIVATE-SAME-B'
+    animate(game, {1: [first, second], 2: [second, first]})
+    game.run()
+    assert game.taps == [(360, 638), DECIDE]
+    assert 'PRIVATE' not in json.dumps(game.events)
+
+
+def test_new_best_identical_card_on_reordered_screen_requires_own_stable_reads(game):
+    animate(game, {1: [offer(level=55), offer(OTHER, y=790)],
+                   2: [offer(level=55), offer(y=790)]})
+    assert game.run()['level'] == 60
+    assert game.taps == [(360, 820), DECIDE]
+    assert [e['frame'] for e in game.events if e.get('evidence') == 'dispatched'] == [3, 5]
+
+
+def test_reordering_after_selection_waits_for_fresh_matching_highlight(game):
+    animate(game, {3: [offer(OTHER, selected=True), offer(y=791)],
+                   4: [offer(OTHER), offer(y=735, selected=True)],
+                   5: [offer(OTHER), offer(y=780, selected=True)],
+                   6: [offer(OTHER), offer(y=777, selected=True)]})
+    game.run()
+    assert game.taps == [(360, 638), DECIDE]
+    assert 'different_card' in evidence(game)
+    assert [e['frame'] for e in game.events if e.get('evidence') == 'dispatched'] == [2, 6]
+
+
+@pytest.mark.parametrize('loss', [dict(level=None), dict(breaks=None), dict(covered=True)])
+def test_lost_metadata_after_tap_does_not_retry_or_skip_the_highlight(game, loss):
+    animate(game, {4: [offer(selected=True, **loss)], 5: [offer(selected=True)]})
+    game.run()
+    assert game.taps == [(360, 638), DECIDE] and game.raw_device.sequence == 6
+
+
+@pytest.mark.parametrize('conflict', [dict(sid=OTHER), dict(level=55), dict(breaks=3)])
+def test_known_postselection_conflict_never_confirms_a_different_instance(game, conflict):
+    animate(game, {3: [offer(selected=True, **conflict)]})
+    with pytest.raises(Blocked):
+        game.run()
+    assert game.taps == [(360, 638)] and not game.decided
+    assert evidence(game)[-1] == 'unconfirmed_selection'
+
+
+@pytest.mark.parametrize('phase,guard_frame', [('choose', 3), ('confirm', 5)])
+def test_one_guard_refresh_can_reacquire_motion_but_not_repeat_an_input(game, phase, guard_frame):
+    game.change = (phase, 'move')
+    animate(game, {guard_frame: lambda: setattr(game, 'change', None)})
+    game.run()
+    expected = (360, 659) if phase == 'choose' else (360, 638)
+    assert game.taps == [expected, DECIDE]
+    assert 'moving' in evidence(game)
+
+
+def test_persistent_inertia_can_neither_escape_deadline_nor_force_a_click(game):
+    animate(game, {n: [offer(y=(700 if n % 2 else 790))] for n in range(1, 100)})
+    with pytest.raises(Blocked):
+        game.run()
+    assert not game.actions and game.clock() <= 25
+    assert evidence(game)[-1] in ('unstable_candidate', 'timeout')
+
+
+def test_genuine_vanish_resumes_search_only_after_bounded_observation(game):
+    game.pages = [[offer(OTHER)], [offer()]]
+    game.position = 1
+    animate(game, {2: [offer(OTHER)], 7: [offer(y=765)]})
+    game.run()
+    assert game.taps == [(360, 795), DECIDE]
+    assert [op for op, _ in game.actions] == ['swipe', 'tap', 'tap']
+    assert game.raw_device.sequence == 10
+
+
+def test_diagnostic_fields_are_bounded_even_on_ocr_failure(game):
+    game.fault = 'ocr_error'
+    with pytest.raises(Blocked):
+        game.run()
+    assert game.events[-1] == dict(event='hif_rental_view', phase='stopped',
+                                  evidence='observation_or_dispatch_failed', frame=1, swipes=0)
+    assert 'PRIVATE' not in json.dumps(game.events)
+
+
+def test_example_0064_vi_full_level_recovers_only_using_the_current_visible_anchor(game, monkeypatch):
+    from agent.route import hif_rental
+
+    sid = 's_card-3-0064'
+    name = 'いつも頑張ってるね。'
+    request = hif_rental.RentalRequest('fixed', sid, 60, {sid: hif_rental.Card(name, 'Vi', (40, 45, 50, 55, 60))})
+    calls = []
+
+    def wanted(y, *, level=60, identified=True, visible=True):
+        row = offer(sid, y=y, level=level, covered=not visible)
+        row['card'].update(attr='Vi', attr_icon='Vi', type='SupportCardType_Visual', name=name)
+        if not identified:
+            row['card'].update(support_card_id=None, score=.35, margin=.01, name=None, breaks=None)
+        return row
+
+    def refine(image, tile, x, y, cards):
+        assert x == 44 and cards is request.cards and image is game.screen.frame.img
+        calls.append((x, y))
+        expected = wanted(y)['card']
+        return dict(expected, rect=[38, y-2, 205, 115], art_recovered=True)
+
+    monkeypatch.setattr(hif_rental, 'refine_tile', refine, raising=False)
+    animate(game, {
+        1: [wanted(565, visible=False, level=None), wanted(775, level=None, identified=False)],
+        2: [offer(OTHER), wanted(754, level=None)],
+        3: [wanted(565, level=50), wanted(755)],
+    })
+    result = game.run(request)
+    assert request.accepts(result) and result['breaks'] == 4
+    assert calls == [(44, 775), (44, 754)]
+    assert game.taps == [(360, 785), DECIDE]
 
 
 def test_bundled_hiro_reader_detects_independent_marks_and_shifted_button(monkeypatch):

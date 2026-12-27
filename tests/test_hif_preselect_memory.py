@@ -92,7 +92,7 @@ class Game:
 
     def _capture(self):
         if self.page == 0:
-            return NS(img=self.image, boxes=[(f'{self.number}/20', 1, (10, 30, 75, 80))], has_dialog=False, step=3)
+            return NS(img=self.image, boxes=[(f'{self.number}/20', 1, (67, 654, 137, 684))], has_dialog=False, step=3)
         image = np.zeros_like(self.image)
         image[586:704, 35:245] = self.tiles[self.slot if self.fault != 'wrong-art' else 3]
         boxes = [(str(self.page) + '/2', 1, (340, 510, 380, 540))]
@@ -123,6 +123,10 @@ class Game:
             assert exact and region[2] < 360 and text == 'キャンセル'
             return CANCEL if text in [box[0] for box in boxes] else None
 
+        def counter(image, roi):
+            assert roi == (66, 651, 73, 35)
+            return [NS(text=f'{self.number}/20', conf=.99, rect=NS(x1=67))]
+
         def roi_diff(a, b, rect):
             x, y, w, h = rect
             return cv2.absdiff(a[y:y + h, x:x + w], b[y:y + h, x:x + w]).mean()
@@ -140,18 +144,22 @@ class Game:
         support = dict(view='step2', slots=team[:5], rental=dict(tile=team[5]))
         return {
             'produce.memory_picker': picker,
-            'produce.formation_check': NS(memory_set_number=lambda texts: int(texts[0][0].split('/')[0])),
+            'produce.prep_steps': NS(box=lambda _: NS(xywh=(66, 651, 73, 35)), screen_texts=counter),
+            'produce.formation_check': NS(memory_set_number=lambda texts: int(texts[0][0][:-3])
+                                          if texts[0][0].endswith('/20') and texts[0][0][:-3].isdigit() else None),
             'produce.formation_writer': NS(STEP3_SLOTS=SLOTS),
             'produce.formation_steps': NS(check_memory_set=lambda *_a, **_kw: None, check_support=lambda _: None),
             'produce.ops': NS(find_text=find_text, roi_diff=roi_diff, ROI_DIFF_THRESHOLD=12),
             'produce.rental': NS(_tap_and_decide=lambda *_: True),
-            'runtime.nav': NS(find=lambda f, name: NS(rect=NS(center=ADVANCE)) if f.step == 3 else None),
+            'runtime.nav': NS(find=lambda f, name, **kwargs: NS(rect=NS(center=ADVANCE))
+                              if f.step == 3 and name in (reader.STEP, reader.NEXT) else None),
             'runtime.opening': NS(_tap_next_once=advance),
             'runtime.loop': NS(ResumeBlocked=RuntimeError),
             'vision.memory_icons': icons,
             'vision.memory': NS(_customized=lambda _: False,
                                 read_ability_page=lambda *_: dict(ability=None, ability_truncated=False, stats=[])),
             'vision.deck': NS(card_from_name=lambda name: _card(name) if name != '?' else None),
+            'vision.ui_templates': NS(primary_button_enabled=lambda *_: self.fault != 'disabled-next'),
             'vision.support_screens': NS(read_support_formation=lambda _: support),
         }
 
@@ -284,6 +292,38 @@ def test_untrusted_ocr_error_never_appears_in_the_message(game):
         run(game)
     assert 'untrusted' not in str(exc.value)
     assert game.taps == [SLOTS[0], NEXT] and not game.confirmed and game.advanced == [2]
+
+
+@pytest.mark.parametrize('words', [['14/20'], ['14', '/20'], ['- 14/20'], ['14', '／', '２０']])
+def test_final_count_allows_separate_marker_boxes_only_in_the_counter_region(game, words):
+    frame = game.shot()
+    frame.boxes = [(word, .99, (67 + i*20, 653, 85 + i*20, 683)) for i, word in enumerate(words)]
+    assert reader._slots(frame, 14) == game.seen
+    frame.boxes = [(word, .99, (67 + i*20, 80, 85 + i*20, 92)) for i, word in enumerate(words)]
+    with pytest.raises(reader.MemoryReadError, match='套组号'):
+        reader._slots(frame, 14)
+
+
+@pytest.mark.parametrize('words', [['13', '/20'], ['14', '/30'], ['-14/20'], ['1', '4/20'], ['1420'], ['14/20', '14/20']])
+def test_final_count_rejects_conflicting_and_ambiguous_full_frame_reads(game, words):
+    frame = game.shot()
+    frame.boxes = [(word, .99, (67 + i*20, 653, 85 + i*20, 683)) for i, word in enumerate(words)]
+    with pytest.raises(reader.MemoryReadError, match='套组号'):
+        reader._slots(frame, 14)
+
+
+def test_valid_full_frame_counter_and_wrong_cropped_number_do_not_confirm(game):
+    frame = game.shot()
+    game.number = 13
+    with pytest.raises(reader.MemoryReadError, match='套组号'):
+        reader._slots(frame, 14)
+
+
+def test_disabled_next_is_not_a_ready_memory_page(game):
+    game.fault = 'disabled-next'
+    with pytest.raises(ValueError, match='HIF 回忆：'):
+        run(game)
+    assert not game.taps and not game.confirmed and game.advanced == [2]
 
 
 LEFT, RIGHT = (14, 832), (702, 832)
