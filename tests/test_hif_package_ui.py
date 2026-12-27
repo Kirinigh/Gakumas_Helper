@@ -1,0 +1,121 @@
+"""The local strategy package is an explicit, full-campaign option only."""
+
+import re
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1] / "assets"
+
+
+def load(name):
+    return json.loads((ROOT / name).read_bytes())
+
+
+def active_settings(variant, selections):
+    """Expand only active options over a fresh base, keeping hidden values in the preset."""
+    task = load(f"tasks/{variant}.json")
+    options = load("tasks/produce.json")["option"] | task["option"]
+    nodes = load("resource/base/pipeline/ProduceHifAdvance.json")
+    visible = set()
+
+    def visit(names):
+        for name in names:
+            visible.add(name)
+            option = options[name]
+            values = {}
+            if option.get("type") == "input":
+                for field in option["inputs"]:
+                    values[field["name"]] = selections.get(name, {}).get(field["name"], field["default"])
+            choice = selections.get(name, option.get("default_case"))
+            case = next((c for c in option.get("cases", ()) if c["name"] == choice), {})
+            for current in (option, case):
+                for key, override in current.get("pipeline_override", {}).items():
+                    if "attach" in override:
+                        data = nodes.setdefault(key, {}).setdefault("attach", {})
+                        for k, value in override["attach"].items():
+                            data[k] = value.format(**values) if isinstance(value, str) else value
+                visit(current.get("option", ()))
+
+    visit(task["task"][0]["option"])
+    return visible, {key: node.get("attach", {}) for key, node in nodes.items()}
+
+
+@pytest.mark.parametrize("variant", ["produce", "produce_cn"])
+def test_package_overrides_are_isolated_from_saved_chinai_and_custom_options(variant):
+    preset = {
+        "培育难度": "HIF Hiro 全流程",
+        "HIF 全程方案": "local-package",
+        "HIF 千奈资料": {"potential_rank": "1"},
+        "HIF 千奈培育菜单": "hif8",
+        "HIF 千奈出牌方式": "hybrid",
+        "HIF 选拔出牌策略": "recommended",
+        "HIF Hiro 本战策略": "快速",
+    }
+    visible, options = active_settings(variant, preset)
+    assert "HIF 本机策略包" in visible
+    assert visible.isdisjoint({"HIF 千奈资料", "HIF 千奈出牌方式", "HIF 千奈培育菜单", "HIF 选拔出牌策略", "HIF Hiro 本战策略"})
+    assert options["ProduceChinaiMenuSettings"] == {"model": "package", "hif_package_id": "sora-hif11"}
+    assert options["ProduceChinaiBattleSettings"] == {"engine": "package", "strict": True}
+    assert options["ProduceHiroHifFinalsSettings"]["chinai_potential_rank"] == ""
+    assert options["ProduceHifQualifierBattleSettings"] == {"algorithm": "chinai-77"}
+    assert options["ProduceHiroRewardSettings"] == {"policy": "hiro"}
+
+    preset["HIF 本机策略包"] = {
+        "hif_package_id": "idol_2-kit", "dearness_level": "37", "limit_rank": "4", "potential_rank": "0",
+        "panel_04": "5", "panel_06": "6",
+    }
+    _, options = active_settings(variant, preset)
+    assert options["ProduceChinaiMenuSettings"] == {"model": "package", "hif_package_id": "idol_2-kit"}
+    assert options["ProduceHiroHifFinalsSettings"] == {
+        "battle_policy": "chinai-77", "chinai_level_limit_rank": "4", "chinai_potential_rank": "0",
+        "chinai_dearness_level": "37", "chinai_panel_04": "5", "chinai_panel_06": "6",
+    }
+
+    visible, options = active_settings(variant, preset | {"HIF 全程方案": "chinai-77"})
+    assert "HIF 本机策略包" not in visible
+    assert options["ProduceChinaiMenuSettings"] == {"model": "hif8"}
+    assert options["ProduceChinaiBattleSettings"] == {"engine": "hybrid"}
+    assert options["ProduceHiroHifFinalsSettings"]["chinai_potential_rank"] == "1"
+
+    visible, options = active_settings(variant, preset | {"HIF 全程方案": "custom"})
+    assert "HIF 本机策略包" not in visible
+    assert options["ProduceChinaiMenuSettings"] == {"model": "legacy"}
+    assert options["ProduceChinaiBattleSettings"] == {"engine": "solver"}
+    assert options["ProduceHifQualifierBattleSettings"] == {"algorithm": "recommended"}
+    assert options["ProduceHiroHifFinalsSettings"] == {"battle_policy": "fast"}
+
+    visible, options = active_settings(variant, preset | {"培育难度": "HIF（提前支持）", "HIF 推进模式": "HIF ChinAI 77"})
+    assert "HIF 本机策略包" not in visible
+    assert options["ProduceChinaiMenuSettings"] == {"model": "legacy"}
+    assert options["ProduceChinaiBattleSettings"] == {"engine": "hybrid"}
+
+
+def test_package_input_uses_a_single_local_id_and_compatible_account_fields():
+    options = load("tasks/produce.json")["option"]
+    field, *account = options["HIF 本机策略包"]["inputs"]
+    assert account == options["HIF 千奈资料"]["inputs"]
+    assert field["name"] == "hif_package_id" and field["pipeline_type"] == "string"
+    check = re.compile(field["verify"])
+    for valid in (field["default"], "1", "idol_2-kit", "a" * 64, "con-1"):
+        assert check.fullmatch(valid)
+    for invalid in ("", "_abc", "-abc", "a" * 65, "hif 11", "a\n", "Upper", "idol/v1", "a.b",
+                    "con", "prn", "nul", "aux", "com1", "lpt9"):
+        assert not check.match(invalid)
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "zh-Hant"])
+def test_package_ui_has_localized_fields_and_operation_warnings(language):
+    options = load("tasks/produce.json")["option"]
+    case, = (c for c in options["HIF 全程方案"]["cases"] if c["name"] == "local-package")
+    option = options["HIF 本机策略包"]
+    texts = load(f"lang/{language}.json")
+    for item in (case, option, *option["inputs"]):
+        for key in ("label", "description", "pattern_msg"):
+            if key in item:
+                assert item[key].startswith("$") and texts[item[key][1:]]
+    assert "91" in texts[case["label"][1:]]
+    warning = texts[case["description"][1:]]
+    assert "AP" in warning and "停止" in warning and "飲料" in warning.replace("饮", "飲")
+    assert all("千奈" not in texts[field["label"][1:]] for field in option["inputs"])

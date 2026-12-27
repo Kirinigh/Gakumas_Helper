@@ -1110,7 +1110,17 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
                   _replace(advisor, 'shelf', 'CONSULT')):
                 if getattr(advisor, 'strict', False):
                     from .chinai77_strict import shop_action
-                    consult.enter_context(_replace(shop, 'execute_shop', shop_action(advisor, 'CONSULT', shop.execute_shop)))
+                    from .consult_discard import enabled
+
+                    execute = shop.execute_shop
+                    if enabled(advisor):
+                        from .consult_discard_ui import wrap_execute
+
+                        # Include a separate discard + purchase for each drink cell
+                        # on the initial and refreshed shelves. Keep a finite cap.
+                        consult.enter_context(_replace(self, 'MAX_SHOP_STEPS', self.MAX_SHOP_STEPS + 16))
+                        execute = wrap_execute(rt, advisor, execute)
+                    consult.enter_context(_replace(shop, 'execute_shop', shop_action(advisor, 'CONSULT', execute)))
                 return super().on_consult(ctx)
 
         def _maybe_review_deck(self):
@@ -1268,8 +1278,17 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             # The direct exam callback has no steps.jsonl after its notes are consumed.
             return trace.exam_retries.get(label, 0)
 
+        def _guard_package_retry(self, label):
+            # The result-page free hint is not a fresh price on the confirmation
+            # frame. Package selection never authorizes spending retry tickets.
+            if mode in ('qualify', 'main') and getattr(advisor := current_campaign(), 'package_mode', False) is True:
+                advisor.blocked(label, '本机策略包不自动再挑战，请核对费用后手动决定是否重试。')
+
         def _retry_if_failed(self, label, **kwargs):
             nonlocal failed_exam
+            if label == failed_exam:
+                # Do not let a missing retry button turn a failed exam into an automatic exit.
+                self._guard_package_retry(label)
             if mode == 'nia' and label == failed_exam:
                 failed_exam = None
                 self._retry_interrupted = self._retry_comm_error = False
@@ -1299,6 +1318,8 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             return retry and super()._retry_if_failed(label, **kwargs)
 
         def _click_retry(self, label, button, texts, **kwargs):
+            # Also covers the separate finals-ranking and recovered result paths.
+            self._guard_package_retry(label)
             if mode == 'hajime' and self.final_rank is not None and label == hajime.FINAL_LABEL:
                 # Retrying a passing result may use a ticket. Verify the cost in the live confirmation.
                 kwargs['require_cost'] = True

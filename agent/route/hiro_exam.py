@@ -210,6 +210,11 @@ def play_cultivation_exam(context, entry, algorithm, *, log, battle_type=None, t
             can_resume_opening = getattr(battle, 'can_resume_opening', None)
             if screen_resume and not recommended and can_resume_opening is not None:
                 screen_resume = not can_resume_opening()
+            if screen_resume and not recommended:
+                from .chinai77 import current_campaign
+
+                if getattr(current_campaign(), 'package_mode', False) is True:
+                    raise resume_blocked('未核验策略包考试存档或开局，不能改用画面出牌')
             if screen_resume and not recommended and (label in ('r1', 'r2') or (
                     can_resume_opening is not None and os.environ.get('GKH_HIF_RESUME_CLI') == '1')):
                 raise resume_blocked(f'HIF {algorithm} opening not confirmed and no native position restored')
