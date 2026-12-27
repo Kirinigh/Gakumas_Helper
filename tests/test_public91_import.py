@@ -41,6 +41,18 @@ def test_invalid_upgrade_evidence_fails_before_master_lookup(grade, temporary, s
         worker._deck(None, dict(hand=[card]))
 
 
+def test_rule77_hand_keeps_observed_upgrade_without_a_support_roster():
+    master = SimpleNamespace(cards={('card', 0): {}, ('card', 1): {}})
+    card = dict(id='card', u=1, tmp=0, supports=[''])
+    position = dict(hand=[card], deck=[], grave=[], lost=[], hold=[])
+    assert worker._deck(master, position) == [
+        dict(produce_card_id='card', base_upgrade_count=0, customizes=[]),
+    ]
+
+    with pytest.raises(worker.Unsupported, match='invalid_card_grade'):
+        worker._deck(master, dict(position, hand=[], deck=[card]))
+
+
 def test_stock_and_passing_are_not_the_displayed_total():
     state = SimpleNamespace()
     worker._restore_actions(state, dict(num=dict(playable=3), playable_base=1, playable_add_passing=True))
