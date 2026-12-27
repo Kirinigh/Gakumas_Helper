@@ -19,23 +19,63 @@ from .hiro_cultivation import _replace
 STEP = 'Produce.TextStepIndicator3'
 NEXT = 'Produce.Step3.ButtonNext'
 READ_FAILURES = (LookupError, TypeError, ValueError, OSError, AttributeError, RuntimeError, cv2.error)
+_STEP3_WAIT = 8.
+_HEADING_REGION = (0, 0, 340, 100)
 
 
 class MemoryReadError(ValueError):
     """Only fixed descriptions and validated set/slot numbers may be shown."""
 
 
-def _saved_number(frame, step, prep):
-    if getattr(frame.img, 'shape', None) != (1280, 720, 3) or frame.has_dialog:
-        raise MemoryReadError('编成画面失效或出现弹窗。')
+class _Step3Transition(MemoryReadError):
+    """May be watched only on entry, never during or after a page turn."""
+
+
+def _set_view(rt, step, phase, evidence, headings=()):
+    log = getattr(rt.raw_device, 'log', None)
+    if log is not None:
+        page = 'step' + headings[0] if len(headings) == 1 else 'unknown'
+        log(dict(event='hif_preselect_view', frame=rt.raw_device.sequence, page=page,
+                 evidence=evidence, expected_step=step, phase=phase, headings=list(headings)))
+
+
+def _check_heading(rt, frame, step, phase):
+    if getattr(frame.img, 'shape', None) != (1280, 720, 3):
+        _set_view(rt, step, phase, 'set_invalid_image')
+        raise MemoryReadError('编成画面尺寸不正确。')
+    if frame.has_dialog:
+        _set_view(rt, step, phase, 'set_dialog')
+        raise MemoryReadError('编成页出现弹窗，已停止。')
     find = hiro_module('runtime.nav').find
+    if find(frame, 'Produce.TextAPInsufficient') is not None:
+        _set_view(rt, step, phase, 'set_ap_insufficient')
+        raise MemoryReadError('编成页检测到 AP 不足提示，已停止。')
     # Support's Next may be disabled until a rental is selected. Use the
     # actual step heading, never the shared position of the bottom button.
     headings = [name for name in ('1', '2', '3', '4Or2')
-                if find(frame, 'Produce.TextStepIndicator' + name, region=(0, 0, 340, 100)) is not None]
-    if headings != [str(step)] or find(frame, 'Produce.TextAPInsufficient') is not None:
-        raise MemoryReadError(f'无法确认当前是编成第 {step} 步。')
+                if find(frame, 'Produce.TextStepIndicator' + name, region=_HEADING_REGION) is not None]
+    if headings == [str(step)]:
+        return
+    if step == 3 and not headings:
+        # Hiro waits on a full-screen match. A heading still sliding into
+        # place must not authorize a tap outside the established header area.
+        if find(frame, STEP) is not None:
+            _set_view(rt, step, phase, 'set_heading_outside')
+            raise _Step3Transition('回忆页标题仍在核对区域外。')
+        _set_view(rt, step, phase, 'set_heading_missing')
+        raise _Step3Transition('未识别到回忆页标题。')
+    if step == 3 and headings == ['2']:
+        _set_view(rt, step, phase, 'set_previous_step', headings)
+        raise _Step3Transition('仍显示支援页标题。')
+    if step == 3 and headings == ['2', '3']:
+        _set_view(rt, step, phase, 'set_heading_overlap', headings)
+        raise _Step3Transition('支援和回忆页标题同时命中。')
+    _set_view(rt, step, phase, 'set_unexpected_heading', headings)
+    raise MemoryReadError(f'当前标题与编成第 {step} 步不符，已停止。')
 
+
+def _saved_number(rt, frame, step, prep, phase):
+    _check_heading(rt, frame, step, phase)
     # This is the opening's count box, not the formation menu's bottom row.
     # Keep the slash and denominator. Never parse "920" as a page number.
     roi = prep.box('Produce.BoxSetCountIndicator').xywh
@@ -43,6 +83,7 @@ def _saved_number(frame, step, prep):
     text = ' '.join(unicodedata.normalize('NFKC', row.text).strip() for row in rows)
     match = re.fullmatch(r'([1-9]|1[0-9]|20)\s*/\s*20', text)
     if not match or not all(.8 <= row.conf <= 1 for row in rows):
+        _set_view(rt, step, phase, 'set_number_unreadable', [str(step)])
         raise MemoryReadError('未能确认左侧套组编号和「/20」。')
     number = int(match[1])
     # Ignore unrelated counters (e.g. 親愛度). Full-frame OCR can miss the
@@ -53,21 +94,55 @@ def _saved_number(frame, step, prep):
             continue
         other = re.fullmatch(r'\D*([0-9]+)\s*/\s*([0-9]+)', unicodedata.normalize('NFKC', raw).strip())
         if other and (int(other[1]), int(other[2])) != (number, 20):
+            _set_view(rt, step, phase, 'set_number_conflict', [str(step)])
             raise MemoryReadError('套组编号的两次识别结果冲突。')
     return number
 
 
+def _enter_memory_set(rt, prep):
+    """Observe only. Require two consecutive, identical, fully verified reads."""
+    deadline = rt.clock() + _STEP3_WAIT
+    number, consecutive = None, 0
+    reason = '未连续两帧确认回忆页。'
+    for _ in range(22):
+        if rt.clock() >= deadline:
+            break
+        try:
+            current = _saved_number(rt, _shot(rt), 3, prep, 'entry')
+        except _Step3Transition as error:
+            reason, consecutive = str(error), 0
+        else:
+            if number is not None and number != current:
+                _set_view(rt, 3, 'entry', 'set_number_changed', ['3'])
+                raise MemoryReadError('套组编号未稳定，已停止翻页。')
+            number = current
+            consecutive += 1
+            reason = '未连续两帧确认回忆页。'
+            if consecutive == 2 and rt.clock() <= deadline:
+                _set_view(rt, 3, 'entry', 'set_ready', ['3'])
+                return number
+        remaining = deadline - rt.clock()
+        if remaining <= 0:
+            break
+        rt.sleep(min(.25 if consecutive else .4, remaining))
+    _set_view(rt, 3, 'entry', 'set_timeout')
+    raise MemoryReadError('等待编成第 3 步超时，' + reason)
+
+
 def _select_saved_set(rt, step, target, prep):
     def read():
-        return _saved_number(_shot(rt), step, prep)
+        return _saved_number(rt, _shot(rt), step, prep, 'turn' if step == 3 else 'support')
 
     def confirm(expected):
         rt.sleep(.25)
         if read() != expected:
             raise MemoryReadError('套组编号未稳定，已停止翻页。')
 
-    number = read()
-    confirm(number)
+    if step == 3:
+        number = _enter_memory_set(rt, prep)
+    else:
+        number = read()
+        confirm(number)
     direction = 1 if target > number else -1
     while number != target:
         point = tuple(prep.point('Produce.PointProduceNextSet' if direction > 0 else 'Produce.PointProducePrevSet'))
@@ -75,7 +150,7 @@ def _select_saved_set(rt, step, target, prep):
         if not (800 <= y <= 855 and (680 <= x < 720 if direction > 0 else 0 <= x <= 40)):
             raise MemoryReadError('未确认正确的套组翻页箭头。')
         # A guard refresh may show another page, even after two good reads.
-        _dispatch_once(rt, point, lambda current: _saved_number(current, step, prep) == number,
+        _dispatch_once(rt, point, lambda current: _saved_number(rt, current, step, prep, 'dispatch') == number,
                        lambda: rt.device.tap(*point))
         rt.sleep(prep.SETTLE_S)
         for _ in range(3):

@@ -295,6 +295,8 @@ class Sets(Game):
     def __init__(self):
         super().__init__()
         self.headings, self.full, self.text, self.conf = ['2'], None, None, .95
+        self.transitions, self.events = [], []
+        self.log = self.events.append
         self.distance, self.delay, self.pending = 1, False, 0
         self.tap_sequences = []
         self.prep = NS(box=lambda name: NS(xywh=(66, 651, 73, 35)), screen_texts=self.texts,
@@ -307,6 +309,8 @@ class Sets(Game):
                                     clock=runtime.clock, sleep=runtime.sleep)
 
     def _capture(self):
+        if self.transitions:
+            self.headings = self.transitions.pop(0)
         n = self.number
         if self.pending:
             self.number += self.pending
@@ -327,6 +331,9 @@ class Sets(Game):
     def find(self, frame, name, **kwargs):
         if name == 'Produce.TextAPInsufficient':
             return True if self.fault == 'ap' else None
+        if not kwargs:
+            assert name == reader.STEP
+            return True if self.headings == ['outside'] else None
         assert kwargs['region'] == (0, 0, 340, 100)
         return True if name in ['Produce.TextStepIndicator' + n for n in self.headings] else None
 
@@ -427,3 +434,83 @@ def test_saved_sets_stop_after_one_unconfirmed_arrow(sets, distance, fault):
     with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
         sets.opening.step2(sets, set_no=9)
     assert sets.taps == [LEFT]
+
+
+@pytest.mark.parametrize('initial,code', [([], 'set_heading_missing'), (['outside'], 'set_heading_outside'),
+                                         (['2'], 'set_previous_step'), (['2', '3'], 'set_heading_overlap')])
+def test_memory_entry_waits_for_two_fresh_good_frames_after_a_transition(sets, initial, code):
+    sets.transitions = [['3'], initial, ['3'], ['3']]
+    with reader.guard_saved_sets(sets):
+        assert sets.opening.step3(sets, set_no=15)
+    assert sets.taps == [RIGHT] and sets.tap_sequences == [4]
+    assert [(row['frame'], row['evidence'], row['phase']) for row in sets.events] == [
+        (2, code, 'entry'), (4, 'set_ready', 'entry')]
+
+
+@pytest.mark.parametrize('initial,reason', [([], '未识别到回忆页标题'), (['outside'], '核对区域外'),
+                                           (['2'], '支援页标题'), (['2', '3'], '同时命中')])
+def test_memory_entry_timeout_reports_the_actual_heading_problem_without_clicks(sets, initial, reason):
+    sets.headings = initial
+    with pytest.raises(RuntimeError, match=f'HIF 编成：等待编成第 3 步超时，.*{reason}'), reader.guard_saved_sets(sets):
+        sets.opening.step3(sets, set_no=9)
+    assert not sets.taps and 2 <= sets.sequence <= 8
+    assert sets.events[-1]['evidence'] == 'set_timeout'
+    assert all(row['event'] == 'hif_preselect_view' and row['expected_step'] == 3 for row in sets.events)
+
+
+@pytest.mark.parametrize('headings,fault,code', [(['1'], '', 'set_unexpected_heading'),
+                                                (['3', '4Or2'], '', 'set_unexpected_heading'),
+                                                (['3'], 'ap', 'set_ap_insufficient'),
+                                                (['3'], 'dialog', 'set_dialog')])
+def test_unexpected_page_or_alert_during_memory_entry_stops_immediately(sets, headings, fault, code):
+    sets.transitions, sets.fault = [headings, ['3']], fault
+    with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
+        sets.opening.step3(sets, set_no=9)
+    assert sets.sequence == 1 and not sets.taps and sets.events[-1]['evidence'] == code
+
+
+def test_heading_transition_does_not_allow_an_earlier_set_number_to_be_forgotten(sets):
+    sets.transitions = [['3'], ['2', '3'], ['3']]
+    capture = sets._capture
+
+    def moved():
+        if sets.sequence == 3:
+            sets.number = 13
+        return capture()
+
+    sets._capture = moved
+    with pytest.raises(RuntimeError, match='套组编号未稳定'), reader.guard_saved_sets(sets):
+        sets.opening.step3(sets, set_no=9)
+    assert sets.sequence == 3 and not sets.taps
+    assert sets.events[-1]['evidence'] == 'set_number_changed'
+
+
+def test_unknown_memory_set_number_is_not_retried_or_logged_as_ocr_text(sets):
+    sets.transitions, sets.text = [['2'], ['3'], ['3']], ['920-untrusted']
+    with pytest.raises(RuntimeError, match='未能确认左侧套组编号') as exc, reader.guard_saved_sets(sets):
+        sets.opening.step3(sets, set_no=9)
+    assert sets.sequence == 2 and not sets.taps
+    assert 'untrusted' not in str(exc.value) + str(sets.events)
+    assert sets.events[-1]['evidence'] == 'set_number_unreadable'
+
+
+def test_missing_heading_after_a_memory_set_tap_cannot_restart_entry_wait(sets):
+    sets.transitions = [['3'], ['3'], [], ['3'], ['3']]
+    with pytest.raises(RuntimeError, match='未识别到回忆页标题'), reader.guard_saved_sets(sets):
+        sets.opening.step3(sets, set_no=9)
+    assert sets.sequence == 3 and sets.taps == [LEFT]
+    assert sets.events[-1]['phase'] == 'turn'
+
+
+def test_guard_refresh_during_memory_dispatch_cannot_restart_entry_wait(sets):
+    sets.transitions = [['3'], ['3'], ['2'], ['3'], ['3']]
+
+    def refresh(x, y):
+        sets.shot()
+        sets.raw_device.tap(x, y)
+
+    sets.device.tap = refresh
+    with pytest.raises(RuntimeError, match='仍显示支援页标题'), reader.guard_saved_sets(sets):
+        sets.opening.step3(sets, set_no=9)
+    assert sets.sequence == 3 and not sets.taps
+    assert sets.events[-1]['phase'] == 'dispatch'

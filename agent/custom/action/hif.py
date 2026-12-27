@@ -192,14 +192,14 @@ class ProduceRunHiroCampaign(CustomAction):
 
         def stop(phase, error):
             reason = str(error)
-            message = reason if reason.startswith(('HIF 选人：', 'HIF 开局：', 'HIF 编成：', 'ChinAI HIF 回忆：', 'HIF 回忆：')) else None
+            message = reason if reason.startswith(('HIF 选人：', 'HIF 借卡：', 'HIF 开局：', 'HIF 编成：', 'ChinAI HIF 回忆：', 'HIF 回忆：')) else None
             _report_cultivation_stop(context, phase, error, message=message)
 
         def report(data):
             nonlocal stop_reason
             if data['event'] == 'hiro_hif_segment_stopped':
                 stop_reason = data.get('reason')
-            elif data['event'] == 'hif_preselect':
+            elif data['event'] in ('hif_preselect', 'hif_rental'):
                 logger.info(data['message'])
             elif data['event'] == 'hif_window_capture':
                 logger.info(f"已启用游戏窗口浮点取图，白点 {data['white']:.2f}。")

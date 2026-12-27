@@ -246,6 +246,14 @@
       "mode": "preview"
     }
   },
+  "ProduceHifRentalSettings": {
+    "action": "DoNothing",
+    "attach": {
+      "mode": "auto",
+      "support_id": "",
+      "min_level": ""
+    }
+  },
   "ProduceChinaiMenuSettings": {
     "action": "DoNothing",
     "attach": {

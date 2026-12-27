@@ -111,7 +111,14 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
     assert schemes["default_case"] == custom["name"] == "custom"
     assert custom["option"] == ["Hiro 培育选卡", "HIF 选拔出牌策略", "HIF Hiro 本战策略"]
     assert chinai["name"] == "chinai-77" and chinai["option"] == ["HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式"]
-    assert package["name"] == "local-package" and package["option"] == ["HIF 本机策略包", "HIF 选人检查"]
+    assert package["name"] == "local-package" and package["option"] == ["HIF 本机策略包", "HIF 选人检查", "HIF 支援借卡"]
+    rental = options["HIF 支援借卡"]
+    assert rental["type"] == "select" and rental["default_case"] == "auto"
+    assert pipeline["ProduceHifRentalSettings"] == {
+        "action": "DoNothing", "attach": {"mode": "auto", "support_id": "", "min_level": ""}}
+    assert [(case["name"], case.get("option", [])) for case in rental["cases"]] == [
+        ("auto", []), ("fixed", ["HIF 指定支援卡", "HIF 借卡最低等级"]), ("manual", [])]
+    assert all("HIF 支援借卡" not in c.get("option", ()) for c in (custom, chinai))
     display = options["HIF 选人检查"]
     assert display["type"] == "select" and display["default_case"] == "preview"
     assert pipeline["ProduceHifDisplaySettings"] == {"action": "DoNothing", "attach": {"mode": "preview"}}
@@ -160,7 +167,8 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
                 yield from texts(item)
 
     keys = set(texts(list(selected.values())))
-    for name in ("Hiro 培育演出", "HIF 全程方案", "HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式", "HIF Hiro 本战策略", "HIF 选拔出牌策略", "Hiro 培育选卡", "HIF 编成方式",
+    for name in ("HIF 支援借卡", "HIF 指定支援卡", "HIF 借卡完整卡号", "HIF 借卡最低等级",
+                 "Hiro 培育演出", "HIF 全程方案", "HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式", "HIF Hiro 本战策略", "HIF 选拔出牌策略", "Hiro 培育选卡", "HIF 编成方式",
                  "Hiro 自动选择主属性", "Hiro 编成主属性", "Hiro 自动选择支援卡", "Hiro 自动选择回忆",
                  "Hiro 支援编成号", "Hiro 回忆编成号", "Hiro 支援编成覆盖授权", "Hiro 回忆编成覆盖授权",
                  "Hiro 支援库存读取", "Hiro 回忆库存读取", "Hiro 开局前补扫回忆"):

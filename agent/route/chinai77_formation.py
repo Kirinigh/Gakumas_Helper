@@ -409,6 +409,15 @@ def watch_formation(advisor, plan, *, rt=None):
     package = getattr(advisor, 'package_mode', False) is True
     full = getattr(advisor, 'hif8', False) is True or package
     preselect = package and not plan.get('memory') and 'preselect_set' in advisor.formation
+    requested = advisor.formation.get('rental_request') if package else None
+    gate = None
+    if requested is not None:
+        from .hif_rental import RentalSession
+
+        if not preselect or rt is None:
+            raise ValueError('HIF 借卡：未能绑定此次支援编成，未启用自动替代。')
+        request, support_set = requested
+        gate = RentalSession(request, rt, support_set, read_support, getattr(rt.raw_device, 'log', None))
 
     if preselect:
         from .hif_preselect_memory import MemoryReadError, memory_guard, guard_step3_next
@@ -437,6 +446,10 @@ def watch_formation(advisor, plan, *, rt=None):
                 raise ValueError('策略包偶像或最终支援编成未确认')
             if data.get('rental_empty'):
                 raise ValueError('最终支援编成的租借格为空')
+            if gate is not None:
+                if not gate.sent:
+                    raise ValueError('缺少已核实的支援页提交记录')
+                gate.verify(data.get('support'))
             team = _team(plan.get('support') or {}, data.get('support') or {}, data.get('rental'), detailed=True)
             seen = data.get('memories') or []
             inventory = advisor.formation.get('memories')
@@ -474,6 +487,10 @@ def watch_formation(advisor, plan, *, rt=None):
             if full:
                 data['account_error'] = str(error)
             advisor.issue('formation', error)
+        if gate is not None:
+            # Even an existing rental makes Hiro skip rental_pick. Check it here
+            # before either that branch or the Step 2 navigation loop can run.
+            data['rental'] = gate.choose()
         return outcome
 
     def selected(row, ctrl):
@@ -483,7 +500,9 @@ def watch_formation(advisor, plan, *, rt=None):
         return ok
 
     def next_once(rt, frame, indicator, match, step):
-        if preselect and step == 3:
+        if gate is not None and step == 2:
+            sent = gate.advance(rt, frame, match, lambda: advance(rt, frame, indicator, match, step))
+        elif preselect and step == 3:
             with memory_guard(advisor):
                 if hiro_module('runtime.nav').find(frame, indicator) is None:
                     return False
@@ -498,15 +517,19 @@ def watch_formation(advisor, plan, *, rt=None):
             # frame shows the selected team, even when the list row was partial.
             data['final_support'] = False
             try:
-                final = read_support(frame.img)
+                final = gate.final if gate is not None else read_support(frame.img)
                 if final and final.get('view') == 'step2':
                     if full:
                         data['support'] = final
                         data['final_support'] = True
                         data['rental_empty'] = (final.get('rental') or {}).get('empty') is True
+                        if package and gate is None and callable(log := getattr(getattr(rt, 'raw_device', None), 'log', None)):
+                            from .hif_rental import note_automatic
+
+                            note_automatic(final, log)
                     else:
                         data['final_team'] = _team(plan.get('support') or {}, final, None)
-            except (LookupError, TypeError, ValueError):
+            except (LookupError, TypeError, ValueError, OSError):
                 pass  # The observed own slots and rental remain available.
         if full and sent and step == 3:
             # Reuse the very frame on which the host verified the final Next button.
@@ -520,6 +543,8 @@ def watch_formation(advisor, plan, *, rt=None):
         return result
 
     with ExitStack() as scope:
+        if gate is not None:
+            scope.enter_context(_replace(steps, 'rental_pick', gate.forbid_fallback))
         if preselect:
             scope.enter_context(_replace(steps, 'check_memory_set', checked_memory))
         if full:
@@ -538,7 +563,7 @@ def watch_formation(advisor, plan, *, rt=None):
         scope.enter_context(_replace(screens, 'read_support_formation', formation))
         scope.enter_context(_replace(steps, 'check_support', checked))
         scope.enter_context(_replace(icons, 'read_step3_icons', memories))
-        scope.enter_context(_replace(rental, '_tap_and_decide', selected))
+        scope.enter_context(_replace(rental, '_tap_and_decide', gate.forbid_fallback if gate is not None else selected))
         scope.enter_context(_replace(opening, '_tap_next_once', next_once))
         yield
 

@@ -615,6 +615,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             history = report.setdefault('selection_views', [])
             history.append(data)
             del history[:-32]
+        elif data['event'] == 'hif_rental':
+            report.setdefault('rental_events', []).append(data)
+            if data['state'] in ('verified', 'observed'):
+                report['rental'] = {k: data[k] for k in ('mode', 'support_id', 'level', 'breaks')}
         if data['event'] == 'hiro_live_performance_action':
             report.setdefault('live_performance_actions', []).append(data['action'])
         if data['event'] in ('cultivation_exam_result', 'finals_round_result',
@@ -705,6 +709,17 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             selection = display.get('mode', 'preview')
             if selection not in ('preview', 'manual'):
                 raise ValueError('HIF 选人：选人检查设置无效，已停止。')
+            if not resume:
+                from .hif_rental import announce, rental_request
+
+                request = rental_request(context, master, idol, getattr(advisor, 'package', None))
+                if request is not None:
+                    if (auto_formation_selected(context) or settings.get('memory_cards')
+                            or settings.get('support_effects') or settings.get('support_cards')):
+                        raise ValueError('HIF 借卡：指定借卡和游戏内手选请使用「游戏内保存的套组」。')
+                    announce(request, report_event)
+                    advisor.formation['rental_request'] = (request, formation['support_set'])
+                    scope.callback(advisor.formation.pop, 'rental_request', None)
             if selection == 'preview':
                 from agent.live_decision.hiro_maa_device import hiro_maa_route
 

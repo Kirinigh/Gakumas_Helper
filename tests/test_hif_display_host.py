@@ -124,6 +124,29 @@ def test_product_preview_requires_no_navigation_or_campaign_and_leaves_save_inta
     assert save.read_bytes() == b'unmodified' and list(host.app.glob('result-*.json')) == [save]
 
 
+@pytest.mark.parametrize('mode', ['fixed', 'manual'])
+def test_rental_preflight_validates_explicit_modes_without_dispatch_or_persistence(host, mode):
+    host.advisor.package = NS(menu_model='sora.hif11.91.v1')
+    host.nodes['ProduceHifRentalSettings'] = dict(attach=dict(mode=mode, support_id='s_card-3-0085', min_level='60'))
+    result = host.run()
+    assert result['status'] == 'preview' and result['inputs'] == [] and result['starts'] == {}
+    event, = result['rental_events']
+    assert event['state'] == 'configured' and event['mode'] == mode
+    assert event['support_id'] == ('s_card-3-0085' if mode == 'fixed' else '')
+    assert 'rental_request' not in host.advisor.formation
+
+
+@pytest.mark.parametrize('bad, auto', [('', False), ('s_card-3-0001', False), ('s_card-3-0085', True)])
+def test_fixed_rental_stops_missing_unsupported_and_auto_formation_before_going_home(host, bad, auto):
+    host.advisor.package = NS(menu_model='sora.hif11.91.v1')
+    host.nodes['ProduceHifDisplaySettings'] = dict(attach=dict(mode='manual'))
+    host.nodes['ProduceHifRentalSettings'] = dict(attach=dict(mode='fixed', support_id=bad))
+    host.nodes['ProduceHifAutoFormationSettings'] = dict(attach=dict(auto=auto))
+    with pytest.raises(ValueError, match='^HIF 借卡'):
+        host.run()
+    assert host.calls == ['db'] and 'rental_request' not in host.advisor.formation
+
+
 @pytest.mark.parametrize('mode', ['', 'auto', True, 0])
 def test_unknown_selection_mode_cannot_enter_the_game(host, mode):
     host.nodes['ProduceHifDisplaySettings'] = dict(attach=dict(mode=mode))
