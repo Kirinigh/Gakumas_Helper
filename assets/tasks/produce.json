@@ -6593,7 +6593,8 @@
           "label": "$HIF 本机策略包",
           "description": "$HIF 本机策略包说明",
           "option": [
-            "HIF 本机策略包"
+            "HIF 本机策略包",
+            "HIF 选人检查"
           ],
           "pipeline_override": {
             "ProduceHiroRewardSettings": {
@@ -6610,6 +6611,36 @@
               "attach": {
                 "engine": "package",
                 "strict": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 选人检查": {
+      "type": "select",
+      "label": "$HIF 选人检查",
+      "description": "$HIF 选人检查说明",
+      "default_case": "preview",
+      "cases": [
+        {
+          "name": "preview",
+          "label": "$HIF 只读预览",
+          "pipeline_override": {
+            "ProduceHifDisplaySettings": {
+              "attach": {
+                "mode": "preview"
+              }
+            }
+          }
+        },
+        {
+          "name": "manual",
+          "label": "$HIF 手选核验",
+          "pipeline_override": {
+            "ProduceHifDisplaySettings": {
+              "attach": {
+                "mode": "manual"
               }
             }
           }

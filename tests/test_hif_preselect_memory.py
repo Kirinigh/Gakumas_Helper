@@ -1,0 +1,286 @@
+"""Synthetic saved-set inspection. No account, OCR service or real client."""
+from types import SimpleNamespace as NS
+
+import cv2
+import numpy as np
+import pytest
+
+from agent.route import hif_preselect
+from agent.route import chinai77_formation as formation
+from agent.route import hif_preselect_memory as reader
+
+SLOTS = ((152, 770), (478, 770), (152, 901), (478, 901))
+ICONS = ((261, 744, 348, 831), (587, 744, 674, 831), (261, 875, 348, 962), (587, 875, 674, 962))
+CANCEL, PREV, NEXT = (220, 1160), (230, 530), (485, 530)
+ADVANCE = (355, 1130)
+
+
+def _card(key):
+    return dict(card_id=key, upgrade=1)
+
+
+def _cached(i):
+    return dict(card=_card(f'card{i}'), timing='mid' if i % 2 else 'start', stats={}, customized=False,
+                abilities=[dict(text='effect')])
+
+
+def _thumb(img, cell):
+    x, y, w, h = cell['rect']
+    area = img[y + 8:y + h - 8, x + 8:x + w - 8]
+    return cv2.resize(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), (48, 24)).astype(np.float32)
+
+
+class Game:
+    """Only the three permitted button types exist. Every tap is recorded."""
+
+    def __init__(self, occupied=(0, 1, 2, 3)):
+        self.taps, self.advanced, self.confirmed = [], [], []
+        self.device, self.screen, self.raw_device = NS(tap=self.guarded_tap), self, self
+        self.sequence, self.frame = 0, None
+        self.refresh_on = None
+        self.page = 0
+        self.number = 14
+        self.slot = None
+        self.fault = ''
+        self.seen = [dict(slot=i, card=f'card{i}', known=True) if i in occupied else dict(slot=i, empty=True)
+                     for i in range(4)]
+        self.image = np.zeros((1280, 720, 3), np.uint8)
+        self.tiles = np.random.default_rng(5).integers(0, 255, size=(4, 118, 210, 3), dtype=np.uint8)
+        for tile, (x, y, _, _) in zip(self.tiles, ICONS):
+            self.image[y - 16:y + 102, x - 216:x - 6] = tile
+
+    def sleep(self, _):
+        pass
+
+    def checkpoint(self):
+        pass
+
+    def clock(self):
+        return float(self.sequence)
+
+    def guarded_tap(self, x, y):
+        if (x, y) == self.refresh_on:
+            self.shot()
+            self.frame.has_dialog = True
+        self.raw_device.tap(x, y)
+
+    def tap(self, x, y):
+        pos = (x, y)
+        if pos == ADVANCE:
+            self.advanced.append(3)
+            return
+        self.taps.append(pos)
+        if not self.page:
+            self.slot = SLOTS.index(pos)
+            assert not self.seen[self.slot].get('empty')
+            if self.fault != 'lost':
+                self.page = 1 + self.slot % 2
+        elif pos == CANCEL:
+            self.page = 0
+            if self.fault == 'switched':
+                self.number = 13
+        else:
+            assert pos == (PREV if self.page == 2 else NEXT)
+            if self.fault != 'stuck':
+                self.page = 3 - self.page
+
+    def shot(self):
+        self.sequence += 1
+        self.frame = self._capture()
+        self.frame.t = self.clock()
+        return self.frame
+
+    def _capture(self):
+        if self.page == 0:
+            return NS(img=self.image, boxes=[(f'{self.number}/20', 1, (10, 30, 75, 80))], has_dialog=False, step=3)
+        image = np.zeros_like(self.image)
+        image[586:704, 35:245] = self.tiles[self.slot if self.fault != 'wrong-art' else 3]
+        boxes = [(str(self.page) + '/2', 1, (340, 510, 380, 540))]
+        if self.fault != 'cancel':
+            boxes.append(('キャンセル', 1, (150, 1140, 290, 1180)))
+        return NS(img=image, boxes=boxes, has_dialog=self.fault == 'dialog', step=None)
+
+    def modules(self):
+        def advance(rt, _frame, _indicator, _match, step):
+            if step == 3:
+                rt.device.tap(*ADVANCE)
+            else:
+                self.advanced.append(step)
+            return True
+
+        def page_one(_):
+            name = f'card{self.slot}'
+            timing = 'mid' if self.slot % 2 else 'start'
+            return dict(card=_card(name), card_text='?' if self.fault == 'fuzzy' else name,
+                        timing=None if self.fault == 'timing' else timing, effect=[])
+
+        def abilities(_):
+            if self.fault == 'missing':
+                return []
+            return [dict(text='unknown' if self.fault == 'unmatched' else 'effect')]
+
+        def find_text(boxes, text, *, region, exact):
+            assert exact and region[2] < 360 and text == 'キャンセル'
+            return CANCEL if text in [box[0] for box in boxes] else None
+
+        def roi_diff(a, b, rect):
+            x, y, w, h = rect
+            return cv2.absdiff(a[y:y + h, x:x + w], b[y:y + h, x:x + w]).mean()
+
+        icons = NS(STEP3_ICONS=ICONS, DETAIL_ICON=(44, 222, 192, 370), MIN_STD=15, card_key=lambda key: key,
+                   read_step3_icons=lambda *_a, **_kw: self.seen,
+                   read_icon=lambda _: dict(card=f'card{self.slot}', known=self.fault != 'icon'))
+        picker = NS(PAGE_NEXT=NEXT, PAGE_PREV=PREV, picker_open=lambda boxes: boxes[0][0].endswith('/2'),
+                    detail_page=lambda boxes: int(boxes[0][0][0]), read_stats=lambda _: {}, read_card_page=page_one,
+                    read_ability_page=abilities, entry_key=lambda item: item['card']['card_id'],
+                    grid_cells=lambda _: [dict(rect=(35, 586, 210, 118), row=0, col=0)],
+                    cell_selected=lambda *_: self.fault != 'unselected', cell_thumb=_thumb,
+                    same_row=lambda a, b: np.abs(a[0]['thumb'] - b[0]['thumb']).mean() <= 14)
+        team = [dict(support_card_id=str(i), level=40) for i in range(6)]
+        support = dict(view='step2', slots=team[:5], rental=dict(tile=team[5]))
+        return {
+            'produce.memory_picker': picker,
+            'produce.formation_check': NS(memory_set_number=lambda texts: int(texts[0][0].split('/')[0])),
+            'produce.formation_writer': NS(STEP3_SLOTS=SLOTS),
+            'produce.formation_steps': NS(check_memory_set=lambda *_a, **_kw: None, check_support=lambda _: None),
+            'produce.ops': NS(find_text=find_text, roi_diff=roi_diff, ROI_DIFF_THRESHOLD=12),
+            'produce.rental': NS(_tap_and_decide=lambda *_: True),
+            'runtime.nav': NS(find=lambda f, name: NS(rect=NS(center=ADVANCE)) if f.step == 3 else None),
+            'runtime.opening': NS(_tap_next_once=advance),
+            'runtime.loop': NS(ResumeBlocked=RuntimeError),
+            'vision.memory_icons': icons,
+            'vision.memory': NS(_customized=lambda _: False,
+                                read_ability_page=lambda *_: dict(ability=None, ability_truncated=False, stats=[])),
+            'vision.deck': NS(card_from_name=lambda name: _card(name) if name != '?' else None),
+            'vision.support_screens': NS(read_support_formation=lambda _: support),
+        }
+
+    def advisor(self, cached=None):
+        tables = {
+            'ProduceSkill': [dict(id='p_memory_skill-test', level=1, produceDescriptions=[dict(text='effect')])],
+            'MemoryAbility': [dict(id='effect-id', level=1, skillId='p_memory_skill-test', produceGroupIds=[])],
+        }
+        tracker = NS(db=NS(rows=tables.__getitem__), idol_id='idol', history=True, memory_enchants=lambda _: [],
+                     card=lambda card: dict(id=card['card_id'], up=card['upgrade'], cz=[]), support=lambda *_: None,
+                     export_state=lambda: dict(idol='idol', account=dict(level_limit_rank=6, potential_rank=2, dearness_level=25)))
+
+        def stop(area, reason):
+            raise ValueError(f'{area}：{reason}')
+
+        return NS(formation=dict(preselect_set=14, manual=cached), tracker=tracker, package_mode=True, idol='idol',
+                  blocked=stop, save=lambda **_: None, policy=NS(confirm_formation=self.confirmed.append))
+
+
+@pytest.fixture
+def game(monkeypatch):
+    game = Game()
+    game.modules = game.modules()
+    for module in (reader, formation, hif_preselect):
+        monkeypatch.setattr(module, 'hiro_module', game.modules.__getitem__)
+    return game
+
+
+def run(game, cached=None, before_next=None):
+    advisor = game.advisor(cached)
+    steps = game.modules['produce.formation_steps']
+    opening = game.modules['runtime.opening']
+    original = steps.check_memory_set
+    try:
+        with formation.watch_formation(advisor, None, rt=game):
+            opening._tap_next_once(game, NS(img='support'), None, None, 2)
+            steps.check_memory_set(game.image, None, 14)
+            if before_next:
+                before_next()
+            opening._tap_next_once(game, game.shot(), reader.STEP, None, 3)
+            advisor.formation['verify']()
+    finally:
+        assert steps.check_memory_set is original
+        assert 'verify' not in advisor.formation
+
+
+def test_missing_db_reads_only_initial_selection_and_rechecks_before_next(game):
+    run(game)
+    assert game.taps == [tap for i, slot in enumerate(SLOTS) for tap in (slot, PREV if i % 2 else NEXT, CANCEL)]
+    assert game.advanced == [2, 3]
+    roster, = game.confirmed
+    assert [row['produce_card']['id'] for row in roster['memories']] == [f'card{i}' for i in range(4)]
+    assert [row['produce_card_phase_type'] for row in roster['memories']] == [1, 2, 1, 2]
+    assert roster['memories'][2]['abilities'] == [dict(id='effect-id', level=1)]
+
+
+def test_reuses_only_complete_unique_inventory_and_skips_empty(game):
+    game.seen[3] = dict(slot=3, empty=True)
+    run(game, dict(entries=[_cached(0), _cached(1), _cached(1), dict(_cached(2), timing=None)]))
+    assert game.taps == [SLOTS[1], PREV, CANCEL, SLOTS[2], NEXT, CANCEL]
+    assert len(game.confirmed[0]['memories']) == 3
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_no_clicks_with_complete_cache_or_explicitly_empty_slots(game, empty):
+    if empty:
+        game.seen = [dict(slot=i, empty=True) for i in range(4)]
+    run(game, None if empty else [_cached(i) for i in range(4)])
+    assert not game.taps
+    assert len(game.confirmed[0]['memories']) == (0 if empty else 4)
+
+
+@pytest.mark.parametrize('fault,count', [('lost', 1), ('dialog', 1), ('unselected', 1), ('wrong-art', 1),
+                                         ('cancel', 1), ('stuck', 2), ('fuzzy', 2), ('icon', 2), ('timing', 2),
+                                         ('missing', 2), ('switched', 3), ('unmatched', 3)])
+def test_never_retries_a_tap_or_guesses_missing_details(game, fault, count):
+    game.fault = fault
+    with pytest.raises(ValueError, match='第 14 组第 1 格'):
+        run(game)
+    assert game.taps == [SLOTS[0], NEXT, CANCEL][:count]
+    assert game.advanced == [2] and not game.confirmed
+
+
+@pytest.mark.parametrize('fault', ['unknown', 'different-set', 'mismatch', 'duplicate', 'missing-slot'])
+def test_unproven_overview_blocks_before_first_slot(game, fault):
+    if fault == 'unknown':
+        game.seen[0]['known'] = False
+    if fault == 'different-set':
+        game.number = 1
+    if fault == 'mismatch':
+        game.seen[2]['plan_mismatch'] = True
+    if fault == 'duplicate':
+        game.seen[1]['card'] = game.seen[0]['card']
+    if fault == 'missing-slot':
+        game.seen.pop()
+    with pytest.raises(ValueError, match='HIF 回忆：'):
+        run(game)
+    assert not game.taps and not game.confirmed and game.advanced == [2]
+
+
+@pytest.mark.parametrize('changed', ['illustration', 'card', 'set'])
+def test_final_button_frame_must_still_show_the_proven_set(game, changed):
+    def change():
+        if changed == 'illustration':
+            game.image[740:830, 50:250] = 0
+        if changed == 'card':
+            game.seen[0]['card'] = 'new'
+        if changed == 'set':
+            game.number = 1
+
+    with pytest.raises(ValueError, match='HIF 回忆：'):
+        run(game, [_cached(i) for i in range(4)], before_next=change)
+    assert not game.taps and not game.confirmed and game.advanced == [2]
+
+
+@pytest.mark.parametrize('point,count', [(SLOTS[0], 0), (NEXT, 1), (CANCEL, 2), (ADVANCE, 12)])
+def test_guard_refresh_that_reveals_a_dialog_blocks_the_actual_dispatch(game, point, count):
+    game.refresh_on = point
+    with pytest.raises(ValueError, match='HIF 回忆：'):
+        run(game)
+    assert len(game.taps) == count and not game.confirmed and game.advanced == [2]
+
+
+def test_untrusted_ocr_error_never_appears_in_the_message(game):
+    def unreadable(_):
+        raise RuntimeError('unknown untrusted OCR text')
+
+    game.modules['produce.memory_picker'].read_card_page = unreadable
+    with pytest.raises(ValueError, match='HIF 回忆：') as exc:
+        run(game)
+    assert 'untrusted' not in str(exc.value)
+    assert game.taps == [SLOTS[0], NEXT] and not game.confirmed and game.advanced == [2]

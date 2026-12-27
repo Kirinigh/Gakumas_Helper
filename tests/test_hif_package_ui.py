@@ -55,6 +55,10 @@ def test_package_overrides_are_isolated_from_saved_chinai_and_custom_options(var
     }
     visible, options = active_settings(variant, preset)
     assert "HIF 本机策略包" in visible
+    assert "HIF 选人检查" in visible
+    assert options["ProduceHifDisplaySettings"] == {"mode": "preview"}
+    _, manual = active_settings(variant, preset | {"HIF 选人检查": "manual"})
+    assert manual["ProduceHifDisplaySettings"] == {"mode": "manual"}
     assert visible.isdisjoint({"HIF 千奈资料", "HIF 千奈出牌方式", "HIF 千奈培育菜单", "HIF 选拔出牌策略", "HIF Hiro 本战策略"})
     assert options["ProduceChinaiMenuSettings"] == {"model": "package", "hif_package_id": "sora-hif11"}
     assert options["ProduceChinaiBattleSettings"] == {"engine": "package", "strict": True}
@@ -75,12 +79,14 @@ def test_package_overrides_are_isolated_from_saved_chinai_and_custom_options(var
 
     visible, options = active_settings(variant, preset | {"HIF 全程方案": "chinai-77"})
     assert "HIF 本机策略包" not in visible
+    assert "HIF 选人检查" not in visible
     assert options["ProduceChinaiMenuSettings"] == {"model": "hif8"}
     assert options["ProduceChinaiBattleSettings"] == {"engine": "hybrid"}
     assert options["ProduceHiroHifFinalsSettings"]["chinai_potential_rank"] == "1"
 
     visible, options = active_settings(variant, preset | {"HIF 全程方案": "custom"})
     assert "HIF 本机策略包" not in visible
+    assert "HIF 选人检查" not in visible
     assert options["ProduceChinaiMenuSettings"] == {"model": "legacy"}
     assert options["ProduceChinaiBattleSettings"] == {"engine": "solver"}
     assert options["ProduceHifQualifierBattleSettings"] == {"algorithm": "recommended"}
@@ -111,7 +117,10 @@ def test_package_ui_has_localized_fields_and_operation_warnings(language):
     case, = (c for c in options["HIF 全程方案"]["cases"] if c["name"] == "local-package")
     option = options["HIF 本机策略包"]
     texts = load(f"lang/{language}.json")
-    for item in (case, option, *option["inputs"]):
+    display = options["HIF 选人检查"]
+    assert display["default_case"] == "preview"
+    assert "AP" in texts[display["cases"][1]["label"][1:]]
+    for item in (case, option, *option["inputs"], display, *display["cases"]):
         for key in ("label", "description", "pattern_msg"):
             if key in item:
                 assert item[key].startswith("$") and texts[item[key][1:]]

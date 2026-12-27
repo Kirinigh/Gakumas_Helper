@@ -190,10 +190,19 @@ class ProduceRunHiroCampaign(CustomAction):
     def run(self, context, argv):
         stop_reason = None
 
+        def stop(phase, error):
+            reason = str(error)
+            message = reason if reason.startswith(('HIF 选人：', 'HIF 开局：', 'ChinAI HIF 回忆：', 'HIF 回忆：')) else None
+            _report_cultivation_stop(context, phase, error, message=message)
+
         def report(data):
             nonlocal stop_reason
             if data['event'] == 'hiro_hif_segment_stopped':
                 stop_reason = data.get('reason')
+            elif data['event'] == 'hif_preselect':
+                logger.info(data['message'])
+            elif data['event'] == 'hif_window_capture':
+                logger.info(f"已启用游戏窗口浮点取图，白点 {data['white']:.2f}。")
             _report_cultivation(data)
 
         try:
@@ -203,13 +212,15 @@ class ProduceRunHiroCampaign(CustomAction):
             params = json.loads(params) if isinstance(params, str) else params
             settings = params or {}
             phase = 'HIF 自动培育' if settings.get('hif') else '自动培育'
-            logger.info(f'{phase}开始。')
+            logger.info(f'正在准备{phase}。')
             result = run_hiro_product(context, argv, campaign=bool(settings.get('hif')),
                                       hif_segment=settings.get('hif_segment'), log=report)
             if result['status'] == 'settled':
                 logger.info(f'{phase}已完成。')
+            elif result['status'] == 'preview':
+                logger.info('只读预览已结束，未操作游戏，未开始培育。')
             else:
-                _report_cultivation_stop(context, phase, stop_reason or result.get('reason') or result['status'])
+                stop(phase, stop_reason or result.get('reason') or result['status'])
         except (ImportError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
-            _report_cultivation_stop(context, '自动培育', error)
+            stop('自动培育', error)
         return False

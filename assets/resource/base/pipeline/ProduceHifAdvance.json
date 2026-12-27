@@ -240,6 +240,12 @@
       "engine": "solver"
     }
   },
+  "ProduceHifDisplaySettings": {
+    "action": "DoNothing",
+    "attach": {
+      "mode": "preview"
+    }
+  },
   "ProduceChinaiMenuSettings": {
     "action": "DoNothing",
     "attach": {

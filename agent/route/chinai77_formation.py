@@ -353,9 +353,47 @@ def _team(support, actual, borrowed, *, detailed=False):
     return verified
 
 
+def _manual_inventory(advisor, entries, seen, icons):
+    from .chinai77_roster import manual_plan
+
+    manual = manual_plan(entries, seen, icons, hiro_module('produce.memory_picker').entry_key)
+    return selected_memories(manual, entries, advisor)
+
+
+def _inspect_saved_set(rt, advisor, icons, set_no):
+    from .hif_preselect_memory import MemoryReadError, read_step3_memories
+
+    saved = advisor.formation.get('manual') or []
+    entries = saved.get('entries', []) if isinstance(saved, dict) else saved
+
+    def validate(row, item):
+        try:
+            memory, = _manual_inventory(advisor, [item], [row], icons)
+            card = advisor.tracker.card(memory['card'])
+        except (LookupError, TypeError, ValueError, OSError):
+            raise MemoryReadError('回忆能力或赠牌未通过规则表校验') from None
+        if memory.get('customized') is not False and not card['cz']:
+            raise MemoryReadError('回忆定制分支未知')
+        if memory.get('timing') not in ('start', 'mid') or memory.get('abilities') is None:
+            raise MemoryReadError('回忆发放时点或能力未知')
+
+    def cached(row):
+        matches = [item for item in entries if (cid := (item.get('card') or {}).get('card_id'))
+                   and icons.card_key(cid) == row['card']]
+        if len(matches) == 1:
+            try:
+                validate(row, matches[0])
+                return matches[0]
+            except (LookupError, TypeError, ValueError, OSError):
+                pass  # A partial inventory needs a fresh observation of this slot.
+        return None
+
+    return read_step3_memories(rt, set_no=set_no, cached=cached, validate=validate)
+
+
 @contextmanager
-def watch_formation(advisor, plan):
-    """Observe the normal step-2/3 checks without touching the click path."""
+def watch_formation(advisor, plan, *, rt=None):
+    """Observe Step 2/3 and inspect missing saved-set evidence before leaving Step 3."""
     from agent.route.hiro_cultivation import _replace
 
     steps = hiro_module('produce.formation_steps')
@@ -370,9 +408,27 @@ def watch_formation(advisor, plan):
     plan = plan or {}
     package = getattr(advisor, 'package_mode', False) is True
     full = getattr(advisor, 'hif8', False) is True or package
+    preselect = package and not plan.get('memory') and 'preselect_set' in advisor.formation
+
+    if preselect:
+        from .hif_preselect_memory import MemoryReadError, memory_guard, guard_step3_next
+
+        set_no = advisor.formation['preselect_set']
+        check_memory = steps.check_memory_set
+
+        def checked_memory(*args, **kwargs):
+            result = check_memory(*args, **kwargs)
+            # The next-button loop has a 20-second timeout. Inspect the slots
+            # before it begins, then recheck the actual frame used for Next.
+            data.pop('confirmed_step3', None)
+            with memory_guard(advisor):
+                if rt is None:
+                    raise MemoryReadError('回忆核对缺少当前运行环境')
+                data['reference'], data['entries'] = _inspect_saved_set(rt, advisor, icons, set_no)
+            return result
 
     def verify():
-        from .chinai77_roster import issued, manual_plan
+        from .chinai77_roster import issued
 
         try:
             if data.get('account_error'):
@@ -385,10 +441,11 @@ def watch_formation(advisor, plan):
             seen = data.get('memories') or []
             inventory = advisor.formation.get('memories')
             if not plan.get('memory'):
-                saved = advisor.formation.get('manual') or []
+                if preselect and not data.get('confirmed_step3'):
+                    raise ValueError('未完成第 3 步最终回忆核对')
+                saved = data['entries'] if preselect else advisor.formation.get('manual') or []
                 entries = saved.get('entries', []) if isinstance(saved, dict) else saved
-                manual = manual_plan(entries, seen, icons, hiro_module('produce.memory_picker').entry_key)
-                inventory = selected_memories(manual, entries, advisor)
+                inventory = _manual_inventory(advisor, entries, seen, icons)
             roster = issued(advisor.tracker, team, inventory, seen, advisor.formation.get('written', ()), icons)
             advisor.policy.confirm_formation(roster)
             advisor.save(flush=True)
@@ -426,7 +483,16 @@ def watch_formation(advisor, plan):
         return ok
 
     def next_once(rt, frame, indicator, match, step):
-        sent = advance(rt, frame, indicator, match, step)
+        if preselect and step == 3:
+            with memory_guard(advisor):
+                if hiro_module('runtime.nav').find(frame, indicator) is None:
+                    return False
+                if 'reference' not in data:
+                    raise MemoryReadError('未读取第 3 步回忆详情')
+                with guard_step3_next(rt, frame, set_no, data['reference']):
+                    sent = advance(rt, frame, indicator, match, step)
+        else:
+            sent = advance(rt, frame, indicator, match, step)
         if sent and step == 2:
             # check_support runs *before* the rental. The existing next-button
             # frame shows the selected team, even when the list row was partial.
@@ -445,6 +511,7 @@ def watch_formation(advisor, plan):
         if full and sent and step == 3:
             # Reuse the very frame on which the host verified the final Next button.
             memories(frame.img, expect=(plan.get('memory') or {}).get('cards') or None)
+            data['confirmed_step3'] = True
         return sent
 
     def memories(*args, **kwargs):
@@ -453,6 +520,8 @@ def watch_formation(advisor, plan):
         return result
 
     with ExitStack() as scope:
+        if preselect:
+            scope.enter_context(_replace(steps, 'check_memory_set', checked_memory))
         if full:
             advisor.formation['verify'] = verify
             scope.callback(advisor.formation.pop, 'verify', None)
