@@ -62,7 +62,10 @@ def _unique(rows, field):
 
 
 class Rules:
-    def __init__(self, master):
+    def __init__(self, master, *, idol=IDOL):
+        if not isinstance(idol, str) or not idol.startswith("i_card-") or not idol.removeprefix("i_card-").strip():
+            raise ValueError("HIF idol card ID missing")
+        self.idol_id = idol
         self.master = master
         self.db = master.catalog
         self._support_cache = {}
@@ -77,7 +80,7 @@ class Rules:
 
     @cached_property
     def idol(self):
-        return self._by_id("IdolCard", IDOL)
+        return self._by_id("IdolCard", self.idol_id)
 
     @cached_property
     def max_rank(self):
@@ -176,6 +179,20 @@ class Rules:
         rows = self._unlocked("IdolCardLevelLimitStatusUp", number(rank, "level_limit_rank", 0, self.max_rank))
         up = any(t.endswith("_ProduceCardUpgrade") for r in rows for t in r["effectTypes"])
         return {"id": self.idol["produceCardId"], "up": int(up), "cz": []}
+
+    def own_cards(self, rank):
+        """Resolve both initial idol cards before any memory gifts or badge triggers."""
+        first = self.card(self.own_card(rank))
+        second = self.idol.get("secondProduceCardId")
+        if not isinstance(second, str) or first["id"] == second:
+            raise ValueError("second idol card not confirmed by the catalogue")
+        if not second:
+            return [first]
+        rows = self._unlocked("IdolCardLevelLimitStatusUp", rank)
+        up = any(t.endswith("_SecondProduceCardUpgrade") for r in rows for t in r["effectTypes"])
+        if (second, 0) not in self.cards:
+            raise ValueError("second idol card missing from catalogue")
+        return [first, self.card({"id": second, "up": int(up)})]
 
     def own_item(self, potential):
         rows = self._unlocked("IdolCardPotential", number(potential, "potential_rank", 0, 4))

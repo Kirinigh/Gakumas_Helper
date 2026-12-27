@@ -71,10 +71,13 @@ def _visit():
 
 
 class ChinaiState(Rules):
-    def __init__(self, master):
-        super().__init__(master)
+    def __init__(self, master, *, idol=IDOL, history=False):
+        if type(history) is not bool or (not history and idol != IDOL):
+            raise ValueError("incompatible HIF history or idol")
+        super().__init__(master, idol=idol)
+        self.history = history
         self._run = {
-            "revision": 1, "idol": IDOL, "account": {}, "facts": {}, "exams": {},
+            "revision": 2 if history else 1, "idol": idol, "account": {}, "facts": {}, "exams": {},
             "day": None, "visit": _visit(), "last_action": -1, "last_event": -1, "last_seen": {},
             "deck": [], "next": 1, "deltas": {}, "started": False, "bound": False, "deck_known": False,
         }
@@ -108,7 +111,7 @@ class ChinaiState(Rules):
             effects.update(self.rank_effects(self._run["account"].get("level_limit_rank"),
                                              self._run["account"].get("potential_rank")))
             star_bonus = effects["StarPermilUp"]
-        if star_bonus is None and produce.get("star_permil") is not None:
+        if star_bonus is None and not self.history and produce.get("star_permil") is not None:
             star_bonus = produce["star_permil"] - 1000
         data = dict(params=axes(produce.get("params"), "params"),
                     growth=axes(produce.get("growth_permil"), "growth_permil", 1000),
@@ -120,7 +123,7 @@ class ChinaiState(Rules):
         items = _ids(produce.get("items"), "items")
         ordinary = list(dict.fromkeys([*facts.get("items", ()), *(i for i in items if i.startswith("pitem_"))]))
         custom = [i for i in items if i.startswith("customize_pitem-")] or facts.get("citems")
-        data.update(idol=IDOL, produce_id=mode, star=number(produce.get("star"), "star"),
+        data.update(idol=self.idol_id, produce_id=mode, star=number(produce.get("star"), "star"),
                     pp=number(produce.get("produce_point"), "pp"), audition_bonus=number(self.audition_effect, "audition_bonus"),
                     drink_limit=number(produce.get("drink_capacity"), "drink_capacity", 1),
                     supports=supports, items=[dict(id=i) for i in ordinary], citems=_ids(custom, "citems"),
@@ -163,12 +166,17 @@ class ChinaiState(Rules):
         return True
 
     def restore_state(self, data):
-        if not isinstance(data, Mapping) or data.get("revision") != 1 or data.get("idol") != IDOL:
+        if (not isinstance(data, Mapping) or type(data.get("revision")) is not int
+                or data["revision"] != self._run["revision"] or data.get("idol") != self.idol_id):
             raise ValueError("incompatible chinai77 state")
         if set(data) != self._run.keys() or set(data["facts"]) - _FACTS or set(data["account"]) - _ACCOUNT:
             raise ValueError("incomplete or unknown chinai77 state fields")
         if len({c["n"] for c in data["deck"]}) != len(data["deck"]):
             raise ValueError("ambiguous stored deck instances")
+        if self.history:
+            from .hif_history import validate_results
+
+            validate_results(data["exams"], self.thresholds, data["facts"].get("star_permil"))
         self._run = deepcopy(dict(data))
 
     @staticmethod
@@ -211,9 +219,9 @@ class ChinaiState(Rules):
         """Accept Hiro's plan plus selected, detailed inventory records or a complete loadout."""
         idol = formation.get("idol") or {}
         role = idol if isinstance(idol, str) else idol.get("idol_card_id") or idol.get("id")
-        if role and role != IDOL:
+        if role and role != self.idol_id:
             raise ValueError("formation idol mismatch")
-        if role == IDOL:
+        if role == self.idol_id:
             self._run["bound"] = True
         for src in (idol, formation.get("account"), account):
             if isinstance(src, Mapping):
@@ -277,7 +285,18 @@ class ChinaiState(Rules):
         if known_abilities:
             self.update(memory_enchants=self.memory_enchants(abilities))
 
-    def note_exam(self, label, *, score, rank, drinks=None):
+    def note_exam(self, label, *, score, rank, drinks=None, star_gain=None, failed=False):
+        if self.history:
+            from .hif_history import note_result
+
+            records = self._run["exams"]
+            first = label not in records
+            new_stock = _ids(drinks, "r1.drinks") if first and label == "r1" and drinks is not None and not failed else None
+            note_result(records, self.thresholds, self._facts.get("star_permil"), label,
+                        score=score, rank=rank, failed=failed, star_gain=star_gain)
+            if new_stock is not None:
+                self.update(drinks=new_stock)
+            return
         if label in ("qualify-3", "r2"):
             return  # No following policy menu consumes the final score.
         if label not in _EXAMS:
@@ -896,16 +915,25 @@ class ChinaiState(Rules):
     def _deck(self, p, opening, rank, *, reviewed=False):
         raw = p.get("deck")
         memories = self._facts.get("memory_cards", {})
+        initial = None
+        if self.history and opening and not self._run["started"]:
+            if "1" not in memories:
+                raise ValueError("start-phase gifts unknown")
+            initial = [*self.initial_deck, *self.own_cards(rank), *memories["1"]]
         if raw is None and self._run["deck_known"]:
             raw = self._run["deck"]
         if not raw:
             if not opening or "1" not in memories:
                 raise ValueError("deck unknown")
-            raw = [*self.initial_deck, self.own_card(rank), *memories["1"]]
+            if self.history and initial is None:
+                raise ValueError("cannot reconstruct a changed deck from the opening")
+            raw = initial if self.history else [*self.initial_deck, self.own_card(rank), *memories["1"]]
         old = self._run["deck"]
         current = [self.card(row) for row in self.confirmed_deck(raw, reviewed=reviewed) if not row.get("deleted")]
         if not current:
             raise ValueError("empty deck")
+        if initial is not None and _signatures(current) != _signatures(initial):
+            raise ValueError("opening deck conflicts with the confirmed idol and gifts")
         if p.get("deck_size") is not None and p["deck_size"] != len(current):
             raise ValueError("deck size mismatch")
         ids = self._facts.get("deck_instances")
@@ -957,8 +985,8 @@ class ChinaiState(Rules):
         mode = p.get("mode")
         if stage not in ("selection", "main", "interval") or mode != (SELECTION if stage == "selection" else MAIN):
             raise ValueError("produce mode/stage mismatch")
-        if (p.get("idol_card_id") or (IDOL if self._run["bound"] else None)) != IDOL:
-            raise ValueError("ordinary China idol required")
+        if (p.get("idol_card_id") or (self.idol_id if self._run["bound"] else None)) != self.idol_id:
+            raise ValueError("HIF idol does not match the policy")
         day = number(p.get("step"), "step", 1, 20 if mode == SELECTION else 9)
         if stage == "interval":
             if page not in ("HIF_ROUND_INTERVAL", "PDRINK_MAX") or day not in (6, 7, 8):
@@ -1077,7 +1105,7 @@ class ChinaiState(Rules):
         if star_bonus is None:
             if dear is not None:
                 star_bonus = effects["StarPermilUp"]
-            elif p.get("star_permil") is not None:
+            elif not self.history and p.get("star_permil") is not None:
                 star_bonus = p["star_permil"] - 1000
         audition = facts.get("audition_bonus", effects["AuditionParameterBonusMultiple"] if dear is not None else None)
         cap = p.get("param_cap")
@@ -1139,7 +1167,8 @@ class ChinaiState(Rules):
             wappen = min(20, wappen + len(deck) - len(self._run["deck"]))
         if wappen is None:
             if opening and p.get("wappen_left", 20) == 20:
-                wappen = len(deck) - len(self.initial_deck) - 1
+                own_count = len(self.own_cards(rank)) if self.history else 1
+                wappen = len(deck) - len(self.initial_deck) - own_count
             elif "wappen_left" in p:
                 wappen = 20 - number(p["wappen_left"], "wappen_left", 0, 20)
         drinks = p.get("drinks")
@@ -1170,7 +1199,7 @@ class ChinaiState(Rules):
                 if field in pf:
                     self.update(**{key: number(pf[field], field)})
         state_data = {
-            "idol": IDOL, "produce_id": mode, "step": day,
+            "idol": self.idol_id, "produce_id": mode, "step": day,
             "pp": number(header["produce_point"], "produce_point"), "stamina": number(header["stamina"], "stamina", 0, hp),
             "max_stamina": hp, "star": number(p.get("star"), "star"), "star_permil": number(star_bonus, "star_permil"),
             "growth": axes(p.get("growth_permil"), "growth_permil", 1000), "params": axes(p.get("params"), "params"),
@@ -1184,8 +1213,17 @@ class ChinaiState(Rules):
             "exclude": self._counter("exclude", p, "excludes_left", exclude_start),
             "excluded": _ids(facts.get("excluded", p.get("excluded", [] if opening else None)), "excluded"),
             "idol_customize": own_custom, "cz_discount_now": number(facts.get("cz_discount_now", 0), "cz_discount_now"),
-            "auditions": self._auditions(mode, day), "shop": shop, "visit": deepcopy(self._run["visit"]),
+            "shop": shop, "visit": deepcopy(self._run["visit"]),
         }
+        if self.history:
+            from .hif_history import tracked_history
+
+            state_data.update(tracked_history(self._run["exams"], stage, day))
+            # Preserve the checked bonus for the result callback. Hiro's
+            # default 1000 is a full multiplier, not evidence of a 0 bonus.
+            self.update(star_permil=state_data["star_permil"])
+        else:
+            state_data["auditions"] = self._auditions(mode, day)
         self._run.update(deck=deepcopy(deck), next=max(self._run["next"], max(c["n"] for c in deck) + 1), started=True, deck_known=True)
         self._run["deltas"].pop("pending_story_review", None)
         self._run["deltas"].pop("story_edits", None)

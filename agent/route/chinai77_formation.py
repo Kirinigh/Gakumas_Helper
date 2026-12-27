@@ -258,7 +258,7 @@ def selected_memories(plan, inventory, advisor=None):
             if item.get('card') and isinstance(item.get('stats'), dict):
                 by_key.setdefault(key_for(item), []).append(item)
     result, resolver, skills = [], None, None
-    if getattr(advisor, 'hif8', False) is True:
+    if getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True:
         from .chinai77_roster import MemorySkills
 
         skills = MemorySkills(advisor.tracker)
@@ -368,7 +368,8 @@ def watch_formation(advisor, plan):
     read_icons, confirm = icons.read_step3_icons, rental._tap_and_decide
     data = {}
     plan = plan or {}
-    full = getattr(advisor, 'hif8', False) is True
+    package = getattr(advisor, 'package_mode', False) is True
+    full = getattr(advisor, 'hif8', False) is True or package
 
     def verify():
         from .chinai77_roster import issued, manual_plan
@@ -376,6 +377,8 @@ def watch_formation(advisor, plan):
         try:
             if data.get('account_error'):
                 raise ValueError(data['account_error'])
+            if package and (advisor.idol != advisor.tracker.idol_id or not data.get('final_support')):
+                raise ValueError('策略包偶像或最终支援编成未确认')
             if data.get('rental_empty'):
                 raise ValueError('最终支援编成的租借格为空')
             team = _team(plan.get('support') or {}, data.get('support') or {}, data.get('rental'), detailed=True)
@@ -427,11 +430,13 @@ def watch_formation(advisor, plan):
         if sent and step == 2:
             # check_support runs *before* the rental. The existing next-button
             # frame shows the selected team, even when the list row was partial.
+            data['final_support'] = False
             try:
                 final = read_support(frame.img)
                 if final and final.get('view') == 'step2':
                     if full:
                         data['support'] = final
+                        data['final_support'] = True
                         data['rental_empty'] = (final.get('rental') or {}).get('empty') is True
                     else:
                         data['final_team'] = _team(plan.get('support') or {}, final, None)
@@ -451,7 +456,7 @@ def watch_formation(advisor, plan):
         if full:
             advisor.formation['verify'] = verify
             scope.callback(advisor.formation.pop, 'verify', None)
-        if (plan.get('support') or {}).get('method') == 'chinai77':
+        if not package and (plan.get('support') or {}).get('method') == 'chinai77':
             from .chinai77_lineup import prefer_rental
 
             select = hiro_module('brain.support_select')
