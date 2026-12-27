@@ -102,15 +102,18 @@ def opening_inputs(host, advisor):
         for name in stats:
             state.sources['produce.' + name] = hiro_module('contracts').Source('screen', state.seq)
         effect = advisor.tracker.audition_effect
+        provider = getattr(advisor, 'exam_provider', None)
         if ('star' in stats and effect is not None
-                and (getattr(advisor, 'engine', None) == 'v3' or not all(read.get(k) for k in _ATTRS))):
+                and (provider is not None or getattr(advisor, 'engine', None) == 'v3' or not all(read.get(k) for k in _ATTRS))):
             try:
-                worker = _Worker(advisor.policy.solver_root, None)
+                worker = provider if provider is not None else _Worker(advisor.policy.solver_root, None)
                 try:
-                    computed = worker.exam_bonuses(dict(idol=IDOL, stage=_STAGES[label], parameters=brief['parameters'],
+                    idol = provider.idol if provider is not None else IDOL
+                    computed = worker.exam_bonuses(dict(idol=idol, stage=_STAGES[label], parameters=brief['parameters'],
                                                         star=stats['star'], effect=effect))
                 finally:
-                    worker.close()
+                    if provider is None:
+                        worker.close()
             except (OSError, ValueError, KeyError) as exc:
                 advisor.issue('briefing', exc)
     known = dict(zip(_ATTRS, computed, strict=True)) if computed else {}
@@ -128,4 +131,9 @@ def opening_inputs(host, advisor):
     except (ValueError, TypeError, KeyError) as exc:
         inputs['resource_issue'] = str(exc)[:120]
         advisor.issue('exam_resources', exc)
+    if getattr(advisor, 'package_mode', False):
+        # The same six observed support cards apply in all five exams. They
+        # are independent of the optional inventory used to price round two.
+        supports, _ = advisor.tracker._supports(host.session.state.produce or {}, False)
+        inputs['support_cards'] = [dict(support_card_id=row['id'], permil=row['permil']) for row in supports]
     advisor.save(flush=True)

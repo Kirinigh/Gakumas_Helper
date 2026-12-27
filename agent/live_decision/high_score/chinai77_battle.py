@@ -330,13 +330,15 @@ def prepare_opening_deck(rules, deck):
             card.custom_override = [dict(id=cid, count=level) for cid, level in result['c']]
 
 
-def _position(session, request, bound):
+def _position(session, request, bound, exam_provider=None):
     """Export only the current public projection, never the Rust random state or ordered draw pile."""
     state = request.state
     _check(session.observation_version == 2, 'public_observation_version')
     observation = session._observation(tuple(bound))
     exam, num = observation['exam'], observation['num']
-    _check(observation['v'] == 'uiobs.v2' and exam['idol'] == IDOL and exam['plan'] == 2
+    expected_idol = IDOL if exam_provider is None else exam_provider.idol
+    _check(observation['v'] == 'uiobs.v2' and exam['idol'] == expected_idol
+           and (exam_provider is not None or exam['plan'] == 2)
            and exam['produce'] in ('produce-007', 'produce-008') and exam['step'] in _STEPS,
            'unsupported_exam')
     _check((exam['turn'], exam['limit'], num['score'], num['stamina'], num['max_stamina'], num['block'])
@@ -366,6 +368,19 @@ def _position(session, request, bound):
     # UIObs alone loses whether a buff was granted this turn, the item use count
     # within this turn, and counters for triggered effects.
     effects = raw['status']['effects']
+    if exam_provider is not None:
+        ui = session.rules.uiobs
+        key = 'currentTurnTotalConsumeStamina'
+        if key in raw['counters']:
+            observation['counters'][key] = raw['counters'][key]
+        # Preserve the lifetime of each visible layer, including an extra play
+        # granted this turn. The single UIObs playable count loses that split.
+        observation['layer_passing'] = [bool(row['passing']) for row in effects
+                                        if row['cls'] in ui.LAYER_KIND and
+                                        (not row.get('limited') or ui._turns(row) > 0)]
+        observation['playable_base'] = raw['remaining_actions']
+        observation['playable_add_passing'] = any(row.get('passing') for row in effects
+                                                  if row['cls'] == 'PlayableValueAddStatusEffect' and row.get('value'))
     observation['passing'] = {row['cls']: row['passing'] for row in effects if row['cls'] in
                               ('ParameterBuffStatusEffect', 'ParameterBuffMultiplePerTurnStatusEffect')}
     observation['triggers'] = []
@@ -388,11 +403,45 @@ def _position(session, request, bound):
     return observation
 
 
+def score_parts91(parts, before, after, current_turn_gain):
+    """Split one observed score delta at a turn boundary, never guess across missing turns."""
+    if (not before.turn_attributes or before.turn_attributes[0] not in _ATTRIBUTES
+            or type(before.score) is not int or type(after.score) is not int or after.score < before.score):
+        return None
+    old = _ATTRIBUTES.index(before.turn_attributes[0])
+    if parts is None and (before.turn == 1 or before.score == 0):
+        parts = [0, 0, 0]
+        parts[old] = before.score
+    if (not isinstance(parts, list) or len(parts) != 3 or any(type(n) is not int or n < 0 for n in parts)
+            or sum(parts) != before.score):
+        return None
+    updated = parts.copy()
+    delta = after.score - before.score
+    if after.turn == before.turn:
+        updated[old] += delta
+    elif after.turn == before.turn + 1 and after.turn_attributes and after.turn_attributes[0] in _ATTRIBUTES:
+        new = _ATTRIBUTES.index(after.turn_attributes[0])
+        if old == new or delta == 0:
+            updated[old] += delta
+        elif type(current_turn_gain) is int and 0 <= current_turn_gain <= delta:
+            updated[old] += delta - current_turn_gain
+            updated[new] += current_turn_gain
+        else:
+            return None
+    else:
+        return None
+    return updated
+
+
 class Chinai77Battle:
     """Proposal only. DecisionBox retains the ordinary NativeTowerSession as its rules owner."""
 
     def __init__(self, session, solver_root, *, python_executable=None, report=None, opening=None, strict=False,
-                 hybrid=False, progress=None, persist=None, resources=None, screen_percent=None):
+                 hybrid=False, progress=None, persist=None, resources=None, screen_percent=None, exam_provider=None,
+                 support_cards=None):
+        _check(exam_provider is None or (opening is None and not hybrid), 'mixed_exam_profiles')
+        self.exam_provider = exam_provider
+        self.support_cards = support_cards
         self.session = session
         self.root = solver_root
         self.python = python_executable
@@ -400,7 +449,7 @@ class Chinai77Battle:
         self.opening = opening
         self.v3 = getattr(opening, 'version', None) == 'v3'
         self.screen_percent = screen_percent
-        self.strict = strict or self.v3
+        self.strict = strict or self.v3 or exam_provider is not None
         self.hybrid = hybrid and not self.v3
         self.progress = progress if progress is not None else {}
         self.resources = resources
@@ -410,6 +459,15 @@ class Chinai77Battle:
         self._worker = None
         self._stopped = False
         self.last_report = None
+
+    def _solver(self):
+        # A registered provider lives for the entire campaign. Only the
+        # legacy subprocess belongs to this individual battle.
+        if self.exam_provider is not None:
+            return self.exam_provider
+        if self._worker is None:
+            self._worker = _Worker(self.root, self.python)
+        return self._worker
 
     def close(self):
         self._stopped = True
@@ -431,7 +489,15 @@ class Chinai77Battle:
         if not after.pending_choice:
             self.progress.pop('retrieval', None)
         parts = self.progress.get('parts', [0, 0, 0])
-        if (parts and sum(parts) == before.score and before.turn_attributes
+        if self.exam_provider is not None:
+            # The rules commit the accepted native snapshot before this callback.
+            gain = None
+            if after.turn != before.turn and not after.terminal:
+                native = self.session.native
+                if native.current_turn == after.turn and native.score == after.score:
+                    gain = json.loads(native.export_json())['counters'].get('currentTurnTotalAddParameter')
+            self.progress['parts'] = score_parts91(self.progress.get('parts'), before, after, gain)
+        elif (parts and sum(parts) == before.score and before.turn_attributes
                 and before.turn_attributes[0] in _ATTRIBUTES and after.score >= before.score):
             parts[_ATTRIBUTES.index(before.turn_attributes[0])] += after.score - before.score
             self.progress['parts'] = parts
@@ -481,7 +547,7 @@ class Chinai77Battle:
         self.dispatched(record)
         saved = self.progress.get('retrieval')
         receipt = getattr(self.session, 'confirmed_drink', None)
-        if (saved and receipt and receipt[0] == request.snapshot_id
+        if (self.v3 and saved and receipt and receipt[0] == request.snapshot_id
                 and saved['snapshot'] == record['frame_id'] and saved['slot'] == receipt[1].source_slot
                 and saved['drink'] == receipt[1].drink_id):
             # The verified checkpoint namespaces its original frame by run on restore.
@@ -549,7 +615,7 @@ class Chinai77Battle:
             if instance is None:
                 return None
             selected.append(instance)
-        self.choice_source = 'gkms77_search_target'
+        self.choice_source = 'gkms91_search_target' if self.exam_provider is not None else 'gkms77_search_target'
         return tuple(selected)
 
     def needs_vinegar(self):
@@ -577,11 +643,9 @@ class Chinai77Battle:
             return targets
         _check(not self.needs_vinegar(), 'unconfirmed_vinegar')
         self.choice_source = 'greedy_select_policy'
-        if self._worker is None:
-            self._worker = _Worker(self.root, self.python)
         # Keep instance IDs local. The worker gets a bag of public candidates,
         # not the Rust zone order or the physical slots.
-        reply = self._worker.select_cards(dict(
+        reply = self._solver().select_cards(dict(
             effect=menu.effect, minimum=menu.minimum, maximum=menu.maximum,
             cards=[dict(candidates[n][1], number=n) for n in sorted(candidates)]))
         numbers = reply['numbers']
@@ -661,7 +725,21 @@ class Chinai77Battle:
             if error := getattr(session, 'chinai77_binding_error', None):
                 raise _Unavailable(error)
             bound = _bind_tokens(session, request, legal)
-            observation = _position(session, request, bound)
+            if self.exam_provider is not None:
+                _check(scope == 'known_composition', 'unknown_deck')
+                observation = _position(session, request, bound, self.exam_provider)
+                _check(self.support_cards is not None, 'missing_support_roster')
+                observation['support_cards'] = self.support_cards
+                # A display-only grade correction cannot identify which
+                # support fired. Do not invent a current-turn reroll.
+                observation['turn_used_supports'] = None
+                info.update(rates='unchecked', engine='solver91')
+                _check(self.screen_percent is not None, 'unchecked_rates')
+                _check(list(self.screen_percent) == [value // 10 for value in observation['exam']['permil']],
+                       'screen_rate_mismatch')
+                info['rates'] = 'matched'
+            else:
+                observation = _position(session, request, bound)
             confirmed = getattr(getattr(session, 'rules', None), 'chinai77_deck', None)
             info['customization'], info['customized_cards'] = _bind_customizations(observation, confirmed)
             if self.hybrid and (self.progress.get('phase') == 'search' or observation.get('exam_plays')
@@ -674,14 +752,13 @@ class Chinai77Battle:
                 if self.strict and not self.hybrid and action is None:
                     raise _Unavailable(info['opening'])
             if action is None:
-                if self._worker is None:
-                    self._worker = _Worker(self.root, self.python)
                 if 'exam' in observation:
                     observation['planning'] = dict(resources=self.resources, parts=self.progress.get('parts'),
                                                    used=self.progress.get('used', 0))
-                reply = self._worker.search(observation)
+                reply = self._solver().search(observation)
                 proposal = _proposal(session, bound, reply['action'])
-                info.update(source='gkms77', reason='search', worlds=reply['worlds'], expansions=reply['expansions'])
+                info.update(source='gkms91' if self.exam_provider is not None else 'gkms77',
+                            reason='search', worlds=reply['worlds'], expansions=reply['expansions'])
                 if 'evaluation' in reply:
                     info['evaluation'] = reply['evaluation']
                     self.progress['used'] = self.progress.get('used', 0) + reply['evaluation'].get('extra_expansions', 0)
@@ -704,7 +781,7 @@ class Chinai77Battle:
             info.update(reason='invalid_position')
         if self.strict and action is None:
             engine = 'hybrid' if self.hybrid else 'v2' if self.opening is not None else 'solver'
-            info.update(source='blocked', engine='v3' if self.v3 else engine)
+            info.update(source='blocked', engine='solver91' if self.exam_provider is not None else 'v3' if self.v3 else engine)
         info.update(elapsed_ms=round(1000 * (time.perf_counter() - started), 2))
         self.last_report = info
         if self.report is not None:
