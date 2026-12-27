@@ -222,11 +222,13 @@ def refine_tile(image, tile, x, y, cards=None, *, own=False):
         # labels. Check the printed digits in this frame, never copy a value
         # from a dropped rectangle. A scrolling offer has no fixed grid.
         checks = {}
+        can_check_own = (own and card is not None
+                         and (original_rank is None or type(original_rank) is int and original_rank == 0))
 
         def read(candidate):
             if x != 44:
                 candidate = dict(candidate, label_rect=[x, y, 211, 118])
-            if own and card is not None and original_rank is None:
+            if can_check_own:
                 return recover_level(image, candidate, diagnostics=checks, allow_unread_breaks=True)
             return recover_level(image, candidate, diagnostics=checks)
 
@@ -251,11 +253,12 @@ def refine_tile(image, tile, x, y, cards=None, *, own=False):
             if improved.get('breaks') is None:
                 # A verified printed level that is legal at *every* rank
                 # is usable on an owned card. Never invent a rank or level.
-                if (not own or card is None or original_rank is not None
+                if (not can_check_own
                         or checks.get('level_check') != 'own_outline_ocr' or improved['level'] > min(card.limits)):
                     return dict(tile, level_check='breaks_uncertain')
+                tile = dict(tile, breaks=None)
             if ((original_level is not None and (type(original_level) is not int or original_level != improved['level']))
-                    or (original_rank is not None
+                    or (original_rank is not None and improved.get('breaks') is not None
                         and (type(original_rank) is not int or original_rank != improved.get('breaks')))):
                 return dict(tile, level_conflict=True)
             tile = dict(tile, level=improved['level'], level_recovered=True)

@@ -245,7 +245,7 @@ def _own_label(card, native, screens, tile, adjacent):
         if label is None and view is card and adjacent is not None:
             # The top artwork can move to the right while the level stays
             # fixed. Verify the art at both original positions, but let the
-            # complete digit contour use one extra pixel left of the UI slot.
+            # complete digit contour include the two-pixel UI border.
             if not _visible_markers(adjacent, screens) or screens._attr_icon(adjacent, 0, 0) != tile['attr']:
                 return 'own_markers', None
             if _badges(adjacent, screens) not in (None, 0):
@@ -309,7 +309,9 @@ def recover_level(image, tile, *, diagnostics=None, allow_unread_breaks=False) -
         # apparent zero with no prior observation may be an obscured strip.
         rank = next(iter(ranks), None)
         if rank is None or (rank == 0 and prior is None):
-            if (allow_unread_breaks is True and prior is None and rect is not None
+            # Hiro can label a dark strip as zero. If neither alignment
+            # confirms that zero, leave the rank unknown rather than using it.
+            if (allow_unread_breaks is True and prior in (None, 0) and rect is not None
                     and tuple(rect[:2]) in screens.STEP2_TILES and all(value == icon for value, _ in facts)):
                 if tuple(rect) == tuple(tile['rect']):
                     # Still require the match to survive a changed crop, not a duplicated vote.
@@ -320,7 +322,7 @@ def recover_level(image, tile, *, diagnostics=None, allow_unread_breaks=False) -
                     rank = None
                     adjacent = None
                     if x > rect[0]:
-                        adjacent = _canonical(image, (rect[0]-1, rect[1]-1, 211, 118))
+                        adjacent = _canonical(image, (rect[0]-2, rect[1]-2, 211, 118))
                     reason, text = _own_label(card, native, screens, tile, adjacent)
                     return finish(reason, text)
             return finish('breaks_uncertain')

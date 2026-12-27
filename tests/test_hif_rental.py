@@ -620,8 +620,9 @@ def test_moving_offer_never_receives_grid_coordinates(monkeypatch):
     (True, 41, 'own_outline_ocr', False), (True, 40, 'outline_ocr', False),
     (False, 40, 'own_outline_ocr', False), (False, 60, 'own_outline_ocr', False),
 ])
+@pytest.mark.parametrize('prior', [None, 0])
 def test_only_a_verified_owned_label_legal_at_every_rank_can_leave_badges_unknown(
-        monkeypatch, owned, level, source, ok):
+        monkeypatch, owned, level, source, ok, prior):
     from agent.route import hif_rental_level as digits
 
     def read(img, card, *, diagnostics, allow_unread_breaks=False):
@@ -630,9 +631,9 @@ def test_only_a_verified_owned_label_legal_at_every_rank_can_leave_badges_unknow
         return dict(card, level=level, breaks=None)
 
     monkeypatch.setattr(digits, 'recover_level', read)
-    result = rental.refine_tile(object(), tile(level=None, breaks=None), 256 if owned else 483, 847,
+    result = rental.refine_tile(object(), tile(level=None, breaks=prior), 256 if owned else 483, 847,
                                 CARDS, own=owned)
-    assert result['level'] == (level if ok else None) and result['breaks'] is None
+    assert result['level'] == (level if ok else None) and result['breaks'] == (None if ok else prior)
 
 
 @pytest.mark.parametrize('loan,expected', [

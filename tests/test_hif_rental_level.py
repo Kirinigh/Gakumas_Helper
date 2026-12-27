@@ -302,8 +302,10 @@ def own(rig, bright):
     return image, tile
 
 
-def test_own_slot_requires_opt_in_and_keeps_breaks_unknown(own, rig):
+@pytest.mark.parametrize('raw_rank', [None, 0])
+def test_own_slot_requires_opt_in_and_keeps_breaks_unknown(own, rig, raw_rank):
     image, tile = own
+    tile['breaks'] = raw_rank
     assert levels.recover_level(image, tile) is None
     details = {}
     result = levels.recover_level(image, tile, allow_unread_breaks=True, diagnostics=details)
