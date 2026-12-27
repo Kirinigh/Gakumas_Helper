@@ -270,7 +270,7 @@ def _portrait(frame, skin):
     return _emit(None, 'portrait', message, page='list', portrait=hint)
 
 
-def preview_frame(frame, skin):
+def preview_frame(frame, skin, *, rental=None):
     """Inspect one Hiro frame. No selection is authorized by this result."""
     opening = hiro_module('runtime.opening')
     page = _page(opening, frame)
@@ -278,6 +278,10 @@ def preview_frame(frame, skin):
         return _portrait(frame, skin)
     if page == 'home':
         return _emit(None, 'home', '当前为游戏首页，尚未选人。', page=page)
+    if page == 'step2':
+        from .hif_rental import preview_support
+
+        return _emit(None, 'support', page=page, **preview_support(frame, rental))
     if page == 'scenario' and _qualifier(opening, frame) is not None:
         return _emit(None, 'scenario', '已确认 H.I.F. 剧本和左侧「選抜試験」。使用保存的套组时可从这里开始。', page=page)
     if page == 'step1':
@@ -289,8 +293,8 @@ def preview_frame(frame, skin):
     return _emit(None, 'rejected', '当前画面无法确认目标卡和偶像。', page=page)
 
 
-def preview_preselection(rt, skin, *, log=None):
-    result = preview_frame(_shot(rt), skin)
+def preview_preselection(rt, skin, *, log=None, rental=None):
+    result = preview_frame(_shot(rt), skin, rental=rental)
     if log is not None:
         log(result)
     return result

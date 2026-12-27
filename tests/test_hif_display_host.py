@@ -136,6 +136,41 @@ def test_rental_preflight_validates_explicit_modes_without_dispatch_or_persisten
     assert 'rental_request' not in host.advisor.formation
 
 
+@pytest.mark.parametrize('mode', ['manual', 'fixed', 'auto'])
+def test_preview_reports_six_support_labels_without_ever_authorizing_a_start(host, monkeypatch, mode):
+    from agent.route import hif_rental
+
+    host.advisor.package = NS(menu_model='sora.hif11.91.v1')
+    host.nodes['ProduceHifRentalSettings'] = dict(attach=dict(mode=mode, support_id='s_card-3-0064', min_level='60'))
+    host.img = panel('Produce.TextStepIndicator2', 'Produce.Step1.ButtonNext')
+    mock = hiro_module('vision.support_screens')
+    cards = sorted(hif_rental._HIF11_CARDS - {'s_card-3-0064'})[:5]
+
+    def row(key, lv):
+        return dict(support_card_id=key, attr='Vi', attr_icon='Vi', level=lv, breaks=4, score=.96, margin=.44,
+                    player='hidden name', comment='hidden content')
+
+    def observe(image, *, boxes):
+        return dict(view='step2', slots=[row(k, lv) for k, lv in zip(cards, range(40, 45), strict=True)],
+                    rental=dict(empty=False, tile=row('s_card-3-0064', 60)))
+
+    monkeypatch.setattr(mock, 'read_support_formation', observe)
+    monkeypatch.setattr(hiro_module('runtime.frame'), 'screen_texts', lambda _: [])
+    monkeypatch.setattr(hif_rental.RentalSession, 'choose', unavailable)
+    monkeypatch.setattr(hiro_product, '_trace_run', unavailable)
+    result = host.run()
+    assert result['status'] == 'preview' and result['starts'] == {} and not result['inputs']
+    event, = result['selection']
+    assert event['state'] == 'support' and event['page'] == 'step2' and event['evidence'] == 'observed'
+    assert event['capture_white'] == 5.25 and event['capture_number'] == 1
+    assert event['own_levels'] == list(range(40, 45)) and event['next_enabled'] is True
+    assert 's_card-3-0064 Lv60' in event['message'] and '4 突' in event['message']
+    assert 'hidden' not in str(result) and 'rental' not in result
+    assert host.calls == ['read', 'close', 'db'] and host.context.tasker.controller is host.sdk
+    assert 'rental_request' not in host.advisor.formation
+    assert not list(host.app.glob('result-*.json'))
+
+
 @pytest.mark.parametrize('bad, auto', [('', False), ('s_card-3-0001', False), ('s_card-3-0085', True)])
 def test_fixed_rental_stops_missing_unsupported_and_auto_formation_before_going_home(host, bad, auto):
     host.advisor.package = NS(menu_model='sora.hif11.91.v1')

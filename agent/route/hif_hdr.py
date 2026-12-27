@@ -172,9 +172,10 @@ class FloatReader:
 
 class _FrameJob:
     """The SDK job owns geometry. Callers only see this request's accepted pixels."""
-    def __init__(self, owner, image):
+    def __init__(self, owner, image, white):
         self.owner = owner
         self.image = image
+        self.white = white
 
     @property
     def succeeded(self):
@@ -287,7 +288,7 @@ class DisplayController:
                 self.counter += 1
                 if self.counter == 1:
                     self.log(dict(event='hif_window_capture', source='gfxcapture', shape=list(image.shape), white=white))
-                self.latest = _FrameJob(self, image)
+                self.latest = _FrameJob(self, image, white)
                 return self.latest
             except _ChangingViewport:
                 self._reset()

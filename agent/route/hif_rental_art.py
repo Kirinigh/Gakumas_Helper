@@ -22,7 +22,7 @@ def _normalize(rows):
     return rows / np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-6)
 
 
-def _match(image, x, y, gallery):
+def _match(image, x, y, gallery, *, rental=False):
     keys, matrix, index = gallery
     if (len(keys) < _MIN_BANK or len(keys) != len(index) or set(keys) != set(index)
             or matrix.shape != (len(keys), 1280) or not np.isfinite(matrix).all()):
@@ -36,6 +36,18 @@ def _match(image, x, y, gallery):
     refs = matrix.reshape(len(keys), 20, 64)[:, 7:, 10:54]
     positions, patches = [], []
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+
+    # Only the equipped sixth position has a rental ribbon. It overlaps
+    # the top-right of the search strip and can bias the width estimate.
+    # Mask the same pixels in every candidate, including competing IDs.
+    skip = 3 if rental else 0
+
+    def visible(rows):
+        if not skip:
+            return rows
+        left = rows[:, :, :22].reshape(len(rows), -1)
+        right = rows[:, skip:, 22:].reshape(len(rows), -1)
+        return np.concatenate((left, right), axis=1)
 
     def add(width, left, top):
         height = round(width * 118 / 211)
@@ -54,8 +66,8 @@ def _match(image, x, y, gallery):
                 add(width, left, top)
     if not patches:
         return None
-    library = _normalize(refs)
-    scores = library @ _normalize(np.stack(patches)).T
+    library = _normalize(visible(refs))
+    scores = library @ _normalize(visible(np.stack(patches))).T
     # Each competing ID gets its own best position. Comparing at the winner's
     # position alone overstates the margin when several tiles fit nearby.
     best = scores.max(axis=1)
@@ -75,17 +87,17 @@ def _match(image, x, y, gallery):
                 if dx or dy:
                     add(width, left+dx, top+dy)
     if len(positions) > n:
-        scores = np.hstack((scores, library @ _normalize(np.stack(patches[n:])).T))
+        scores = np.hstack((scores, library @ _normalize(visible(np.stack(patches[n:]))).T))
     best = scores.max(axis=1)
     score = float(best[i])
     margin = score - float(np.max(np.delete(best, i)))
     if margin < _MIN_MARGIN:
         return None
     j = int(scores[i].argmax())
-    if patches[j].std() < 6.:
+    if visible(patches[j][None]).std() < 6.:
         return None
-    for part in (slice(None, 22), slice(22, None)):
-        pair = np.stack((refs[i, :, part], patches[j][:, part]))
+    for top, part in ((0, slice(None, 22)), (skip, slice(22, None))):
+        pair = np.stack((refs[i, top:, part], patches[j][top:, part]))
         a, b = _normalize(pair)
         if float(a @ b) < .70:
             return None
@@ -117,7 +129,7 @@ def recover_tile(image, observed, x, y):
         if ((x, y) not in (*screens.STEP2_TILES, screens.STEP2_RENTAL)
                 and not (x == 44 and 555 <= y <= 872)):
             return None
-        found = _match(image, x, y, hiro_module('vision.support')._library())
+        found = _match(image, x, y, hiro_module('vision.support')._library(), rental=(x, y) == screens.STEP2_RENTAL)
         if found is None:
             return None
         meta, rect, score, margin = found

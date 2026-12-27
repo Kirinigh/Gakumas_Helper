@@ -68,6 +68,23 @@ def test_all_cards_compete_even_if_unavailable_to_the_model(gallery):
     assert result['support_card_id'] == 's_card-3-0152' and result['level'] is None
 
 
+@pytest.mark.parametrize('dy', [0, -2, -4, -6])
+def test_equipped_ribbon_cannot_drag_the_lower_label_off_the_card(gallery, dy):
+    image = render(gallery, dx=-2, dy=dy)
+    image[843:869, 608:692] = (190, 10, 239)
+    image[848:864:3, 617:685] = (255, 255, 255)
+    result = art.recover_tile(image, {}, *RENT)
+    assert result['support_card_id'] == SID and result['rect'] == [481, 847+dy, 211, 118]
+    assert result['score'] >= .87 and result['margin'] >= .10
+
+
+def test_identical_visible_but_different_under_the_ribbon_is_ambiguous(gallery):
+    alias = gallery.matrix[151].reshape(20, 64)
+    alias[:] = gallery.matrix[64].reshape(20, 64)
+    alias[7:10, 32:54] *= -1
+    assert art.recover_tile(render(gallery), None, *RENT) is None
+
+
 @pytest.mark.parametrize('conflict', [dict(attr='Vo'), dict(attr_icon='Da'), dict(name='name_71'),
                                       dict(support_card_id='s_card-3-0071'), dict(type='SupportCardType_Dance')])
 def test_conflicting_observation_is_not_overwritten(gallery, conflict):

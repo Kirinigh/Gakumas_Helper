@@ -602,6 +602,14 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     record_file = runtime / f'result-{run_id}.json'
 
     def report_event(data):
+        if data['event'] == 'hif_rental_view' or (data['event'] == 'hif_preselect' and data.get('page') == 'step2'):
+            # Calibration logs the first white point. Support selection may
+            # happen minutes later. Record its own exposure, never the pixels.
+            from .hif_hdr import DisplayController
+
+            controller = context.tasker.controller
+            if isinstance(controller, DisplayController) and controller.latest is not None:
+                data = dict(data, capture_white=controller.latest.white, capture_number=controller.counter)
         if data['event'] == 'hiro_exam_deck':
             # Count the rows actually written before admission, independently
             # of Hiro's sequence IDs for frames and nested observations.
@@ -713,6 +721,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             selection = display.get('mode', 'preview')
             if selection not in ('preview', 'manual'):
                 raise ValueError('HIF 选人：选人检查设置无效，已停止。')
+            request = None
             if not resume:
                 from .hif_rental import announce, rental_request
 
@@ -721,7 +730,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     if (auto_formation_selected(context) or settings.get('memory_cards')
                             or settings.get('support_effects') or settings.get('support_cards')):
                         raise ValueError('HIF 借卡：指定借卡和游戏内手选请使用「游戏内保存的套组」。')
-                    announce(request, report_event)
+                    announce(request, report_event, preview=selection == 'preview')
                     advisor.formation['rental_request'] = (request, formation['support_set'])
                     scope.callback(advisor.formation.pop, 'rental_request', None)
             if selection == 'preview':
@@ -730,7 +739,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 # Never create/supersede a trace, bind a model or run an opening in this mode.
                 device = make_device(scope, preview=True)
                 with hiro_maa_route(device, lambda img: _read_ocr(context, img)) as rt:
-                    preview_preselection(rt, skin, log=report_event)
+                    preview_preselection(rt, skin, log=report_event, rental=request)
                 report['status'] = 'preview'
                 return report
         scope.enter_context(hiro_live_mode(performance, log=report_event))

@@ -173,6 +173,23 @@ def test_preview_is_task_local_inputs_blocked_and_uncorrected_pixels_never_escap
         second.get()
 
 
+def test_diagnostic_white_tracks_each_accepted_frame_and_is_retired_with_it(session, monkeypatch):
+    read = FakeReader.next_frame
+
+    def vary(self, *a, **kw):
+        pixels, white = read(self, *a, **kw)
+        return pixels, white if self.count == 1 else 4.75
+
+    monkeypatch.setattr(FakeReader, 'next_frame', vary)
+    with session.bind(preview=True) as proxy:
+        first, second = proxy.post_screencap(), proxy.post_screencap()
+        assert first.white == session.events[0]['white'] == 5.25
+        assert proxy.latest is second and second.white == 4.75
+        assert proxy.counter == 2 and len(session.events) == 1
+        assert proxy.set_screenshot_target_long_side(1280) and proxy.latest is None
+    assert not session.native.input
+
+
 def test_exam_resets_recalibrate_without_changing_native_input(session):
     with session.bind() as proxy:
         with pytest.raises(ValueError):

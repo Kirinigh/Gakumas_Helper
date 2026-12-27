@@ -402,8 +402,10 @@ def test_only_unambiguous_current_pixels_can_recover_card_art_and_level(monkeypa
         paths.append('art')
         return tile(art_recovered=True, level=None, breaks=None, rect=[485, 849, 211, 118])
 
-    def read(img, value):
+    def read(img, value, *, diagnostics):
         assert img is image and value['rect'] == [485, 849, 211, 118]
+        assert value['label_rect'] == [483, 847, 211, 118]
+        diagnostics['level_check'] = 'verified'
         paths.append('level')
         return value | {'level': 60, 'breaks': 4}
 
@@ -420,7 +422,7 @@ def test_only_unambiguous_current_pixels_can_recover_card_art_and_level(monkeypa
 def test_readthrough_never_replaces_an_existing_level_with_a_requested_one(monkeypatch):
     from agent.route import hif_rental_level as digits
 
-    monkeypatch.setattr(digits, 'recover_level', lambda img, obs: tile(level=60))
+    monkeypatch.setattr(digits, 'recover_level', lambda img, obs, **kw: tile(level=60))
     unreadable = tile(level=57, breaks=2)
     recovered = rental.refine_tile(object(), unreadable, 483, 847, CARDS)
     assert recovered == unreadable
@@ -436,7 +438,7 @@ def test_missing_level_can_reanchor_a_strong_but_offset_id(monkeypatch, same_id,
     fresh = tile(TARGET if same_id else OTHER, level=None, breaks=None, rect=[483, 859, 211, 118], art_recovered=True)
     monkeypatch.setattr(art, 'recover_tile', lambda *_: fresh)
     monkeypatch.setattr(digits, 'recover_level',
-                        lambda _, t: dict(t, level=60, breaks=rank) if t['rect'][1] == 859 else None)
+                        lambda _, t, **kw: dict(t, level=60, breaks=rank) if t['rect'][1] == 859 else None)
     result = rental.refine_tile(object(), old, 483, 847, CARDS)
     assert rental.RentalRequest('fixed', TARGET, 60, CARDS).accepts(result) is accepted
     assert old['level'] is None and old['rect'][1] == 855
@@ -444,3 +446,208 @@ def test_missing_level_can_reanchor_a_strong_but_offset_id(monkeypatch, same_id,
         assert result['rect'] == fresh['rect'] and result['level_recovered']
     else:
         assert result['level'] is None
+
+
+def test_fixed_readback_missing_label_is_not_a_confirmed_substitution(rt):
+    unknown = board(tile(level=None, breaks=None))
+    gate = rt.prepare(board(), board(), unknown, unknown, board(tile()), board(tile()), minimum=60)
+    assert gate.choose()['level'] == 60 and rt.sequence == 6
+    assert rt.taps == [EMPTY] and rt.scans == 1
+    assert rt.advance(gate) and rt.taps == [EMPTY, NEXT]
+
+
+def test_two_strong_observations_fifty_seconds_apart_are_not_a_pair(rt, monkeypatch):
+    missing = board(tile(level=None, breaks=None))
+    gate = rt.prepare(board(), board(), board(tile()), *([missing] * 91), None,
+                      board(tile()), missing, manual=True)
+    monkeypatch.setattr(rental, '_MANUAL_SECONDS', 53)
+    with pytest.raises(Blocked, match='等级未读清'):
+        gate.choose()
+    assert sum(e.get('evidence') == 'unstable' for e in rt.events) == 2
+    assert rt.now < 55 and not rt.taps
+
+
+@pytest.mark.parametrize('jump', ['time', 'sequence', 'screen', 'slow_reader'])
+def test_confirmation_always_requires_an_adjacent_fresh_pair(rt, monkeypatch, jump):
+    gate = rt.prepare(board(), board(), board(tile()), board(tile()), board(tile()), manual=True)
+    original = rt.screen.shot
+
+    def shot():
+        if rt.sequence == 3:
+            if jump == 'time':
+                rt.now += 50.
+            elif jump == 'sequence':
+                rt.sequence += 1
+            elif jump == 'screen':
+                rt.frames.appendleft(None)
+            elif jump == 'slow_reader':
+                frame = original()
+                rt.now += 3.01
+                return frame
+        return original()
+
+    monkeypatch.setattr(rt.screen, 'shot', shot)
+    assert gate.choose()['level'] == 60
+    assert rt.sequence == (5 if jump == 'time' else 6) and not rt.taps
+
+
+@pytest.mark.parametrize('manual', [True, False])
+def test_complete_read_at_deadline_gets_exactly_one_fresh_recheck(rt, monkeypatch, manual):
+    monkeypatch.setattr(rental, '_MANUAL_SECONDS' if manual else '_SETTLE_SECONDS', .20 if manual else .46)
+    # The first read costs .04, less than the remaining budget. The next
+    # observation arrives just after the deadline.
+    gate = rt.prepare(board(), board(), board(tile()), board(tile()), manual=manual)
+    assert gate.choose()['level'] == 60 and rt.sequence == 4
+    assert rt.taps == ([] if manual else [EMPTY])
+    assert rt.advance(gate) and rt.taps.count(NEXT) == 1
+
+
+@pytest.mark.parametrize('second', [None, board(), board(tile(OTHER)), board(tile(level=59)),
+                                    board(tile(level=None)), board(tile(score=.70))])
+def test_deadline_does_not_let_a_late_pair_start(rt, monkeypatch, second):
+    monkeypatch.setattr(rental, '_MANUAL_SECONDS', .20)
+    gate = rt.prepare(board(), board(), board(tile()), second, board(tile()), board(tile()), manual=True)
+    with pytest.raises(Blocked, match='手选等待'):
+        gate.choose()
+    assert rt.sequence == 4 and not rt.taps and len(rt.frames) == 2
+
+
+def test_missing_label_cannot_inherit_an_unreadable_initial_rental(rt, monkeypatch):
+    first = board(tile(level=None, breaks=None))
+    monkeypatch.setattr(rental, '_MANUAL_SECONDS', 2)
+    gate = rt.prepare(first, first, board(tile()), manual=True)
+    with pytest.raises(Blocked, match='借位仍与开始手选前相同'):
+        gate.choose()
+    assert not rt.taps and not rt.scans
+
+
+@pytest.mark.parametrize('which', ['original', 'dispatch'])
+@pytest.mark.parametrize('slot', range(6))
+def test_transient_level_dropout_before_dispatch_never_sends_early(rt, which, slot):
+    good = board(tile())
+    incomplete = board(tile())
+    (incomplete['slots'] + [incomplete['rental']['tile']])[slot]['level'] = None
+    gate = rt.prepare(good, good, incomplete if which == 'original' else good, good)
+    gate.choose()
+    if which == 'dispatch':
+        rt.refresh = incomplete
+    assert rt.advance(gate) is False
+    assert not rt.taps and gate.final is None and not gate.sent
+    assert any(e.get('state') == 'rechecking' for e in rt.events)
+    rt.refresh = good
+    assert rt.advance(gate) and not rt.advance(gate)
+    assert gate.final == good and rt.taps == [NEXT]
+
+
+@pytest.mark.parametrize('reason', ['missing', 'slow', 'level', 'id', 'rank', 'attribute', 'conflict', 'own'])
+def test_pending_next_is_bounded_and_never_applies_to_a_changed_or_invalid_label(rt, reason):
+    incomplete = board(tile(level=None))
+    gate = rt.prepare(board(tile()), board(tile()), incomplete)
+    gate.choose()
+    assert not rt.advance(gate)
+    if reason == 'slow':
+        rt.now += 9
+        rt.frames.append(board(tile()))
+    elif reason == 'missing':
+        assert not rt.advance(gate) and not rt.advance(gate)
+    elif reason == 'own':
+        bad = board(tile())
+        bad['slots'][2]['level'] = 55
+        rt.frames.append(bad)
+    else:
+        bad = dict(level=tile(level=59), id=tile(OTHER, level=None), rank=tile(level=None, breaks=3),
+                   attribute=tile(attr_icon='Vi', level=None), conflict=tile(level=None, level_conflict=True))[reason]
+        rt.frames.append(board(bad))
+    with pytest.raises(Blocked):
+        rt.advance(gate)
+    assert not rt.taps and gate.final is None
+
+
+def test_unknown_dispatch_outcome_is_not_retried(rt):
+    gate = rt.prepare(board(tile()))
+    gate.choose()
+
+    def missing_receipt():
+        rt.device.tap(*NEXT)
+        raise RuntimeError('unknown')
+
+    with pytest.raises(RuntimeError, match='unknown'):
+        gate.advance(rt, rt.shot(), rt.enabled(None, None), missing_receipt)
+    assert not gate.sent and not rt.advance(gate) and rt.taps == [NEXT]
+
+
+def test_diagnostics_log_only_known_codes_shape_and_bounded_numbers(rt):
+    private = 'private player comment'
+    bad = tile(level=None, level_check='outline_uncertain', rect=[481, 845, 211, 118], player=private)
+    malicious = tile(level=None, level_check=private, rect=[private, 845, 211, 118], breaks=123456)
+    gate = rt.prepare(board(), board(), board(bad), board(malicious), board(tile()), board(tile()), manual=True)
+    gate.choose()
+    entries = [e for e in rt.events if e.get('evidence') == 'level']
+    assert entries[0]['level_check'] == 'outline_uncertain' and entries[0]['rect'] == entries[0]['raw_rect']
+    assert entries[0]['raw_breaks'] == 4
+    assert set(entries[1]).isdisjoint(('level_check', 'rect', 'raw_rect', 'breaks', 'raw_breaks'))
+    assert private not in str(rt.events)
+
+
+def test_visible_contradiction_cannot_be_bypassed_by_moving_the_art_box(monkeypatch):
+    from agent.route import hif_rental_art as art
+    from agent.route import hif_rental_level as digits
+
+    def disagreement(image, card, *, diagnostics):
+        diagnostics.update(conflict=True, level_check='shape_conflict')
+
+    monkeypatch.setattr(art, 'recover_tile', forbid)
+    monkeypatch.setattr(digits, 'recover_level', disagreement)
+    result = rental.refine_tile(object(), tile(level=None), 483, 847, CARDS)
+    assert result['level_conflict'] and result['level'] is None
+    assert rental._reading_issue(result, CARDS) == 'level_conflict'
+
+
+def test_moving_offer_never_receives_grid_coordinates(monkeypatch):
+    from agent.route import hif_rental_level as digits
+
+    def read(img, card, *, diagnostics):
+        assert 'label_rect' not in card
+        return dict(card, level=59)
+
+    monkeypatch.setattr(digits, 'recover_level', read)
+    result = rental.refine_tile(object(), tile(level=None), 44, 713, CARDS)
+    assert result['level'] == 59 and not rental.RentalRequest('fixed', TARGET, 60, CARDS).accepts(result)
+
+
+@pytest.mark.parametrize('owned,level,source,ok', [
+    (True, 40, 'own_outline_ocr', True), (True, 39, 'own_outline_ocr', True),
+    (True, 41, 'own_outline_ocr', False), (True, 40, 'outline_ocr', False),
+    (False, 40, 'own_outline_ocr', False), (False, 60, 'own_outline_ocr', False),
+])
+def test_only_a_verified_owned_label_legal_at_every_rank_can_leave_badges_unknown(
+        monkeypatch, owned, level, source, ok):
+    from agent.route import hif_rental_level as digits
+
+    def read(img, card, *, diagnostics, allow_unread_breaks=False):
+        assert allow_unread_breaks is owned and 'level_limit' not in card
+        diagnostics['level_check'] = source
+        return dict(card, level=level, breaks=None)
+
+    monkeypatch.setattr(digits, 'recover_level', read)
+    result = rental.refine_tile(object(), tile(level=None, breaks=None), 256 if owned else 483, 847,
+                                CARDS, own=owned)
+    assert result['level'] == (level if ok else None) and result['breaks'] is None
+
+
+@pytest.mark.parametrize('loan,expected', [
+    (None, 'missing'), (tile(score=.50), 'art'), (tile(OTHER), 'mismatch'),
+    (tile(level=59), 'mismatch'), (tile(level=None, level_check='breaks_uncertain'), 'level'),
+    (tile(level=None, level_conflict=True), 'level_conflict'), (tile(attr_icon='Vi'), 'conflict'),
+])
+def test_preview_describes_missing_or_mismatching_sixth_slot_without_specific_names(rt, monkeypatch, loan, expected):
+    rt.modules['vision.support_screens'] = NS(read_support_formation=forbid)
+    monkeypatch.setattr(rental, '_refine_board', lambda f, observed, cards: observed)
+    current = board(loan)
+    current['name'] = 'PRIVATE'
+    event = rental.preview_support(NS(board=current), rental.RentalRequest('fixed', TARGET, 60, CARDS))
+    assert event['evidence'] == expected and rental._REASONS[expected] in event['message']
+    assert 'PRIVATE' not in str(event)
+    if expected == 'level':
+        assert '突破标记不清' in event['message']
+    assert not rt.taps and not rt.scans and not rt.sequence and not rt.events

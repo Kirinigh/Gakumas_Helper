@@ -22,6 +22,8 @@ _NODE = 'ProduceHifRentalSettings'
 _PREFIX = 'HIF 借卡：'
 _MANUAL_SECONDS = 180
 _SETTLE_SECONDS = 15
+_PAIR_SECONDS = 4
+_RECHECK_SECONDS = 8
 _ID = re.compile(r's_card-[123]-[0-9]{4}')
 _ATTRS = {'SupportCardType_Vocal': 'Vo', 'SupportCardType_Dance': 'Da',
           'SupportCardType_Visual': 'Vi', 'SupportCardType_Assist': 'HP'}
@@ -151,8 +153,13 @@ def rental_request(context, master, idol, package):
     return RentalRequest(mode, sid, level, cards)
 
 
-def announce(request, log):
-    if request.mode == 'fixed':
+def announce(request, log, *, preview=False):
+    if preview:
+        choice = f'指定【{request.name}】' if request.mode == 'fixed' else '游戏内手选'
+        if request.mode == 'fixed' and request.min_level > 1:
+            choice += f'，最低 Lv{request.min_level}'
+        message = f'借卡设置为{choice}。本次只读预览，不会选卡或开始培育。'
+    elif request.mode == 'fixed':
         level = f'，最低 Lv{request.min_level}' if request.min_level > 1 else ''
         message = f'已指定借卡【{request.name}】{level}。找不到时停止，不替换为其他卡。'
     else:
@@ -172,6 +179,12 @@ def _same_card(first, second):
     return a[:2] == b[:2] and (a[2] is None or b[2] is None or a[2] == b[2])
 
 
+def _contradicts(tile, expected):
+    """An unreadable field is not proof that the player equipped a different card."""
+    return any(a is not None and b is not None and (type(a) is not type(b) or a != b)
+               for a, b in zip(_identity(tile), _identity(expected), strict=True))
+
+
 def _matches_support_page(frame):
     if frame.img.shape != (1280, 720, 3) or frame.has_dialog:
         return False
@@ -183,7 +196,7 @@ def _matches_support_page(frame):
     return headers == ['2']
 
 
-def refine_tile(image, tile, x, y, cards=None):
+def refine_tile(image, tile, x, y, cards=None, *, own=False):
     """Re-read this image only. The desired card/level cannot vote for an identification."""
     if not isinstance(tile, dict):
         return tile
@@ -205,8 +218,20 @@ def refine_tile(image, tile, x, y, cards=None):
     if level is None:
         from .hif_rental_level import recover_level
 
-        improved = recover_level(image, tile)
-        if improved is None and not tile.get('art_recovered'):
+        # The artwork can be rescaled or displaced relative to the fixed UI
+        # labels. Check the printed digits in this frame, never copy a value
+        # from a dropped rectangle. A scrolling offer has no fixed grid.
+        checks = {}
+
+        def read(candidate):
+            if x != 44:
+                candidate = dict(candidate, label_rect=[x, y, 211, 118])
+            if own and card is not None and original_rank is None:
+                return recover_level(image, candidate, diagnostics=checks, allow_unread_breaks=True)
+            return recover_level(image, candidate, diagnostics=checks)
+
+        improved = read(tile)
+        if improved is None and not checks.get('conflict') and not tile.get('art_recovered'):
             # A strong match in the old ±8 window can still clip the level.
             # Re-anchor the same ID only, once, without using a preset level.
             from .hif_rental_art import recover_tile
@@ -214,13 +239,25 @@ def refine_tile(image, tile, x, y, cards=None):
             corrected = recover_tile(image, tile, x, y)
             if (_reliable(corrected) and corrected['support_card_id'] == sid
                     and corrected.get('rect') != tile.get('rect')):
-                improved = recover_level(image, corrected)
+                improved = read(corrected)
                 if improved is not None:
                     tile = corrected
+        if checks.get('level_check'):
+            tile = dict(tile, level_check=checks['level_check'])
+        if checks.get('conflict'):
+            return dict(tile, level_conflict=True)
         if (isinstance(improved, dict) and improved.get('support_card_id') == sid
-                and type(improved.get('level')) is int and improved['level'] > 0
-                and original_level in (None, improved['level'])
-                and (original_rank is None or improved.get('breaks') in (None, original_rank))):
+                and type(improved.get('level')) is int and improved['level'] > 0):
+            if improved.get('breaks') is None:
+                # A verified printed level that is legal at *every* rank
+                # is usable on an owned card. Never invent a rank or level.
+                if (not own or card is None or original_rank is not None
+                        or checks.get('level_check') != 'own_outline_ocr' or improved['level'] > min(card.limits)):
+                    return dict(tile, level_check='breaks_uncertain')
+            if ((original_level is not None and (type(original_level) is not int or original_level != improved['level']))
+                    or (original_rank is not None
+                        and (type(original_rank) is not int or original_rank != improved.get('breaks')))):
+                return dict(tile, level_conflict=True)
             tile = dict(tile, level=improved['level'], level_recovered=True)
             if tile.get('breaks') is None and improved.get('breaks') is not None:
                 tile['breaks'] = improved['breaks']
@@ -243,7 +280,7 @@ def _refine_board(frame, board, cards):
     slots = board.get('slots') or ()
     if len(slots) != 5:
         return board
-    current = [refine_tile(frame.img, row, x, y, cards)
+    current = [refine_tile(frame.img, row, x, y, cards, own=True)
                for row, (x, y) in zip(slots, screens.STEP2_TILES, strict=True)]
     slot = dict(board.get('rental') or {})
     x, y = screens.STEP2_RENTAL
@@ -271,6 +308,8 @@ def _reading_issue(tile, cards):
     if (tile.get('attr') != card.attr or tile.get('attr_icon') not in (None, card.attr)
             or tile.get('name') not in (None, card.name)):
         return 'conflict'
+    if tile.get('level_conflict'):
+        return 'level_conflict'
     if type(level) is not int or not 1 <= level <= card.limits[4]:
         return 'level'
     if rank is not None and (type(rank) is not int or not 0 <= rank <= 4 or level > card.limits[rank]):
@@ -284,6 +323,9 @@ _REASONS = {
     'missing': '第六格未识别到支援卡',
     'art': '第六格卡面识别不稳定',
     'level': '第六格等级未读清',
+    'level_conflict': '第六格等级或突破读数有冲突',
+    'own_level': '自有支援卡的等级未读清',
+    'own_conflict': '自有支援卡的属性、等级或突破读数有冲突',
     'rank': '第六格等级与突破数不符',
     'unsupported': '第六格不在此策略包的支持范围内',
     'conflict': '卡面与属性读数不一致',
@@ -309,6 +351,110 @@ def _rental(board):
     return slot.get('tile') if slot.get('empty') is False else None
 
 
+def _reading_facts(raw, tile):
+    """Only the fixed, bounded fields needed to diagnose re-alignment."""
+    from .hif_rental_level import LEVEL_CHECKS
+
+    facts = {}
+    for prefix, row in (('raw_', raw or {}), ('', tile)):
+        for field, cap in (('level', 70), ('breaks', 4)):
+            value = row.get(field)
+            if type(value) is int and 0 <= value <= cap:
+                facts[prefix + field] = value
+        rect = row.get('rect')
+        if (isinstance(rect, (list, tuple)) and len(rect) == 4
+                and all(type(v) is int for v in rect)
+                and 0 <= rect[0] <= 720 and 0 <= rect[1] <= 1280
+                and rect[2] in (205, 211, 217) and rect[3] == round(118*rect[2]/211)):
+            facts[prefix + 'rect'] = list(rect)
+    for field in ('score', 'margin'):
+        value = tile.get(field)
+        if type(value) in (int, float) and -2 <= value <= 2:
+            facts[field] = value
+    check = tile.get('level_check')
+    if isinstance(check, str) and check in LEVEL_CHECKS:
+        facts['level_check'] = check
+    if tile.get('level_conflict') is True:
+        facts['level_conflict'] = True
+    return facts
+
+
+_LEVEL_DETAIL = {
+    'outline_uncertain': '数字轮廓不完整',
+    'breaks_uncertain': '突破标记不清',
+    'attribute_missing': '属性图标不清',
+    'ocr_uncertain': '文字识别置信度不足',
+    'shape_conflict': '两个位置的数字不符',
+    'ocr_conflict': '字形与文字识别结果不符',
+    'breaks_conflict': '突破标记不一致',
+    'attribute_conflict': '属性图标不一致',
+    'reader_error': '本机读数模块异常',
+}
+
+
+def _explain(reason, board):
+    message = _REASONS.get(reason, '卡片读数未稳定')
+    if reason in ('level', 'level_conflict'):
+        tile = _rental(board or {}) or {}
+        check = tile.get('level_check')
+        detail = _LEVEL_DETAIL.get(check) if isinstance(check, str) else None
+        if detail:
+            message += f'（{detail}）'
+    return message
+
+
+def preview_support(frame, request=None):
+    """Single-frame diagnostics only. No device, waits, sessions or opening credentials."""
+    screens = hiro_module('vision.support_screens')
+    board = _read_board(frame, screens.read_support_formation)
+    if board is None or len(board.get('slots') or ()) != 5:
+        return dict(message='只读预览。支援页标题或卡格未读清。', evidence='page')
+    raw = _rental(board)
+    cards = request.cards if request is not None else None
+    board = _refine_board(frame, board, cards)
+    tile = _rental(board) or {}
+
+    def number(row):
+        level = row.get('level') if _reliable(row) and not row.get('level_conflict') else None
+        return level if type(level) is int and 1 <= level <= 60 else None
+
+    levels = [number(row) for row in board['slots']]
+    sid, level = tile.get('support_card_id') if _reliable(tile) else None, number(tile)
+    reason = None
+    if not tile:
+        reason = 'missing'
+    elif not sid:
+        reason = 'art'
+    elif cards is not None:
+        reason = _reading_issue(tile, cards)
+        if not reason and not request.accepts(tile):
+            reason = 'mismatch'
+    elif level is None:
+        reason = 'level_conflict' if tile.get('level_conflict') else 'level'
+    elif tile.get('attr_icon') not in (None, tile.get('attr')):
+        reason = 'conflict'
+    own = _own_ids(board)
+    if not reason and own is not None and sid in own:
+        reason = 'duplicate'
+    enabled = hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext') is not None
+    labels = ' / '.join(str(v) if v is not None else '?' for v in levels)
+    facts = _reading_facts(raw, tile)
+    message = f'只读预览。自有支援等级 {labels}。'
+    if sid:
+        message += f'第六格 {sid}'
+        if level is not None:
+            message += f' Lv{level}'
+        if 'breaks' in facts:
+            message += f'，{facts["breaks"]} 突'
+        message += '。'
+    if reason:
+        message += _explain(reason, board) + '。'
+    message += '「次へ」已亮。' if enabled else '未确认「次へ」可用。'
+    message += '此页只供检查，正式培育可从首页开始。'
+    return dict(message=message, evidence=reason or 'observed', support_id=sid, own_levels=levels,
+                next_enabled=enabled, reading=facts)
+
+
 def note_automatic(board, log):
     """Record a final visible rental, never a candidate, player or comment."""
     tile = _rental(board)
@@ -323,17 +469,23 @@ def note_automatic(board, log):
                  message=f'Hiro 自动借卡，第六格识别为【{label}】Lv{level}。'))
 
 
+class _MissingLabel(Exception):
+    """Raised only before an input has been dispatched to the device."""
+
+
 class RentalSession:
     """One Step 2, one requested rental, at most one Next. Never falls back to Hiro."""
     def __init__(self, request, rt, set_no, reader, log):
         self.request, self.rt, self.set_no = request, rt, set_no
         self.reader, self.log = reader, log
         self.own = self.accepted = self.final = None
-        self.started = self.sent = False
+        self.started = self.sent = self.dispatching = False
+        self.recheck_until = None
+        self.rechecks = 0
         self.last_view = None
         self.last_read = self.last_notice = -1000.
         self.last_issue = 'page'
-        self.observation = None
+        self.observation = self.raw_slot = None
         self.last_own_levels = None
 
     def _emit(self, state, message, **fields):
@@ -352,21 +504,24 @@ class RentalSession:
         sid = tile.get('support_card_id')
         if not isinstance(sid, str) or not _ID.fullmatch(sid):
             sid = None
-        facts = {key: tile[key] for key in ('level', 'breaks', 'score', 'margin')
-                 if type(tile.get(key)) in (int, float) and math.isfinite(tile[key])}
-        key = (phase, evidence, sid, tuple(weak), facts.get('level'), facts.get('breaks'))
+        facts = _reading_facts(self.raw_slot, tile)
+        unread = [i for i, row in enumerate((board.get('slots') or [])[:5], 1)
+                  if _reliable(row) and type(row.get('level')) is not int]
+        key = (phase, evidence, sid, tuple(weak), tuple(unread), facts.get('level'), facts.get('breaks'),
+               facts.get('level_check'))
         now = self.rt.clock()
         if key == self.last_view and now - self.last_read < 12:
             return
         self.last_read, self.last_view = now, key
         self.log(dict(event='hif_rental_view', mode=self.request.mode, frame=self.rt.raw_device.sequence,
-                      phase=phase, evidence=evidence, support_id=sid, weak_slots=weak,
+                      phase=phase, evidence=evidence, support_id=sid, weak_slots=weak, unread_levels=unread,
                       art_recovered=tile.get('art_recovered') is True, level_recovered=tile.get('level_recovered') is True,
                       **facts))
 
     def _read(self, frame):
         board = _read_board(frame, self.reader)
         self.observation = board
+        self.raw_slot = _rental(board) if board else None
         if board is None:
             return None
         if board.get('number') not in (None, self.set_no) or board.get('total') not in (None, 20):
@@ -380,11 +535,20 @@ class RentalSession:
             _stop('五张自有支援卡发生变化，已停止。')
         return board
 
+    def _own_issue(self, board):
+        for row in board['slots']:
+            reason = _reading_issue(row, self.request.cards)
+            if reason:
+                return 'own_level' if reason == 'level' and row.get('level') is None else 'own_conflict'
+        return None
+
     def _initial(self):
         rt, previous = self.rt, None
+        previous_seq = previous_time = None
         end = rt.clock() + _SETTLE_SECONDS
         while rt.clock() < end:
             frame = _shot(rt)
+            sequence = rt.raw_device.sequence
             board = self._read(frame)
             if board is None:
                 self._view('initial', 'own' if self.observation else 'page')
@@ -393,9 +557,12 @@ class RentalSession:
                 tile = _rental(board)
                 own = _own_ids(board)
                 self._view('initial', 'empty' if slot.get('empty') is True else 'occupied' if _reliable(tile) else 'art')
-                if slot.get('empty') is True or _reliable(tile):
+                if ((slot.get('empty') is True or _reliable(tile))
+                        and sequence == rt.raw_device.sequence and rt.screen.frame is frame
+                        and 0 <= rt.clock() - frame.t <= 3):
                     key = (own, _slot(tile), tuple(slot.get('center') or ()))
-                    if previous == key:
+                    if (previous == key and previous_seq + 1 == sequence
+                            and 0 < frame.t - previous_time <= _PAIR_SECONDS):
                         self.own = own
                         if self.request.support_id in own:
                             _stop('指定借卡已在自有五张支援中。请换一张借卡或调整保存的支援套组。')
@@ -403,7 +570,7 @@ class RentalSession:
                             if sid not in self.request.cards:
                                 _stop(f'第 {pos} 格自有支援 {sid} 不在当前策略包可用范围内，请核对套组和支援目录。')
                         return frame, board
-                    previous = key
+                    previous, previous_seq, previous_time = key, sequence, frame.t
                 else:
                     previous = None
             else:
@@ -434,19 +601,23 @@ class RentalSession:
         started = rt.clock()
         deadline = started + (_MANUAL_SECONDS if manual else _SETTLE_SECONDS)
         previous = unexpected = None
+        previous_seq = previous_time = None
         # While the player is still browsing, wait without calling a handler
         # that might try to dismiss a dialog or change the current selection.
         occupied_since = None
         warning = None
-        while rt.clock() < deadline:
+        # A complete first observation made just before the deadline still
+        # deserves one fresh check. No new pair may start during this grace.
+        while rt.clock() < deadline or (previous is not None and rt.clock() - previous_time < _PAIR_SECONDS):
             frame = _shot(rt)
+            sequence = rt.raw_device.sequence
             board = self._read(frame)
             tile = _rental(board) if board else None
             if board is None:
                 reason = 'own' if self.observation else 'page'
             else:
                 reason = _reading_issue(tile, request.cards)
-            if tile and _reliable(tile) and not manual and not _same_card(tile, expected):
+            if tile and _reliable(tile) and not manual and _contradicts(tile, expected):
                 if unexpected == _identity(tile):
                     self._view('readback', 'mismatch')
                     _stop('实际借卡与刚才确认的卡号、等级或突破不一致，未点「次へ」。')
@@ -459,22 +630,32 @@ class RentalSession:
                     reason = 'duplicate'
                 elif not request.accepts(tile):
                     reason = 'mismatch'
-                elif manual and _same_card(tile, original):
+                elif manual and original and not _contradicts(tile, original):
                     reason = 'original'
                 elif hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext') is None:
                     reason = 'disabled'
+                else:
+                    reason = self._own_issue(board)
+
+            now = rt.clock()
+            if reason is None and (rt.screen.frame is not frame or sequence != rt.raw_device.sequence
+                                   or not 0 <= now - frame.t <= 3):
+                reason = 'unstable'
 
             if reason is None:
                 # Missing breakthrough evidence must not look like a change
                 # of card. Conflicting known ranks never form a stable pair.
-                if (_same_card(previous, tile) and rt.clock() < deadline
+                if (_same_card(previous, tile) and previous_seq + 1 == sequence
+                        and 0 < frame.t - previous_time <= _PAIR_SECONDS
+                        and now <= deadline + _PAIR_SECONDS
                         and self._same_five_levels(board)):
                     if tile.get('breaks') is None and previous.get('breaks') is not None:
                         tile = dict(tile, breaks=previous['breaks'])
                     self._view('readback', 'confirmed')
                     return tile
-                previous = dict(tile)
-                self.last_own_levels = self._levels(board)
+                previous = dict(tile) if now < deadline else None
+                previous_seq, previous_time = sequence, frame.t
+                self.last_own_levels = self._levels(board) if previous else None
                 reason = 'unstable'
             else:
                 previous = self.last_own_levels = None
@@ -494,10 +675,12 @@ class RentalSession:
                     if reason != warning or rt.clock() - self.last_notice >= 30:
                         warning = reason
                         self.last_notice = rt.clock()
-                        self._emit('unverified', _REASONS[reason] + '。仍在核对，请停在第 2 步，不要点「次へ」。',
+                        self._emit('unverified', _explain(reason, self.observation) + '。仍在核对，请停在第 2 步，不要点「次へ」。',
                                    evidence=reason)
-            rt.sleep(.5)
-        detail = _REASONS.get(self.last_issue, '卡片读数未稳定')
+            if rt.clock() >= deadline and previous is None:
+                break
+            rt.sleep(.25 if previous else .5)
+        detail = _explain(self.last_issue, self.observation)
         if manual:
             _stop('手选等待结束，' + detail + '，未提交「次へ」。')
         _stop('未在支援编成第六格连续核实指定借卡，' + detail + '。')
@@ -518,12 +701,14 @@ class RentalSession:
         original = _rental(board)
         if self.request.mode == 'manual':
             self._emit('waiting', '请手动打开第六格并选好借卡，点「決定」后停在支援页。'
-                       '不要点「次へ」，助手最多等 180 秒。已有借卡时请选择另一张。')
+                       '不要点「次へ」。手选限时 180 秒，临近超时只再复核一次。已有借卡时请选择另一张。')
             self.accepted = self._wait_for_equipped(None, original)
         elif self.request.accepts(original):
             # The initial read already required two identical, reliable observations.
-            if hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext') is not None:
+            if (self._own_issue(board) is None
+                    and hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext') is not None):
                 self.accepted = original
+                self.last_own_levels = self._levels(board)
             else:
                 self.accepted = self._wait_for_equipped(original, original)
         else:
@@ -545,30 +730,66 @@ class RentalSession:
     def verify(self, board):
         tile = _rental(board) if board else None
         if (not self.request.accepts(tile) or not _same_card(self.accepted, tile)
-                or _own_ids(board) != self.own or tile['support_card_id'] in self.own):
+                or _own_ids(board) != self.own or tile['support_card_id'] in self.own
+                or _reading_issue(tile, self.request.cards) or self._own_issue(board)
+                or self._levels(board) != self.last_own_levels):
             _stop('当前借位或五张自有支援与核验记录不符，已停止。')
         return board
 
+    def _before_next(self, frame, phase):
+        board = self._read(frame)
+        if board is not None:
+            tile = _rental(board)
+            reason = _reading_issue(tile, self.request.cards)
+            own_issue = self._own_issue(board)
+            # Only an absent level on the same board permits another read.
+            # A conflict, changed ID, or different page must stop immediately.
+            if (reason in (None, 'level') and own_issue in (None, 'own_level')
+                    and (reason is None or tile.get('level') is None)
+                    and not _contradicts(tile, self.accepted)
+                    and not _contradicts(self.raw_slot or {}, self.accepted) and self._same_five_levels(board)
+                    and (reason or own_issue)):
+                self._view(phase, reason or own_issue)
+                raise _MissingLabel
+        verified = self.verify(board)
+        self._view(phase, 'verified')
+        return verified
+
     def advance(self, rt, frame, match, send):
-        if self.sent:
+        if self.sent or self.dispatching:
             return False
         if rt is not self.rt or rt.screen.frame is not frame or self.accepted is None:
             _stop('支援核验记录与当前页面不一致。')
-        verified = self.verify(self._read(frame))
-        self._view('next', 'verified')
+        if self.recheck_until is not None and rt.clock() >= self.recheck_until:
+            _stop('提交前仍未读清支援等级，未点「次へ」。')
         point = tuple(match.rect.center)
         if not (240 <= point[0] <= 480 and 1040 <= point[1] <= 1150):
             _stop('支援页「次へ」位置不符。')
 
         def unchanged(current):
-            self.final = verified if current is frame else self.verify(self._read(current))
+            fresh = verified if current is frame else self._before_next(current, 'dispatch')
             button = hiro_module('runtime.opening')._next_enabled(current, 'Produce.Step2.ButtonNext')
             if button is None or tuple(button.rect.center) != point:
                 return False
-            self._view('dispatch', 'verified')
+            if self.recheck_until is not None and rt.clock() >= self.recheck_until:
+                return False
+            self.final = fresh
+            self.dispatching = True
             return True
 
         # This wraps the last edge, after Hiro's own stale-frame refresh.
-        _dispatch_once(rt, point, unchanged, send)
+        try:
+            verified = self._before_next(frame, 'next')
+            _dispatch_once(rt, point, unchanged, send)
+        except _MissingLabel:
+            if self.dispatching:
+                raise
+            self.rechecks += 1
+            if self.recheck_until is None:
+                self.recheck_until = rt.clock() + _RECHECK_SECONDS
+                self._emit('rechecking', '提交前支援等级暂时未读清，正在原页重新核对。请不要点「次へ」。')
+            if self.rechecks > 3 or rt.clock() >= self.recheck_until:
+                _stop('提交前仍未读清支援等级，未点「次へ」。')
+            return False  # Hiro's next_step loop will supply a new frame.
         self.sent = True
         return True
