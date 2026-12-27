@@ -193,8 +193,11 @@ def product_formation(rt, segment, context, device, settings, report, *, skin, f
 
                 advisor.formation['manual'] = account_memories(rt, skin)
             if package and not auto_formation_selected(context) and not settings.get('memory_cards'):
+                from .hif_preselect_memory import guard_saved_sets
+
                 advisor.formation['preselect_set'] = int(settings.get('memory_set', 1))
                 scope.callback(advisor.formation.pop, 'preselect_set', None)
+                scope.enter_context(guard_saved_sets(rt))
                 scope.enter_context(watch_formation(advisor, plan, rt=rt))
             else:
                 scope.enter_context(watch_formation(advisor, plan))
@@ -608,6 +611,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             report['window_capture'] = data
         elif data['event'] == 'hif_preselect':
             report.setdefault('selection', []).append(data)
+        elif data['event'] == 'hif_preselect_view':
+            history = report.setdefault('selection_views', [])
+            history.append(data)
+            del history[:-32]
         if data['event'] == 'hiro_live_performance_action':
             report.setdefault('live_performance_actions', []).append(data['action'])
         if data['event'] in ('cultivation_exam_result', 'finals_round_result',
@@ -802,7 +809,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     direct = preselect_entry(rt)
                     if direct and (auto_formation_selected(context) or settings.get('memory_cards')):
                         raise ValueError('HIF 选人：自动编成或扫描回忆需要先从游戏首页启动。')
-                    # A checked home or Step 1 is already a valid starting point.
+                    # Leave an already verified scenario or Step 1 on screen.
                     ready = True
                 elif segment in ('hajime', 'nia'):
                     ready = at_produce_scenario(rt.screen.shot())

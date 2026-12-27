@@ -284,3 +284,146 @@ def test_untrusted_ocr_error_never_appears_in_the_message(game):
         run(game)
     assert 'untrusted' not in str(exc.value)
     assert game.taps == [SLOTS[0], NEXT] and not game.confirmed and game.advanced == [2]
+
+
+LEFT, RIGHT = (14, 832), (702, 832)
+
+
+class Sets(Game):
+    """Only the saved-set arrows and the opening's real count region exist."""
+
+    def __init__(self):
+        super().__init__()
+        self.headings, self.full, self.text, self.conf = ['2'], None, None, .95
+        self.distance, self.delay, self.pending = 1, False, 0
+        self.tap_sequences = []
+        self.prep = NS(box=lambda name: NS(xywh=(66, 651, 73, 35)), screen_texts=self.texts,
+                       select_set=lambda *a, **kw: 'original', SETTLE_S=.6,
+                       point={'Produce.PointProducePrevSet': LEFT, 'Produce.PointProduceNextSet': RIGHT}.__getitem__)
+        self.opening = NS(step2=self.step, step3=self.step)
+
+    def step(self, runtime, *, set_no, **kwargs):
+        return self.prep.select_set(set_no, shoot=lambda: runtime.screen.shot().img, tap=runtime.device.tap,
+                                    clock=runtime.clock, sleep=runtime.sleep)
+
+    def _capture(self):
+        n = self.number
+        if self.pending:
+            self.number += self.pending
+            self.pending = 0
+        boxes = [(self.full or f'- {n}/20', 1, (60, 651, 135, 686)), ('1/20', 1, (500, 150, 550, 180))]
+        img = NS(shape=(1280, 720, 3), number=n)
+        if self.sequence == 2 and self.fault == 'unstable':
+            img.number += 1
+        return NS(img=img, boxes=boxes, has_dialog=self.fault == 'dialog')
+
+    def texts(self, image, roi):
+        assert roi == (66, 651, 73, 35)
+        if self.fault == 'error':
+            raise ValueError('untrusted OCR content')
+        parts = self.text if self.text is not None else [str(image.number), '/20']
+        return [NS(text=part, conf=self.conf, rect=NS(x1=67 + 15 * i)) for i, part in enumerate(parts)]
+
+    def find(self, frame, name, **kwargs):
+        if name == 'Produce.TextAPInsufficient':
+            return True if self.fault == 'ap' else None
+        assert kwargs['region'] == (0, 0, 340, 100)
+        return True if name in ['Produce.TextStepIndicator' + n for n in self.headings] else None
+
+    def tap(self, x, y):
+        assert (x, y) in (LEFT, RIGHT)
+        self.taps.append((x, y))
+        self.tap_sequences.append(self.sequence)
+        change = self.distance if (x, y) == RIGHT else -self.distance
+        if self.delay:
+            self.pending = change
+        else:
+            self.number += change
+        if self.fault == 'changed-page':
+            self.headings = ['3']
+        if self.fault == 'bad-after-tap':
+            self.text = ['920']
+
+
+@pytest.fixture
+def sets(monkeypatch):
+    rt = Sets()
+    modules = {'produce.prep_steps': rt.prep, 'runtime.opening': rt.opening,
+               'runtime.nav': NS(find=rt.find), 'runtime.loop': NS(ResumeBlocked=RuntimeError)}
+    for module in (reader, hif_preselect):
+        monkeypatch.setattr(module, 'hiro_module', modules.__getitem__)
+    yield rt
+    assert rt.opening.step2 == rt.step and rt.opening.step3 == rt.step
+    assert rt.prep.select_set() == 'original'
+
+
+def test_saved_support_then_memory_watch_each_arrow_in_both_directions(sets):
+    sets.number, sets.delay = 11, True
+    with reader.guard_saved_sets(sets):
+        assert sets.opening.step2(sets, set_no=9, plan=None)
+        assert sets.number == 9 and sets.prep.select_set() == 'original'
+        sets.headings = ['3']
+        assert sets.opening.step3(sets, set_no=14, plan=None)
+    assert sets.taps == [LEFT] * 2 + [RIGHT] * 5
+    assert all(b - a >= 3 for a, b in zip(sets.tap_sequences, sets.tap_sequences[1:]))
+    assert sets.number == 14
+
+
+@pytest.mark.parametrize('start,target', [(1, 20), (20, 1), (9, 9)])
+def test_saved_sets_never_wrap_or_tap_the_current_number(sets, start, target):
+    sets.number = start
+    with reader.guard_saved_sets(sets):
+        assert sets.opening.step2(sets, set_no=target)
+    assert sets.number == target and len(sets.taps) == abs(target - start)
+    assert sets.sequence >= 2 + 2 * len(sets.taps)
+
+
+def test_fullwidth_number_and_other_runtime_are_handled_separately(sets):
+    sets.text = ['１４', '／', '２０']
+    with reader.guard_saved_sets(sets):
+        assert sets.opening.step2(sets, set_no=14)
+        assert sets.opening.step2(Sets(), set_no=9) == 'original'
+    assert not sets.taps
+
+
+@pytest.mark.parametrize('parts', [['920'], ['/20'], ['9'], ['9/21'], ['0/20'], ['21/20'], ['09/20'], ['-9/20'],
+                                   ['9/20', '8/20'], ['1', '4/20'], ['9/2O'], [], ['14/20', 'other']])
+def test_saved_sets_do_not_guess_malformed_numbers(sets, parts):
+    sets.text = parts
+    with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
+        sets.opening.step2(sets, set_no=9)
+    assert not sets.taps
+
+
+@pytest.mark.parametrize('target', [0, 21, -1, 920, '9', True, None])
+def test_saved_sets_reject_an_invalid_target(sets, target):
+    with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
+        sets.opening.step2(sets, set_no=target)
+    assert not sets.taps
+
+
+@pytest.mark.parametrize('fault', ['dialog', 'ap', 'unstable', 'conflict', 'low', 'wrong-step', 'both-steps',
+                                   'dispatch-dialog', 'error'])
+def test_saved_sets_invalid_or_changed_view_is_not_clicked(sets, fault):
+    sets.fault = fault
+    if fault == 'conflict':
+        sets.full = '8/20'
+    if fault == 'low':
+        sets.conf = .35
+    if fault == 'wrong-step':
+        sets.headings = ['3']
+    if fault == 'both-steps':
+        sets.headings = ['2', '3']
+    if fault == 'dispatch-dialog':
+        sets.refresh_on = LEFT
+    with pytest.raises(RuntimeError, match='HIF 编成：') as exc, reader.guard_saved_sets(sets):
+        sets.opening.step2(sets, set_no=9)
+    assert not sets.taps and 'untrusted' not in str(exc.value)
+
+
+@pytest.mark.parametrize('distance,fault', [(0, ''), (-1, ''), (2, ''), (1, 'changed-page'), (1, 'bad-after-tap')])
+def test_saved_sets_stop_after_one_unconfirmed_arrow(sets, distance, fault):
+    sets.distance, sets.fault = distance, fault
+    with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
+        sets.opening.step2(sets, set_no=9)
+    assert sets.taps == [LEFT]

@@ -192,7 +192,7 @@ class ProduceRunHiroCampaign(CustomAction):
 
         def stop(phase, error):
             reason = str(error)
-            message = reason if reason.startswith(('HIF 选人：', 'HIF 开局：', 'ChinAI HIF 回忆：', 'HIF 回忆：')) else None
+            message = reason if reason.startswith(('HIF 选人：', 'HIF 开局：', 'HIF 编成：', 'ChinAI HIF 回忆：', 'HIF 回忆：')) else None
             _report_cultivation_stop(context, phase, error, message=message)
 
         def report(data):

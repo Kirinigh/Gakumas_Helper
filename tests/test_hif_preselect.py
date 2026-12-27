@@ -46,7 +46,7 @@ DIRECT = page('step1', MODE, TITLE, IDOL)
 SUPPORT = page('step2')
 
 
-def find(frame, label):
+def find(frame, label, **kwargs):
     if label in frame.labels:
         point = QUALIFY if label == guard._QUALIFY else NEXT
         return Obj(rect=Obj(center=point))
@@ -134,6 +134,104 @@ def rt(monkeypatch):
     return Rig(monkeypatch)
 
 
+def states(rt):
+    return [e['state'] for e in rt.events if e['event'] == 'hif_preselect']
+
+
+def right_aligned(*, right=701, confidence=.98):
+    title = row('【青い空】', 577, 110, confidence)
+    title.rect.x2 = 696
+    title.rect.center = Point(636, 110)
+    name = row('山田 花子', 480, 159)
+    name.rect.x2 = right
+    name.rect.center = Point((480 + right) // 2, 159)
+    return title, name
+
+
+def test_right_aligned_pair_in_the_upper_right_panel(rt):
+    target = page('step1', *right_aligned())
+    preview = guard.preview_frame(target, SKIN)
+    assert preview['state'] == 'selected' and '剧本页' in preview['message']
+    rt.run(HIF, HIF, OTHER, LIST, target, target, SUPPORT, SUPPORT)
+    assert rt.inputs == [(QUALIFY, 2), (NEXT, 6)]
+    assert rt.entered == rt.scenarios == 0
+    assert states(rt) == ['waiting', 'portrait', 'verified', 'advanced']
+    assert [e['page'] for e in rt.events if e['event'] == 'hif_preselect_view'] == [
+        'step1', 'list', 'step1', 'step2']
+
+
+@pytest.mark.parametrize('right,confidence', [(709, .98), (683, .98), (701, .79), (730, 1.)])
+def test_right_alignment_cannot_relax_confidence_or_group_unrelated_words(rt, right, confidence):
+    target = page('step1', *right_aligned(right=right, confidence=confidence))
+    assert guard.preview_frame(target, SKIN)['state'] == 'rejected'
+    assert rt.inputs == []
+
+
+def test_real_scenario_still_requires_left_button_and_strict_second_read(rt):
+    both = page('scenario', extra=['Produce.ButtonHifMain'])
+    rt.queue.append(both)
+    assert guard.preselect_entry(rt) is True
+    assert guard.preview_frame(both, SKIN)['state'] == 'scenario'
+    missing = page('scenario')
+    missing.labels.remove(guard._QUALIFY)
+    with pytest.raises(Blocked, match='剧本'):
+        rt.run(both, missing)
+    assert not rt.inputs and not rt.entered
+
+
+@pytest.mark.parametrize('bad', ['Produce.ButtonResume', 'Produce.BreakProduceDialog.Title',
+                                 'Produce.LogoNia', 'Produce.LogoHajime', 'Produce.ButtonHifFinalsStart',
+                                 'Produce.TextAPInsufficient', guard._STEP1, guard._STEP2,
+                                 'Produce.TextStepIndicator4Or2', 'Produce.TextStepIndicator3'])
+def test_ambiguous_scenario_cannot_dispatch_even_when_qualifying_button_is_visible(rt, bad):
+    with pytest.raises(Blocked):
+        rt.run(page('scenario', extra=[bad]))
+    assert not rt.inputs and not rt.entered
+
+
+def test_confirm_fade_drops_previous_proof_and_ignores_transient_step2(rt):
+    fade = page('step1', TITLE, IDOL, extra=['Common.ButtonConfirmNoIcon'])
+    overlap = page('step1', TITLE, IDOL, extra=[guard._STEP2])
+    rt.run(HOME, HIF, LIST, fade, overlap, READY, SUPPORT, READY, READY, SUPPORT, SUPPORT)
+    assert rt.inputs == [(QUALIFY, 2), (NEXT, 9)]
+    assert 'return_to_step1' not in states(rt)
+
+
+def test_early_support_with_no_independent_pair_waits_for_user_to_return(rt):
+    rt.run(HIF, HIF, LIST, READY, SUPPORT, SUPPORT, SUPPORT, SUPPORT, READY, READY, SUPPORT, SUPPORT)
+    assert states(rt).count('return_to_step1') == 1
+    assert rt.inputs == [(QUALIFY, 2), (NEXT, 10)]
+
+
+@pytest.mark.parametrize('label', ['2.サポート選択', '２．サボート選択'])
+def test_matching_support_page_needs_its_own_two_card_and_name_reads_and_no_next(rt, label):
+    support = page('step2', row(label, 40, 50), *right_aligned())
+    rt.run(HOME, HIF, OTHER, LIST, support, SUPPORT, support, support)
+    assert rt.inputs == [(QUALIFY, 2)] and rt.sequence == 8
+    assert rt.events[-1]['already_advanced'] is True
+
+
+@pytest.mark.parametrize('texts', [
+    (TITLE, IDOL), (row('2.サポート選択', 40, 50), TITLE), (row('2.サポート選択', 40, 50), IDOL),
+    (row('2.サポート選択', 40, 50), TITLE, row('山田次郎', 353, 152)),
+    (row('2.サポート選択', 40, 50, .79), TITLE, IDOL),
+    (row('2.サポート選択', 40, 50), TITLE, IDOL, row('H.I.F. 本戦', 20, 45)),
+])
+def test_early_support_never_borrows_identity_from_previous_page(rt, texts):
+    with pytest.raises(Blocked):
+        rt.run(HIF, HIF, READY, LIST, page('step2', *texts))
+    assert rt.inputs == [(QUALIFY, 2)] and rt.now < 121
+    assert 'advanced' not in states(rt)
+
+
+def test_guard_refresh_to_support_cannot_send_a_duplicate_next(rt):
+    support = page('step2', row('2.サポート選択', 45, 42), TITLE, IDOL)
+    rt.refresh = support
+    rt.run(HOME, HIF, READY, READY, support, support)
+    assert rt.inputs == [(QUALIFY, 2)]
+    assert states(rt) == ['advanced']
+
+
 def test_only_proven_qualifying_step_can_skip_home(rt):
     rt.queue.extend([HOME, DIRECT, LIST, READY, page('step1', MODE, row('本戦', y=60)), SUPPORT])
     assert guard.preselect_entry(rt) is False
@@ -179,7 +277,7 @@ def test_direct_heading_must_not_join_unrelated_text_regions(rt):
 def test_home_waits_through_the_manual_decision_and_only_then_advances_once(rt):
     rt.run(HOME, HIF, OTHER, *([LIST] * 60), READY, OTHER, READY, READY, SUPPORT)
     assert rt.now > 20 and rt.inputs == [(QUALIFY, 2), (NEXT, 67)]
-    assert [event['state'] for event in rt.events] == ['waiting', 'portrait', 'verified', 'advanced']
+    assert states(rt) == ['waiting', 'portrait', 'verified', 'advanced']
     assert rt.entered == rt.scenarios == 1
     assert rt.opening.step1 is unexpected and rt.opening.choose_mode is unexpected
 
@@ -216,7 +314,7 @@ def test_missing_reference_never_enables_a_swipe_or_automatic_pick(rt):
     with pytest.raises(Blocked, match='超时'):
         rt.run(HOME, HIF, OTHER, LIST)
     assert rt.inputs == [(QUALIFY, 2)] and 120 <= rt.now < 121
-    assert [event['state'] for event in rt.events] == ['waiting', 'portrait']
+    assert states(rt) == ['waiting', 'portrait']
     assert rt.opening.step1 is unexpected
 
 
@@ -340,11 +438,13 @@ def test_installed_hiro_new_produce_and_prepare_use_the_protected_step(monkeypat
         first = panel([guard._STEP1, guard._NEXT, 'Produce.ButtonPIdolOverview'], labels)
         direct = first[0], [*labels, ocr.Text('H.I.F.選抜', ocr.Box(196, 30, 320, 58))]
         support = panel([guard._STEP2])
+        scenario = panel([guard._LOGO, guard._QUALIFY, 'Produce.ButtonHifMain'])
         for start, expected in (([direct, direct, direct], [NEXT]),
+                                ([scenario, scenario, first, first], [(124, 890), NEXT]),
                                 ([panel(['Daily.ButtonHomeCurrent']), panel([guard._LOGO, guard._QUALIFY]),
                                   first, first], [(124, 890), NEXT])):
             calls.clear()
-            rt = Playback([*start, support])
+            rt = Playback([*start, support, support])
             with guard.guard_preselected(opening, rt, SKIN):
                 opening.new_produce(rt, 'qualify', idol=SKIN)
             assert calls == [*expected, 'step2', 'step3', 'step4', 'start']

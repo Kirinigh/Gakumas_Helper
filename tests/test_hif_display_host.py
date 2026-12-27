@@ -146,7 +146,7 @@ def test_preselection_stop_is_not_a_paid_save(host, starts):
 
 
 def test_package_formation_uses_neither_selector_and_pins_saved_memory_number(host, monkeypatch):
-    from agent.route import chinai77_finals, chinai77_formation
+    from agent.route import chinai77_finals, chinai77_formation, hif_preselect_memory
 
     calls = []
     advisor = host.advisor
@@ -155,6 +155,7 @@ def test_package_formation_uses_neither_selector_and_pins_saved_memory_number(ho
     monkeypatch.setattr(chinai77_finals, 'account_memories', lambda *_: None)
     monkeypatch.setattr(hiro_module('vision.idols'), '_db', unavailable)
     monkeypatch.setattr(hiro_product, 'qualifier_formation', lambda *a: nullcontext())
+    monkeypatch.setattr(hif_preselect_memory, 'guard_saved_sets', lambda rt: nullcontext(calls.append(('sets', rt))))
     monkeypatch.setattr(chinai77_formation, 'watch_formation',
                         lambda a, plan, rt: nullcontext(calls.append((a.formation['preselect_set'], rt))))
     opening = hiro_module('runtime.opening')
@@ -163,7 +164,67 @@ def test_package_formation_uses_neither_selector_and_pins_saved_memory_number(ho
     with hiro_product.product_formation(rt, 'qualify', host.context, device, dict(memory_set='8'), {},
                                         skin='i_card-skin-kcna-3-014'):
         assert opening.step1 is not original and opening.step1.__module__ == hif_preselect.__name__
-    assert calls == [(8, rt)] and opening.step1 is original and 'preselect_set' not in advisor.formation
+    assert calls == [('sets', rt), (8, rt)] and opening.step1 is original and 'preselect_set' not in advisor.formation
+
+
+def test_full_host_can_start_on_hif_scenario_and_hands_off_once_without_ap(host, monkeypatch):
+    from agent.route import chinai77_finals
+    from agent.live_decision.hiro_maa_device import hiro_maa_route
+
+    class ReachedSupport(Exception):
+        pass
+
+    host.nodes['ProduceHifDisplaySettings'] = dict(attach=dict(mode='manual'))
+    host.advisor.bind = lambda *args: nullcontext()
+    monkeypatch.setattr(chinai77, 'current_campaign', lambda: host.advisor)
+    monkeypatch.setattr(chinai77_finals, 'account_memories', lambda *args: None)
+    monkeypatch.setattr(ownership, 'write_hif_record', lambda *args, **kwargs: None)
+    host.img = panel('Produce.LogoHif', 'Produce.ButtonHifQualify', 'Produce.ButtonHifMain')
+    selected = panel('Produce.TextStepIndicator1', 'Produce.Step1.ButtonNext', 'Produce.ButtonPIdolOverview')
+    # An unrelated step marker on the artwork is outside the top step strip.
+    with hiro_ui_templates() as ui:
+        tile = ui.tpl('Produce.TextStepIndicator2').pixels
+        h, w = tile.shape
+        selected[430:430+h, 450:450+w] = cv2.cvtColor(tile, cv2.COLOR_GRAY2BGR)
+    support = panel('Produce.TextStepIndicator2')
+    taps = []
+
+    def dispatch(x, y):
+        taps.append((x, y))
+        assert taps in ([(124, 890)], [(124, 890), (353, 1093)])
+        host.img = selected if len(taps) == 1 else support
+        return NS(job_id=len(taps), wait=lambda: NS(succeeded=True))
+
+    def reached(runtime, *, set_no, **kwargs):
+        assert set_no == 4 and runtime.screen.frame is not None
+        raise ReachedSupport
+
+    def simulate(device, ocr, *, enter, **kwargs):
+        with hiro_maa_route(device, ocr, sleep=lambda _: None) as rt:
+            with pytest.raises(ReachedSupport):
+                enter(rt, 'qualify')
+        return 3  # End this fixture at the support boundary. No actual start or settlement.
+
+    host.sdk.post_click = dispatch
+    opening = hiro_module('runtime.opening')
+    ocr = hiro_module('vision.ocr')
+    words = [ocr.Text('【空と約束】', ocr.Box(577, 93, 696, 127)),
+             ocr.Text('倉本 千奈', ocr.Box(480, 127, 701, 191))]
+    monkeypatch.setattr(hiro_module('runtime.frame'), 'screen_texts', lambda img: words if host.img is selected else [])
+    monkeypatch.setattr(hiro_module('runtime.guard'), 'word_at', lambda f, x, y: '次へ' if y > 1000 else '選抜')
+    monkeypatch.setattr(hiro_module('runtime.finish'), 'finish_produce_end', unavailable)
+    monkeypatch.setattr(opening, 'enter_produce', unavailable)
+    monkeypatch.setattr(opening, 'select_hif', unavailable)
+    monkeypatch.setattr(opening, 'select_idol', unavailable)
+    monkeypatch.setattr(opening, 'step2', reached)
+    monkeypatch.setattr(opening, 'start', unavailable)
+    monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', simulate)
+    result = host.run()
+    assert taps == [(124, 890), (353, 1093)] and not result['starts']
+    assert [item['state'] for item in result['selection']] == ['verified', 'advanced']
+    assert [(item['page'], item['evidence']) for item in result['selection_views']] == [
+        ('step1', 'matched'), ('step2', 'after_next')]
+    assert len(result['inputs']) == 2 and host.context.tasker.controller is host.sdk
 
 
 @pytest.mark.parametrize('kind', ['qualify', 'main', 'direct'])

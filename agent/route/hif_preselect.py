@@ -18,7 +18,10 @@ _STEP2 = 'Produce.TextStepIndicator2'
 _QUALIFY = 'Produce.ButtonHifQualify'
 _LOGO = 'Produce.LogoHif'
 _CONFIRM = 'Produce.IdolOverview.ButtonConfirm'
-_HOME_HINT = '请从游戏首页启动任务，等进入 H.I.F. 选拔编成第 1 步再手选偶像。'
+_HOME_HINT = '请从游戏首页或同时显示「選抜試験」「本戦」的 H.I.F. 剧本页启动。'
+_TRANSITION_SECONDS = 5.
+_STEP_REGION = (6, 17, 302, 61)
+_SUPPORT_HINT = '已在支援卡第 2 步，还没核实偶像。请手动退回第 1 步并停留，不必重启任务。'
 
 
 def _stop(message):
@@ -52,27 +55,32 @@ def _page(opening, frame):
         return 'insufficient'
     if frame.has_dialog:
         return 'dialog'
+    if any(find(frame, name) is not None for name in ('Produce.ButtonResume', 'Produce.BreakProduceDialog.Title')):
+        return 'resume'
+    if find(frame, 'Produce.ButtonHifFinalsStart') is not None:
+        return 'start_confirm'
     if find(frame, _CONFIRM) is not None:
         return 'list' if find(frame, 'Common.ButtonConfirmNoIcon') is not None else 'unknown'
     if opening.nav.at_home(frame):
         return 'home'
     if find(frame, _LOGO) is not None:
         return 'scenario'
-    if any(find(frame, key) is not None for key in
-           ('Produce.LogoHajime', 'Produce.LogoNia', 'Produce.ButtonHifFinalsStart',
-            'Produce.TextStepIndicator3', 'Produce.TextStepIndicator4Or2')):
+    if any(find(frame, key) is not None for key in ('Produce.LogoHajime', 'Produce.LogoNia')):
         return 'other'
-    if find(frame, _STEP1) is not None:
-        if find(frame, 'Common.ButtonConfirmNoIcon') is not None:
-            return 'dialog'
-        if opening.on_start_confirm(frame):
-            return 'other'
-        if find(frame, _STEP2) is not None:
-            return 'unknown'
-        return 'step1'
-    if find(frame, _STEP2) is not None and not opening.on_start_confirm(frame):
-        return 'step2'
-    return 'unknown'
+    if any(find(frame, key, region=_STEP_REGION) is not None for key in
+           ('Produce.TextStepIndicator3', 'Produce.TextStepIndicator4Or2')):
+        return 'later_step'
+    # The Next buttons on all three steps look virtually identical. Only use
+    # the step strip at the top. Ignore any matches on card artwork below it.
+    first = find(frame, _STEP1, region=_STEP_REGION) is not None
+    second = find(frame, _STEP2, region=_STEP_REGION) is not None
+    if not (first or second):
+        return 'unknown'
+    if opening.on_start_confirm(frame):
+        return 'start_confirm'
+    if first and second or find(frame, 'Common.ButtonConfirmNoIcon') is not None:
+        return 'transition'
+    return 'step1' if first else 'step2'
 
 
 def _heading(frame):
@@ -99,15 +107,29 @@ def _heading(frame):
 def _entry(opening, frame):
     page = _page(opening, frame)
     if page == 'home':
-        return False
+        return page
+    if page == 'scenario':
+        if _qualifier(opening, frame) is not None:
+            return page
+        _stop('未同时确认 H.I.F. 和左侧选拔按钮，或已有存档需要处理。' + _HOME_HINT)
     if page == 'step1' and _heading(frame) == 'qualify':
-        return True
-    _stop('当前页面无法确认是 H.I.F. 选拔编成第 1 步。' + _HOME_HINT)
+        return page
+    if page == 'step1':
+        _stop('当前是偶像选择页，未能从标题确认选拔剧本。' + _HOME_HINT)
+    if page == 'list':
+        _stop('当前是一览页，请先退出一览。' + _HOME_HINT)
+    if page == 'step2':
+        _stop('已在支援卡页面，缺少本次选人核验。' + _HOME_HINT)
+    if page == 'insufficient':
+        _stop('AP 不足，不自动补充。')
+    if page == 'dialog':
+        _stop('有弹窗遮挡，未进行操作。' + _HOME_HINT)
+    _stop('无法确认当前入口。' + _HOME_HINT)
 
 
 def preselect_entry(rt):
-    """Before any home navigation, distinguish a proven direct entry from the home route."""
-    return _entry(hiro_module('runtime.opening'), _shot(rt))
+    """Inventory scans and automatic formation still require a verified home screen."""
+    return _entry(hiro_module('runtime.opening'), _shot(rt)) != 'home'
 
 
 def verify_start_items(frame, segment, formation):
@@ -194,11 +216,15 @@ def _pair(frame, target):
             idol = rect
         elif key in target.siblings or character in target.characters or text.startswith(('[', '【', '［', '「')):
             return None
-    if title is None or idol is None:
+    if title is None or idol is None or any(
+            not 0 <= box.x1 < box.x2 <= 720 or not 0 <= box.center.y < 200 for box in (title, idol)):
         return None
+    # DMM right-justifies the two lines near x=695. Different font sizes can put
+    # both their centres and their left edges far apart even in a single panel.
+    right_aligned = min(title.x2, idol.x2) >= 640 and abs(title.x2 - idol.x2) <= 12
     if (not 10 <= idol.center.y - title.center.y <= 60
             or min(title.x2, idol.x2) <= max(title.x1, idol.x1)
-            or min(abs(title.x1 - idol.x1), abs(title.center.x - idol.center.x)) > 38):
+            or not right_aligned and min(abs(title.x1 - idol.x1), abs(title.center.x - idol.center.x)) > 38):
         return None
     return (*title.center, *idol.center)
 
@@ -206,15 +232,27 @@ def _pair(frame, target):
 def _selection(opening, frame, target, direct):
     heading = _heading(frame)
     if heading == 'conflict' or direct and heading != 'qualify':
-        return None
+        return None, 'wrong_mode' if heading == 'conflict' else 'unverified_mode'
     pair = _pair(frame, target)
     if pair is None:
-        return None
+        return None, 'unverified_card'
     button = opening.nav.find(frame, _NEXT)
-    if (button is None or opening.step1_next_disabled(frame.img)
+    if button is None:
+        return None, 'missing_next'
+    if (opening.step1_next_disabled(frame.img)
             or hiro_module('vision.ui_templates').primary_button_enabled(frame.img, button) is not True):
+        return None, 'disabled_next'
+    return (tuple(button.rect.center), pair), 'matched'
+
+
+def _selected_on_support(frame, target):
+    """Never infer the chosen card from a list hint or a stale Step 1 read."""
+    if not any(row.rect.center.y < 90 and row.conf >= .8 and
+               re.fullmatch(r'(?:2[.、]?)?サ[ポボ]ート選択', re.sub(
+                   r'\s', '', unicodedata.normalize('NFKC', row.text))) for row in frame.texts):
         return None
-    return tuple(button.rect.center), pair
+    pair = _pair(frame, target)
+    return ('step2', pair) if pair is not None else None
 
 
 def _portrait(frame, skin):
@@ -240,11 +278,14 @@ def preview_frame(frame, skin):
         return _portrait(frame, skin)
     if page == 'home':
         return _emit(None, 'home', '当前为游戏首页，尚未选人。', page=page)
+    if page == 'scenario' and _qualifier(opening, frame) is not None:
+        return _emit(None, 'scenario', '已确认 H.I.F. 剧本和左侧「選抜試験」。使用保存的套组时可从这里开始。', page=page)
     if page == 'step1':
         target = _target(skin)
-        if target is not None and _heading(frame) != 'conflict' and _pair(frame, target) is not None:
-            return _emit(None, 'selected', '当前帧卡名和偶像名一致，仍须核实选拔场景和下一帧。',
-                         page=page, heading=_heading(frame))
+        heading = _heading(frame)
+        if target is not None and heading != 'conflict' and _pair(frame, target) is not None:
+            hint = ('可从当前选拔页开始，正式运行时会复核。' if heading == 'qualify' else _HOME_HINT)
+            return _emit(None, 'selected', '当前帧卡名和偶像名一致。' + hint, page=page, heading=heading)
     return _emit(None, 'rejected', '当前画面无法确认目标卡和偶像。', page=page)
 
 
@@ -282,8 +323,12 @@ def _dispatch_once(rt, point, check, send):
 def _qualifier(opening, frame):
     if _page(opening, frame) != 'scenario':
         return None
-    if any(opening.nav.find(frame, name) is not None for name in
-           ('Produce.LogoHajime', 'Produce.LogoNia', 'Produce.ButtonResume', 'Produce.BreakProduceDialog.Title')):
+    find = opening.nav.find
+    if any(find(frame, name) is not None for name in
+           ('Produce.LogoHajime', 'Produce.LogoNia', 'Common.ButtonConfirmNoIcon')):
+        return None
+    if any(find(frame, name, region=_STEP_REGION) is not None for name in
+           (_STEP1, _STEP2, 'Produce.TextStepIndicator3', 'Produce.TextStepIndicator4Or2')):
         return None
     button = opening.nav.find(frame, _QUALIFY)
     if button is not None:
@@ -314,47 +359,107 @@ def _stable(first, second):
             and all(abs(a - b) <= 8 for a, b in zip(first[1], second[1])))
 
 
+_UNSAFE_PAGES = {
+    'insufficient': 'AP 不足，已停止，不补充 AP。',
+    'dialog': '选人时出现弹窗，未自动确认。请先检查游戏画面。',
+    'resume': '出现存档或重开提示，未做操作。',
+    'start_confirm': '出现开始确认页，未提交 AP。',
+    'later_step': '已到回忆或开始确认页，未继续操作。',
+    'other': '当前剧本与 H.I.F. 不符。',
+    'home': '识别到游戏首页，选拔入口已失效。',
+}
+
+
+class _SupportAppeared(Exception):
+    """The guard refreshed to support selection before the SDK was called."""
+
+
+def _view(log, rt, page, evidence):
+    if log is not None:
+        # The native error screenshot can be the initial calibration image.
+        # Record only fixed state codes from the current corrected frame.
+        log(dict(event='hif_preselect_view', frame=rt.raw_device.sequence, page=page, evidence=evidence))
+
+
 def _wait_for_choice(opening, rt, skin, target, direct, log):
+    """Return True only if Step 2 itself has already proved the selection twice."""
     deadline = rt.clock() + _MANUAL_SECONDS
     last_observed = rt.clock()
-    previous = None
-    previous_time = None
+    previous = previous_time = None
     waiting = False
     seen_step = direct
-    last_hint = None
+    last_hint = last_view = None
     next_hint = 0.
+    support_since = None
+    support_prompted = False
     while rt.clock() < deadline:
         frame = _shot(rt)
         page = _page(opening, frame)
-        if page == 'insufficient':
-            _stop('AP 不足，已停止，不补充 AP。')
-        if page == 'dialog':
-            _stop('选人时出现弹窗，未自动确认。请检查游戏画面后重新启动任务。')
-        if page in ('home', 'step2', 'other') or page == 'scenario' and seen_step:
-            _stop('已离开选拔编成第 1 步，助手没有继续操作。' + _HOME_HINT)
-        if page in ('step1', 'list'):
-            last_observed = frame.t
-        elif rt.clock() - last_observed > (4 if seen_step else opening.STEP_TIMEOUT):
-            _stop('无法持续确认选拔编成画面，已停止。' + _HOME_HINT)
-        if page == 'step1' and _heading(frame) == 'conflict':
+        choice, evidence = None, 'observed'
+        if page == 'step1':
+            choice, evidence = _selection(opening, frame, target, direct)
+        elif page == 'step2' and seen_step:
+            if _heading(frame) == 'conflict':
+                evidence = 'wrong_mode'
+            else:
+                choice = _selected_on_support(frame, target)
+                evidence = 'matched' if choice else 'unverified_support'
+        if last_view != (page, evidence):
+            _view(log, rt, page, evidence)
+            last_view = (page, evidence)
+        if page in _UNSAFE_PAGES:
+            _stop(_UNSAFE_PAGES[page])
+        if page == 'scenario' and seen_step:
+            _stop('已回到剧本页，未重复点击选拔。' + _HOME_HINT)
+        if evidence == 'wrong_mode':
             _stop('当前编成与 H.I.F. 选拔不符。' + _HOME_HINT)
-        seen_step = seen_step or page in ('step1', 'list')
-        choice = _selection(opening, frame, target, direct) if page == 'step1' else None
+        if page == 'step2' and not seen_step:
+            _stop('未经过本次选人核验便进入支援卡页面。' + _HOME_HINT)
+        if page in ('step1', 'list', 'step2'):
+            seen_step = True
+            last_observed = frame.t
+        elif rt.clock() - last_observed > (_TRANSITION_SECONDS if seen_step else opening.STEP_TIMEOUT):
+            _stop('页面切换后未能确认选人步骤，未点击。' + _HOME_HINT)
+
         if _stable(previous, choice) and 0 < frame.t - previous_time <= 4 and rt.clock() < deadline:
-            _emit(log, 'verified', f'已连续两帧确认【{target.title}】{target.idol}，正在进入支援卡编成。')
+            if page == 'step2':
+                _emit(log, 'advanced', f'已在支援卡页连续两帧核实【{target.title}】{target.idol}，直接接手，不再点「次へ」。',
+                      page=page, already_advanced=True)
+                return True
 
             def unchanged(current):
-                return (_page(opening, current) == 'step1'
-                        and _stable(choice, _selection(opening, current, target, direct))
+                current_page = _page(opening, current)
+                if current_page == 'step2':
+                    raise _SupportAppeared
+                return (current_page == 'step1'
+                        and _stable(choice, _selection(opening, current, target, direct)[0])
                         and rt.clock() < deadline)
 
-            _dispatch_once(rt, choice[0], unchanged, lambda: opening._tap_step1_next(rt, frame))
-            return
+            try:
+                _dispatch_once(rt, choice[0], unchanged, lambda: opening._tap_step1_next(rt, frame))
+            except _SupportAppeared:
+                previous = previous_time = None
+                rt.sleep(_INTERVAL)
+                continue
+            _emit(log, 'verified', f'已连续两帧确认【{target.title}】{target.idol}，已点一次「次へ」。', page=page)
+            return False
+
+        # A list, fade, mismatched page or missing field breaks the two-frame proof.
         previous, previous_time = choice, frame.t
+        if page == 'step2':
+            if support_since is None:
+                support_since = frame.t
+            elif not choice and not support_prompted and frame.t - support_since >= 1.2:
+                _emit(log, 'return_to_step1', _SUPPORT_HINT, page=page)
+                support_prompted = True
+        else:
+            support_since = None
+            if page in ('step1', 'list'):
+                support_prompted = False
         if not waiting and choice is None and page in ('step1', 'list'):
             waiting = True
             _emit(log, 'waiting', f'请手选【{target.title}】{target.idol} 并点「決定」，停在编成第 1 步。'
-                  '助手等待期间只读画面，不点击或滑动。连续两帧核实成功后自动继续，最多等 120 秒。')
+                  '若已选好请留在此页，不用点「次へ」。连续两帧核实后自动继续，最多等待 120 秒。')
         if page == 'list' and log is not None and rt.clock() >= next_hint:
             result = _portrait(frame, skin)
             hint = result['portrait']
@@ -364,19 +469,29 @@ def _wait_for_choice(opening, rt, skin, target, direct, log):
                 last_hint = key
             next_hint = rt.clock() + 1
         rt.sleep(_INTERVAL)
+    if support_since is not None:
+        _stop('已到支援卡页，但未能核实本次选中的卡名与姓名，等待返回第 1 步超时。')
     _stop('等待手选超时，未确认目标卡或「次へ」未启用。' + _HOME_HINT)
 
 
 def _support_step(opening, rt, log):
     deadline = rt.clock() + opening.STEP_TIMEOUT
+    previous = None
     while rt.clock() < deadline:
         rt.sleep(_INTERVAL)
-        page = _page(opening, _shot(rt))
+        frame = _shot(rt)
+        page = _page(opening, frame)
+        if page != previous:
+            _view(log, rt, page, 'after_next')
         if page == 'step2':
-            _emit(log, 'advanced', '已确认进入支援卡编成。')
-            return
-        if page not in ('step1', 'unknown'):
+            if _heading(frame) == 'conflict':
+                break
+            if previous == page and rt.clock() < deadline:
+                _emit(log, 'advanced', '已确认进入支援卡编成。', page=page)
+                return
+        elif page not in ('step1', 'unknown', 'transition'):
             break
+        previous = page
     _stop('点过一次「次へ」后未确认支援卡编成，已停止，不再补点。')
 
 
@@ -390,27 +505,27 @@ def guard_preselected(opening, rt, skin, *, log=None, preview=False):
     if target is None:
         _stop('无法从主表唯一核对目标卡与偶像，已停止。')
     enter_produce, select_hif = opening.enter_produce, opening.select_hif
-    direct = None
+    entry = None
     chosen = False
 
     def enter(runtime, *, new, **kwargs):
-        nonlocal direct
-        if runtime is not rt or new is not True or direct is not None:
+        nonlocal entry
+        if runtime is not rt or new is not True or entry is not None:
             _stop('选拔入口状态发生变化。')
-        direct = _entry(opening, _shot(rt))
-        return 'new' if direct else enter_produce(rt, new=True, **kwargs)
+        entry = _entry(opening, _shot(rt))
+        return enter_produce(rt, new=True, **kwargs) if entry == 'home' else 'new'
 
     def scenario(runtime, *args, **kwargs):
-        if runtime is not rt or direct is None:
+        if runtime is not rt or entry is None:
             _stop('未确认选拔入口。')
-        if not direct:
+        if entry == 'home':
             select_hif(rt, *args, **kwargs)
 
     def qualify(runtime, mode, **kwargs):
         nonlocal chosen
-        if runtime is not rt or mode != 'qualify' or direct is None or chosen:
+        if runtime is not rt or mode != 'qualify' or entry is None or chosen:
             _stop('未确认本次普通 H.I.F. 选拔入口。')
-        if not direct:
+        if entry != 'step1':
             _choose_qualifier(opening, rt)
         chosen = True
         return True
@@ -420,8 +535,8 @@ def guard_preselected(opening, rt, skin, *, log=None, preview=False):
         if runtime is not rt or skin_id != skin or scope != 'hif' or not chosen:
             _stop('编成对象或选拔入口发生变化。')
         chosen = False
-        _wait_for_choice(opening, rt, skin, target, direct, log)
-        _support_step(opening, rt, log)
+        if not _wait_for_choice(opening, rt, skin, target, entry == 'step1', log):
+            _support_step(opening, rt, log)
 
     with ExitStack() as stack:
         for name, fn in (('enter_produce', enter), ('select_hif', scenario), ('choose_mode', qualify), ('step1', step1)):

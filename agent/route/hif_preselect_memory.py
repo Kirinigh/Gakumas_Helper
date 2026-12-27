@@ -1,10 +1,12 @@
-"""Inspect the initially selected memory of an occupied Step 3 slot.
+"""Verify saved support/memory sets and inspect the initial Step 3 selection.
 
 Never click a list cell, reset filters, scroll, rent or use a fallback button.
 A second tap on an already selected cell can commit it in the game.
 """
 from __future__ import annotations
 
+import re
+import unicodedata
 from contextlib import contextmanager
 
 import cv2
@@ -21,6 +23,107 @@ READ_FAILURES = (LookupError, TypeError, ValueError, OSError, AttributeError, Ru
 
 class MemoryReadError(ValueError):
     """Only fixed descriptions and validated set/slot numbers may be shown."""
+
+
+def _saved_number(frame, step, prep):
+    if getattr(frame.img, 'shape', None) != (1280, 720, 3) or frame.has_dialog:
+        raise MemoryReadError('编成画面失效或出现弹窗。')
+    find = hiro_module('runtime.nav').find
+    # Support's Next may be disabled until a rental is selected. Use the
+    # actual step heading, never the shared position of the bottom button.
+    headings = [name for name in ('1', '2', '3', '4Or2')
+                if find(frame, 'Produce.TextStepIndicator' + name, region=(0, 0, 340, 100)) is not None]
+    if headings != [str(step)] or find(frame, 'Produce.TextAPInsufficient') is not None:
+        raise MemoryReadError(f'无法确认当前是编成第 {step} 步。')
+
+    # This is the opening's count box, not the formation menu's bottom row.
+    # Keep the slash and denominator. Never parse "920" as a page number.
+    roi = prep.box('Produce.BoxSetCountIndicator').xywh
+    rows = sorted(prep.screen_texts(frame.img, roi), key=lambda row: row.rect.x1)
+    text = ' '.join(unicodedata.normalize('NFKC', row.text).strip() for row in rows)
+    match = re.fullmatch(r'([1-9]|1[0-9]|20)\s*/\s*20', text)
+    if not match or not all(.8 <= row.conf <= 1 for row in rows):
+        raise MemoryReadError('未能确认左侧套组编号和「/20」。')
+    number = int(match[1])
+    # Ignore unrelated counters (e.g. 親愛度). Full-frame OCR can miss the
+    # numerator or include a leading icon, but a contradictory number blocks.
+    x, y, w, h = roi
+    for raw, _, (left, top, right, bottom) in frame.boxes:
+        if not (x <= (left + right) / 2 <= x + w and y <= (top + bottom) / 2 <= y + h):
+            continue
+        other = re.fullmatch(r'\D*([0-9]+)\s*/\s*([0-9]+)', unicodedata.normalize('NFKC', raw).strip())
+        if other and (int(other[1]), int(other[2])) != (number, 20):
+            raise MemoryReadError('套组编号的两次识别结果冲突。')
+    return number
+
+
+def _select_saved_set(rt, step, target, prep):
+    def read():
+        return _saved_number(_shot(rt), step, prep)
+
+    def confirm(expected):
+        rt.sleep(.25)
+        if read() != expected:
+            raise MemoryReadError('套组编号未稳定，已停止翻页。')
+
+    number = read()
+    confirm(number)
+    direction = 1 if target > number else -1
+    while number != target:
+        point = tuple(prep.point('Produce.PointProduceNextSet' if direction > 0 else 'Produce.PointProducePrevSet'))
+        x, y = point
+        if not (800 <= y <= 855 and (680 <= x < 720 if direction > 0 else 0 <= x <= 40)):
+            raise MemoryReadError('未确认正确的套组翻页箭头。')
+        # A guard refresh may show another page, even after two good reads.
+        _dispatch_once(rt, point, lambda current: _saved_number(current, step, prep) == number,
+                       lambda: rt.device.tap(*point))
+        rt.sleep(prep.SETTLE_S)
+        for _ in range(3):
+            actual = read()
+            if actual != number:
+                break
+            rt.sleep(.3)  # A slow transition can be watched, never re-tapped.
+        if actual == number:
+            raise MemoryReadError('套组编号没有变化，已停止，不再补点。')
+        if actual != number + direction:
+            raise MemoryReadError('套组翻页方向或编号异常，已停止。')
+        confirm(actual)
+        number = actual
+    return True
+
+
+@contextmanager
+def guard_saved_sets(rt):
+    """Limit the guarded selector to this opening's support and memory steps."""
+    opening = hiro_module('runtime.opening')
+    prep = hiro_module('produce.prep_steps')
+    blocked = hiro_module('runtime.loop').ResumeBlocked
+
+    def bind(step, original):
+        def guarded(runtime, *, set_no, **kwargs):
+            if runtime is not rt:
+                return original(runtime, set_no=set_no, **kwargs)
+            used = False
+
+            def select(index, *, shoot, tap, sleep, clock):
+                nonlocal used
+                if (used or tap != rt.device.tap or type(index) is not int or type(set_no) is not int
+                        or index != set_no or not 1 <= index <= 20):
+                    raise blocked('HIF 编成：套组编号或翻页请求无效。')
+                used = True
+                try:
+                    return _select_saved_set(rt, step, index, prep)
+                except READ_FAILURES as error:
+                    reason = str(error) if isinstance(error, MemoryReadError) else '未能确认套组画面，已停止。'
+                    raise blocked('HIF 编成：' + reason) from None
+
+            with _replace(prep, 'select_set', select):
+                return original(runtime, set_no=set_no, **kwargs)
+        return guarded
+
+    with (_replace(opening, 'step2', bind(2, opening.step2)),
+          _replace(opening, 'step3', bind(3, opening.step3))):
+        yield
 
 
 @contextmanager
