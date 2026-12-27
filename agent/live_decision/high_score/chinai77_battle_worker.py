@@ -41,12 +41,13 @@ def _count(value, minimum=0):
     return type(value) is int and minimum <= value < 2**63
 
 
-def _deck(master, position, *, choice=False):
+def _deck(master, position):
     deck = []
     for zone in _ZONES:
         for card in position[zone]:
             wire, grade = card['id'], card['u']
-            anonymous = zone == 'hand' and (choice or 'support_cards' in position)
+            # Hiro can confirm the hand's upgrade without knowing which support fired.
+            anonymous = zone == 'hand'
             require(_count(grade) and _count(card['tmp']) and isinstance(card['supports'], (list, tuple))
                     and all(isinstance(support, str) and (support or anonymous) for support in card['supports']),
                     'invalid_card_grade')
@@ -80,7 +81,7 @@ def select_cards(master, menu):
             and all(_count(n, 1) for n in numbers) and len(set(numbers)) == len(numbers), 'invalid_choice_menu')
     count = min(minimum or maximum, maximum, len(observed))
     require(0 < count and minimum <= count, 'unknown_choice_count')
-    templates = _deck(master, {z: observed if z == 'hand' else [] for z in _ZONES}, choice=True)
+    templates = _deck(master, {z: observed if z == 'hand' else [] for z in _ZONES})
     rows = []
     for candidate, card in zip(observed, templates, strict=True):
         card.update(number=candidate['number'], current_upgrade_count=candidate['u'],
