@@ -1054,6 +1054,36 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     class Core(parent):
         _hajime_review_generation = None
 
+        def _seed_idol_item(self):
+            # The pinned HIF core restores the trace first, then seeds an
+            # empty ledger with beforeProduceItemId, even for an upgraded
+            # idol. Correct only the inference made by this invocation.
+            if mode not in ('qualify', 'main'):
+                return super()._seed_idol_item()
+            advisor = current_campaign()
+            if advisor is None or (self.s.state.produce or {}).get('items'):
+                return super()._seed_idol_item()
+            result = super()._seed_idol_item()
+            tracker = advisor.tracker
+            if getattr(self.profile, 'idol_id', None) != tracker.idol_id or advisor.idol != tracker.idol_id:
+                return result
+            state = self.s.state
+            source = state.sources.get('produce.items')
+            if getattr(source, 'origin', None) != 'infer' or getattr(source, 'seq', None) != 0:
+                return result
+            items = (state.produce or {}).get('items')
+            before = tracker.idol.get('beforeProduceItemId')
+            if not before or items != [before]:
+                return result
+            potential = tracker.export_state()['account'].get('potential_rank')
+            if potential is not None:
+                expected = tracker.own_item(potential)
+                if not expected:
+                    advisor.blocked('HIF 编成', '无法按才能开花等级确定初始 P 道具')
+                if expected != before:
+                    state.produce = {**state.produce, 'items': [expected]}
+            return result
+
         def _reroll(self, obs, d, t0):
             advisor = current_campaign()
             if getattr(advisor, 'strict', False) and advisor.planned.get('SELECT_CARD') != d.action:
