@@ -602,8 +602,9 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     record_file = runtime / f'result-{run_id}.json'
 
     def report_event(data):
-        if data['event'] == 'hif_rental_view' or (data['event'] == 'hif_preselect' and data.get('page') == 'step2'):
-            # Calibration logs the first white point. Support selection may
+        if data['event'] in ('hif_rental_view', 'hif_memory_view') or (
+                data['event'] == 'hif_preselect' and data.get('page') in ('step2', 'step3')):
+            # Calibration logs the first white point. Formation selection may
             # happen minutes later. Record its own exposure, never the pixels.
             from .hif_hdr import DisplayController
 
@@ -629,6 +630,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 report['rental'] = {k: data[k] for k in ('mode', 'support_id', 'level', 'breaks')}
         elif data['event'] == 'hif_rental_view':
             history = report.setdefault('rental_views', [])
+            history.append(data)
+            del history[:-48]
+        elif data['event'] == 'hif_memory_view':
+            history = report.setdefault('memory_views', [])
             history.append(data)
             del history[:-48]
         if data['event'] == 'hiro_live_performance_action':

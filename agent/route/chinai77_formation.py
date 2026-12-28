@@ -504,12 +504,19 @@ def watch_formation(advisor, plan, *, rt=None):
             sent = gate.advance(rt, frame, match, lambda: advance(rt, frame, indicator, match, step))
         elif preselect and step == 3:
             with memory_guard(advisor):
+                if data.get('confirmed_step3'):
+                    return False
                 if hiro_module('runtime.nav').find(frame, indicator) is None:
                     return False
                 if 'reference' not in data:
                     raise MemoryReadError('未读取第 3 步回忆详情')
-                with guard_step3_next(rt, frame, set_no, data['reference']):
+                with guard_step3_next(rt, frame, set_no, data['reference']) as receipt:
                     sent = advance(rt, frame, indicator, match, step)
+                if bool(sent) != bool(receipt):
+                    raise MemoryReadError('回忆页提交回执不一致，已停止。')
+                if sent:
+                    data['memories'] = receipt
+                    data['confirmed_step3'] = True
         else:
             sent = advance(rt, frame, indicator, match, step)
         if sent and step == 2:
@@ -531,7 +538,7 @@ def watch_formation(advisor, plan, *, rt=None):
                         data['final_team'] = _team(plan.get('support') or {}, final, None)
             except (LookupError, TypeError, ValueError, OSError):
                 pass  # The observed own slots and rental remain available.
-        if full and sent and step == 3:
+        if full and not preselect and sent and step == 3:
             # Reuse the very frame on which the host verified the final Next button.
             memories(frame.img, expect=(plan.get('memory') or {}).get('cards') or None)
             data['confirmed_step3'] = True
@@ -539,7 +546,8 @@ def watch_formation(advisor, plan, *, rt=None):
 
     def memories(*args, **kwargs):
         result = read_icons(*args, **kwargs)
-        data['memories'] = result
+        if not preselect:
+            data['memories'] = result
         return result
 
     with ExitStack() as scope:

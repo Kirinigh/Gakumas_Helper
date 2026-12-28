@@ -326,6 +326,82 @@ def test_disabled_next_is_not_a_ready_memory_page(game):
     assert not game.taps and not game.confirmed and game.advanced == [2]
 
 
+@pytest.mark.parametrize('fault,reason', [('red', 'プラン不一致'), ('unreadable', '技能图标未能辨认')])
+def test_fourth_memory_failure_explains_the_observation_without_exposing_text(game, fault, reason):
+    events = []
+    game.log = events.append
+    game.seen[3].update(known=False, score=24.01, margin=5.31, plan_mismatch=fault == 'red', title='private')
+    with pytest.raises(ValueError, match=f'第 14 组第 4 格.*{reason}') as err:
+        run(game)
+    event, = events
+    assert event['evidence'] == ('plan_warning' if fault == 'red' else 'unreadable')
+    assert event['slot'] == 4 and event['set_no'] == 14 and event['raw_score'] == 24.01
+    assert 'private' not in str(events) + str(err.value)
+    assert ('プラン不一致' in str(err.value)) == (fault == 'red')
+    assert not game.taps and game.advanced == [2] and not game.confirmed
+
+
+@pytest.mark.parametrize('weak', [1, 2, 'both'])
+def test_either_weak_observation_forces_detail_and_only_the_last_guarded_read_is_issued(game, monkeypatch, weak):
+    from agent.route import hif_memory_icons
+
+    events, final = [], []
+    game.log = events.append
+    icons = game.modules['vision.memory_icons']
+    count = 0
+
+    def read(image, **kw):
+        nonlocal count
+        count += 1
+        assert 3 not in game.advanced
+        rows = [dict(item, observation=count) for item in game.seen]
+        if weak == 'both' or count == weak:
+            rows[3].update(known=False, score=21.1)
+        return rows
+
+    def resolve(image, row, icons):
+        return dict(row, known=True, score=7.2, margin=19., realigned=True, dx=2, dy=-1)
+
+    def refresh(x, y):
+        if (x, y) == ADVANCE:
+            game.shot()
+        game.raw_device.tap(x, y)
+
+    from agent.route import chinai77_roster as roster
+    issue = roster.issued
+
+    def issued(tracker, team, inventory, seen, written, icons):
+        final.append(seen)
+        return issue(tracker, team, inventory, seen, written, icons)
+
+    monkeypatch.setattr(icons, 'read_step3_icons', read)
+    monkeypatch.setattr(hif_memory_icons, 'realign', resolve)
+    monkeypatch.setattr(game.device, 'tap', refresh)
+    monkeypatch.setattr(roster, 'issued', issued)
+    run(game, [_cached(i) for i in range(4)])
+    assert game.taps == [SLOTS[3], PREV, CANCEL] and game.advanced == [2, 3]
+    assert len(game.confirmed) == len(final) == 1 and count == 5
+    assert all(row['observation'] == count and row['known'] for row in final[0])
+    assert all(event['evidence'] == 'realigned' for event in events)
+    assert events[0]['slot'] == 4 and (events[0]['dx'], events[0]['dy']) == (2, -1)
+
+
+@pytest.mark.parametrize('change', ['mismatch', 'duplicate', 'different', 'unknown', 'empty'])
+def test_changed_memory_on_final_guard_refresh_does_not_advance(game, monkeypatch, change):
+    def refresh(x, y):
+        if (x, y) == ADVANCE:
+            game.shot()
+            game.seen[3].update({'mismatch': dict(plan_mismatch=True), 'duplicate': dict(card='card0'),
+                                 'different': dict(card='other'), 'unknown': dict(known=False),
+                                 'empty': dict(empty=True, card=None)}[change])
+        game.raw_device.tap(x, y)
+
+    monkeypatch.setattr(game.device, 'tap', refresh)
+    with pytest.raises(ValueError, match='HIF 回忆：'):
+        run(game, [_cached(i) for i in range(4)])
+    assert not game.taps and game.advanced == [2] and not game.confirmed
+
+
 LEFT, RIGHT = (14, 832), (702, 832)
 
 
@@ -540,6 +616,25 @@ def test_missing_heading_after_a_memory_set_tap_cannot_restart_entry_wait(sets):
         sets.opening.step3(sets, set_no=9)
     assert sets.sequence == 3 and sets.taps == [LEFT]
     assert sets.events[-1]['phase'] == 'turn'
+
+
+def test_concurrent_page_turn_reports_only_the_expected_and_observed_groups(sets):
+    sets.headings = ['3']
+    sets.number, sets.distance = 4, 9
+    with pytest.raises(RuntimeError, match='预期第 5 组，读到第 13 组'), reader.guard_saved_sets(sets):
+        sets.opening.step3(sets, set_no=14)
+    assert sets.taps == [RIGHT] and sets.events[-1]['evidence'] == 'set_unexpected_number'
+
+
+def test_memory_preview_reports_visible_slots_without_detail_navigation(game):
+    game.seen[0] = dict(slot=0, empty=True)
+    game.seen[3].update(realigned=True, dx=2, dy=1)
+    info = reader.preview_memories(game.shot())
+    assert info['set_no'] == 14 and info['occupied'] == 3 and info['aligned_slots'] == [4]
+    assert '已校准第 4 格' in info['message']
+    game.seen[3].update(plan_mismatch=True)
+    assert 'プラン不一致' in reader.preview_memories(game.shot())['message']
+    assert not game.taps and not game.advanced and not game.confirmed
 
 
 def test_guard_refresh_during_memory_dispatch_cannot_restart_entry_wait(sets):

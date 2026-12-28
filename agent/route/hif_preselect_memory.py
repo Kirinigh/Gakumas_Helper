@@ -185,7 +185,9 @@ def _select_saved_set(rt, step, target, prep):
         if actual == number:
             raise MemoryReadError('套组编号没有变化，已停止，不再补点。')
         if actual != number + direction:
-            raise MemoryReadError('套组翻页方向或编号异常，已停止。')
+            _set_view(rt, step, 'turn', 'set_unexpected_number', [str(step)])
+            raise MemoryReadError(f'套组翻页方向或编号异常，预期第 {number + direction} 组，'
+                                  f'读到第 {actual} 组。已停止，自动翻页时请勿同时点箭头。')
         confirm(actual)
         number = actual
     return True
@@ -253,7 +255,25 @@ def _overview(frame):
     return None
 
 
-def _slots(frame, set_no):
+def _icon_view(rt, set_no, row, actual, evidence):
+    """Never put pixels, OCR strings or the player's memory titles into the report."""
+    device = getattr(rt, 'raw_device', None)
+    log = getattr(device, 'log', None)
+    if not callable(log):
+        return
+    data = dict(event='hif_memory_view', frame=device.sequence, set_no=set_no,
+                slot=row['slot'] + 1, evidence=evidence)
+    for prefix, sample in (('raw_', row), ('', actual)):
+        for key in ('score', 'margin'):
+            value = sample.get(key)
+            if type(value) in (int, float) and 0 <= value <= 450:
+                data[prefix + key] = round(value, 2)
+    if actual.get('realigned'):
+        data.update(dx=actual['dx'], dy=actual['dy'])
+    log(data)
+
+
+def _slots(frame, set_no, *, rt=None):
     if _overview(frame) is None:
         raise MemoryReadError('未确认第 3 步回忆编成页及「次へ」')
     check = hiro_module('produce.formation_check')
@@ -263,25 +283,39 @@ def _slots(frame, set_no):
     if (type(set_no) is not int or not 1 <= set_no <= 20 or numbers - {set_no}
             or _whole_count(frame, roi) != set_no or _cropped_count(frame, prep, roi) != set_no):
         raise MemoryReadError('回忆套组号不明或与配置不符')
-    seen = hiro_module('vision.memory_icons').read_step3_icons(frame.img)
+    icons = hiro_module('vision.memory_icons')
+    seen = list(icons.read_step3_icons(frame.img))
     if [row.get('slot') for row in seen] != list(range(4)) or any(type(row['slot']) is not int for row in seen):
         raise MemoryReadError('未读齐四格回忆')
     found = set()
-    for row in seen:
+    for pos, raw in enumerate(seen):
+        row = raw
+        if not row.get('known') and not row.get('empty') and not row.get('plan_mismatch'):
+            from .hif_memory_icons import realign
+
+            row = realign(frame.img, raw, icons) or raw
+            seen[pos] = row
         card = row.get('card')
-        if row.get('empty') is True and not card and not row.get('plan_mismatch'):
+        if row.get('plan_mismatch'):
+            _icon_view(rt, set_no, raw, row, 'plan_warning')
+            raise MemoryReadError(f'第 {set_no} 组第 {pos + 1} 格检测到疑似「プラン不一致」红标，已停止。')
+        if row.get('empty') is True and not card:
             continue
-        if row.get('empty') or row.get('plan_mismatch') or not card or not row.get('known'):
-            raise MemoryReadError(f'第 {row["slot"] + 1} 格回忆图标不明或计划不一致')
+        if row.get('empty') or not card or not row.get('known'):
+            _icon_view(rt, set_no, raw, row, 'unreadable')
+            raise MemoryReadError(f'第 {set_no} 组第 {pos + 1} 格回忆的技能图标未能辨认，已停止。')
         if card in found:
+            _icon_view(rt, set_no, raw, row, 'duplicate')
             raise MemoryReadError('回忆赠牌重复，无法确认实际副本')
+        if row.get('realigned'):
+            _icon_view(rt, set_no, raw, row, 'realigned')
         found.add(card)
     return seen
 
 
-def confirm_step3(frame, set_no, reference):
+def confirm_step3(frame, set_no, reference, *, rt=None):
     """Check both the ordered skills and the illustrations before moving on."""
-    seen = _slots(frame, set_no)
+    seen = _slots(frame, set_no, rt=rt)
     original, cards = reference
     if tuple(row.get('card') for row in seen) != cards:
         raise MemoryReadError('回忆槽位或赠牌在核对期间发生变化')
@@ -292,23 +326,46 @@ def confirm_step3(frame, set_no, reference):
     return seen
 
 
+def preview_memories(frame):
+    """Check the visible group only, without visiting the picker or authorizing a start."""
+    try:
+        prep = hiro_module('produce.prep_steps')
+        number = _whole_count(frame, prep.box('Produce.BoxSetCountIndicator').xywh)
+        rows = _slots(frame, number)
+    except READ_FAILURES as error:
+        reason = str(error) if isinstance(error, MemoryReadError) else '无法读取当前回忆页。'
+        return dict(message='只读预览。' + reason, evidence='unverified')
+    shifted = [row['slot']+1 for row in rows if row.get('realigned')]
+    count = sum(not row.get('empty') for row in rows)
+    message = f'只读预览。第 {number} 组已辨认 {count} 格回忆技能图标，空位 {4-count} 格。'
+    if shifted:
+        message += '已校准第 ' + '、'.join(map(str, shifted)) + ' 格。'
+    message += '未打开详情或开始培育。'
+    return dict(message=message, evidence='observed', set_no=number, occupied=count, aligned_slots=shifted)
+
+
 @contextmanager
 def guard_step3_next(rt, frame, set_no, reference):
     """Keep Hiro's debounce, checking the frame *after* any guard refresh."""
-    confirm_step3(frame, set_no, reference)
+    verified = confirm_step3(frame, set_no, reference, rt=rt)
+    receipt = []
     point = tuple(_overview(frame).rect.center)
     tap = rt.device.tap
 
     def unchanged(current):
+        nonlocal verified
         if current is not frame:
-            confirm_step3(current, set_no, reference)
+            verified = confirm_step3(current, set_no, reference, rt=rt)
         return tuple(_overview(current).rect.center) == point
 
     def checked(x, y):
+        if receipt:
+            raise MemoryReadError('回忆页「次へ」已经提交，不重复操作。')
         _dispatch_once(rt, point, unchanged, lambda: tap(x, y))
+        receipt.extend(verified)
 
     with _replace(rt.device, 'tap', checked):
-        yield
+        yield receipt
 
 
 def _check_illustration(overview, slot, image, picker):
@@ -477,7 +534,7 @@ def _inspect(rt, frame, row, set_no, reference):
     point = hiro_module('produce.formation_writer').STEP3_SLOTS[slot]
 
     def same_set(current):
-        return current is frame or bool(confirm_step3(current, set_no, reference))
+        return current is frame or bool(confirm_step3(current, set_no, reference, rt=rt))
 
     def same_page(current, previous, expected, button):
         if current is previous:
@@ -506,20 +563,22 @@ def _inspect(rt, frame, row, set_no, reference):
 def read_step3_memories(rt, *, set_no, cached, validate):
     """Return a stable Step 3 reference and inventory rows, in physical order."""
     frame = _shot(rt)
-    seen = _slots(frame, set_no)
+    seen = _slots(frame, set_no, rt=rt)
     reference = frame.img.copy(), tuple(row.get('card') for row in seen)
     rt.sleep(0.35)
     frame = _shot(rt)
-    confirm_step3(frame, set_no, reference)
+    second = confirm_step3(frame, set_no, reference, rt=rt)
     entries = []
-    for row in seen:
+    for row, checked in zip(seen, second, strict=True):
         if row.get('empty'):
             continue
         try:
-            item = cached(row)
+            # If either observation needed position correction, also verify
+            # the selected illustration, printed name and large detail icon.
+            item = None if row.get('realigned') or checked.get('realigned') else cached(row)
             if item is None:
                 frame, item = _inspect(rt, frame, row, set_no, reference)
-                confirm_step3(frame, set_no, reference)
+                confirm_step3(frame, set_no, reference, rt=rt)
                 validate(row, item)
             entries.append(item)
         except READ_FAILURES as error:

@@ -171,6 +171,25 @@ def test_preview_reports_six_support_labels_without_ever_authorizing_a_start(hos
     assert not list(host.app.glob('result-*.json'))
 
 
+def test_step3_preview_reports_four_icons_without_menu_binding_or_game_input(host, monkeypatch):
+    host.img = panel('Produce.TextStepIndicator3', 'Produce.Step3.ButtonNext')
+    ocr = hiro_module('vision.ocr')
+    whole = [ocr.Text('14/20', ocr.Box(67, 654, 137, 684), .99)]
+    monkeypatch.setattr(hiro_module('runtime.frame'), 'screen_texts', lambda image: whole)
+    monkeypatch.setattr(hiro_module('produce.prep_steps'), 'screen_texts', lambda *args: whole)
+    icons = hiro_module('vision.memory_icons')
+    rows = [dict(slot=i, known=True, card='skill'+str(i)) for i in range(4)]
+    monkeypatch.setattr(icons, 'read_step3_icons', lambda image: rows)
+    monkeypatch.setattr(hiro_product, '_trace_run', unavailable)
+    result = host.run()
+    assert result['status'] == 'preview' and not result['inputs'] and not result['starts']
+    record, = result['selection']
+    assert record['state'] == 'memory' and record['page'] == 'step3'
+    assert record['set_no'] == 14 and record['occupied'] == 4 and record['capture_white'] == 5.25
+    assert host.calls == ['read', 'close', 'db'] and host.context.tasker.controller is host.sdk
+    assert not list(host.app.glob('result-*.json'))
+
+
 @pytest.mark.parametrize('bad, auto', [('', False), ('s_card-3-0001', False), ('s_card-3-0085', True)])
 def test_fixed_rental_stops_missing_unsupported_and_auto_formation_before_going_home(host, bad, auto):
     host.advisor.package = NS(menu_model='sora.hif11.91.v1')

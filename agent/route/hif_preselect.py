@@ -120,6 +120,8 @@ def _entry(opening, frame):
         _stop('当前是一览页，请先退出一览。' + _HOME_HINT)
     if page == 'step2':
         _stop('已在支援卡页面，缺少本次选人核验。' + _HOME_HINT)
+    if page == 'later_step' and opening.nav.find(frame, 'Produce.TextStepIndicator3', region=_STEP_REGION):
+        _stop('已在回忆页，不能直接从这里开局。可以用「只读预览」检查当前回忆图标。' + _HOME_HINT)
     if page == 'insufficient':
         _stop('AP 不足，不自动补充。')
     if page == 'dialog':
@@ -282,6 +284,10 @@ def preview_frame(frame, skin, *, rental=None):
         from .hif_rental import preview_support
 
         return _emit(None, 'support', page=page, **preview_support(frame, rental))
+    if page == 'later_step' and opening.nav.find(frame, 'Produce.TextStepIndicator3', region=_STEP_REGION):
+        from .hif_preselect_memory import preview_memories
+
+        return _emit(None, 'memory', page='step3', **preview_memories(frame))
     if page == 'scenario' and _qualifier(opening, frame) is not None:
         return _emit(None, 'scenario', '已确认 H.I.F. 剧本和左侧「選抜試験」。使用保存的套组时可从这里开始。', page=page)
     if page == 'step1':
