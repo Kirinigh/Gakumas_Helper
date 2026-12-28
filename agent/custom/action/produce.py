@@ -83,6 +83,10 @@ _CULTIVATION_STOP_REASONS = {
     'current battle capture failed': '无法读取游戏画面。',
     'current page is not a playable HIF opening': '当前画面还未进入可出牌的本战。',
     'HIF finals not settled': '未能确认本战结算。',
+    'ChinAI ACTION_SELECT：initial item missing or inconsistent with potential_rank':
+        '首日固有 P 道具缺失或与才能开花等级冲突。请保留当前进度，核对偶像和才能开花等级，不要重新开局。',
+    'ChinAI HIF 编成：无法按才能开花等级确定初始 P 道具':
+        '无法按才能开花等级确定初始 P 道具，请核对偶像资料和主表。',
     'the existing HIF input receipt is unresolved': '有一笔游戏操作尚待确认。',
     'the existing HIF fast and strong finals profiles require a Sense idol': '所选本战策略仅支持感性偶像。',
     '本战确认页的偶像与客户端所选偶像不一致，请检查游戏中的编成。': '本战确认页的偶像与设置不一致。',

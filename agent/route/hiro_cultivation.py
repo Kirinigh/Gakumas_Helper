@@ -1054,6 +1054,26 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     class Core(parent):
         _hajime_review_generation = None
 
+        def _seed_idol_item(self):
+            # The pinned HIF core restores the trace first, then seeds an
+            # empty ledger with beforeProduceItemId, even for an upgraded
+            # idol. Correct only the inference made by this invocation.
+            if mode not in ('qualify', 'main'):
+                return super()._seed_idol_item()
+            advisor = current_campaign()
+            if advisor is None or (self.s.state.produce or {}).get('items'):
+                return super()._seed_idol_item()
+            result = super()._seed_idol_item()
+            tracker = advisor.tracker
+            if getattr(self.profile, 'idol_id', None) != tracker.idol_id or advisor.idol != tracker.idol_id:
+                return result
+            state = self.s.state
+            source = state.sources.get('produce.items')
+            if getattr(source, 'origin', None) != 'infer' or getattr(source, 'seq', None) != 0:
+                return result
+            advisor.remember_initial_item(self.s, source)
+            return result
+
         def _reroll(self, obs, d, t0):
             advisor = current_campaign()
             if getattr(advisor, 'strict', False) and advisor.planned.get('SELECT_CARD') != d.action:
@@ -1849,6 +1869,9 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                 should_resume = started
                 if not started:
                     should_resume = enter(rt) == 'resume'
+                    if advisor is not None and not should_resume:
+                        # Legacy campaigns may not have a separate roster preflight.
+                        advisor.reconcile_initial_item()
                     # Hiro copies main_attr into its decider before opening builds the formation.
                     if resolve_main_attr and (attribute := resolve_main_attr()) is not None:
                         core.main_attr = core.deciders.main_attr = attribute
