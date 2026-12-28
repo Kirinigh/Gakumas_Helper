@@ -136,8 +136,12 @@ def qualifier_formation(rt, settings, context, device, report):
 
 @contextmanager
 def product_formation(rt, segment, context, device, settings, report, *, skin, formation=None, deferred_memory=None):
-    """Use Hiro's selector when its gallery contains the requested skin."""
+    """A registered package waits for manual selection, even when the gallery has a match."""
+    from agent.route.chinai77 import current_campaign
+
     opening = hiro_module('runtime.opening')
+    advisor = current_campaign() if segment == 'qualify' else None
+    package = getattr(advisor, 'package_mode', False) is True
 
     def maa_idol_selection(runtime, _skin, *, scope=None):
         blocked = hiro_module('runtime.loop').ResumeBlocked
@@ -151,7 +155,11 @@ def product_formation(rt, segment, context, device, settings, report, *, skin, f
             raise blocked('the Maa idol selection did not reach the support step')
 
     with ExitStack() as scope:
-        if segment != 'main':
+        if package:
+            from .hif_preselect import guard_preselected
+
+            scope.enter_context(guard_preselected(opening, rt, skin, log=device.log))
+        elif segment != 'main':
             card_key = hiro_module('produce.idol_select').card_key
             image_names, _ = hiro_module('vision.idols')._db()
             target = card_key(skin)
@@ -176,17 +184,23 @@ def product_formation(rt, segment, context, device, settings, report, *, skin, f
                     inventory_options=options, deferred_memory=deferred_memory)
         elif segment == 'qualify':
             scope.enter_context(qualifier_formation(rt, settings, context, device, report))
-        from agent.route.chinai77 import current_campaign
-
-        if segment == 'qualify' and (advisor := current_campaign()) is not None:
+        if advisor is not None:
             from agent.route.chinai77_formation import watch_formation
 
-            needs_roster = getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True
+            needs_roster = getattr(advisor, 'hif8', False) is True or package
             if needs_roster and not (plan or {}).get('memory'):
                 from agent.route.chinai77_finals import account_memories
 
                 advisor.formation['manual'] = account_memories(rt, skin)
-            scope.enter_context(watch_formation(advisor, plan))
+            if package and not auto_formation_selected(context) and not settings.get('memory_cards'):
+                from .hif_preselect_memory import guard_saved_sets
+
+                advisor.formation['preselect_set'] = int(settings.get('memory_set', 1))
+                scope.callback(advisor.formation.pop, 'preselect_set', None)
+                scope.enter_context(guard_saved_sets(rt))
+                scope.enter_context(watch_formation(advisor, plan, rt=rt))
+            else:
+                scope.enter_context(watch_formation(advisor, plan))
         yield plan
 
 
@@ -340,7 +354,7 @@ def _review_hif_resume_deck(device, ocr, capture_dir, plan_type):
         return review_combat_deck(rt, plan_type, capture_dir=capture_dir)
 
 
-def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe):
+def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe, verify_zones=False):
     """Use the caller's active Maa route for both a fresh opening and a manual review."""
     from .hiro_exam_deck import finish_exam_deck, read_exam_deck_page, exam_deck_card_reader
 
@@ -352,9 +366,12 @@ def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe):
     def read_page(image):
         return read_exam_deck_page(image, counts)
 
+    def merge_pages(pages):
+        return finish_exam_deck(pages, verify_zones=verify_zones)
+
     with (_replace(review, 'SAVE_DIR', capture_dir),
           _replace(deck, 'match_grid_card', exam_deck_card_reader(deck.match_grid_card, plan_type)),
-          _replace(deck, 'read_deck_list', read_page), _replace(deck, 'merge_deck_list', finish_exam_deck)):
+          _replace(deck, 'read_deck_list', read_page), _replace(deck, 'merge_deck_list', merge_pages)):
         def texts(image):
             return [(text, ((x1 + x2) // 2, (y1 + y2) // 2))
                     for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)]
@@ -588,11 +605,40 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     record_file = runtime / f'result-{run_id}.json'
 
     def report_event(data):
+        if data['event'] in ('hif_rental_view', 'hif_memory_view') or (
+                data['event'] == 'hif_preselect' and data.get('page') in ('step2', 'step3')):
+            # Calibration logs the first white point. Formation selection may
+            # happen minutes later. Record its own exposure, never the pixels.
+            from .hif_hdr import DisplayController
+
+            controller = context.tasker.controller
+            if isinstance(controller, DisplayController) and controller.latest is not None:
+                data = dict(data, capture_white=controller.latest.white, capture_number=controller.counter)
         if data['event'] == 'hiro_exam_deck':
             # Count the rows actually written before admission, independently
             # of Hiro's sequence IDs for frames and nested observations.
             data = dict(data, through_event=sum(row['segment'] == data['segment'] for row in report['events']))
         log(data)
+        if data['event'] == 'hif_window_capture':
+            report['window_capture'] = data
+        elif data['event'] == 'hif_preselect':
+            report.setdefault('selection', []).append(data)
+        elif data['event'] == 'hif_preselect_view':
+            history = report.setdefault('selection_views', [])
+            history.append(data)
+            del history[:-32]
+        elif data['event'] == 'hif_rental':
+            report.setdefault('rental_events', []).append(data)
+            if data['state'] in ('verified', 'observed'):
+                report['rental'] = {k: data[k] for k in ('mode', 'support_id', 'level', 'breaks')}
+        elif data['event'] == 'hif_rental_view':
+            history = report.setdefault('rental_views', [])
+            history.append(data)
+            del history[:-48]
+        elif data['event'] == 'hif_memory_view':
+            history = report.setdefault('memory_views', [])
+            history.append(data)
+            del history[:-48]
         if data['event'] == 'hiro_live_performance_action':
             report.setdefault('live_performance_actions', []).append(data['action'])
         if data['event'] in ('cultivation_exam_result', 'finals_round_result',
@@ -625,11 +671,85 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         report['starts'] = starts
         write_hif_record(record_file, report)
 
+    package = getattr(advisor, 'package_mode', False) is True
+
+    def make_device(scope, *, preview=False):
+        authorize()
+        if context.tasker.controller.set_screenshot_target_long_side(1280) is not True:
+            raise ValueError('the Maa Produce viewport could not be configured')
+        if package:
+            from .hif_hdr import bind_display
+
+            display_controller = scope.enter_context(bind_display(
+                context, hwnd, authorize, lambda: _maa_client_size(hwnd), report_event, preview=preview))
+        device = HiroMaaDevice(context, authorize, log=report_event,
+                               read_window_size=(lambda: _maa_client_size(hwnd)) if follow_window else None,
+                               recover_window_swipes=mode == 'hajime')
+        device.produce_run_id = run_id
+        if package:
+            # Held swipes use context.run_action directly, outside controller.post_swipe.
+            dispatch = device._dispatch
+            capture = device._capture
+            unavailable = hiro_module('devices.base').DeviceUnavailable
+            device_error = hiro_module('devices.base').DeviceError
+            from agent.live_decision.hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX
+
+            def checked_dispatch(*args, **kwargs):
+                if preview or kwargs.get('end_hold'):
+                    try:
+                        display_controller.permit_input()
+                    except device_error:
+                        raise
+                    except (ValueError, OSError, RuntimeError) as error:
+                        raise unavailable(str(error)) from error
+                return dispatch(*args, **kwargs)
+
+            def checked_capture():
+                try:
+                    return capture()
+                except device_error:
+                    raise
+                except (ValueError, OSError, RuntimeError) as error:
+                    # The Hiro loop retries ordinary handler errors, but never a lost device.
+                    raise unavailable(str(error).removeprefix(MAA_CAPTURE_ERROR_PREFIX)) from error
+
+            scope.enter_context(_replace(device, '_dispatch', checked_dispatch))
+            scope.enter_context(_replace(device, '_capture', checked_capture))
+        return device
+
     with ExitStack() as scope:
         if advisor is not None:
             scope.callback(advisor.tracker.master.catalog.db.close)
         lock = scope.enter_context(ExitStack())
         lock.enter_context(locked_hif_record(path))
+        if package:
+            from .hif_preselect import preview_preselection
+
+            display = (context.get_node_data('ProduceHifDisplaySettings') or {}).get('attach') or {}
+            selection = display.get('mode', 'preview')
+            if selection not in ('preview', 'manual'):
+                raise ValueError('HIF 选人：选人检查设置无效，已停止。')
+            request = None
+            if not resume:
+                from .hif_rental import announce, rental_request
+
+                request = rental_request(context, master, idol, getattr(advisor, 'package', None))
+                if request is not None:
+                    if (auto_formation_selected(context) or settings.get('memory_cards')
+                            or settings.get('support_effects') or settings.get('support_cards')):
+                        raise ValueError('HIF 借卡：指定借卡和游戏内手选请使用「游戏内保存的套组」。')
+                    announce(request, report_event, preview=selection == 'preview')
+                    advisor.formation['rental_request'] = (request, formation['support_set'])
+                    scope.callback(advisor.formation.pop, 'rental_request', None)
+            if selection == 'preview':
+                from agent.live_decision.hiro_maa_device import hiro_maa_route
+
+                # Never create/supersede a trace, bind a model or run an opening in this mode.
+                device = make_device(scope, preview=True)
+                with hiro_maa_route(device, lambda img: _read_ocr(context, img)) as rt:
+                    preview_preselection(rt, skin, log=report_event, rental=request)
+                report['status'] = 'preview'
+                return report
         scope.enter_context(hiro_live_mode(performance, log=report_event))
         scope.enter_context(hif_result_anchors() if campaign else nullcontext())
         legacy_round = None
@@ -667,6 +787,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         # another idol or a settled run starts its own Hiro trace.
         report['trace_run'] = _trace_run(runtime, game, report, mode, resume, full_hif=campaign and hif_segment is None,
                                          prior=prior)
+        if package and resume:
+            paid = report['starts'].get('qualify')
+            if not isinstance(paid, dict) or paid.get('sdk_success') is not True:
+                raise ValueError('HIF 选人：缺少成功的选拔开局回执。请先核对游戏进度，未开局时从首页新开培育。')
         if 'inherited_round' in report:
             legacy_round = report['inherited_round']['round_number']
         trace_root = runtime / report['trace_run']
@@ -675,13 +799,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                                              lambda: write_hif_record(record_file, report)))
         write_hif_record(record_file, report, create=True)
         try:
-            authorize()
-            if context.tasker.controller.set_screenshot_target_long_side(1280) is not True:
-                raise ValueError('the Maa Produce viewport could not be configured')
-            device = HiroMaaDevice(context, authorize, log=report_event,
-                                   read_window_size=(lambda: _maa_client_size(hwnd)) if follow_window else None,
-                                   recover_window_swipes=mode == 'hajime')
-            device.produce_run_id = run_id
+            device = make_device(scope)
             resume_schedule = None
             if cli_resume:
                 image = device.screenshot()
@@ -721,7 +839,15 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             deferred_memory = {}
 
             def enter(rt, segment=mode, memory=()):
-                if segment in ('hajime', 'nia'):
+                if segment == 'qualify' and package:
+                    from .hif_preselect import preselect_entry
+
+                    direct = preselect_entry(rt)
+                    if direct and (auto_formation_selected(context) or settings.get('memory_cards')):
+                        raise ValueError('HIF 选人：自动编成或扫描回忆需要先从游戏首页启动。')
+                    # Leave an already verified scenario or Step 1 on screen.
+                    ready = True
+                elif segment in ('hajime', 'nia'):
                     ready = at_produce_scenario(rt.screen.shot())
                 else:
                     ready = segment == 'main' and hiro_module('runtime.opening').on_start_confirm(rt.screen.shot())
@@ -755,10 +881,21 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                         collect_selected(runtime, advisor, inventory)
 
                 checks = {}
-                if segment == 'qualify' and (getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True):
+                if package:
+                    from .hif_preselect import verify_start_items
+
+                    checks['package_mode'] = True
+
+                    def before_charge():
+                        verify_start_items(rt.screen.frame, segment, formation)
+                        if segment == 'qualify':
+                            advisor.verify_formation()
+
+                    checks['before_start'] = before_charge
+                elif segment == 'qualify' and getattr(advisor, 'hif8', False) is True:
                     checks['before_start'] = advisor.verify_formation
                 opening.enter(rt, segment, skin=skin, difficulty=difficulty, memory=memory, formation=formation,
-                              setup=setup, verify_idol=verify_idol if hif_segment == 'main' else None,
+                              setup=setup, verify_idol=verify_idol if segment == 'main' else None,
                               select_memory=selected_memory if hif_segment == 'main' else None, **checks)
 
             def ocr(image):

@@ -7,6 +7,7 @@ from pathlib import Path
 from functools import cached_property
 from contextlib import ExitStack, contextmanager
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 from agent.live_decision.hiro_runtime import hiro_module
 
@@ -66,6 +67,78 @@ def observe_picker(picker, advisor):
 
     picker.read_selected = selected
     return picker
+
+
+@dataclass(frozen=True)
+class _UnbadgedEffect:
+    key: str
+    lines: tuple[str, ...]
+    printed: str
+
+
+def _matches_unbadged_art(crop, template):
+    """Reject a green count disc, even when the card illustration is green too."""
+    import cv2
+    import numpy as np
+
+    if (crop.shape != (148, 148, 3) or crop.dtype != np.uint8
+            or template.shape != (48, 48, 3) or template.dtype != np.uint8):
+        return False
+    # The 27px badge sits at approximately (73, 112) in the detail icon.
+    # A diffuse pattern of green lines is different from a solid count disc.
+    hsv = cv2.cvtColor(crop[90:130, 47:99], cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (45, 120, 120), (85, 255, 255))
+    areas = cv2.connectedComponentsWithStats(green, connectivity=8)[2][1:, cv2.CC_STAT_AREA]
+    if not areas.size or areas.max() >= 100:
+        return False
+    # Compare the center normally masked out of the gallery search. Text
+    # and count occlusion must not be taken as evidence of the original art.
+    small = cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA)
+    patch = np.s_[31:39, 20:28]
+
+    def lab(image):
+        return cv2.cvtColor(image[patch], cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    observed, original = lab(small), lab(template)
+    if min(observed.std(axis=(0, 1)).max(), original.std(axis=(0, 1)).max()) < 6:
+        return False
+    distances = np.linalg.norm(observed - original, axis=2)
+    return distances.mean() <= 18 and np.percentile(distances, 90) <= 35
+
+
+def unbadged_effect(crop, icon, boxes):
+    """Collect same-frame evidence for a possible false positive green badge."""
+    import numpy as np
+
+    from .chinai77_state_master import text_key
+
+    if (icon.get('method') != 'render' or not icon.get('known') or not icon.get('asset')
+            or not icon.get('card') or crop.shape != (148, 148, 3)):
+        return None
+    path = hiro_module('vision.prebuilt_card_art').render_archive()
+    if path is None:
+        return None
+    with np.load(path, allow_pickle=False) as data:
+        indexes = np.flatnonzero(data['names'] == icon['asset'])
+        if len(indexes) != 1 or not _matches_unbadged_art(crop, data['imgs'][indexes[0]]):
+            return None
+    rows = sorted(((y1+y2)//2, x1, x2, text, score) for text, score, (x1, y1, x2, y2) in boxes
+                  if 270 <= (y1+y2)//2 <= 510)
+    printed = []
+    for y, left, right, text, score in rows:
+        if y < 305 and text_key(text).endswith('のみ'):
+            continue
+        # A small star to the left of a printed effect is sometimes returned
+        # as one weak digit. Do not discard an inline number or an entire row.
+        if (210 <= left < right <= 250 and right-left <= 28 and len(text_key(text)) == 1 and 0 <= score < .65
+                and any(x >= 275 and abs(yy-y) <= 6 and conf >= .9 for yy, x, _, _, conf in rows)):
+            continue
+        if left < 190 or not .8 <= score <= 1:
+            return None
+        printed.append(text)
+    if not printed:
+        return None
+    return _UnbadgedEffect(icon['card'], tuple(row[3] for row in rows), text_key(''.join(printed)))
 
 
 class MemoryBranches:
@@ -190,6 +263,30 @@ class MemoryBranches:
                 return None
         return {remove_limit[0]: 1} if len(remove_limit) == 1 else None
 
+    def verified_unbadged(self, card, effect, proof):
+        """Check for one legal, unmodified body on the same fully observed form."""
+        from .chinai77_state_master import text_key
+
+        cid, up = card['card_id'], card['upgrade']
+        if (not isinstance(proof, _UnbadgedEffect) or up != 1 or cid not in self.mapping
+                or not effect or proof.lines != tuple(effect)
+                or hiro_module('vision.memory_icons').card_key(cid) != proof.key):
+            return False
+        cap, branches = self.tracker.cards[cid, up]
+        number, mapping = self.mapping[cid]
+        if (cap <= 1 or not branches or set(mapping.values()) != set(branches)
+                or self.ambiguous.intersection(mapping)):
+            return False
+        body = self.tracker._by_id('ProduceCard', cid, upgradeCount=up)['produceDescriptions']
+        if not proof.printed or proof.printed != text_key(''.join(part['text'] for part in body)):
+            return False
+        title = self.catalog.skill_card_title(number)
+        text = '\n'.join((title, proof.printed))
+        raw = '\n'.join((title, *effect))
+        return (self.catalog.has_complete_skill_card_effect_view(number, text)
+                and self.catalog.resolve_effective_customizations_unconstrained(number, text) == {}
+                and self.catalog.resolve_effective_customizations_unconstrained(number, raw) == {})
+
     def resolve(self, card, badge, effect):
         key = (card['card_id'], card['upgrade'])
         cap, branches = self.tracker.cards[key]
@@ -290,7 +387,11 @@ def selected_memories(plan, inventory, advisor=None):
             try:
                 if resolver is None:
                     resolver = MemoryBranches(advisor.tracker)
-                levels = resolver.resolve(card, badge, item.get('effect'))
+                proof = item.get('unbadged_effect')
+                if badge is True and proof and resolver.verified_unbadged(card, item.get('effect'), proof):
+                    levels = {}
+                else:
+                    levels = resolver.resolve(card, badge, item.get('effect'))
                 if levels is not None:
                     card['customize'] = levels
                     badge = bool(levels)
@@ -353,9 +454,47 @@ def _team(support, actual, borrowed, *, detailed=False):
     return verified
 
 
+def _manual_inventory(advisor, entries, seen, icons):
+    from .chinai77_roster import manual_plan
+
+    manual = manual_plan(entries, seen, icons, hiro_module('produce.memory_picker').entry_key)
+    return selected_memories(manual, entries, advisor)
+
+
+def _inspect_saved_set(rt, advisor, icons, set_no):
+    from .hif_preselect_memory import MemoryReadError, read_step3_memories
+
+    saved = advisor.formation.get('manual') or []
+    entries = saved.get('entries', []) if isinstance(saved, dict) else saved
+
+    def validate(row, item):
+        try:
+            memory, = _manual_inventory(advisor, [item], [row], icons)
+            card = advisor.tracker.card(memory['card'])
+        except (LookupError, TypeError, ValueError, OSError):
+            raise MemoryReadError('回忆能力或赠牌未通过规则表校验') from None
+        if memory.get('customized') is not False and not card['cz']:
+            raise MemoryReadError('回忆定制分支未知')
+        if memory.get('timing') not in ('start', 'mid') or memory.get('abilities') is None:
+            raise MemoryReadError('回忆发放时点或能力未知')
+
+    def cached(row):
+        matches = [item for item in entries if (cid := (item.get('card') or {}).get('card_id'))
+                   and icons.card_key(cid) == row['card']]
+        if len(matches) == 1:
+            try:
+                validate(row, matches[0])
+                return matches[0]
+            except (LookupError, TypeError, ValueError, OSError):
+                pass  # A partial inventory needs a fresh observation of this slot.
+        return None
+
+    return read_step3_memories(rt, set_no=set_no, cached=cached, validate=validate, tracker=advisor.tracker)
+
+
 @contextmanager
-def watch_formation(advisor, plan):
-    """Observe the normal step-2/3 checks without touching the click path."""
+def watch_formation(advisor, plan, *, rt=None):
+    """Observe Step 2/3 and inspect missing saved-set evidence before leaving Step 3."""
     from agent.route.hiro_cultivation import _replace
 
     steps = hiro_module('produce.formation_steps')
@@ -370,9 +509,36 @@ def watch_formation(advisor, plan):
     plan = plan or {}
     package = getattr(advisor, 'package_mode', False) is True
     full = getattr(advisor, 'hif8', False) is True or package
+    preselect = package and not plan.get('memory') and 'preselect_set' in advisor.formation
+    requested = advisor.formation.get('rental_request') if package else None
+    gate = None
+    if requested is not None:
+        from .hif_rental import RentalSession
+
+        if not preselect or rt is None:
+            raise ValueError('HIF 借卡：未能绑定此次支援编成，未启用自动替代。')
+        request, support_set = requested
+        gate = RentalSession(request, rt, support_set, read_support, getattr(rt.raw_device, 'log', None))
+
+    if preselect:
+        from .hif_preselect_memory import MemoryReadError, memory_guard, guard_step3_next
+
+        set_no = advisor.formation['preselect_set']
+        check_memory = steps.check_memory_set
+
+        def checked_memory(*args, **kwargs):
+            result = check_memory(*args, **kwargs)
+            # The next-button loop has a 20-second timeout. Inspect the slots
+            # before it begins, then recheck the actual frame used for Next.
+            data.pop('confirmed_step3', None)
+            with memory_guard(advisor):
+                if rt is None:
+                    raise MemoryReadError('回忆核对缺少当前运行环境')
+                data['reference'], data['entries'] = _inspect_saved_set(rt, advisor, icons, set_no)
+            return result
 
     def verify():
-        from .chinai77_roster import issued, manual_plan
+        from .chinai77_roster import issued
 
         try:
             if data.get('account_error'):
@@ -381,14 +547,19 @@ def watch_formation(advisor, plan):
                 raise ValueError('策略包偶像或最终支援编成未确认')
             if data.get('rental_empty'):
                 raise ValueError('最终支援编成的租借格为空')
+            if gate is not None:
+                if not gate.sent:
+                    raise ValueError('缺少已核实的支援页提交记录')
+                gate.verify(data.get('support'))
             team = _team(plan.get('support') or {}, data.get('support') or {}, data.get('rental'), detailed=True)
             seen = data.get('memories') or []
             inventory = advisor.formation.get('memories')
             if not plan.get('memory'):
-                saved = advisor.formation.get('manual') or []
+                if preselect and not data.get('confirmed_step3'):
+                    raise ValueError('未完成第 3 步最终回忆核对')
+                saved = data['entries'] if preselect else advisor.formation.get('manual') or []
                 entries = saved.get('entries', []) if isinstance(saved, dict) else saved
-                manual = manual_plan(entries, seen, icons, hiro_module('produce.memory_picker').entry_key)
-                inventory = selected_memories(manual, entries, advisor)
+                inventory = _manual_inventory(advisor, entries, seen, icons)
             roster = issued(advisor.tracker, team, inventory, seen, advisor.formation.get('written', ()), icons)
             advisor.policy.confirm_formation(roster)
             advisor.save(flush=True)
@@ -417,6 +588,10 @@ def watch_formation(advisor, plan):
             if full:
                 data['account_error'] = str(error)
             advisor.issue('formation', error)
+        if gate is not None:
+            # Even an existing rental makes Hiro skip rental_pick. Check it here
+            # before either that branch or the Step 2 navigation loop can run.
+            data['rental'] = gate.choose()
         return outcome
 
     def selected(row, ctrl):
@@ -426,33 +601,61 @@ def watch_formation(advisor, plan):
         return ok
 
     def next_once(rt, frame, indicator, match, step):
-        sent = advance(rt, frame, indicator, match, step)
+        if gate is not None and step == 2:
+            sent = gate.advance(rt, frame, match, lambda: advance(rt, frame, indicator, match, step))
+        elif preselect and step == 3:
+            with memory_guard(advisor):
+                if data.get('confirmed_step3'):
+                    return False
+                if hiro_module('runtime.nav').find(frame, indicator) is None:
+                    return False
+                if 'reference' not in data:
+                    raise MemoryReadError('未读取第 3 步回忆详情')
+                with guard_step3_next(rt, frame, set_no, data['reference']) as receipt:
+                    sent = advance(rt, frame, indicator, match, step)
+                if bool(sent) != bool(receipt):
+                    raise MemoryReadError('回忆页提交回执不一致，已停止。')
+                if sent:
+                    data['memories'] = receipt
+                    data['confirmed_step3'] = True
+        else:
+            sent = advance(rt, frame, indicator, match, step)
         if sent and step == 2:
             # check_support runs *before* the rental. The existing next-button
             # frame shows the selected team, even when the list row was partial.
             data['final_support'] = False
             try:
-                final = read_support(frame.img)
+                final = gate.final if gate is not None else read_support(frame.img)
                 if final and final.get('view') == 'step2':
                     if full:
                         data['support'] = final
                         data['final_support'] = True
                         data['rental_empty'] = (final.get('rental') or {}).get('empty') is True
+                        if package and gate is None and callable(log := getattr(getattr(rt, 'raw_device', None), 'log', None)):
+                            from .hif_rental import note_automatic
+
+                            note_automatic(final, log)
                     else:
                         data['final_team'] = _team(plan.get('support') or {}, final, None)
-            except (LookupError, TypeError, ValueError):
+            except (LookupError, TypeError, ValueError, OSError):
                 pass  # The observed own slots and rental remain available.
-        if full and sent and step == 3:
+        if full and not preselect and sent and step == 3:
             # Reuse the very frame on which the host verified the final Next button.
             memories(frame.img, expect=(plan.get('memory') or {}).get('cards') or None)
+            data['confirmed_step3'] = True
         return sent
 
     def memories(*args, **kwargs):
         result = read_icons(*args, **kwargs)
-        data['memories'] = result
+        if not preselect:
+            data['memories'] = result
         return result
 
     with ExitStack() as scope:
+        if gate is not None:
+            scope.enter_context(_replace(steps, 'rental_pick', gate.forbid_fallback))
+        if preselect:
+            scope.enter_context(_replace(steps, 'check_memory_set', checked_memory))
         if full:
             advisor.formation['verify'] = verify
             scope.callback(advisor.formation.pop, 'verify', None)
@@ -469,7 +672,7 @@ def watch_formation(advisor, plan):
         scope.enter_context(_replace(screens, 'read_support_formation', formation))
         scope.enter_context(_replace(steps, 'check_support', checked))
         scope.enter_context(_replace(icons, 'read_step3_icons', memories))
-        scope.enter_context(_replace(rental, '_tap_and_decide', selected))
+        scope.enter_context(_replace(rental, '_tap_and_decide', gate.forbid_fallback if gate is not None else selected))
         scope.enter_context(_replace(opening, '_tap_next_once', next_once))
         yield
 

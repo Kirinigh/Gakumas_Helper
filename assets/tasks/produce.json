@@ -937,7 +937,7 @@
           "name": "支援强化Pt提升",
           "description": "![](resource/base/image/items/support_point_increased.png)",
           "pipeline_override": {
-            "ProduceUseNote": {
+            "ProduceUsePt": {
               "enabled": true
             }
           },
@@ -947,7 +947,7 @@
           "name": "笔记数量提升",
           "description": "![](resource/base/image/items/note_increased.png)",
           "pipeline_override": {
-            "ProduceUsePt": {
+            "ProduceUseNote": {
               "enabled": true
             }
           },
@@ -6593,7 +6593,9 @@
           "label": "$HIF 本机策略包",
           "description": "$HIF 本机策略包说明",
           "option": [
-            "HIF 本机策略包"
+            "HIF 本机策略包",
+            "HIF 选人检查",
+            "HIF 支援借卡"
           ],
           "pipeline_override": {
             "ProduceHiroRewardSettings": {
@@ -6615,6 +6617,355 @@
           }
         }
       ]
+    },
+    "HIF 选人检查": {
+      "type": "select",
+      "label": "$HIF 选人检查",
+      "description": "$HIF 选人检查说明",
+      "default_case": "preview",
+      "cases": [
+        {
+          "name": "preview",
+          "label": "$HIF 只读预览",
+          "pipeline_override": {
+            "ProduceHifDisplaySettings": {
+              "attach": {
+                "mode": "preview"
+              }
+            }
+          }
+        },
+        {
+          "name": "manual",
+          "label": "$HIF 手选核验",
+          "pipeline_override": {
+            "ProduceHifDisplaySettings": {
+              "attach": {
+                "mode": "manual"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 支援借卡": {
+      "type": "select",
+      "label": "$HIF 支援借卡",
+      "description": "$HIF 支援借卡说明",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "$HIF 自动借卡",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "mode": "auto",
+                "support_id": "",
+                "min_level": ""
+              }
+            }
+          }
+        },
+        {
+          "name": "fixed",
+          "label": "$HIF 指定借卡",
+          "description": "$HIF 指定借卡说明",
+          "option": [
+            "HIF 指定支援卡",
+            "HIF 借卡最低等级"
+          ],
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "mode": "fixed"
+              }
+            }
+          }
+        },
+        {
+          "name": "manual",
+          "label": "$HIF 手动借卡",
+          "description": "$HIF 手动借卡说明",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "mode": "manual",
+                "support_id": "",
+                "min_level": ""
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 指定支援卡": {
+      "type": "select",
+      "label": "$HIF 指定支援卡",
+      "description": "$HIF 指定支援卡说明",
+      "default_case": "none",
+      "cases": [
+        {
+          "name": "none",
+          "label": "$HIF 请选择支援卡",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": ""
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0030",
+          "label": "$HIF 借卡 s_card-3-0030",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0030"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0046",
+          "label": "$HIF 借卡 s_card-3-0046",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0046"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0055",
+          "label": "$HIF 借卡 s_card-3-0055",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0055"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0069",
+          "label": "$HIF 借卡 s_card-3-0069",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0069"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0070",
+          "label": "$HIF 借卡 s_card-3-0070",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0070"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0085",
+          "label": "$HIF 借卡 s_card-3-0085",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0085"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0007",
+          "label": "$HIF 借卡 s_card-2-0007",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0007"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0062",
+          "label": "$HIF 借卡 s_card-2-0062",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0062"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0081",
+          "label": "$HIF 借卡 s_card-2-0081",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0081"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0044",
+          "label": "$HIF 借卡 s_card-3-0044",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0044"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0075",
+          "label": "$HIF 借卡 s_card-3-0075",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0075"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0098",
+          "label": "$HIF 借卡 s_card-3-0098",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0098"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0064",
+          "label": "$HIF 借卡 s_card-3-0064",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0064"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0093",
+          "label": "$HIF 借卡 s_card-3-0093",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0093"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0097",
+          "label": "$HIF 借卡 s_card-3-0097",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0097"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0099",
+          "label": "$HIF 借卡 s_card-3-0099",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0099"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0111",
+          "label": "$HIF 借卡 s_card-3-0111",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0111"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0100",
+          "label": "$HIF 借卡 s_card-3-0100",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0100"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "$HIF 输入借卡号",
+          "option": [
+            "HIF 借卡完整卡号"
+          ]
+        }
+      ]
+    },
+    "HIF 借卡完整卡号": {
+      "type": "input",
+      "label": "$HIF 借卡完整卡号",
+      "description": "$HIF 借卡完整卡号说明",
+      "inputs": [
+        {
+          "name": "hif_rental_support_id",
+          "label": "$HIF 借卡完整卡号",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^s_card-[123]-[0-9]{4}$(?![\\r\\n])",
+          "pattern_msg": "$HIF 借卡完整卡号格式"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifRentalSettings": {
+          "attach": {
+            "support_id": "{hif_rental_support_id}"
+          }
+        }
+      }
+    },
+    "HIF 借卡最低等级": {
+      "type": "input",
+      "label": "$HIF 借卡最低等级",
+      "description": "$HIF 借卡最低等级说明",
+      "inputs": [
+        {
+          "name": "hif_rental_min_level",
+          "label": "$HIF 借卡最低等级",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^(?:[1-9]|[1-5][0-9]|60)?$(?![\\r\\n])",
+          "pattern_msg": "$HIF 借卡最低等级格式"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifRentalSettings": {
+          "attach": {
+            "min_level": "{hif_rental_min_level}"
+          }
+        }
+      }
     },
     "HIF 本机策略包": {
       "type": "input",

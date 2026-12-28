@@ -240,6 +240,20 @@
       "engine": "solver"
     }
   },
+  "ProduceHifDisplaySettings": {
+    "action": "DoNothing",
+    "attach": {
+      "mode": "preview"
+    }
+  },
+  "ProduceHifRentalSettings": {
+    "action": "DoNothing",
+    "attach": {
+      "mode": "auto",
+      "support_id": "",
+      "min_level": ""
+    }
+  },
   "ProduceChinaiMenuSettings": {
     "action": "DoNothing",
     "attach": {
