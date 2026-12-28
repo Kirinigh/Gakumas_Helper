@@ -163,6 +163,72 @@ def test_no_search_or_unknown_to_known_shortcut_on_incomplete_opening(fault, tmp
     advisor.exam_provider.close()
 
 
+@pytest.mark.parametrize(('fault', 'accepted'), [
+    ('same', True), ('first_unread', True), ('last_unread', True), ('unread', False),
+    ('total', False), ('zone', False), ('badge', False), ('reverse', False),
+    ('full_badge', False), ('full_unknown', True), ('missing_total', True),
+    ('last_row_grade', False), ('last_row_id', False), ('last_row_unread', True),
+])
+def test_package_opening_cross_checks_the_same_cells_across_pages(tmp_path, monkeypatch, fault, accepted):
+    from agent.route.chinai77_strict import ChinaiAcceptanceError
+
+    review = hiro_product._review_hif_deck
+    battle, panel, advisor, requests = make_host('qualify-1', tmp_path, monkeypatch)
+    hand, pile = panel['deck'][:3], panel['deck'][3:]
+    pile = pile * 2 + pile[:2]
+    battle.session.state.produce.update(deck=hand + pile, deck_size=15)
+
+    def zone(cards, count):
+        return dict(count=count, cards=[dict(c, row=i // 4, col=i % 4) for i, c in enumerate(cards)])
+
+    # The second page repeats the middle row. The first page lacks the grave heading.
+    tail = fault.startswith('last_row_')
+    first = zone(pile if tail or fault in ('zone', 'full_badge', 'full_unknown') else pile[:8], 12)
+    last = zone(pile[8:] if tail else pile[4:], 13 if fault == 'zone' else 12)
+    if fault == 'last_row_grade':
+        last['cards'][0]['upgrade'] += 1
+    if fault == 'last_row_id':
+        last['cards'][0]['card_id'] = last['cards'][1]['card_id']
+    if fault == 'last_row_unread':
+        for card in last['cards']:
+            card.update(card_id=None, upgrade=None, customized=None)
+    if fault in ('first_unread', 'full_unknown', 'unread'):
+        first['cards'][4]['customized'] = None
+    if fault in ('last_unread', 'unread'):
+        last['cards'][0]['customized'] = None
+    if fault in ('badge', 'full_badge'):
+        last['cards'][0]['customized'] = True
+    if fault == 'reverse':
+        first['cards'][4]['customized'] = True
+    pages = [dict(total_cards=15, zones=dict(hand=zone(hand, 3), deck=first)),
+             dict(total_cards={'total': 16, 'missing_total': None}.get(fault, 15),
+                  zones=dict(deck=last, grave=zone([], 0)))]
+
+    def inspect(**kwargs):
+        reads = [hiro_exam_deck.finish_exam_deck([page]) for page in pages]
+        page = hiro_module('vision.deck').merge_deck_list(reads)
+        return dict(opened=True, closed=True, deck=page['deck'], page=page, problems=page['problems'])
+
+    monkeypatch.setattr(hiro_product, '_review_hif_deck', review)
+    monkeypatch.setattr(hiro_module('produce.deck_review'), 'review_deck', inspect)
+
+    def start():
+        exam = battle.bind_opening(None)
+        battle.run_live_exam(exam=exam, hiro_label=battle.label, hiro_session=battle.session)
+
+    try:
+        if accepted:
+            start()
+            assert len(requests) == 1
+        else:
+            with pytest.raises((ValueError, ChinaiAcceptanceError), match='unknown_deck'):
+                start()
+            assert not requests
+    finally:
+        advisor.close_battle()
+        advisor.exam_provider.close()
+
+
 def test_legacy_verified_deck_and_recovered_checkpoint_do_not_open_panel(tmp_path, monkeypatch):
     battle, _, advisor, _ = make_host('r2', tmp_path, monkeypatch)
     monkeypatch.setattr(hiro_product, '_review_hif_deck', forbidden)

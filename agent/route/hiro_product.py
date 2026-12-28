@@ -354,7 +354,7 @@ def _review_hif_resume_deck(device, ocr, capture_dir, plan_type):
         return review_combat_deck(rt, plan_type, capture_dir=capture_dir)
 
 
-def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe):
+def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe, verify_zones=False):
     """Use the caller's active Maa route for both a fresh opening and a manual review."""
     from .hiro_exam_deck import finish_exam_deck, read_exam_deck_page, exam_deck_card_reader
 
@@ -366,9 +366,12 @@ def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe):
     def read_page(image):
         return read_exam_deck_page(image, counts)
 
+    def merge_pages(pages):
+        return finish_exam_deck(pages, verify_zones=verify_zones)
+
     with (_replace(review, 'SAVE_DIR', capture_dir),
           _replace(deck, 'match_grid_card', exam_deck_card_reader(deck.match_grid_card, plan_type)),
-          _replace(deck, 'read_deck_list', read_page), _replace(deck, 'merge_deck_list', finish_exam_deck)):
+          _replace(deck, 'read_deck_list', read_page), _replace(deck, 'merge_deck_list', merge_pages)):
         def texts(image):
             return [(text, ((x1 + x2) // 2, (y1 + y2) // 2))
                     for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)]
@@ -892,7 +895,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 elif segment == 'qualify' and getattr(advisor, 'hif8', False) is True:
                     checks['before_start'] = advisor.verify_formation
                 opening.enter(rt, segment, skin=skin, difficulty=difficulty, memory=memory, formation=formation,
-                              setup=setup, verify_idol=verify_idol if hif_segment == 'main' else None,
+                              setup=setup, verify_idol=verify_idol if segment == 'main' else None,
                               select_memory=selected_memory if hif_segment == 'main' else None, **checks)
 
             def ocr(image):

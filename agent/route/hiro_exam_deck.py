@@ -1953,16 +1953,19 @@ def _exam_deck_merge_viewports(layout):
     return dict(cards=cards, complete=True, new_rows=new_rows, scroll_shifts=shifts, problems=[]), conflicts
 
 
-def finish_exam_deck(pages, *, strict=False):
+def finish_exam_deck(pages, *, strict=False, verify_zones=False):
     """A complete zone has the on-screen count and no unresolved cell."""
     deck = hiro_module('vision.deck')
     total = next((page['total_cards'] for page in pages if page['total_cards'] is not None), None)
+    conflicts = []
     zones, merged_zones, zone_headings, zone_roles = {}, {}, {}, {}
     last_zone = None
     unassigned, provisional = [], []
     provisional_zone = None
     pitch = deck.GEOMETRY['list']['row_pitch'] if strict else None
     for screen, page in enumerate(pages, 1):
+        if verify_zones and page['total_cards'] not in (None, total):
+            conflicts.append(dict(screen=screen, field='total_cards', expected=total, observed=page['total_cards']))
         headings = page.get('headings', ())
         parts = page.get('physical_zones', page['zones']) if strict else page['zones']
         inferred = _PRECEDING_ZONE.get(headings[0]['zone']) if headings else None
@@ -1990,6 +1993,9 @@ def finish_exam_deck(pages, *, strict=False):
             provisional_zone = None
         for name, part in parts.items():
             group = zones.setdefault(name, {'count': part['count'], 'cards': []})
+            if verify_zones and part['count'] != group['count']:
+                conflicts.append(dict(screen=screen, zone=name, field='count',
+                                      expected=group['count'], observed=part['count']))
             if group['count'] == part['count'] and part['cards']:
                 group['cards'].append(part['cards'])
                 zone_headings.setdefault(name, []).append(headings)
@@ -2031,9 +2037,15 @@ def finish_exam_deck(pages, *, strict=False):
         count = group['count']
         screens = group['cards']
         full = [cards for cards in screens if len(cards) == count]
-        if full and not strict:
+        if full and verify_zones:
+            # Keep partial readings as evidence. A wholly unreadable fragment
+            # has no anchor and cannot contradict or improve a full view.
+            screens = [view for view in screens if any(c.get('card_id') for c in view)] or full
+        elif full and not strict:
             screens = full
         merged = deck.merge_dialog_screens(screens, expected=count)
+        if verify_zones and len(screens) > 1 and merged['complete'] and len(merged['cards']) == count:
+            conflicts.extend(dict(zone=name, **c) for c in _verify_merged_cells(screens, merged))
         cell_conflicts = _verify_merged_cells(screens, merged) if strict else []
         roles = zone_roles.get(name, ())
         bracketed = 'bridge' in roles
@@ -2063,6 +2075,7 @@ def finish_exam_deck(pages, *, strict=False):
     return {'total_cards': total, 'zones': zones, 'deck_size': total if complete else None,
             'deck': [card for zone in zones.values() for card in zone['cards']] if complete else None,
             'merged': {'zones': merged_zones, 'unassigned': unassigned,
+                       **({'conflicts': conflicts} if conflicts else {}),
                        'zone_count_sum': sum(zone['count'] for zone in zones.values())},
             'problems': [f'{name}: {len(zone["cards"])}/{zone["count"]}'
                          for name, zone in zones.items() if not zone['complete']]

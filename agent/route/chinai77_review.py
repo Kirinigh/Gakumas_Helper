@@ -261,10 +261,14 @@ def opening_review(battle):
     capture_dir = None if package else battle.session.trace.dir / 'exam-deck'
     with _replace(deck, 'read_card_grid', _badge_grid(battle, advisor.tracker, deck)):
         review = _review_hif_deck(capture_dir, plan, shoot=device.screenshot,
-                                  click=device.click, swipe=device.swipe)
+                                  click=device.click, swipe=device.swipe, verify_zones=package)
     if review['opened'] and not review['closed']:
         raise ValueError('Hiro did not confirm closing the HIF deck panel')
     page = review.get('page') or {}
+    if package and (conflicts := page.get('merged', {}).get('conflicts')):
+        battle.log(dict(event='chinai77_exam_review', exam=battle.label, status='zone_difference',
+                        conflicts=conflicts))
+        return None
     zones = page.get('zones', {})
     cards, resolved = review['deck'], ()
     # tower_opening represents the opening hand and an unordered draw pile.

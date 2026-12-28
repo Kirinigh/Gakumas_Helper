@@ -304,6 +304,39 @@ def test_full_host_can_start_on_hif_scenario_and_hands_off_once_without_ap(host,
     assert len(result['inputs']) == 2 and host.context.tasker.controller is host.sdk
 
 
+def test_full_campaign_rechecks_finals_idol_without_reselecting_memory(host, monkeypatch):
+    from agent.route.hiro_opening import HiroOpening
+
+    host.nodes['ProduceHifDisplaySettings'] = dict(attach=dict(mode='manual'))
+    host.advisor.bind = lambda *args: nullcontext()
+    monkeypatch.setattr(chinai77, 'current_campaign', lambda: host.advisor)
+    monkeypatch.setattr(ownership, 'write_hif_record', lambda *args, **kwargs: None)
+    monkeypatch.setattr(hiro_module('runtime.opening'), 'on_start_confirm', lambda frame: True)
+    ocr = hiro_module('vision.ocr')
+    stats = ('1331', '2171', '1646')
+    checked = []
+
+    def frame(title, name):
+        return NS(texts=[ocr.Text(title, ocr.Box(454, 102, 702, 136)),
+                         ocr.Text(name, ocr.Box(474, 139, 702, 193))])
+
+    def inspect(self, rt, mode, *, verify_idol, select_memory, memory, **kwargs):
+        assert mode == 'main' and memory == stats and select_memory is None
+        assert verify_idol(frame('【空と約束】', '倉本 千奈')) == 'i_card-kcna-3-014'
+        with pytest.raises(ValueError, match='所选偶像不一致'):
+            verify_idol(frame('【Fighting My Way】', '花海 咲季'))
+        checked.append(mode)
+
+    def simulate(device, ocr, *, enter, **kwargs):
+        enter(NS(screen=NS(shot=lambda: object())), 'main', stats)
+        return 3
+
+    monkeypatch.setattr(HiroOpening, 'enter', inspect)
+    monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', simulate)
+    result = host.run()
+    assert checked == ['main'] and not result['starts']
+
+
 @pytest.mark.parametrize('kind', ['qualify', 'main', 'direct'])
 def test_boost_check_is_on_the_charged_frame_and_never_guesses(kind):
     note, points = 'Produce.Step4.CheckboxNoteBoost', 'Produce.Step4.CheckboxPtBoost'
