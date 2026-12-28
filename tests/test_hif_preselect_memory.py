@@ -95,7 +95,8 @@ class Game:
             return NS(img=self.image, boxes=[(f'{self.number}/20', 1, (67, 654, 137, 684))], has_dialog=False, step=3)
         image = np.zeros_like(self.image)
         image[586:704, 35:245] = self.tiles[self.slot if self.fault != 'wrong-art' else 3]
-        boxes = [(str(self.page) + '/2', 1, (340, 510, 380, 540))]
+        boxes = [(str(self.page) + '/2', 1, (340, 510, 380, 540)),
+                 ('決定', .99, (489, 1140, 555, 1180)), ('編成詳細', .99, (77, 1002, 175, 1042))]
         if self.fault != 'cancel':
             boxes.append(('キャンセル', 1, (150, 1140, 290, 1180)))
         return NS(img=image, boxes=boxes, has_dialog=self.fault == 'dialog', step=None)
@@ -382,7 +383,8 @@ def test_either_weak_observation_forces_detail_and_only_the_last_guarded_read_is
     assert game.taps == [SLOTS[3], PREV, CANCEL] and game.advanced == [2, 3]
     assert len(game.confirmed) == len(final) == 1 and count == 5
     assert all(row['observation'] == count and row['known'] for row in final[0])
-    assert all(event['evidence'] == 'realigned' for event in events)
+    assert [event['evidence'] for event in events if event['evidence'] != 'realigned'] == [
+        'detail_opened', 'detail_page_2', 'detail_page_1', 'detail_verified']
     assert events[0]['slot'] == 4 and (events[0]['dx'], events[0]['dy']) == (2, -1)
 
 
@@ -635,6 +637,96 @@ def test_memory_preview_reports_visible_slots_without_detail_navigation(game):
     game.seen[3].update(plan_mismatch=True)
     assert 'プラン不一致' in reader.preview_memories(game.shot())['message']
     assert not game.taps and not game.advanced and not game.confirmed
+
+
+DECIDE = ('決定', .99, (489, 1140, 555, 1179))
+
+
+@pytest.mark.parametrize('title,rect', [
+    ('キャンセル', (165, 1144, 312, 1176)), ('×キャンセル', (104, 1145, 307, 1183)),
+    ('Ｘ キャンセル', (109, 1143, 312, 1177)), ('メキャンセル', (105, 1145, 309, 1183)),
+    ('くキャンセル', (111, 1145, 316, 1183)), ('✕キャンセル', (109, 1141, 310, 1176)),
+])
+def test_cancel_text_and_attached_cross_share_an_interior_point(title, rect):
+    target = reader._cancel_target([(title, .96, rect), DECIDE])
+    assert target == CANCEL and rect[0] < target[0] < rect[2] and rect[1] < target[1] < rect[3]
+
+
+@pytest.mark.parametrize('bad', [
+    [], [DECIDE], [('キャンセル', .93, (151, 1140, 290, 1180))],
+    [('キャンセル', .55, (151, 1140, 290, 1180)), DECIDE],
+    [('キャンセル', .98, (151, 1140, 290, 1180)), DECIDE, DECIDE],
+    [('キャンセル', .98, (151, 1140, 290, 1180))]*2 + [DECIDE],
+    [('キャンセル', .98, (460, 1140, 600, 1180)), DECIDE],
+    [('キャンセル', .98, (151, 1055, 290, 1101)), DECIDE],
+    [('キャンセル', .98, (151, 1140, 520, 1180)), DECIDE],
+    [('キャンセル決定', .99, (151, 1140, 290, 1180)), DECIDE],
+    [('決定キャンセル', .99, (151, 1140, 290, 1180)), DECIDE],
+    [('再キャンセル', .99, (151, 1140, 290, 1180)), DECIDE],
+    [('キャンセル？', .99, (151, 1140, 290, 1180)), DECIDE],
+    [('キャンセル', .99, (151, 1140, 290, 1180)), ('決定', .99, (180, 1140, 310, 1180))],
+])
+def test_no_inferred_cancel_coordinate_when_the_controls_are_unproven(bad):
+    with pytest.raises(reader.MemoryReadError):
+        reader._cancel_target(bad)
+
+
+def test_observe_a_moving_cancel_then_refresh_with_separate_and_joined_text(game, monkeypatch):
+    raw = game._capture
+    starts = {}
+
+    def capture():
+        frame = raw()
+        if game.page:
+            key = (game.slot, game.page)
+            count = starts.get(key, 0)
+            starts[key] = count + 1
+            frame.boxes[-1] = [
+                ('×キャンセル', .99, (100, 1210, 292, 1250)),
+                ('×キャンセル', .99, (105, 1145, 309, 1183)),
+                ('キャンセル', .99, (165, 1143, 313, 1179)),
+                ('Xキャンセル', .99, (104, 1145, 307, 1183)),
+            ][min(3, count)]
+        return frame
+
+    def refreshed_tap(x, y):
+        game.shot()
+        game.tap(x, y)
+
+    monkeypatch.setattr(game, '_capture', capture)
+    monkeypatch.setattr(game.device, 'tap', refreshed_tap)
+    run(game)
+    assert len(starts) == 8 and min(starts.values()) >= 4
+    assert game.taps == [tap for i, slot in enumerate(SLOTS) for tap in (slot, PREV if i % 2 else NEXT, CANCEL)]
+    assert game.advanced == [2, 3] and len(game.confirmed) == 1
+
+
+def test_refresh_cannot_use_old_button_after_it_moves(game, monkeypatch):
+    def guarded(x, y):
+        if (x, y) == CANCEL:
+            game.shot()
+            game.frame.boxes[-1] = ('キャンセル', .99, (488, 1140, 620, 1180))
+        game.tap(x, y)
+
+    monkeypatch.setattr(game.device, 'tap', guarded)
+    with pytest.raises(ValueError, match='キャンセル'):
+        run(game)
+    assert game.taps == [SLOTS[0], NEXT] and not game.confirmed and game.advanced == [2]
+
+
+@pytest.mark.parametrize('target', [NEXT, CANCEL])
+def test_changed_effect_line_on_guard_refresh_never_uses_an_older_panel(game, monkeypatch, target):
+    def guarded(x, y):
+        if (x, y) == target:
+            game.shot()
+            game.frame.img[233:265, 288:419] = 240
+        game.tap(x, y)
+
+    monkeypatch.setattr(game.device, 'tap', guarded)
+    with pytest.raises(ValueError, match='第 14 组第 1 格'):
+        run(game)
+    assert game.taps == ([SLOTS[0]] if target == NEXT else [SLOTS[0], NEXT])
+    assert not game.confirmed and game.advanced == [2]
 
 
 def test_guard_refresh_during_memory_dispatch_cannot_restart_entry_wait(sets):

@@ -7,6 +7,7 @@ from pathlib import Path
 from functools import cached_property
 from contextlib import ExitStack, contextmanager
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 
 from agent.live_decision.hiro_runtime import hiro_module
 
@@ -66,6 +67,78 @@ def observe_picker(picker, advisor):
 
     picker.read_selected = selected
     return picker
+
+
+@dataclass(frozen=True)
+class _UnbadgedEffect:
+    key: str
+    lines: tuple[str, ...]
+    printed: str
+
+
+def _matches_unbadged_art(crop, template):
+    """Reject a green count disc, even when the card illustration is green too."""
+    import cv2
+    import numpy as np
+
+    if (crop.shape != (148, 148, 3) or crop.dtype != np.uint8
+            or template.shape != (48, 48, 3) or template.dtype != np.uint8):
+        return False
+    # The 27px badge sits at approximately (73, 112) in the detail icon.
+    # A diffuse pattern of green lines is different from a solid count disc.
+    hsv = cv2.cvtColor(crop[90:130, 47:99], cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (45, 120, 120), (85, 255, 255))
+    areas = cv2.connectedComponentsWithStats(green, connectivity=8)[2][1:, cv2.CC_STAT_AREA]
+    if not areas.size or areas.max() >= 100:
+        return False
+    # Compare the center normally masked out of the gallery search. Text
+    # and count occlusion must not be taken as evidence of the original art.
+    small = cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA)
+    patch = np.s_[31:39, 20:28]
+
+    def lab(image):
+        return cv2.cvtColor(image[patch], cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    observed, original = lab(small), lab(template)
+    if min(observed.std(axis=(0, 1)).max(), original.std(axis=(0, 1)).max()) < 6:
+        return False
+    distances = np.linalg.norm(observed - original, axis=2)
+    return distances.mean() <= 18 and np.percentile(distances, 90) <= 35
+
+
+def unbadged_effect(crop, icon, boxes):
+    """Collect same-frame evidence for a possible false positive green badge."""
+    import numpy as np
+
+    from .chinai77_state_master import text_key
+
+    if (icon.get('method') != 'render' or not icon.get('known') or not icon.get('asset')
+            or not icon.get('card') or crop.shape != (148, 148, 3)):
+        return None
+    path = hiro_module('vision.prebuilt_card_art').render_archive()
+    if path is None:
+        return None
+    with np.load(path, allow_pickle=False) as data:
+        indexes = np.flatnonzero(data['names'] == icon['asset'])
+        if len(indexes) != 1 or not _matches_unbadged_art(crop, data['imgs'][indexes[0]]):
+            return None
+    rows = sorted(((y1+y2)//2, x1, x2, text, score) for text, score, (x1, y1, x2, y2) in boxes
+                  if 270 <= (y1+y2)//2 <= 510)
+    printed = []
+    for y, left, right, text, score in rows:
+        if y < 305 and text_key(text).endswith('のみ'):
+            continue
+        # A small star to the left of a printed effect is sometimes returned
+        # as one weak digit. Do not discard an inline number or an entire row.
+        if (210 <= left < right <= 250 and right-left <= 28 and len(text_key(text)) == 1 and 0 <= score < .65
+                and any(x >= 275 and abs(yy-y) <= 6 and conf >= .9 for yy, x, _, _, conf in rows)):
+            continue
+        if left < 190 or not .8 <= score <= 1:
+            return None
+        printed.append(text)
+    if not printed:
+        return None
+    return _UnbadgedEffect(icon['card'], tuple(row[3] for row in rows), text_key(''.join(printed)))
 
 
 class MemoryBranches:
@@ -190,6 +263,30 @@ class MemoryBranches:
                 return None
         return {remove_limit[0]: 1} if len(remove_limit) == 1 else None
 
+    def verified_unbadged(self, card, effect, proof):
+        """Check for one legal, unmodified body on the same fully observed form."""
+        from .chinai77_state_master import text_key
+
+        cid, up = card['card_id'], card['upgrade']
+        if (not isinstance(proof, _UnbadgedEffect) or up != 1 or cid not in self.mapping
+                or not effect or proof.lines != tuple(effect)
+                or hiro_module('vision.memory_icons').card_key(cid) != proof.key):
+            return False
+        cap, branches = self.tracker.cards[cid, up]
+        number, mapping = self.mapping[cid]
+        if (cap <= 1 or not branches or set(mapping.values()) != set(branches)
+                or self.ambiguous.intersection(mapping)):
+            return False
+        body = self.tracker._by_id('ProduceCard', cid, upgradeCount=up)['produceDescriptions']
+        if not proof.printed or proof.printed != text_key(''.join(part['text'] for part in body)):
+            return False
+        title = self.catalog.skill_card_title(number)
+        text = '\n'.join((title, proof.printed))
+        raw = '\n'.join((title, *effect))
+        return (self.catalog.has_complete_skill_card_effect_view(number, text)
+                and self.catalog.resolve_effective_customizations_unconstrained(number, text) == {}
+                and self.catalog.resolve_effective_customizations_unconstrained(number, raw) == {})
+
     def resolve(self, card, badge, effect):
         key = (card['card_id'], card['upgrade'])
         cap, branches = self.tracker.cards[key]
@@ -290,7 +387,11 @@ def selected_memories(plan, inventory, advisor=None):
             try:
                 if resolver is None:
                     resolver = MemoryBranches(advisor.tracker)
-                levels = resolver.resolve(card, badge, item.get('effect'))
+                proof = item.get('unbadged_effect')
+                if badge is True and proof and resolver.verified_unbadged(card, item.get('effect'), proof):
+                    levels = {}
+                else:
+                    levels = resolver.resolve(card, badge, item.get('effect'))
                 if levels is not None:
                     card['customize'] = levels
                     badge = bool(levels)
@@ -388,7 +489,7 @@ def _inspect_saved_set(rt, advisor, icons, set_no):
                 pass  # A partial inventory needs a fresh observation of this slot.
         return None
 
-    return read_step3_memories(rt, set_no=set_no, cached=cached, validate=validate)
+    return read_step3_memories(rt, set_no=set_no, cached=cached, validate=validate, tracker=advisor.tracker)
 
 
 @contextmanager

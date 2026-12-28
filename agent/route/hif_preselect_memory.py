@@ -369,27 +369,37 @@ def guard_step3_next(rt, frame, set_no, reference):
 
 
 def _check_illustration(overview, slot, image, picker):
-    """Match the orange-framed original to the illustration left of its skill icon."""
-    cells = [cell for cell in picker.grid_cells(image) if picker.cell_selected(image, cell)]
-    if len(cells) != 1:
-        raise MemoryReadError('未识别到唯一且完整的初始选中框')
-    cell, = cells
-    x, y, w, h = cell['rect']
-    # Use the same inset and thumbnail tolerance as Hiro's cross-page check.
-    source = image[y + 8:y + h - 8, x + 8:x + w - 8]
-    icons = hiro_module('vision.memory_icons')
-    left, top, _, bottom = icons.STEP3_ICONS[slot]
-    center = (top + bottom) // 2
-    x0, y0 = left - 230, center - 66
-    area = overview[y0:center + 66, x0:left]
-    if picker.cell_thumb(image, cell).std() < icons.MIN_STD:
-        raise MemoryReadError('选中回忆插图对比度不足')
-    _, _, (dx, dy), _ = cv2.minMaxLoc(cv2.matchTemplate(area, source, cv2.TM_SQDIFF))
-    matched = dict(rect=(x0 + dx - 8, y0 + dy - 8, w, h))
-    if not picker.same_row([dict(thumb=picker.cell_thumb(image, cell))],
-                           [dict(thumb=picker.cell_thumb(overview, matched))]):
-        raise MemoryReadError('初始选中插图与当前套组格子不一致')
-    return cell['row'], cell['col']
+    from .hif_memory_selection import selected_position
+
+    try:
+        return selected_position(overview, slot, image, picker, hiro_module('vision.memory_icons'))
+    except ValueError as error:
+        raise MemoryReadError('未能核实初始选中回忆的插图或列表位置。') from error
+
+
+class _MovingControls(MemoryReadError):
+    """Wait for the picker to settle, but never retry a dispatched action."""
+
+
+def _cancel_target(boxes):
+    # Recognition can join the X glyph and label, shifting the text centre
+    # between frames. Use a common point only INSIDE a confirmed label.
+    candidates, right = [], 0
+    for raw, score, (left, top, end, bottom) in boxes:
+        text = re.sub(r'\s+', '', unicodedata.normalize('NFKC', raw))
+        if 'キャンセル' in text:
+            if (not re.fullmatch(r'[×✕✖☓Xxメく]?キャンセル', text) or not .8 <= score <= 1.
+                    or not (65 <= left <= 206 and 246 <= end <= 341 and 90 <= end-left <= 254
+                            and 1090 <= top <= 1156 and 1164 <= bottom <= 1220 and 14 <= bottom-top <= 76)):
+                raise _MovingControls('左下角「キャンセル」未稳定或位置不符。')
+            candidates.append((220, 1160))
+        if '決定' in text and top >= 1080:
+            if not (.75 <= score <= 1. and 350 <= left < end <= 665 and 1100 <= (top+bottom)/2 <= 1210):
+                raise _MovingControls('未能区分回忆页「キャンセル」与「決定」。')
+            right += 1
+    if len(candidates) != 1 or right != 1:
+        raise _MovingControls('未确认回忆选择页唯一的左下角「キャンセル」和右侧「決定」。')
+    return candidates[0]
 
 
 def _page(frame, picker):
@@ -397,30 +407,54 @@ def _page(frame, picker):
     boxes = frame.boxes
     if not picker.picker_open(boxes):
         return None, None
-    cancel = hiro_module('produce.ops').find_text(boxes, 'キャンセル', region=(50, 1080, 335, 1240), exact=True)
-    if cancel is None:
-        raise MemoryReadError('未确认回忆选择页左下角「キャンセル」')
-    return picker.detail_page(boxes), cancel
+    return picker.detail_page(boxes), _cancel_target(boxes)
+
+
+def _same_detail(a, b):
+    """Compare text, values and the skill itself, independently of the list below."""
+    diff = cv2.absdiff(a.img[158:505, 18:701], b.img[158:505, 18:701])
+    # A small change to just one line matters even on an otherwise static panel.
+    return all(block.mean() < 5.0 for band in np.array_split(diff, 6, axis=0)
+               for block in np.array_split(band, 5, axis=1))
 
 
 def _wait_page(rt, picker, target=None):
+    previous, issue = None, None
     for _ in range(12):
         rt.sleep(0.35)
         frame = _shot(rt)
-        page, cancel = _page(frame, picker)
-        if page not in (1, 2) or target is not None and page != target:
+        try:
+            page, cancel = _page(frame, picker)
+        except _MovingControls as error:
+            previous, issue = None, error
             continue
-        return frame, page, cancel
+        if page not in (1, 2) or target is not None and page != target:
+            previous = None
+            continue
+        if previous and previous[:2] == (page, cancel) and _same_detail(previous[2], frame):
+            return frame, page, cancel
+        previous, issue = (page, cancel, frame), None
+    if issue is not None:
+        raise issue
     raise MemoryReadError(f'未确认回忆选择页及详情页码{f" {target}/2" if target else ""}')
 
 
-def _read_abilities(picker, frame):
+def _read_abilities(picker, frame, *, tracker=None):
     """Read a full-width HIF effect separately from the two-column ordinary tiles."""
     memory = hiro_module('vision.memory')
     boxes = frame.boxes
     details = memory.read_ability_page(frame.img, [(text, box) for text, _, box in boxes])
-    if details.get('ability_truncated') or any(tile.get('truncated') for tile in details['stats']):
+    if any(tile.get('truncated') for tile in details['stats']):
         raise MemoryReadError('回忆能力被截断。')
+    if details.get('ability_truncated'):
+        if tracker is None:
+            raise MemoryReadError('回忆能力被截断。')
+        from .hif_memory_banner import read_truncated_banner
+
+        try:
+            return read_truncated_banner(memory, picker, frame, details, tracker)
+        except ValueError as error:
+            raise MemoryReadError('「もっとみる」前的 H.I.F. 能力未能唯一核实。') from error
     banner = details.get('ability')
     body, tiles = [], []
     badge = False
@@ -504,7 +538,7 @@ def _custom_icon_matches(icons, memory, crop, read, expected):
     return best <= limit and float(distance[~same].min()) - best >= margin
 
 
-def _entry(picker, pages, expected):
+def _entry(picker, pages, expected, *, tracker=None):
     memory = hiro_module('vision.memory')
     icons = hiro_module('vision.memory_icons')
     first, second = pages[1], pages[2]
@@ -524,11 +558,16 @@ def _entry(picker, pages, expected):
         raise MemoryReadError('详情大图标与回忆槽位不符')
     if row.get('timing') not in ('start', 'mid'):
         raise MemoryReadError('未确认回忆赠牌发放时机')
+    if customized is True:
+        from .chinai77_formation import unbadged_effect
+
+        if (proof := unbadged_effect(crop, icon, first.boxes)) is not None:
+            row = dict(row, unbadged_effect=proof)
     return dict(**row, stats=picker.read_stats(first.boxes), customized=customized,
-                **_read_abilities(picker, second))
+                **_read_abilities(picker, second, tracker=tracker))
 
 
-def _inspect(rt, frame, row, set_no, reference):
+def _inspect(rt, frame, row, set_no, reference, *, tracker=None):
     slot = row['slot']
     picker = hiro_module('produce.memory_picker')
     point = hiro_module('produce.formation_writer').STEP3_SLOTS[slot]
@@ -540,17 +579,21 @@ def _inspect(rt, frame, row, set_no, reference):
         if current is previous:
             return True
         return (_page(current, picker) == (expected, button)
+                and _same_detail(current, previous)
                 and _check_illustration(frame.img, slot, current.img, picker) == position)
 
     _dispatch_once(rt, point, same_set, lambda: rt.device.tap(*point))
+    _icon_view(rt, set_no, row, row, 'detail_opened')
     first, page, button = _wait_page(rt, picker)
     position = _check_illustration(frame.img, slot, first.img, picker)
+    _icon_view(rt, set_no, row, row, 'detail_page_' + str(page))
     arrow = picker.PAGE_NEXT if page == 1 else picker.PAGE_PREV
     _dispatch_once(rt, arrow, lambda cur: same_page(cur, first, page, button), lambda: rt.device.tap(*arrow))
     second, other, cancel = _wait_page(rt, picker, 3 - page)
     if _check_illustration(frame.img, slot, second.img, picker) != position:
         raise MemoryReadError('翻页时选中回忆发生变化')
-    entry = _entry(picker, {page: first, other: second}, row['card'])
+    _icon_view(rt, set_no, row, row, 'detail_page_' + str(other))
+    entry = _entry(picker, {page: first, other: second}, row['card'], tracker=tracker)
     _dispatch_once(rt, cancel, lambda cur: same_page(cur, second, other, cancel), lambda: rt.device.tap(*cancel))
     for _ in range(12):
         rt.sleep(0.35)
@@ -560,7 +603,7 @@ def _inspect(rt, frame, row, set_no, reference):
     raise MemoryReadError('取消后未回到第 3 步回忆编成页')
 
 
-def read_step3_memories(rt, *, set_no, cached, validate):
+def read_step3_memories(rt, *, set_no, cached, validate, tracker=None):
     """Return a stable Step 3 reference and inventory rows, in physical order."""
     frame = _shot(rt)
     seen = _slots(frame, set_no, rt=rt)
@@ -577,9 +620,10 @@ def read_step3_memories(rt, *, set_no, cached, validate):
             # the selected illustration, printed name and large detail icon.
             item = None if row.get('realigned') or checked.get('realigned') else cached(row)
             if item is None:
-                frame, item = _inspect(rt, frame, row, set_no, reference)
+                frame, item = _inspect(rt, frame, row, set_no, reference, tracker=tracker)
                 confirm_step3(frame, set_no, reference, rt=rt)
                 validate(row, item)
+                _icon_view(rt, set_no, row, row, 'detail_verified')
             entries.append(item)
         except READ_FAILURES as error:
             reason = str(error) if isinstance(error, MemoryReadError) else '回忆画面或详情未通过核对'
