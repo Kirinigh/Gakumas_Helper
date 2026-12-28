@@ -1,7 +1,9 @@
 """Inert replays of the packaged Hiro opening. No SDK, window, game, real account or OCR service."""
 
+import json
 from copy import deepcopy
 from types import SimpleNamespace as NS
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -430,3 +432,110 @@ def test_skipping_hiro_opening_without_a_charge_cannot_start_the_main_loop(stage
     with pytest.raises(stage.blocked, match='没有成功'):
         stage.launch()
     assert not stage.clicks and not stage.records
+
+
+def _add_checkbox(stage, monkeypatch, kind, left, top):
+    # A stronger replica of the false hit on the right edge of 編成詳細.
+    # Never import a user's screenshot into the test suite.
+    original = stage.screenshot
+    tile = cv2.imdecode(np.fromfile(stage.ui.PACK / stage.ui.tpl(kind).file, np.uint8), cv2.IMREAD_COLOR)
+
+    def screenshot():
+        image = original()
+        if stage.paid is None:
+            image[top:top+tile.shape[0], left:left+tile.shape[1]] = tile
+        return image
+
+    monkeypatch.setattr(stage, 'screenshot', screenshot)
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
+@pytest.mark.parametrize('kind,x', [(NOTE, 522), (PT, 664)])
+@pytest.mark.parametrize('initial', [False, True])
+def test_footer_hit_cannot_override_the_actual_control(stage, monkeypatch, kind, x, initial):
+    stage.quote = '77 → 57'
+    _add_checkbox(stage, monkeypatch, kind, x, 1080)
+    if initial:
+        stage.ticked.add(kind)
+    stage.desired['note_boost' if kind == NOTE else 'pt_boost'] = initial
+    original = stage.ui.tpl(kind).find_all(stage.screenshot(), threshold=.60)
+    assert len(original) == 2
+    stage.launch()
+    assert not stage.boost_taps and len(stage.clicks) == 1
+    assert stage.records[-1][stage.segment]['quoted_ap'] == dict(before=77, after=57, cost=20)
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
+@pytest.mark.parametrize('kind,x', [(NOTE, 522), (PT, 664)])
+@pytest.mark.parametrize('enable', [True, False])
+def test_toggle_never_sent_to_a_footer_hit(stage, monkeypatch, kind, x, enable):
+    _add_checkbox(stage, monkeypatch, kind, x, 1080)
+    if not enable:
+        stage.ticked.add(kind)
+    stage.desired['note_boost' if kind == NOTE else 'pt_boost'] = enable
+    stage.launch()
+    assert stage.boost_taps == [kind] and len(stage.clicks) == 1
+    assert (kind in stage.ticked) is enable
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
+@pytest.mark.parametrize('kind,x', [(NOTE, 522), (PT, 664)])
+def test_footer_only_is_never_an_item_even_if_its_score_is_perfect(stage, monkeypatch, kind, x):
+    _add_checkbox(stage, monkeypatch, kind, x, 1080)
+    stage.missing = kind
+    stage.desired['note_boost' if kind == NOTE else 'pt_boost'] = True
+    with pytest.raises(stage.blocked):
+        stage.launch()
+    assert not stage.boost_taps and not stage.clicks and not stage.records
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
+@pytest.mark.parametrize('top', [957, 1047])
+def test_extra_hit_above_or_straddling_footer_remains_ambiguous(stage, monkeypatch, top):
+    _add_checkbox(stage, monkeypatch, PT, 607, top)
+    stage.desired['note_boost'] = True
+    with pytest.raises(stage.blocked):
+        stage.launch()
+    assert not stage.boost_taps and not stage.clicks and not stage.records
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
+@pytest.mark.parametrize('changed', ['vanish', 'move', 'toggle', 'other', 'button', 'dialog'])
+def test_guard_refresh_stops_changes_before_the_first_setting_tap(stage, monkeypatch, changed):
+    stage.desired['pt_boost'] = True
+    _add_checkbox(stage, monkeypatch, PT, 664, 1080)
+    original = stage.rt.device.tap
+
+    def guarded(x, y):
+        assert (x, y) == (620, 1027)
+        if changed == 'vanish':
+            stage.missing = PT
+        elif changed == 'toggle':
+            stage.ticked.add(PT)
+        elif changed == 'other':
+            stage.ticked.add(NOTE)
+        elif changed == 'button':
+            stage.missing = NORMAL
+        current = stage.rt.screen.shot()
+        if changed == 'dialog':
+            current.has_dialog = True
+        if changed == 'move':
+            current.img[1014:1040, 607:637] = np.roll(current.img[1014:1040, 607:637], 3, axis=1)
+        original(x, y)
+
+    monkeypatch.setattr(stage.rt.device, 'tap', guarded)
+    with pytest.raises(stage.blocked):
+        stage.launch()
+    assert not stage.boost_taps and not stage.clicks and not stage.records
+
+
+def test_boost_ui_labels_address_the_correct_nodes_and_default_off():
+    options = json.loads(Path('assets/tasks/produce.json').read_bytes())['option']['使用道具']
+    assert options['default_case'] == []
+    mapping = {case['name']: case['pipeline_override'] for case in options['cases']}
+    assert mapping == {'支援强化Pt提升': {'ProduceUsePt': {'enabled': True}},
+                       '笔记数量提升': {'ProduceUseNote': {'enabled': True}}}
+    pipeline = json.loads(Path('assets/resource/base/pipeline/Produce.json').read_bytes())
+    for node, file in (('ProduceUsePt', 'pt'), ('ProduceUseNote', 'note')):
+        assert pipeline[node]['enabled'] is False
+        assert pipeline[node]['recognition']['param']['template'] == [f'produce/{file}.png']

@@ -344,11 +344,21 @@ class HiroOpening:
             scope.enter_context(_replace(nav, 'find', find_button))
             scope.enter_context(_replace(opening, '_finals_button', find_finals_button))
             if package_mode:
+                from .hif_preselect import set_start_item
+
+                original_checkbox = opening._set_checkbox
+
+                def checkbox(runtime, name, want):
+                    if runtime is not rt:
+                        raise blocked('HIF 开局：本次任务发生变化。')
+                    return set_start_item(rt, mode, name, want, original_checkbox)
+
                 def start_once(runtime, *, name=_NORMAL):
                     if runtime is not rt:
                         raise blocked('HIF 开局：本次任务发生变化。')
                     return _package_start(rt, mode, name, formation or {}, self.costs[mode], memory, before_start, verify_idol, commit)
 
+                scope.enter_context(_replace(opening, '_set_checkbox', checkbox))
                 scope.enter_context(_replace(opening, 'start', start_once))
                 scope.enter_context(_replace(opening, '_press_finals_start', lambda runtime: start_once(runtime, name=_FINALS)))
             if mode in ('hajime', 'nia'):

@@ -134,28 +134,45 @@ def preselect_entry(rt):
     return _entry(hiro_module('runtime.opening'), _shot(rt)) != 'home'
 
 
-def verify_start_items(frame, segment, formation):
-    """Check both boosts on the same frame used for the AP quote, without retapping."""
+_BOOSTS = {
+    'Produce.Step4.CheckboxNoteBoost': 'note_boost',
+    'Produce.Step4.CheckboxPtBoost': 'pt_boost',
+}
+
+
+def _read_start_items(frame, segment, *, setting=False):
+    """Read the item row, independently of the requested values, before any input."""
     import cv2
+
+    from .hiro_opening import _FINALS, _NORMAL, _unique_start
 
     opening = hiro_module('runtime.opening')
     ui = hiro_module('vision.ui_templates')
     explain = 'HIF 开局：未能确认两项加成道具的勾选状态，已在提交 AP 前停止。'
-    if frame.has_dialog or frame.img.shape != (1280, 720, 3):
+    if (frame.has_dialog or frame.img.shape != (1280, 720, 3)
+            or opening.nav.find(frame, 'Produce.TextAPInsufficient') is not None):
         raise ValueError(explain)
     if segment == 'main' and opening._finals_start(frame):
-        start = opening.nav.find(frame, 'Produce.ButtonHifFinalsStart')
+        start = None if setting else _unique_start(frame, _FINALS)
     elif segment in ('main', 'qualify') and opening.nav.find(frame, 'Produce.TextStepIndicator4Or2') is not None:
-        start = opening.nav.find(frame, 'Produce.Step4.ButtonProduceStart')
+        start = _unique_start(frame, _NORMAL)
     else:
         start = None
     if start is None:
         raise ValueError(explain)
     centers = []
-    for kind, setting in (('Note', 'note_boost'), ('Pt', 'pt_boost')):
-        matches = ui.tpl('Produce.Step4.Checkbox' + kind + 'Boost').find_all(frame.img, threshold=.60)
+    result = {}
+    for name in _BOOSTS:
+        # The bundled search regions overlap the bottom action bar. In
+        # particular the 編成詳細 button can resemble the Pt checkbox.
+        # Exclude only hits wholly in the footer before testing uniqueness.
+        # Keep any hit straddling the boundary so that it still blocks.
+        matches = [m for m in ui.tpl(name).find_all(frame.img, threshold=.60)
+                   if m.rect.y1 < start.rect.y1]
         if len(matches) != 1:
-            raise ValueError(explain)
+            label = '笔记' if name.endswith('NoteBoost') else '支援强化 Pt'
+            issue = '有多个候选' if matches else '未识别到'
+            raise ValueError(f'HIF 开局：{label}勾选框{issue}，已在提交 AP 前停止。')
         box = matches[0]
         rect = box.rect
         if rect.y2 >= start.rect.y1:
@@ -169,13 +186,68 @@ def verify_start_items(frame, segment, formation):
             orange = cv2.inRange(hsv, (10, 50, 50), (25, 255, 255))
             if box.score < .80 or orange.mean() / 255 > .15 or hsv[..., 1].mean() > 45:
                 raise ValueError(explain)
-        if type(checked) is not bool or type(formation.get(setting)) is not bool:
+        if type(checked) is not bool:
             raise ValueError(explain)
-        if checked is not formation[setting]:
-            raise ValueError('HIF 开局：加成道具的勾选状态与设置不符，已在提交 AP 前停止。')
+        result[name] = (box, checked)
     (left, y1), (right, y2) = centers
     if abs(right - left - 88) > 6 or abs(y1 - y2) > 4:
         raise ValueError(explain)
+    return result
+
+
+def verify_start_items(frame, segment, formation):
+    """Check both settings again on the actual frame used for the AP quote."""
+    for name, (_, checked) in _read_start_items(frame, segment).items():
+        if checked is not formation.get(_BOOSTS[name]):
+            raise ValueError('HIF 开局：加成道具的勾选状态与设置不符，已在提交 AP 前停止。')
+
+
+def set_start_item(rt, segment, name, want, original):
+    """Retain Hiro's single toggle and settle loop, but guard its target too."""
+    blocked = hiro_module('runtime.loop').ResumeBlocked
+    if name not in _BOOSTS or type(want) is not bool:
+        raise blocked('HIF 开局：加成道具设置无效，未操作。')
+    nav = hiro_module('runtime.nav')
+    find, tap = nav.find, rt.device.tap
+    pending = None
+
+    def locate(frame, key, **kw):
+        nonlocal pending
+        if key != name:
+            return find(frame, key, **kw)
+        try:
+            pair = _read_start_items(frame, segment, setting=True)
+        except ValueError:
+            # A new frame may arrive during the transition. An unresolved
+            # setting cannot trigger a toggle. Payment still needs both reads.
+            return None
+        target, current = pair[name]
+        if current is not want:
+            pending = frame, tuple(target.rect.center), pair
+        return target
+
+    def checked(x, y):
+        nonlocal pending
+        if pending is None or pending[0] is not rt.screen.frame or pending[1] != (x, y):
+            raise blocked('HIF 开局：加成道具位置变化，未操作。')
+        frame, point, pair = pending
+        pending = None
+
+        def unchanged(current):
+            if current is frame:
+                return True
+            try:
+                fresh = _read_start_items(current, segment, setting=True)
+            except ValueError as error:
+                raise blocked(str(error)) from error
+            if any(fresh[k][0].rect != pair[k][0].rect or fresh[k][1] is not pair[k][1] for k in pair):
+                raise blocked('HIF 开局：点击前加成道具的位置或勾选状态发生变化，未操作。')
+            return True
+
+        _dispatch_once(rt, point, unchanged, lambda: tap(x, y))
+
+    with _replace(nav, 'find', locate), _replace(rt.device, 'tap', checked):
+        return original(rt, name, want)
 
 
 @dataclass(frozen=True)
