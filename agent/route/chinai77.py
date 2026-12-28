@@ -123,6 +123,7 @@ class Campaign:
         self.interval_end = False
         self.shelf = None
         self.formation = {}
+        self._initial_item = None
         self.segment = None
         self.trace = None
         self.details = {}
@@ -219,6 +220,7 @@ class Campaign:
                 self.policy.close()
             self.persist = None
             self.trace = None
+            self._initial_item = None
 
     def save(self, *, flush=False):
         self.details.update(state=self.tracker.export_state(), segment=self.segment, change=self.change,
@@ -228,11 +230,38 @@ class Campaign:
         if flush and self.persist:
             self.persist()
 
+    def remember_initial_item(self, session, source):
+        self._initial_item = (session, source)
+        self.reconcile_initial_item()
+
+    def reconcile_initial_item(self):
+        """Resolve only the fresh inference captured by this segment, never a restored inventory."""
+        if self._initial_item is None:
+            return
+        session, source = self._initial_item
+        state = session.state
+        before = self.tracker.idol.get('beforeProduceItemId')
+        if (state.sources.get('produce.items') is not source or source.origin != 'infer' or source.seq != 0
+                or not before or (state.produce or {}).get('items') != [before]):
+            self._initial_item = None
+            return
+        potential = self.tracker.export_state()['account'].get('potential_rank')
+        if potential is None:
+            return
+        expected = self.tracker.own_item(potential)
+        if not expected:
+            self.blocked('HIF 编成', '无法按才能开花等级确定初始 P 道具')
+        if expected != before:
+            state.produce = {**state.produce, 'items': [expected]}
+        self._initial_item = None
+
     def verify_formation(self):
         verify = self.formation.get('verify')
         if not verify:
             self.blocked('编成核对', '缺少当次编成读数')
         verify()
+        # The support screen or the confirmed roster may supply the rank for the first time.
+        self.reconcile_initial_item()
 
     def verify_completion(self):
         """Do not report a package run as complete solely on Hiro's process exit."""
@@ -246,6 +275,7 @@ class Campaign:
         self.save(flush=True)
 
     def begin_segment(self, segment, *, trace=None):
+        self._initial_item = None
         self.planned.clear()
         self.trace = trace
         if self.segment != segment:

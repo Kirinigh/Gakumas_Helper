@@ -1071,17 +1071,7 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             source = state.sources.get('produce.items')
             if getattr(source, 'origin', None) != 'infer' or getattr(source, 'seq', None) != 0:
                 return result
-            items = (state.produce or {}).get('items')
-            before = tracker.idol.get('beforeProduceItemId')
-            if not before or items != [before]:
-                return result
-            potential = tracker.export_state()['account'].get('potential_rank')
-            if potential is not None:
-                expected = tracker.own_item(potential)
-                if not expected:
-                    advisor.blocked('HIF 编成', '无法按才能开花等级确定初始 P 道具')
-                if expected != before:
-                    state.produce = {**state.produce, 'items': [expected]}
+            advisor.remember_initial_item(self.s, source)
             return result
 
         def _reroll(self, obs, d, t0):
@@ -1879,6 +1869,9 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                 should_resume = started
                 if not started:
                     should_resume = enter(rt) == 'resume'
+                    if advisor is not None and not should_resume:
+                        # Legacy campaigns may not have a separate roster preflight.
+                        advisor.reconcile_initial_item()
                     # Hiro copies main_attr into its decider before opening builds the formation.
                     if resolve_main_attr and (attribute := resolve_main_attr()) is not None:
                         core.main_attr = core.deciders.main_attr = attribute
