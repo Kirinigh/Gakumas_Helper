@@ -580,11 +580,18 @@ def test_creation_waits_for_real_confirmation_and_new_visible_card(creation):
 
     port = object.__new__(NativePort)
     port.bridge = driver
+    port.host = driver.host
+    # SELECT can linger until the recheck. Only the new card has changed so far.
+    port.recognize = lambda frame: SimpleNamespace(screen=SimpleNamespace(observation=frame))
+    port.sleep = lambda _: None
+    port.capture = Mock(return_value=replace(fresh, stamina=prior.stamina))
+    port.dialog_top = lambda _: None
     port.attempt = Attempt('play:0', 0., card_point=(20, 20), phases={'card-confirm'})
     port.clock = lambda: 3.
     port.selects = lambda _: ((20, 130),)
     port.tap = lambda *_args, **_kwargs: pytest.fail('retapped')
-    port.animation(object())
+    port.animation(prior)
+    port.capture.assert_called_once_with()
     assert driver.last_job == 112 and driver.pending_tower_creation()
     for frame in (replace(fresh, frame_id='before'), replace(fresh, frame_id=prior.frame_id),
                   replace(fresh, frame_id=driver.host.frame_id), replace(fresh, hand=('253',)),

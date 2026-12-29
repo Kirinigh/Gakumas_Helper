@@ -474,3 +474,185 @@ def test_invalid_committed_history_never_becomes_a_search(game, indices, total, 
     with pytest.raises(ValueError):
         _public(game, raw)
     game[3].assert_not_called()
+
+def _trial_port(floor, monkeypatch, *, enabled=True):
+    from agent.live_decision.live_core.ports import NativePort
+
+    if enabled:
+        monkeypatch.setenv('GKH_TOWER_PRELOAD', '1')
+    else:
+        monkeypatch.delenv('GKH_TOWER_PRELOAD', raising=False)
+    rules, opening, form, stage, hud = floor
+    box, session = open_native_decision_box(
+        'gakumas-engine', rules, opening, form, [1], item_uses=dict.fromkeys(opening.state.items),
+        statuses={}, rust_stage=stage)
+    host = SimpleNamespace(algorithm='gakumas-engine', native_session=session, log=Mock(),
+                           context=SimpleNamespace(tasker=SimpleNamespace(stopping=False)))
+    bridge = SimpleNamespace(host=host, box=box, settlement=None,
+                             recognize=Mock(return_value=SimpleNamespace(screen=hud)))
+    return NativePort(bridge, 'tower-27', pytest.fail, None), session, hud
+
+
+def _fake_child(monkeypatch, *, output=b'{"action":0,"worlds":8,"rollouts":10}\n', status=0):
+    from io import BytesIO
+    from unittest.mock import MagicMock
+
+    child = MagicMock()
+    child.__enter__.return_value = child
+    child.stdout = BytesIO(output)
+    child.stdin = MagicMock()
+    child.poll.return_value = None
+    child.wait.return_value = status
+    monkeypatch.setattr(ge.worker, 'engine_paths', lambda: ('engine.exe', 'tower.gkmp'))
+    spawn = Mock(return_value=child)
+    monkeypatch.setattr(ge.worker.subprocess, 'Popen', spawn)
+    return spawn, child
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_tower_preload_never_sends_until_current_snapshot(floor, monkeypatch, enabled):
+    port, session, hud = _trial_port(floor, monkeypatch, enabled=enabled)
+    spawn, child = _fake_child(monkeypatch)
+    before = session.native.export_json()
+
+    def recognize(image):
+        assert spawn.call_count == int(enabled)
+        child.stdin.write.assert_not_called()
+        return SimpleNamespace(screen=hud)
+
+    port.bridge.recognize.side_effect = recognize
+    port.recognize(object())
+    request = port.box.request
+    chosen = port.box.choose(request, session.legal_actions(request, hud))
+    assert chosen.source_slot == 0 and session.native.export_json() == before
+    spawn.assert_called_once()
+    child.stdin.write.assert_called_once()
+    payload = json.loads(child.stdin.write.call_args.args[0])
+    assert payload['command'] == 'public' and payload['worlds'] == 8 and payload['budget_ms'] == 800
+    assert payload['legal'] == [0, 1, 2, -3, -4, -1]
+    assert not {'seed', 'randomState'} & payload['snapshot'].keys()
+    port.bridge.recognize.side_effect = None
+    port.recognize(object())  # Pending intent is not a new search.
+    spawn.assert_called_once()
+    port.finish()
+
+
+def test_tower_preload_discard_on_observation_failure(floor, monkeypatch):
+    from agent.live_decision.hiro_maa_exam import _drive_exam
+
+    port, session, _ = _trial_port(floor, monkeypatch)
+    spawn, child = _fake_child(monkeypatch)
+    port.capture = Mock(return_value=object())
+    port.overlay = port.ended = Mock(return_value=False)
+    port.bridge.recognize.side_effect = ValueError('no observation')
+    with pytest.raises(ValueError, match='no observation'):
+        _drive_exam(port)
+    spawn.assert_called_once()
+    child.stdin.write.assert_not_called()
+    child.kill.assert_called_once()
+    child.wait.assert_called_once()
+    assert port.box.pending_action is None
+
+
+@pytest.mark.parametrize('reason', ['early_exit', 'failed_exit', 'invalid', 'timeout', 'cancel'])
+def test_preloaded_worker_fails_closed_without_second_launch(monkeypatch, reason):
+    output = b'invalid\n' if reason == 'invalid' else b'{"action":0,"worlds":8,"rollouts":10}\n'
+    spawn, child = _fake_child(monkeypatch, output=output, status=1 if reason == 'failed_exit' else 0)
+    standby = ge.worker.PublicPreload()
+    standby.start()
+    standby.start()
+    if reason == 'early_exit':
+        child.poll.return_value = 1
+    check = Mock(side_effect=[None, InterruptedError()]) if reason == 'cancel' else None
+    errors = {'early_exit': '已退出', 'failed_exit': '异常退出', 'invalid': '运行失败', 'timeout': '响应超时'}
+    with pytest.raises(InterruptedError if check else ValueError, match=errors.get(reason)):
+        list(ge.worker.events({'command': 'public'}, check=check, timeout=0 if reason == 'timeout' else 12, preload=standby))
+    standby.close()
+    spawn.assert_called_once()
+    if reason == 'early_exit':
+        child.stdin.write.assert_not_called()
+    else:
+        child.stdin.write.assert_called_once()
+        child.kill.assert_called_once()
+    child.__exit__.assert_called_once()
+
+
+def test_empty_observation_then_end_reaps_unused_child(floor, monkeypatch):
+    port, _, _ = _trial_port(floor, monkeypatch)
+    spawn, child = _fake_child(monkeypatch)
+    port.bridge.recognize.return_value = SimpleNamespace(screen=None)
+    for _ in range(2):
+        assert not port.usable(port.recognize(object()))
+    spawn.assert_called_once()
+    child.stdin.write.assert_not_called()
+    port.finish()
+    child.kill.assert_called_once()
+    child.wait.assert_called_once()
+
+
+def test_preload_owns_one_request_and_cannot_consume_a_replay(monkeypatch):
+    spawn, child = _fake_child(monkeypatch)
+    standby = ge.worker.PublicPreload()
+    standby.start()
+    with pytest.raises(ValueError, match='公开局面'):
+        list(ge.worker.events({'command': 'replay'}, preload=standby))
+    child.stdin.write.assert_not_called()
+    assert list(ge.worker.events({'command': 'public'}, preload=standby))[0]['action'] == 0
+    spawn.assert_called_once()
+    spawn2, child2 = _fake_child(monkeypatch)
+    standby.start()
+    standby.close()
+    standby.close()
+    spawn2.assert_called_once()
+    child2.stdin.write.assert_not_called()
+    child2.kill.assert_called_once()
+
+
+@pytest.mark.parametrize('when', ['before_read', 'before_request', 'during_search'])
+def test_cancelled_public_preload_never_becomes_an_intent(floor, monkeypatch, when):
+    from agent.live_decision.exam_loop import ExamNoProgress
+
+    port, session, hud = _trial_port(floor, monkeypatch)
+    spawn, child = _fake_child(monkeypatch)
+    tasker = port.host.context.tasker
+    tasker.stopping = when == 'before_read'
+    child.stdin.write.side_effect = lambda _: setattr(tasker, 'stopping', True)
+    try:
+        with pytest.raises(ExamNoProgress, match='maa_exam_stopped'):
+            port.recognize(object())
+            tasker.stopping = when == 'before_request'
+            port.box.choose(port.box.request, session.legal_actions(port.box.request, hud))
+    finally:
+        port.finish()
+    assert port.box.pending_action is None
+    assert spawn.call_count == child.kill.call_count == child.wait.call_count == int(when != 'before_read')
+    assert child.stdin.write.call_count == int(when == 'during_search')
+
+
+@pytest.mark.parametrize('force_skip', [False, True])
+def test_no_search_releases_preload_before_target_recheck(floor, monkeypatch, force_skip):
+    from agent.live_decision.live_core.ports import token_for
+
+    port, session, hud = _trial_port(floor, monkeypatch)
+    spawn, child = _fake_child(monkeypatch)
+    frame = port.recognize(object())
+    frame.remaining = hud.turns
+    candidates = {token_for(a): a for a in session.legal_actions(port.box.request, hud)}
+    if not force_skip:
+        candidates = {'skip': candidates['skip']}
+    port.bridge.read = lambda *_: (SimpleNamespace(candidates=candidates), 'screen')
+    port.bridge.last_observation = None
+    port.bridge.not_executed = Mock()
+
+    def recheck():
+        child.kill.assert_called_once()
+        child.wait.assert_called_once()
+        return None
+
+    port.capture = recheck
+    assert not port.dispatch(frame, force_skip=force_skip)
+    port.bridge.not_executed.assert_called_once()
+    port.finish()
+    spawn.assert_called_once()
+    child.stdin.write.assert_not_called()
+    child.kill.assert_called_once()

@@ -1,5 +1,6 @@
 """One public-information search for the current, committed Hiro tower position."""
 
+import os
 import json
 from functools import lru_cache
 from collections import Counter
@@ -328,8 +329,9 @@ def _snapshot(rules, state, observation, legal, stage, config, idol, plan):
         **_piles(rules, state, legal), **_statuses(rules, state['status']))
 
 
-def _decide(payload):
-    replies = list(worker.events(payload, timeout=_TIMEOUT_SECONDS))
+def _decide(payload, preload=None):
+    options = {'preload': preload} if preload is not None and preload.started else {}
+    replies = list(worker.events(payload, timeout=_TIMEOUT_SECONDS, **options))
     if len(replies) != 1 or not isinstance(replies[0], dict):
         raise ValueError('gakumas-engine 公开局面应答数量或格式不符')
     reply = replies[0]
@@ -351,6 +353,8 @@ def open_search(rules, formation, initial, stage):
     except (KeyError, TypeError, IndexError, AttributeError) as error:
         raise ValueError(f'gakumas-engine 楼层绑定不完整 {error}') from error
 
+    preload = worker.PublicPreload() if os.environ.get('GKH_TOWER_PRELOAD') == '1' else None
+
     def search(native, observation):
         try:
             legal = _legal(native, observation)
@@ -359,6 +363,7 @@ def open_search(rules, formation, initial, stage):
         except (KeyError, TypeError, IndexError, AttributeError) as error:
             raise ValueError(f'gakumas-engine 公开局面缺失或不支持 {error}') from error
         return _decide(dict(command='public', snapshot=snapshot, stage=settings, legal=legal,
-                            budget_ms=_BUDGET_MS, worlds=_WORLDS))
+                            budget_ms=_BUDGET_MS, worlds=_WORLDS), preload)
 
+    search.preload = preload
     return search

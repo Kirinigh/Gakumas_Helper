@@ -32,32 +32,80 @@ def engine_paths():
     return str(_asset("idol-road-engine.exe")), str(_asset("tower-master.gkmp"))
 
 
-@contextmanager
-def _process(payload):
+def _spawn():
     args = engine_paths()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, creationflags=flags) as child:
+    return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, creationflags=flags)
+
+
+def _stop(child):
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+
+
+class PublicPreload:
+    """Single owner, one fresh worker per public decision. No state crosses searches."""
+
+    def __init__(self):
+        self._child = None
+        self.check = None
+
+    @property
+    def started(self):
+        return self._child is not None
+
+    def start(self, check=None):
+        # The worker opens the master, then blocks on stdin until the host
+        # has validated a complete snapshot. Re-observation sends nothing.
+        if check is not None:
+            check()
+        if self._child is None:
+            self._child = _spawn()
+            self.check = check
+
+    def take(self):
+        child, self._child = self._child, None
+        self.check = None
+        return child
+
+    def close(self):
+        child = self.take()
+        if child is not None:
+            with child:
+                _stop(child)
+
+
+@contextmanager
+def _process(payload, preload=None):
+    waiting = preload.take() if preload is not None else None
+    with (waiting if waiting is not None else _spawn()) as child:
+        if waiting is not None and child.poll() is not None:
+            raise ValueError("gakumas-engine 在收到搜索请求前已退出")
         lines = queue.Queue()
         reader = threading.Thread(target=_read_output, args=(child.stdout, lines), daemon=True)
-        reader.start()
         try:
+            reader.start()
             with child.stdin:
                 child.stdin.write(payload)
             yield child, lines
         finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait()
-            reader.join(timeout=5)
+            _stop(child)
+            if reader.ident is not None:
+                reader.join(timeout=5)
 
 
-def events(request, *, check=None, timeout=30):
+def events(request, *, check=None, timeout=30, preload=None):
+    if preload is not None and request.get("command") != "public":
+        raise ValueError("预加载仅适用于普通塔公开局面")
+    if preload is not None and check is None:
+        check = preload.check
     payload = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
     deadline = time.monotonic() + timeout
     if check:
         check()
-    with _process(payload) as (child, lines):
+    with _process(payload, preload) as (child, lines):
         while True:
             if check:
                 check()

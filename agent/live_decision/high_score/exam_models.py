@@ -1,4 +1,5 @@
 """Optional local weights. Only an explicit selection resolves these files."""
+import os
 from pathlib import Path
 
 from .. import hif_gkms_runtime as runtime
@@ -213,7 +214,10 @@ def shuki_policy(profile, *, model=None, exam=None):
     if not isinstance(exam, dict) or exam.get('produce') not in ('produce-007', 'produce-008') or exam.get('lesson'):
         raise ValueError('shuki_requires_hif_audition')
     if model is None:
-        model = runtime.load_uinet21(require_shuki(), model_sha256=SHUKI_SHA256, native_rules=True)
+        # Keep the trial local to paired rollouts. Both profiles use the same
+        # weights, so selecting by model path would also change single-pass play.
+        threads = 8 if profile == DAISHUKI and os.environ.get('GKH_DAISHUKI_THREADS') == '8' else 4
+        model = runtime.load_uinet21(require_shuki(), model_sha256=SHUKI_SHA256, native_rules=True, threads=threads)
         fill_archetypes(model, exam)
     _check_version(model, 2)
     if profile == DAISHUKI:

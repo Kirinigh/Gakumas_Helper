@@ -162,9 +162,12 @@ class ExamPort:
     def pending(self):
         return self.attempt is not None
 
-    def capture(self):
+    def _check_running(self):
         if self.host.context.tasker.stopping:
             raise ExamNoProgress('maa_exam_stopped')
+
+    def capture(self):
+        self._check_running()
         self.last_image = self._capture()
         return self.last_image
 
@@ -448,6 +451,10 @@ class NativePort(ExamPort):
 
     def __init__(self, bridge, label, classify, session, *, max_stamina=None, **kwargs):
         self.bridge, self.box = bridge, bridge.box
+        self._preload = None
+        if getattr(bridge.host, 'algorithm', None) == 'gakumas-engine' and getattr(self.box, 'advisor', None) is None:
+            search = getattr(getattr(bridge.host, 'native_session', None), 'search', None)
+            self._preload = getattr(search, 'preload', None)
         initial = TurnMemory(label)
         initial.set_max_hp(max_stamina, 'tower_formation')
         super().__init__(bridge.host, label, classify, session, initial, **kwargs)
@@ -478,6 +485,8 @@ class NativePort(ExamPort):
         return self.host.capture()
 
     def recognize(self, image):
+        if not self.pending and self._preload is not None and self.box.pending_action is None:
+            self._preload.start(self._check_running)
         return self.bridge.recognize(image)
 
     def usable(self, frame):
@@ -606,6 +615,10 @@ class NativePort(ExamPort):
             else:
                 action = legal[pick]
                 self.box.bind_host_action(request, action, legal)
+        # Forced and single-legal-action decisions bypass the search entirely.
+        # Never keep an unused child alive while an input is pending.
+        if self._preload is not None:
+            self._preload.close()
         key = token_for(action)
         emit(bridge, 'decision', request, action)
         self.attempt = Attempt(key, self.clock(), frame, bridge.last_observation, advised=pick is not None)
@@ -722,9 +735,13 @@ class NativePort(ExamPort):
         return True
 
     def finish(self):
-        if self.result is None or self.result.score is None:
-            self.box.close()
-        super().finish()
+        try:
+            if self._preload is not None:
+                self._preload.close()
+        finally:
+            if self.result is None or self.result.score is None:
+                self.box.close()
+            super().finish()
 
 
 class ScreenPort(ExamPort):
