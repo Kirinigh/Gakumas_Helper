@@ -330,6 +330,37 @@ class FormationArtTests(unittest.TestCase):
             self.build()
         self.assertFalse(self.output.exists())
 
+    def test_display_delivery_retries_only_transient_windows_locks(self):
+        rename = Path.rename
+        for code, attempts in ((5, 3), (32, 3), (33, 3), (13, 1)):
+            with self.subTest(code=code):
+                target = self.root / f"test-{code}"
+                error = PermissionError("directory locked")
+                error.winerror = code
+                with patch.object(Path, "rename", side_effect=error) as move, patch.object(BUILDER.time, "sleep") as wait:
+                    with self.assertRaises(PermissionError):
+                        BUILDER.deliver({"a.png": b"candidate"}, target, False)
+                    self.assertEqual(move.call_count, attempts)
+                    self.assertEqual(wait.call_count, attempts - 1)
+                self.assertFalse(target.exists())
+
+        calls = []
+
+        def locked_then_ready(staged, target):
+            calls.append(target)
+            if len(calls) < 3:
+                error = PermissionError("temporary sharing lock")
+                error.winerror = 32
+                raise error
+            return rename(staged, target)
+
+        with patch.object(Path, "rename", locked_then_ready):
+            BUILDER.deliver({"a.png": b"new"}, self.output, False)
+        self.assertEqual(calls, [self.output] * 3)
+        with self.assertRaises(FileExistsError):
+            BUILDER.deliver({"a.png": b"overwrite"}, self.output, False)
+        BUILDER.deliver({"a.png": b"new"}, self.output, True)
+
     def test_new_role_and_rollback_keep_old_files_and_aliases_separate(self):
         self.roles = ["bb"]
         self.write_catalog()

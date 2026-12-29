@@ -2,16 +2,16 @@
   "build": {
     "tool_contract": "task095-temporary-placeholder-append-v1",
     "mode": "GALLERY_ONLY_NO_TRAINING",
-    "base_manifest_sha256": "DF4AD8469B400D0711EC1D5A5C525148695B3DC3A66FBEF9CE241DE64FB1D5C6",
-    "base_gallery_sha256": "AAB788903242EA4BF74A2CD156431AC0CD8B6CB57FD2EE0DDB1D0C0BC3837ED4",
-    "preserved_rows": 3630,
+    "base_manifest_sha256": "002FD5FABCB23E4B607627B9BA87A546F864A66DAA7A30B55DA262893F95C021",
+    "base_gallery_sha256": "B66CEA6C2D2D20DC3ACED0C4D2B06D729F4A7BA32528677AD0C402FB01D4B6E0",
+    "preserved_rows": 3632,
     "appended_rows": 0,
-    "enabled_rows": 3630,
+    "enabled_rows": 3632,
     "inherited_validation": {
       "manifest_path": "inherited/manifest.json",
-      "manifest_sha256": "DF4AD8469B400D0711EC1D5A5C525148695B3DC3A66FBEF9CE241DE64FB1D5C6",
-      "gallery_sha256": "AAB788903242EA4BF74A2CD156431AC0CD8B6CB57FD2EE0DDB1D0C0BC3837ED4",
-      "row_count": 3630,
+      "manifest_sha256": "002FD5FABCB23E4B607627B9BA87A546F864A66DAA7A30B55DA262893F95C021",
+      "gallery_sha256": "B66CEA6C2D2D20DC3ACED0C4D2B06D729F4A7BA32528677AD0C402FB01D4B6E0",
+      "row_count": 3632,
       "scope": "enabled_original_rows_only",
       "array_relation": "EXACT_PREFIX"
     }
@@ -24,9 +24,9 @@
       96
     ],
     "path": "badge_reference_gallery.npz",
-    "sha256": "A6DB05035FC30FD5A75167164A5F4376A7F9331DD0299CA0A6C21910BE213963",
+    "sha256": "293879D5709777D1AAD814DBE7A86EC91898D2776B2715B088E544F7776158F8",
     "visual_group_count": 488,
-    "bytes": 1507013
+    "bytes": 1508487
   },
   "production_handoff": {
     "reason": "private-live target, inherited rows, geometry stress, and authoritative hard negatives passed offline; independent live holdout remains PENDING",
@@ -47,13 +47,13 @@
     "arena_component": "arena_custom_card_embedding",
     "arena_component_manifest_sha256": "4A68FA1F0ABDB44D05B339BB7215B6ECDA1CA56D2AA9D2CD530DA11E1A849021",
     "arena_gallery_sha256": "869695A9E5A6EBEAD54FA3238362EF4A296404AA41315F018CD7A3122BE3550C",
-    "base_manifest_sha256": "48DB15F47759C85E1E4BFF8B37852B2B68862D84B54E4E68060FAA8FDA33BBC0",
-    "base_reference_file_count": 3629,
+    "base_manifest_sha256": "4CE5E445418093026CA4382D4CD80893D907CA96063ACA0132D034165BB6CBF8",
+    "base_reference_file_count": 3631,
     "catalog_license": "BSD-3-Clause",
     "catalog_repository": "https://github.com/gakumas-tools/gakumas-tools",
-    "catalog_revision": "a1b987de04b3f186a8645e7329eea5b9788bc695",
-    "extension_dataset_id": "task095-fixed-badge-152-153",
-    "extension_dataset_manifest_sha256": "01ACBDE94FE04D04CAB3C17BBE4812DB8D511FD5DDC3548BBDACC71CA14C5CFE",
+    "catalog_revision": "21efb81bab8114e8585b79ba24ceb867eb6c7c8c",
+    "extension_dataset_id": "task095-fixed-badge-950-951",
+    "extension_dataset_manifest_sha256": "E763ED98DBA699A7DA3F4395815ECFC511F527B6F3A132F899B7FB6666E0900D",
     "license": "BSD-3-Clause",
     "live_reference_updates": [
       {
@@ -78,13 +78,13 @@
         ]
       }
     ],
-    "reference_file_count": 3630,
+    "reference_file_count": 3632,
     "reference_set_digest_contract": "sha256(base_reference_set_sha256 || public_dataset_id || NUL || public_dataset_revision || NUL || ordered(public_reference_name || NUL || business_id || NUL || visual_group_id || NUL || top_coarse_bytes || reused_green_mask_bytes))",
-    "reference_set_sha256": "139A17147A818F07583D8944AE4FCBC6EF7DE76987EA8FA8E87C27BC16FD4C74",
+    "reference_set_sha256": "2D433C49A06E98F7829326F96FEC20667F58F476944D232B00C0A025889F4FEC",
     "replaced_reference_file_count": 0,
     "repository": "https://github.com/gakumas-tools/gakumas-tools",
-    "retained_reference_file_count": 3629,
-    "revision": "a1b987de04b3f186a8645e7329eea5b9788bc695",
+    "retained_reference_file_count": 3631,
+    "revision": "21efb81bab8114e8585b79ba24ceb867eb6c7c8c",
     "business_card_ids": [
       1,
       2,

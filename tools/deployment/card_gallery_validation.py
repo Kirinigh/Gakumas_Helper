@@ -195,7 +195,7 @@ def _check_catalog(cards, catalog, checked_ids):
         )
 
 
-def _badge_refresh_targets(before, after, names):
+def _badge_refresh_targets(before, after, names, *, adding=False):
     """A fixed-icon refresh cannot change any classification or activate a placeholder."""
     _require({k: v for k, v in before.items() if k != "gallery_coverage"}
              == {k: v for k, v in after.items() if k != "gallery_coverage"}, "badge refresh changed classification")
@@ -204,8 +204,11 @@ def _badge_refresh_targets(before, after, names):
     cards = _cards(after)
     targets = {}
     pairs = set()
+    if adding:
+        _require(len(names) == 2, "additional badge references require a single normal/+ pair")
+    pattern = r"([1-9][0-9]*)[.](v2)[.]png" if adding else r"([1-9][0-9]*)_([1-9][0-9]*)[.]png"
     for name in names:
-        match = re.fullmatch(r"([1-9][0-9]*)_([1-9][0-9]*)[.]png", name)
+        match = re.fullmatch(pattern, name)
         _require(match is not None, "invalid refreshed badge variant")
         bid, suffix = int(match[1]), match[2]
         row = cards.get(bid)
@@ -216,6 +219,35 @@ def _badge_refresh_targets(before, after, names):
     _require(len(pairs) == len(names) and all((i, a, suffix, not grade) in pairs for i, a, suffix, grade in pairs),
              "badge refresh splits a normal/+ variant")
     return targets
+
+
+def _verify_badge_additions(old, new, targets, live_count):
+    """Only insert a complete pair before the live suffix. Retain existing and disabled rows byte for byte."""
+    _require(old.keys() == new.keys() and len(targets) == 2, "additional badge fields or count differ")
+    count = int(old["reference_enabled"].sum())
+    pos = count - live_count
+    _require(0 < pos < count and all(re.fullmatch(r"L[0-9]{4}", n) for n in old["reference_names"][pos:count]),
+             "additional badge references require the retained live suffix")
+    for key, left in old.items():
+        right = new[key]
+        _require(right.shape == (len(left) + 2, *left.shape[1:]) and left.dtype == right.dtype
+                 and right[:pos].tobytes() == left[:pos].tobytes() and right[pos + 2:].tobytes() == left[pos:].tobytes(),
+                 f"additional badge references changed retained {key}")
+    names = new["reference_names"].tolist()
+    _require(len(names) == len(set(names)) and names[pos:pos + 2] == sorted(targets, key=lambda n: targets[n][0]),
+             "additional badge names or order differ")
+    seen = {row.tobytes() for row in old["top_coarse"]}
+    for i in range(pos, pos + 2):
+        bid, native = targets[names[i]]
+        original = np.flatnonzero(old["business_ids"] == bid)
+        _require(len(original) == 1 and old["reference_enabled"][original[0]]
+                 and old["reference_names"][original[0]] == f"{bid}.png"
+                 and old["visual_group_ids"][original[0]] == native
+                 and new["reference_enabled"][i] and new["business_ids"][i] == bid
+                 and new["visual_group_ids"][i] == native, "additional badge identity differs")
+        coarse = new["top_coarse"][i].tobytes()
+        _require(coarse not in seen, "additional badge duplicates existing identity feature")
+        seen.add(coarse)
 
 
 def _verify_refresh_rows(old, new, targets):
@@ -354,7 +386,12 @@ class PriorGalleries:
             _require(not self.appended and not self.activated, "badge refresh cannot change gallery scope")
             if "upgrade_marker_indices" in old and "upgrade_marker_indices" in stored:
                 _verify_refresh_rows(old, stored, {})
-            _verify_refresh_rows(prior_raw, expanded, self.refresh if tag == COMPONENTS[BADGE] else {})
+            if tag == COMPONENTS[BADGE] and "additional_badge_references" in build:
+                prior_badge = json.loads(self.read((Path(rel).parent / "manifest.json").as_posix()))
+                live_count = sum(row["added_reference_count"] for row in prior_badge["source"]["live_reference_updates"])
+                _verify_badge_additions(prior_raw, expanded, self.refresh, live_count)
+            else:
+                _verify_refresh_rows(prior_raw, expanded, self.refresh if tag == COMPONENTS[BADGE] else {})
             return
         if "upgrade_marker_indices" in old and "upgrade_marker_indices" in stored:
             # Retained rows must preserve the indices as well as the pixels.
@@ -535,9 +572,13 @@ def validate_retained_galleries(
     previous = None
     activated = set()
     prev_hash = manifests["card_vision"]["build"].get("retained_classification_sha256")
-    refreshing = "refreshed_badge_references" in manifests[BADGE]["build"]
+    change_fields = {"refreshed_badge_references", "additional_badge_references"}
+    declared = change_fields.intersection(manifests[BADGE]["build"])
+    _require(len(declared) <= 1, "cannot add and replace badge references together")
+    adding = "additional_badge_references" in declared
+    refreshing = bool(declared)
     _require(not refreshing or prev_hash is not None, "badge refresh requires a verified predecessor")
-    _require(all("refreshed_badge_references" not in manifests[key]["build"] for key in COMPONENTS if key != BADGE),
+    _require(all(change_fields.isdisjoint(manifests[key]["build"]) for key in COMPONENTS if key != BADGE),
              "badge refresh metadata on an embedding component")
     if prev_hash is not None:
         read = _baseline_reader(assets, baseline, prev_hash)
@@ -546,7 +587,8 @@ def validate_retained_galleries(
         old_disabled = _disabled(old_cards)
         refreshed = None
         if refreshing:
-            refreshed = _badge_refresh_targets(old_index, index, manifests[BADGE]["build"]["refreshed_badge_references"])
+            field, = declared
+            refreshed = _badge_refresh_targets(old_index, index, manifests[BADGE]["build"][field], adding=adding)
         else:
             activated = _check_transition(old_cards, cards, disabled)
         appended = tuple(bid for bid in cards if bid not in old_cards)
@@ -677,6 +719,10 @@ def validate_retained_galleries(
             if badge:
                 source = manifest["source"]
                 inner = _json(_file(root, "inherited/manifest.json"))["source"]
+                if adding:
+                    _require(inner["base_reference_file_count"] == prior["build"]["enabled_rows"] + 2
+                             - sum(row["added_reference_count"] for row in inner["live_reference_updates"]),
+                             "additional badge references have an inconsistent fixed parent count")
                 _require(source["live_reference_updates"] == prior["source"]["live_reference_updates"]
                          and source["extension_dataset_manifest_sha256"] != prior["source"]["extension_dataset_manifest_sha256"]
                          and all(source.get(k) and source[k] == parent["source"].get(k) == inner.get(k) for k in

@@ -445,6 +445,50 @@ def test_refresh_declaration_requires_the_same_catalog_and_paired_role():
         gallery._check_transition(rows, rows, [4, 5])
 
 
+def test_additional_badge_requires_exactly_one_existing_native_pair_and_a_distinct_view():
+    _, rows = _classification()
+    for bid in (2, 3):
+        rows[bid].update(asset_id="art", internal_id="card", upgraded=bid == 3)
+    index = {"cards": list(rows.values())}
+    names = ["2.v2.png", "3.v2.png"]
+    targets = gallery._badge_refresh_targets(index, index, names, adding=True)
+    assert targets == {"2.v2.png": (2, "card"), "3.v2.png": (3, "card")}
+    for bad in (names[:1], names * 2, names[::-1], ["2_1.png", "3_1.png"], ["2.png", "3.png"],
+                ["2.v2.png", "3.v3.png"], ["4.v2.png", "5.v2.png"]):
+        with pytest.raises(gallery.GalleryValidationError):
+            gallery._badge_refresh_targets(index, index, bad, adding=True)
+    with pytest.raises(gallery.GalleryValidationError):
+        gallery._badge_refresh_targets(index, index, names)
+    rows[3]["asset_id"] = "other"
+    with pytest.raises(gallery.GalleryValidationError, match="normal/"):
+        gallery._badge_refresh_targets(index, index, names, adding=True)
+
+
+def test_additional_badge_preserves_every_original_including_disabled_and_live_rows():
+    old = dict(business_ids=np.array([2, 3, 1, 4]), visual_group_ids=np.array(["pair", "pair", "live", "held"]),
+               reference_names=np.array(["2.png", "3.png", "L0001", "T0004"], dtype="U12"),
+               reference_enabled=np.array([True, True, True, False]),
+               top_coarse=np.zeros((4, 8, 16, 3), np.uint8), green_masks=np.zeros((4, 96, 96), np.uint8))
+    old["top_coarse"][0] = 15
+    new = {key: v[[0, 1, 0, 1, 2, 3]] for key, v in old.items()}
+    new["reference_names"][2:4] = ["2.v2.png", "3.v2.png"]
+    new["top_coarse"][2], new["top_coarse"][3] = 9, 10
+    names = {"2.v2.png": (2, "pair"), "3.v2.png": (3, "pair")}
+    gallery._verify_badge_additions(old, new, names, 1)
+    with pytest.raises(gallery.GalleryValidationError):
+        gallery._verify_badge_additions(old, new, names, 2)
+    for key, index, value in (("business_ids", 3, 2), ("visual_group_ids", 2, "live"),
+                              ("reference_names", 2, "3.v2.png"), ("reference_enabled", 3, False),
+                              ("reference_enabled", 5, True), ("green_masks", 0, 1), ("top_coarse", 5, 1),
+                              ("top_coarse", 2, 15), ("top_coarse", 3, 9), ("reference_names", 4, "L0002")):
+        bad = copy.deepcopy(new)
+        bad[key][index] = value
+        with pytest.raises(gallery.GalleryValidationError):
+            gallery._verify_badge_additions(old, bad, names, 1)
+    with pytest.raises(gallery.GalleryValidationError):
+        gallery._verify_badge_additions(old, {key: arr[:-1] for key, arr in new.items()}, names, 1)
+
+
 def test_refresh_cannot_hide_changes_to_a_mask_embedding_or_neighbor():
     before = dict(business_ids=np.array([2, 3, 2, 4]), reference_enabled=np.array([True, True, True, False]),
                   visual_group_ids=np.array(["card"] * 3 + ["held"]), reference_names=np.array(["2_7.png", "3_7.png", "2.png", "T0004"]),

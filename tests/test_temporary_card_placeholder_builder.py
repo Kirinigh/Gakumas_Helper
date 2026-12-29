@@ -280,6 +280,49 @@ def test_badge_refresh_is_separate_from_suffix_or_activation(tmp_path):
     assert not args["output"].exists()
 
 
+def test_extra_fixed_pair_cannot_also_refresh_existing_references(tmp_path):
+    args = disabled_suffix_args(tmp_path)
+    args["badge_addition_manifest"] = tmp_path / "additional.json"
+    with pytest.raises(ValueError, match="unchanged catalog"):
+        TOOL.build(**args)
+    args["badge_refresh_manifest"] = tmp_path / "replacement.json"
+    with pytest.raises(ValueError, match="add and replace"):
+        TOOL.build(**args)
+    assert not args["output"].exists()
+
+
+def test_additional_badges_verify_both_new_pngs_and_keep_the_live_and_disabled_suffixes():
+    from types import SimpleNamespace
+
+    old = dict(business_ids=np.array([1, 2, 7, 8]), visual_group_ids=np.array(["pair", "pair", "live", "held"]),
+               reference_names=np.array(["1.png", "2.png", "L0001", "T0008"], dtype="U12"),
+               top_coarse=np.zeros((4, 8, 16, 3), np.uint8), green_masks=np.zeros((4, 96, 96), np.uint8),
+               reference_enabled=np.array([True, True, True, False]))
+    old["top_coarse"][2:] = 17
+    proof = dict(arrays=old, flags=old["reference_enabled"], ids=old["business_ids"],
+                 manifest={"source": {"live_reference_updates": [{"added_reference_count": 1}]}})
+    current = {key: old[key][[0, 1, 0, 1, 2]] for key in TOOL.REFERENCE_KEYS}
+    names = ["1.v2.png", "2.v2.png"]
+    current["reference_names"][2:4] = names
+    current["top_coarse"][2], current["top_coarse"][3] = 3, 4
+    current["green_masks"][2] = 1
+    extra = [SimpleNamespace(reference_name=name, business_id=i + 1, visual_group_id="pair",
+                             top_coarse=current["top_coarse"][i + 2].copy(),
+                             green_mask=current["green_masks"][i + 2].copy()) for i, name in enumerate(names)]
+    assert TOOL.verify_extra_badge_rows(current, proof, extra) == names
+    result = TOOL.append_retained_disabled(current, proof, [{"id": 8}])
+    for key in old:
+        assert result[key][[0, 1, 4, 5]].tobytes() == old[key].tobytes()
+    assert result["reference_enabled"].tolist() == [True] * 5 + [False]
+    for field, pos, value in (("reference_names", 2, "1_2.png"), ("top_coarse", 3, 3),
+                              ("top_coarse", 0, 11), ("green_masks", 2, 0), ("business_ids", 3, 1),
+                              ("visual_group_ids", 3, "live"), ("green_masks", 4, 1)):
+        changed = {key: arr.copy() for key, arr in current.items()}
+        changed[field][pos] = value
+        with pytest.raises(ValueError, match="additional badge"):
+            TOOL.verify_extra_badge_rows(changed, proof, extra)
+
+
 def test_refresh_reproduces_only_existing_paired_png_features():
     from types import SimpleNamespace
 

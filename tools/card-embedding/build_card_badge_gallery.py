@@ -14,7 +14,7 @@ import hashlib
 import argparse
 from typing import Any
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import replace, dataclass
 from collections.abc import Mapping
 
 import cv2
@@ -407,6 +407,43 @@ def _extension_references(
         )
     references.sort(key=lambda item: _class_key(item.class_name))
     return manifest, tuple(references)
+
+
+def additional_fixed_pair(manifest_path, extension, references, base):
+    """Keep the original single-icon normal/+ pair and add one verified view of each."""
+    _source_provenance(extension["sources"]["fixed_icons"], label="additional fixed icons")
+    mapping = extension["mapping"]
+    path = _resolve_inside(manifest_path.parent, mapping["crosswalk_path"], label="additional crosswalk")
+    _verified_file(path, mapping["crosswalk_sha256"], label="additional crosswalk")
+    rows = json.loads(path.read_bytes())
+    by_id = {row["business_id"]: row for row in rows}
+    if (
+        len(references) != 2 or len(rows) != 2 or len(by_id) != 2
+        or {ref.business_id for ref in references} != set(by_id)
+        or {row["upgrade_count"] for row in rows} != {0, 1}
+        or len({row["asset_id"] for row in rows}) != 1
+        or len({row["internal_id"] for row in rows}) != 1
+    ):
+        raise BadgeGalleryBuildError("additional references need one native normal/+ pair")
+    seen = {row.tobytes() for row in base["top_coarse"]}
+    additions = []
+    for ref in references:
+        bid = ref.business_id
+        row = by_id[bid]
+        pos = np.flatnonzero(base["business_ids"] == bid)
+        if (
+            len(pos) != 1 or ref.class_name != str(bid) or ref.reference_name != f"{bid}.png"
+            or base["reference_names"][pos[0]] != ref.reference_name
+            or base["visual_group_ids"][pos[0]] != ref.visual_group_id
+            or row["internal_id"] != ref.visual_group_id or not row["asset_id"]
+            or row["is_character_asset"] is not False or type(row["upgrade_count"]) is not int
+        ):
+            raise BadgeGalleryBuildError("additional fixed pair must match existing non-character identities")
+        if ref.top_coarse.tobytes() in seen:
+            raise BadgeGalleryBuildError("additional fixed view duplicates an existing identity feature")
+        seen.add(ref.top_coarse.tobytes())
+        additions.append(replace(ref, reference_name=f"{bid}.v2.png"))
+    return tuple(additions)
 
 
 def _updated_shared_runtime(
@@ -1434,6 +1471,7 @@ def build_badge_gallery(
     output_dir: Path,
     extension_manifest: Path | None = None,
     live_reference_manifest: Path | None = None,
+    append_fixed_pair: bool = False,
 ) -> dict[str, Any]:
     """Build one atomic badge-gallery update while preserving unaffected rows."""
 
@@ -1447,6 +1485,8 @@ def build_badge_gallery(
             "exactly one extension or private live reference manifest is required"
         )
     if live_reference_manifest is not None:
+        if append_fixed_pair:
+            raise BadgeGalleryBuildError("additional fixed views require an extension dataset")
         return _build_live_badge_gallery(
             base_component_root=base_component_root,
             arena_component_root=arena_component_root,
@@ -1486,12 +1526,22 @@ def build_badge_gallery(
             "official extension would replace live-reference lineage without an "
             f"explicit retirement contract: {replaced_live_ids}"
         )
+    if append_fixed_pair:
+        if any(extension_ids.intersection(pair) for pair in base_manifest["runtime"].get("provisional_shared_pairs", [])):
+            raise BadgeGalleryBuildError("additional fixed views cannot change provisional shared identities")
+        references = additional_fixed_pair(extension_manifest, extension, references, base)
+    replaced_ids = frozenset() if append_fixed_pair else extension_ids
+    if any(
+        int(bid) in replaced_ids and str(name).endswith(".v2.png")
+        for bid, name in zip(base["business_ids"], base["reference_names"], strict=True)
+    ):
+        raise BadgeGalleryBuildError("replacement would retire an additional fixed view")
     retained_mask = np.asarray(
-        [int(value) not in extension_ids for value in base["business_ids"]],
+        [int(value) not in replaced_ids for value in base["business_ids"]],
         dtype=bool,
     )
     retained = {name: values[retained_mask] for name, values in base.items()}
-    retained_ids = base_ids - extension_ids
+    retained_ids = base_ids - replaced_ids
     if retained_ids.union(extension_ids) != frozenset(group_by_id):
         missing = sorted(frozenset(group_by_id) - retained_ids - extension_ids)
         surplus = sorted((retained_ids | extension_ids) - frozenset(group_by_id))
@@ -1528,7 +1578,7 @@ def build_badge_gallery(
     retained_output_indices: list[int] = []
     used_new_indices: set[int] = set()
     for index, (name, raw_id) in enumerate(zip(base_names, base["business_ids"], strict=True)):
-        if int(raw_id) not in extension_ids:
+        if int(raw_id) not in replaced_ids:
             retained_output_indices.append(len(ordered_indices))
             ordered_indices.append(index)
             continue
@@ -1758,6 +1808,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--arena-component-root", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--extension-manifest", type=Path)
+    parser.add_argument("--append-fixed-pair", action="store_true",
+                        help="Add a second view to an existing normal/+ pair without replacing either original")
     source.add_argument("--live-reference-manifest", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
     return parser
@@ -1770,6 +1822,7 @@ def main() -> int:
         arena_component_root=args.arena_component_root,
         extension_manifest=args.extension_manifest,
         live_reference_manifest=args.live_reference_manifest,
+        append_fixed_pair=args.append_fixed_pair,
         output_dir=args.output_dir,
     )
     print(json.dumps(manifest, ensure_ascii=True, sort_keys=True))

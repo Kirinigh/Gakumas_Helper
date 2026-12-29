@@ -8,14 +8,14 @@
   },
   "components": {
     "base": {
-      "gallery_sha256": "C116D161E05AB0F1592076FEEA37D10ED99E37423B10DA95B27930AC5A736853",
-      "manifest_sha256": "48DB15F47759C85E1E4BFF8B37852B2B68862D84B54E4E68060FAA8FDA33BBC0",
-      "reference_row_count": 3629
+      "gallery_sha256": "C212BD80F78C42F7BA35FB56C683C05375A13513665CFD9D2D2B13FC48E84F3C",
+      "manifest_sha256": "4CE5E445418093026CA4382D4CD80893D907CA96063ACA0132D034165BB6CBF8",
+      "reference_row_count": 3631
     },
     "candidate": {
-      "gallery_sha256": "AAB788903242EA4BF74A2CD156431AC0CD8B6CB57FD2EE0DDB1D0C0BC3837ED4",
-      "manifest_sha256": "3D58A3A55953124CC3C025ED16479A414FDC1497091EAD0AA5C19FEDA479E0DF",
-      "reference_row_count": 3630
+      "gallery_sha256": "B66CEA6C2D2D20DC3ACED0C4D2B06D729F4A7BA32528677AD0C402FB01D4B6E0",
+      "manifest_sha256": "08DB10EF16626610ED7186101F7071FC328AC08890D857CEC8B78A1498F3953A",
+      "reference_row_count": 3632
     }
   },
   "confusion": {
@@ -57,7 +57,7 @@
   "gates": {
     "append_only_five_array_prefix": {
       "appended_prototype_count": 1,
-      "inherited_row_count": 3629,
+      "inherited_row_count": 3631,
       "status": "PASS"
     },
     "authoritative_hard_negative_blind_test": {
@@ -124,7 +124,7 @@
         "minimum_top_error": 0.0
       },
       "preexisting_same_group_business_alias_count": 5,
-      "sample_count": 3629,
+      "sample_count": 3631,
       "status": "PASS",
       "wrong_visual_group_count": 0
     },

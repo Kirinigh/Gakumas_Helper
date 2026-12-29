@@ -14,6 +14,7 @@ to stdout is for the build review only. These inputs do not grant distribution r
 import io
 import re
 import json
+import time
 import hashlib
 import zipfile
 import argparse
@@ -296,7 +297,19 @@ def deliver(files, output: Path, verify: bool):
         staged.mkdir()
         for name, data in files.items():
             (staged / name).write_bytes(data)
-        staged.rename(output)
+        # Match the offline badge builder's bounded Windows retry. Keep this
+        # Pillow-only tool independent of the recognition runtime and OpenCV.
+        for attempt in range(3):
+            if output.exists() or output.is_symlink():
+                raise FileExistsError(output)
+            try:
+                staged.rename(output)
+                return
+            except PermissionError as error:
+                if (getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 2
+                        or not staged.is_dir() or output.exists()):
+                    raise
+                time.sleep(0.1 * (attempt + 1))
 
 
 def _usage(reports):

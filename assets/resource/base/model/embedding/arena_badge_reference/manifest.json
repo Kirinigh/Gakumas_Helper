@@ -1,8 +1,12 @@
 {
   "build": {
+    "additional_badge_references": [
+      "950.v2.png",
+      "951.v2.png"
+    ],
     "appended_rows": 28,
-    "base_gallery_sha256": "A6DB05035FC30FD5A75167164A5F4376A7F9331DD0299CA0A6C21910BE213963",
-    "base_manifest_sha256": "C8F9030EC1CB5EA86D8908C0FB0F7354418917F74CB807835E1728C0C349C796",
+    "base_gallery_sha256": "293879D5709777D1AAD814DBE7A86EC91898D2776B2715B088E544F7776158F8",
+    "base_manifest_sha256": "346D58C63ADB8747FA35F1A99E9F4EC13708E7A650BBBE405F0B0D6A34E66DAB",
     "current_catalog_source": {
       "repository": "https://github.com/gakumas-tools/gakumas-tools",
       "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
@@ -10,52 +14,24 @@
     },
     "enabled_parent_validation": {
       "array_relation": "EXACT_PREFIX",
-      "gallery_sha256": "A6DB05035FC30FD5A75167164A5F4376A7F9331DD0299CA0A6C21910BE213963",
+      "gallery_sha256": "293879D5709777D1AAD814DBE7A86EC91898D2776B2715B088E544F7776158F8",
       "manifest_path": "inherited-manifest.json",
-      "manifest_sha256": "C8F9030EC1CB5EA86D8908C0FB0F7354418917F74CB807835E1728C0C349C796",
-      "row_count": 3630,
+      "manifest_sha256": "346D58C63ADB8747FA35F1A99E9F4EC13708E7A650BBBE405F0B0D6A34E66DAB",
+      "row_count": 3632,
       "scope": "enabled_original_rows_only"
     },
-    "enabled_rows": 3630,
+    "enabled_rows": 3632,
     "inherited_validation": {
       "array_relation": "EXACT_PREFIX",
-      "gallery_sha256": "AAB788903242EA4BF74A2CD156431AC0CD8B6CB57FD2EE0DDB1D0C0BC3837ED4",
+      "gallery_sha256": "B66CEA6C2D2D20DC3ACED0C4D2B06D729F4A7BA32528677AD0C402FB01D4B6E0",
       "manifest_path": "inherited/manifest.json",
-      "manifest_sha256": "DF4AD8469B400D0711EC1D5A5C525148695B3DC3A66FBEF9CE241DE64FB1D5C6",
-      "row_count": 3630,
+      "manifest_sha256": "002FD5FABCB23E4B607627B9BA87A546F864A66DAA7A30B55DA262893F95C021",
+      "row_count": 3632,
       "scope": "enabled_original_rows_only"
     },
     "mode": "GALLERY_ONLY_NO_TRAINING",
-    "preserved_rows": 3630,
-    "refreshed_badge_references": [
-      "152_1.png",
-      "152_10.png",
-      "152_11.png",
-      "152_12.png",
-      "152_13.png",
-      "152_2.png",
-      "152_3.png",
-      "152_4.png",
-      "152_5.png",
-      "152_6.png",
-      "152_7.png",
-      "152_8.png",
-      "152_9.png",
-      "153_1.png",
-      "153_10.png",
-      "153_11.png",
-      "153_12.png",
-      "153_13.png",
-      "153_2.png",
-      "153_3.png",
-      "153_4.png",
-      "153_5.png",
-      "153_6.png",
-      "153_7.png",
-      "153_8.png",
-      "153_9.png"
-    ],
-    "retained_classification_sha256": "EE268A8CC5FB967184F7776582B675A1D714B7465EE1744D9EB3856B4BEF0EC2",
+    "preserved_rows": 3632,
+    "retained_classification_sha256": "335EA393CE6F8ED58521CD8FF86DFF60A4F54C7721916AAE68ABFC601A1270F2",
     "retained_disabled_reference_proof": {
       "disabled_business_ids": [
         942,
@@ -1040,8 +1016,8 @@
         954,
         955
       ],
-      "gallery_sha256": "8B4A6ADE9E96DAEC477FE5E75A0A084A7A51B0AD1B335C3EC98013A9E9BD36D4",
-      "manifest_sha256": "4367197778A883EA58AEFC83CDE88B0E3540C61ACB79B2BB45F492EA5992C75F",
+      "gallery_sha256": "F8094385939351B67F20EB48A736E8233141BED44E2CF951DD55B23FA2911AD0",
+      "manifest_sha256": "8A17065E4FA08F6C11847CFA45A6AF8E5CA0BCA7CDFBC62987AD8CE1B1AEFD5B",
       "rule_version": "temporary-placeholder-reference-v1"
     },
     "tool_contract": "task095-temporary-placeholder-append-v1"
@@ -1049,13 +1025,13 @@
   "component": "task410_arena_card_reference",
   "gallery": {
     "business_card_id_count": 979,
-    "bytes": 1508224,
+    "bytes": 1509702,
     "normalization_size": [
       96,
       96
     ],
     "path": "badge_reference_gallery.npz",
-    "sha256": "F8094385939351B67F20EB48A736E8233141BED44E2CF951DD55B23FA2911AD0",
+    "sha256": "6729E5E1DEF5A84489E9A8B4113F927B78AB5D8AD8F621B61EE6E73C3F0C3E7A",
     "visual_group_count": 502
   },
   "production_handoff": {
@@ -1104,10 +1080,10 @@
   "source": {
     "added_reference_file_count": 1,
     "arena_component": "arena_custom_card_embedding",
-    "arena_component_manifest_sha256": "9F89757E17E2A630CC145076166569897D1E672ABCE31B3286111561989718B6",
+    "arena_component_manifest_sha256": "96D7D87D3CE5849047BA6273FF1D04232884A8EC238BDD50AC032AFBEA0F336B",
     "arena_gallery_sha256": "7F2035776BBF5FA7F87E4D174DCF8AC70ECBDD09F8D898A482CBBCA71127CC72",
-    "base_manifest_sha256": "48DB15F47759C85E1E4BFF8B37852B2B68862D84B54E4E68060FAA8FDA33BBC0",
-    "base_reference_file_count": 3629,
+    "base_manifest_sha256": "4CE5E445418093026CA4382D4CD80893D907CA96063ACA0132D034165BB6CBF8",
+    "base_reference_file_count": 3631,
     "business_card_id_count": 979,
     "business_card_id_max": 979,
     "business_card_id_min": 1,
@@ -2095,9 +2071,9 @@
     ],
     "catalog_license": "BSD-3-Clause",
     "catalog_repository": "https://github.com/gakumas-tools/gakumas-tools",
-    "catalog_revision": "a1b987de04b3f186a8645e7329eea5b9788bc695",
-    "extension_dataset_id": "task095-fixed-badge-152-153",
-    "extension_dataset_manifest_sha256": "01ACBDE94FE04D04CAB3C17BBE4812DB8D511FD5DDC3548BBDACC71CA14C5CFE",
+    "catalog_revision": "21efb81bab8114e8585b79ba24ceb867eb6c7c8c",
+    "extension_dataset_id": "task095-fixed-badge-950-951",
+    "extension_dataset_manifest_sha256": "E763ED98DBA699A7DA3F4395815ECFC511F527B6F3A132F899B7FB6666E0900D",
     "inherited_source_domain": null,
     "license": "BSD-3-Clause",
     "live_reference_updates": [
@@ -2123,13 +2099,13 @@
         ]
       }
     ],
-    "reference_file_count": 3658,
+    "reference_file_count": 3660,
     "reference_set_digest_contract": "sha256(base_reference_set_sha256 || public_dataset_id || NUL || public_dataset_revision || NUL || ordered(public_reference_name || NUL || business_id || NUL || visual_group_id || NUL || top_coarse_bytes || reused_green_mask_bytes))",
-    "reference_set_sha256": "139A17147A818F07583D8944AE4FCBC6EF7DE76987EA8FA8E87C27BC16FD4C74",
+    "reference_set_sha256": "2D433C49A06E98F7829326F96FEC20667F58F476944D232B00C0A025889F4FEC",
     "replaced_reference_file_count": 0,
     "repository": "https://github.com/gakumas-tools/gakumas-tools",
-    "retained_reference_file_count": 3629,
-    "revision": "a1b987de04b3f186a8645e7329eea5b9788bc695",
+    "retained_reference_file_count": 3631,
+    "revision": "21efb81bab8114e8585b79ba24ceb867eb6c7c8c",
     "source_domain": "INHERITED_REFERENCES_WITH_EXCLUDED_TEMPORARY_PLACEHOLDERS",
     "temporary_placeholders": {
       "business_ids": [

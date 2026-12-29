@@ -301,9 +301,9 @@ def validate_replacements(replaced, cards, proof, sources):
                         "replacement upgrade state differs from classification")
 
 
-def verified_badge_refresh(dataset, source, proof, cards):
+def verified_badge_refresh(dataset, source, proof, cards, *, add_pair=False):
     """Recompute named PNG features before allowing a change to any enabled row."""
-    from build_card_badge_gallery import _extension_references
+    from build_card_badge_gallery import _extension_references, additional_fixed_pair
 
     root, manifest, arrays = source
     original = proof["manifest"]
@@ -328,7 +328,36 @@ def verified_badge_refresh(dataset, source, proof, cards):
         require(row["internal_id"] == card["internal_id"] and row["asset_id"] == card["asset_id"]
                 and row["catalog_name"] == card["name"] and row["upgrade_count"] == int(card["upgraded"]),
                 "badge refresh native binding differs")
+    if add_pair:
+        extra = additional_fixed_pair(dataset, extension, refs, proof["arrays"])
+        return verify_extra_badge_rows(arrays, proof, extra)
     return verify_badge_rows(arrays, proof, cards, refs)
+
+
+def verify_extra_badge_rows(arrays, proof, extra):
+    """Insert just the new fixed pair immediately before the verified live prototypes."""
+    old = proof["arrays"]
+    names = old["reference_names"][proof["flags"]].tolist()
+    live = sum(batch["added_reference_count"] for batch in proof["manifest"]["source"]["live_reference_updates"])
+    start = len(names) - live
+    require(0 < live < len(names) and all(re.fullmatch(r"L[0-9]{4}", n) for n in names[start:]),
+            "additional badge pair requires a retained live suffix")
+    suffix = [ref.reference_name for ref in extra]
+    require(len(suffix) == 2 and arrays["reference_names"].tolist() == names[:start] + suffix + names[start:],
+            "additional badge pair changed original name order or count")
+    for field in REFERENCE_KEYS:
+        data = arrays[field]
+        before = old[field][proof["flags"]]
+        require(data.dtype == before.dtype and data.shape == (len(before) + 2, *before.shape[1:])
+                and data[:start].tobytes() == before[:start].tobytes()
+                and data[start + 2:].tobytes() == before[start:].tobytes(),
+                f"additional badge pair changed retained {field}")
+    for i, ref in enumerate(extra, start):
+        require(arrays["business_ids"][i] == ref.business_id and arrays["visual_group_ids"][i] == ref.visual_group_id
+                and np.array_equal(arrays["top_coarse"][i], ref.top_coarse)
+                and np.array_equal(arrays["green_masks"][i], ref.green_mask),
+                "additional badge owner or feature differs from verified PNG")
+    return suffix
 
 
 def verify_badge_rows(arrays, proof, cards, refs):
@@ -596,7 +625,7 @@ def classification(old, rows, groups, components, catalog_source, image_sha, *, 
     return result
 
 
-def build(*, catalog, accepted_catalog, classification_path, base_root, arena_root, badge_root, output, catalog_revision, decoded_master=None, embedder_factory=OnnxCardEmbedder, retained_placeholder_roots=None, retained_classification_path=None, retained_catalog=None, badge_refresh_manifest=None, catalog_repository="https://github.com/gakumas-tools/gakumas-tools"):
+def build(*, catalog, accepted_catalog, classification_path, base_root, arena_root, badge_root, output, catalog_revision, decoded_master=None, embedder_factory=OnnxCardEmbedder, retained_placeholder_roots=None, retained_classification_path=None, retained_catalog=None, badge_refresh_manifest=None, badge_addition_manifest=None, catalog_repository="https://github.com/gakumas-tools/gakumas-tools"):
     require(re.fullmatch(r"[0-9a-f]{40}", catalog_revision), "catalog revision must be a frozen commit")
     catalog, accepted_catalog, classification_path = map(Path, (catalog, accepted_catalog, classification_path))
     output = Path(output).resolve()
@@ -608,11 +637,14 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         inputs.extend(map(Path, retained_placeholder_roots))
     if retained_classification_path is not None:
         inputs.append(Path(retained_classification_path))
-    refresh = badge_refresh_manifest is not None
+    adding = badge_addition_manifest is not None
+    require(not adding or badge_refresh_manifest is None, "cannot add and replace badge references together")
+    dataset = badge_addition_manifest if adding else badge_refresh_manifest
+    refresh = dataset is not None
     if refresh:
         require(retained_placeholder_roots is not None and retained_catalog is None and decoded_master is None,
                 "badge refresh requires only retained parents and an unchanged catalog")
-        inputs.append(Path(badge_refresh_manifest))
+        inputs.append(Path(dataset))
     if retained_catalog is not None:
         require(retained_placeholder_roots is not None, "retained catalog requires parent component proofs")
         inputs.append(Path(retained_catalog))
@@ -726,7 +758,9 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         for (root, _, _), proof in zip(sources[:2], proofs[:2], strict=True):
             require(sha(root / "manifest.json") == proof["manifest"]["build"]["base_manifest_sha256"],
                     "badge refresh changed an embedding parent")
-        badge_updates = verified_badge_refresh(Path(badge_refresh_manifest), sources[2], proofs[2], current_cards)
+        verified = verified_badge_refresh(Path(dataset), sources[2], proofs[2], current_cards, add_pair=adding)
+        if not adding:
+            badge_updates = verified
     if preserved:
         coverage_rows = old["gallery_coverage"]
         coverage = {row["component"]: row for row in coverage_rows}
@@ -767,6 +801,8 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
             badge_updates=badge_updates if name == "badge-reference" else None,
         )
         if proofs is not None:
+            if adding and name == "badge-reference":
+                manifest["build"]["additional_badge_references"] = sorted(verified)
             manifest["build"]["retained_classification_sha256"] = sha(retained_classification_path)
             manifest["build"]["current_catalog_source"] = catalog_source
             for ref in manifest["source"]["temporary_placeholders"]["references"]:
@@ -795,6 +831,7 @@ def main():
     parser.add_argument("--retained-placeholder-roots", action="append", type=Path)
     parser.add_argument("--retained-classification-path", type=Path)
     parser.add_argument("--retained-catalog", type=Path, help="Bound full parent catalog for disabled-only suffixes")
+    parser.add_argument("--badge-addition-manifest", type=Path, help="Additional fixed views for an existing normal/+ pair")
     parser.add_argument("--badge-refresh-manifest", type=Path, help="Verified fixed PNG dataset for paired, existing badge variants only")
     parser.add_argument("--catalog-repository", default="https://github.com/gakumas-tools/gakumas-tools")
     args = parser.parse_args()

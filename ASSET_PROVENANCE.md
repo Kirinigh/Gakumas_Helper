@@ -276,3 +276,4 @@ The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF4
 ## 技能卡强化标记补充
 
 - 152 和 153「届いて！」按 [gakumas-tools #952](https://github.com/gakumas-tools/gakumas-tools/pull/952) 及 [gk-img #55](https://github.com/gakumas-tools/gk-img/pull/55) 的角色图更新普通、强化各 13 份标记参考。两种等级共用原生技能卡编号。
+- 950 和 951「皆さんを夢中に（輝）」保留 [原图配对](https://github.com/gakumas-tools/gakumas-tools/pull/926)，追加 [新参考](https://github.com/gakumas-tools/gakumas-tools/pull/970)，普通与强化各一份。两组均关联原有业务编号。仅更新识别用数值参考和对应清单，未添加原始截图、模型权重或新的业务编号。游戏图像及其内容的权利归各自权利人所有。

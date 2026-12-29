@@ -19,7 +19,7 @@
     },
     "mode": "GALLERY_ONLY_NO_TRAINING",
     "preserved_rows": 8573,
-    "retained_classification_sha256": "EE268A8CC5FB967184F7776582B675A1D714B7465EE1744D9EB3856B4BEF0EC2",
+    "retained_classification_sha256": "335EA393CE6F8ED58521CD8FF86DFF60A4F54C7721916AAE68ABFC601A1270F2",
     "retained_disabled_reference_proof": {
       "disabled_business_ids": [
         942,
@@ -1005,7 +1005,7 @@
         955
       ],
       "gallery_sha256": "B8FA48C8C4D730DAA546D9D26AB4AC92569757C925D100407E96D3CD2BB13020",
-      "manifest_sha256": "7302A40212738DF98B12C36BE38182D509FA85CF4C0824B8830BE208ACDE8674",
+      "manifest_sha256": "BDFF6DD04394CFB82BAA96DBE0C7693AC35F6DEA8FA7246E4FC43A70BA4078DA",
       "rule_version": "temporary-placeholder-reference-v1"
     },
     "tool_contract": "task095-temporary-placeholder-append-v1"

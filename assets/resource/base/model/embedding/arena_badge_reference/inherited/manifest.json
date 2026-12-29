@@ -13,7 +13,7 @@
   "component": "task410_arena_card_reference",
   "evaluation": {
     "path": "hard_negative_evaluation.json",
-    "sha256": "FADA7ADBFDBE4BC12DF9934F94986CB6261BB31DDC7CFED05DAB8453090D0BAD",
+    "sha256": "65EF03B55C137963C2428B4C254AA8E6DE21225C2F268E5108A65BD61F56ED09",
     "status": "PASS",
     "tool_contract": "task095-card-badge-hard-negative-evaluation-v1"
   },
@@ -24,7 +24,7 @@
       96
     ],
     "path": "badge_reference_gallery.npz",
-    "sha256": "AAB788903242EA4BF74A2CD156431AC0CD8B6CB57FD2EE0DDB1D0C0BC3837ED4",
+    "sha256": "B66CEA6C2D2D20DC3ACED0C4D2B06D729F4A7BA32528677AD0C402FB01D4B6E0",
     "visual_group_count": 488
   },
   "production_handoff": {
@@ -44,13 +44,13 @@
     "arena_component": "arena_custom_card_embedding",
     "arena_component_manifest_sha256": "D7A4340083FA1C22206AF03C39436DB447B8F5D983D3B5713904F6BD0632FF5A",
     "arena_gallery_sha256": "57F3AE1404B425D2E17B1FCF51D671CA957F9EFBB422465CA00CA8CF2EDD71D6",
-    "base_manifest_sha256": "48DB15F47759C85E1E4BFF8B37852B2B68862D84B54E4E68060FAA8FDA33BBC0",
-    "base_reference_file_count": 3629,
+    "base_manifest_sha256": "4CE5E445418093026CA4382D4CD80893D907CA96063ACA0132D034165BB6CBF8",
+    "base_reference_file_count": 3631,
     "catalog_license": "BSD-3-Clause",
     "catalog_repository": "https://github.com/gakumas-tools/gakumas-tools",
-    "catalog_revision": "a1b987de04b3f186a8645e7329eea5b9788bc695",
-    "extension_dataset_id": "task095-fixed-badge-152-153",
-    "extension_dataset_manifest_sha256": "01ACBDE94FE04D04CAB3C17BBE4812DB8D511FD5DDC3548BBDACC71CA14C5CFE",
+    "catalog_revision": "21efb81bab8114e8585b79ba24ceb867eb6c7c8c",
+    "extension_dataset_id": "task095-fixed-badge-950-951",
+    "extension_dataset_manifest_sha256": "E763ED98DBA699A7DA3F4395815ECFC511F527B6F3A132F899B7FB6666E0900D",
     "license": "BSD-3-Clause",
     "live_reference_updates": [
       {
@@ -75,12 +75,12 @@
         ]
       }
     ],
-    "reference_file_count": 3630,
+    "reference_file_count": 3632,
     "reference_set_digest_contract": "sha256(base_reference_set_sha256 || public_dataset_id || NUL || public_dataset_revision || NUL || ordered(public_reference_name || NUL || business_id || NUL || visual_group_id || NUL || top_coarse_bytes || reused_green_mask_bytes))",
-    "reference_set_sha256": "139A17147A818F07583D8944AE4FCBC6EF7DE76987EA8FA8E87C27BC16FD4C74",
+    "reference_set_sha256": "2D433C49A06E98F7829326F96FEC20667F58F476944D232B00C0A025889F4FEC",
     "replaced_reference_file_count": 0,
     "repository": "https://github.com/gakumas-tools/gakumas-tools",
-    "retained_reference_file_count": 3629,
-    "revision": "a1b987de04b3f186a8645e7329eea5b9788bc695"
+    "retained_reference_file_count": 3631,
+    "revision": "21efb81bab8114e8585b79ba24ceb867eb6c7c8c"
   }
 }

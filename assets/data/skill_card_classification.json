@@ -26107,7 +26107,7 @@
   "gallery_coverage": [
     {
       "component": "skill-base",
-      "manifest_sha256": "286DCF98CB9021E5CD4555D14480B2107D5F826AC010D8CA49F4F2236DA58322",
+      "manifest_sha256": "F7ADC170DE2BDE85C3B0C1A865851E2081A558470D49A7F85F464411EFCC12F8",
       "gallery_sha256": "824D0AB08CA4B0A3F9DC0206A3959495EE002F59C0A116A161B1D34368CC91DD",
       "row_count": 4425,
       "business_id_count": 979,
@@ -26117,7 +26117,7 @@
     },
     {
       "component": "skill-arena",
-      "manifest_sha256": "BDFF6DD04394CFB82BAA96DBE0C7693AC35F6DEA8FA7246E4FC43A70BA4078DA",
+      "manifest_sha256": "4AB59E084FEB99368235738309C67643E6ACC9475C44287678148B7618675CE7",
       "gallery_sha256": "B8FA48C8C4D730DAA546D9D26AB4AC92569757C925D100407E96D3CD2BB13020",
       "row_count": 8601,
       "business_id_count": 979,
@@ -26127,9 +26127,9 @@
     },
     {
       "component": "badge-reference",
-      "manifest_sha256": "8A17065E4FA08F6C11847CFA45A6AF8E5CA0BCA7CDFBC62987AD8CE1B1AEFD5B",
-      "gallery_sha256": "F8094385939351B67F20EB48A736E8233141BED44E2CF951DD55B23FA2911AD0",
-      "row_count": 3658,
+      "manifest_sha256": "56DB20EC2EA4E8A1FE64F569ABBE6F6FE026C24F9ED498AD54E859FAD2490A45",
+      "gallery_sha256": "6729E5E1DEF5A84489E9A8B4113F927B78AB5D8AD8F621B61EE6E73C3F0C3E7A",
+      "row_count": 3660,
       "business_id_count": 979,
       "enabled_business_id_count": 951,
       "temporary_placeholder_business_id_count": 28,
