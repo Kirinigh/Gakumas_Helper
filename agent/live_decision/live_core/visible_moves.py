@@ -9,7 +9,7 @@ import cv2
 
 from agent.live_decision.live_core.session import TargetChanged
 
-from .choices import MoveFooter, compact_label, rank_move_targets, is_move_limit_text
+from .choices import MoveFooter, MoveCellRecheck, compact_label, move_tap_limit, rank_move_targets, is_move_limit_text
 from .choices import covers_point as _contains
 from .receipts import tap_intent, checked_job, acknowledge_tap
 from ..exam_hud import battle_dialog_header, battle_choice_buttons
@@ -92,6 +92,7 @@ def _cells(image, *, required=None):
     count = len(CHOICE_BOXES)
     slots = visible_move_cells(count, 0) if low else enumerate(CHOICE_BOXES)
     cells = {}
+    visible_grid = False
     for slot, box in slots:
         if required is not None and slot not in required:
             continue
@@ -99,6 +100,7 @@ def _cells(image, *, required=None):
             hif_choice_grid(image, expected_count=count, target_slot=slot, scroll_offset=0 if low else None)
         except ValueError:
             continue
+        visible_grid = True
         x, y, width, height = box
         crop = image[y:y + height, x:x + width]
         if cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 2].mean() < deck.DIM_V_MAX:
@@ -107,6 +109,10 @@ def _cells(image, *, required=None):
         wire = matcher.identify_deck_family(crop)
         if wire and grade is not None:
             cells[slot] = (wire, grade, box)
+    if not visible_grid and required is None:
+        # The header can precede all card borders during a fade. The outer
+        # owner will inspect a new frame, including if the page closes itself.
+        raise TargetChanged('move-grid-loading')
     return cells
 
 
@@ -135,7 +141,14 @@ class _Panel:
     boxes: dict
     quota: int | None
     selected: int = 0
-    sent: set = field(default_factory=set)
+    sent: list = field(default_factory=list)
+
+    def cell_taps(self, slot):
+        return sum(i == slot for _, i in self.sent)
+
+    def repeatable(self, phase, slot):
+        return (slot is not None and self.sent and self.sent[-1] == (phase, slot)
+                and self.cell_taps(slot) < move_tap_limit(self.quota))
 
     @property
     def low(self):
@@ -190,9 +203,13 @@ class _Panel:
                 valid = slot is None and selected == len(targets)
             else:
                 valid = phase == 'confirm-move-limit' and confirmed and slot is None and quota and selected < quota
-            if not valid or row['targets'] != list(targets) or (phase, slot) in panel.sent:
+            repeated = (phase, slot) in panel.sent
+            if (not valid or row['targets'] != list(targets)
+                    or repeated != (row.get('retry') is True)
+                    or repeated and not panel.repeatable(phase, slot)
+                    or slot is not None and panel.cell_taps(slot) >= move_tap_limit(quota)):
                 raise ValueError('screen_move_receipt_mismatch')
-            panel.sent.add((phase, slot))
+            panel.sent.append((phase, slot))
         if steps != [list(key) for key in sorted(panel.sent)]:
             raise ValueError('screen_move_receipt_mismatch')
         return panel
@@ -213,6 +230,7 @@ class VisibleMoves:
             raise ValueError('screen_move_receipt_missing')
         self.token = self.panel = self.view = self.moves = None
         self._last_sent_frame = None
+        self._recheck = MoveCellRecheck()
         self.drink = self._rebind = False
 
     @property
@@ -275,6 +293,7 @@ class VisibleMoves:
         self.token, self.drink, self.view, self.moves = token, drink, view, moves
         self.panel, self.receipts = panel, receipts
         self._last_sent_frame = None  # The new device's frame sequence starts over.
+        self._recheck = MoveCellRecheck()
         self._rebind = bool(panel and ('confirm-move-choice', None) not in panel.sent)
 
     def _save(self):
@@ -290,10 +309,15 @@ class VisibleMoves:
             self._sending['frame'] = frame_id
             self._save()
 
-    def _send(self, phase, point, slot=None):
+    def _send(self, phase, point, slot=None, *, retry=False):
         step = phase, slot
-        if step in self.panel.sent:
+        if retry:
+            if not self.panel.repeatable(phase, slot):
+                return
+        elif step in self.panel.sent:
             return
+        if slot is not None and self.panel.cell_taps(slot) >= move_tap_limit(self.panel.quota):
+            raise ValueError('move_selection_unconfirmed')
         if self.check_targets is not None:
             self.check_targets(self.panel.targets)
         frame = self.host.frame_id
@@ -302,6 +326,8 @@ class VisibleMoves:
         self._sending = tap_intent(phase=phase, frame=frame, point=point, purpose=self.token,
                                    run=getattr(self.host, 'position_owner', None))
         self._sending.update(slot=slot, targets=list(self.panel.targets))
+        if retry:
+            self._sending['retry'] = True
         self._save()
         try:
             result = self.tap(*point, phase=phase)
@@ -318,7 +344,8 @@ class VisibleMoves:
         self.receipts.append(receipt)
         self._sending = None
         self._last_sent_frame = receipt['frame']
-        self.panel.sent.add(step)
+        self.panel.sent.append(step)
+        self._recheck.pending = None
         self._save()
         self.host.log(dict(event='screen_move_tap', **receipt))
 
@@ -352,7 +379,10 @@ class VisibleMoves:
         panel, intent = self.panel, self._sending
         if (not panel or not intent or intent['phase'] != phase or tuple(intent['point']) != point
                 or intent['purpose'] != self.token or intent['targets'] != list(panel.targets)
-                or (phase, intent['slot']) in panel.sent or getattr(image, 'shape', None) != (1280, 720, 3)):
+                or getattr(image, 'shape', None) != (1280, 720, 3)):
+            return False
+        if (phase, intent['slot']) in panel.sent and not (
+                intent.get('retry') and panel.repeatable(phase, intent['slot'])):
             return False
         try:
             bubble = vision_card_move.bubble(image)
@@ -389,6 +419,8 @@ class VisibleMoves:
                 box = panel.boxes[slot]
                 previewed = _choice_selected_slot(image, (box,)) == 0
                 if phase != _cell_phase(footer.selected, previewed) or not _contains(box, point):
+                    return False
+                if intent.get('retry') and footer.quota is None and buttons[1] is not None:
                     return False
                 slots = [slot]
             cells = _cells(image, required=slots)
@@ -500,7 +532,7 @@ class VisibleMoves:
             self.moves = self.moves[1:]
             self.host.log(dict(event='screen_move_choice', action=self.token, source=move.source, quota=footer.quota,
                                destination=move.destination, visible=len(cells), targets=list(targets)))
-        elif self._rebind or (button is not None and footer.selected == len(panel.targets)):
+        elif self._rebind or (button is not None and len(panel.targets) in (footer.selected, panel.selected)):
             # A full counter does not prove the selected cells still show the same forms.
             cells = _cells(image, required=panel.targets)
             if any(cells.get(i) != card for i, card in panel.targets.items()):
@@ -522,25 +554,37 @@ class VisibleMoves:
                         and _choice_selected_slot(image, (panel.targets[slot][2],)) != 0):
                     raise ValueError('screen_move_selection_unbound')
                 panel.selected = count
+                if button is None:
+                    self._save()
         if panel.selected < len(slots):
             slot = slots[panel.selected]
             box = panel.targets[slot][2]
             previewed = _choice_selected_slot(image, (box,)) == 0
-            if ('select-move-choice', slot) in panel.sent and (count is not None or not previewed):
-                return
-            if not previewed and ('preview-move-choice', slot) in panel.sent:
-                return
+            phase = _cell_phase(count, previewed)
+            retry = (phase, slot) in panel.sent
+            if retry:
+                if (panel.sent[-1] != (phase, slot) or panel.quota is None and button is not None
+                        or panel.quota is not None and count is None):
+                    self._recheck.pending = None
+                    return
+                if not self._recheck.unchanged(self.host.frame_id, slot, phase, count, panel.quota,
+                                               panel.cell_taps(slot)):
+                    return
+            elif phase == 'preview-move-choice' and ('select-move-choice', slot) in panel.sent:
+                return  # A preview that vanished after the check is not a new first tap.
             if cells is None:
                 cells = _cells(image, required=(slot,))
             if cells.get(slot) != panel.targets[slot]:
                 raise ValueError('screen_move_target_changed')
-            phase = _cell_phase(count, previewed)
             if phase is None:
-                if button is None:
-                    return
                 panel.selected = 1
+                if button is None:
+                    self._save()
+                    return
             else:
-                self._send(phase, _center(box), slot)
+                self._send(phase, _center(box), slot, retry=retry)
                 return
         if button is not None:
+            if panel.quota is None and _choice_selected_slot(image, (panel.boxes[slots[0]],)) != 0:
+                return
             self._send('confirm-move-choice', _center(button))

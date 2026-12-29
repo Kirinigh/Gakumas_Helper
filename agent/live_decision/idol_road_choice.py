@@ -1,16 +1,28 @@
 """Bind native choices to the physical cells and Maa receipts of this panel."""
 
 import re
+from time import monotonic
 from collections import Counter
 
 import numpy as np
 
 from .exam_hud import battle_dialog_header, battle_choice_buttons
+from .exam_loop import ExamNoProgress
 from .hif_choice_panel import CHOICE_BOXES, hif_choice_grid, _choice_selected_slot, _choice_selected_title_rows
 from .idol_road_native import ChoiceReceipt
 from .hif_choice_scroll import low_move_layout, visible_move_cells, scan_move_viewports
-from .live_core.choices import NATIVE_HEADINGS, MoveFooter, compact_label, rank_move_targets, is_move_limit_text, equivalent_instances
+from .live_core.choices import (
+    NATIVE_HEADINGS,
+    MoveFooter,
+    MoveCellRecheck,
+    compact_label,
+    move_tap_limit,
+    rank_move_targets,
+    is_move_limit_text,
+    equivalent_instances,
+)
 from .live_core.choices import covers_point as _inside
+from .live_core.session import TargetChanged
 from .live_core.receipts import checked_job, acknowledge_tap
 from .high_score.contracts import ActionKind
 
@@ -247,12 +259,19 @@ def following_choice_visible(battle, image, previous, receipt, menu, *, headings
     return changed or (bool(new_heading) and bool(seen)) or (seen == expected and (reset or shortened))
 
 
-def _copy_grid(battle, frame, menu):
-    """Read every square thumbnail without restricting matches to the intended face."""
+def _copy_grid(battle, frame, menu, *, bound=None):
+    """Establish the full candidate order once. A refresh must still prove the bound slot."""
     boxes = hif_choice_grid(frame, expected_count=len(menu.cards))
     matcher = battle.formation_matcher
     ids = tuple(matcher.identify_visible_target(frame, box, battle.loadout.idol.plan) for box in boxes)
-    if Counter(ids) != Counter(card.card_id for card in menu.cards):
+    expected = Counter(card.card_id for card in menu.cards)
+    if bound is None:
+        if Counter(ids) != expected:
+            return None
+    elif (len(ids) != len(menu.cards) or ids[bound[0]] != bound[1]
+          or not Counter(cid for cid in ids if cid is not None) <= expected):
+        # Unknown neighbours cannot invalidate an otherwise unchanged cell.
+        # A contradictory ID or an extra visible copy is still a changed menu.
         return None
     return boxes, ids
 
@@ -276,6 +295,37 @@ def _bind_targets(menu, progress, *, resumed):
             raise ValueError('idol_road_native_choice_receipt_mismatch')
     else:
         progress['target_rows'] = rows
+
+
+def _wait_copy_preview(battle, probe, label, *, pending, progress, preview, point, eligible):
+    """Hiro's second copy preview, only while the same cell is still unselected."""
+    key = 'copy-retry'
+    retried = _sent(progress['steps'].get(key), key)
+    start = monotonic()
+
+    def unselected(frame):
+        if not battle.frame_id or (battle.frame_id == preview['frame']
+                                   and getattr(battle, 'position_owner', None) == preview.get('owner')):
+            return False
+        buttons = battle_choice_buttons(frame)
+        if buttons is None:
+            return False
+        title = compact_label(''.join(row.text for row in _choice_selected_title_rows(battle.context, frame)))
+        if (title or buttons[1] is not None) and '選択されていません' not in title:
+            return False
+        return eligible(frame)
+
+    def read(frame):
+        nonlocal retried
+        ready = probe(frame)
+        if ready is not None or retried or progress.get('preview_selected') or monotonic() - start < 1.:
+            return ready
+        if unselected(frame):
+            retried = _choice_tap(battle, key, point, preview['purpose'], pending=pending, progress=progress,
+                                  fresh_check=unselected, box=preview.get('box'))
+        return None
+
+    return battle.poll(read, label)
 
 
 def _recorded_copy(battle, menu, guid, card_id, confirm, pending):
@@ -325,16 +375,17 @@ def _recorded_copy(battle, menu, guid, card_id, confirm, pending):
     def same_copy(frame):
         if not _same_panel(battle, frame, menu):
             return False
-        fresh = _copy_grid(battle, frame, menu)
-        return (fresh is not None and fresh[1][slot] == card_id and _inside(fresh[0][slot], point)
+        fresh = _copy_grid(battle, frame, menu, bound=(slot, card_id))
+        return (fresh is not None and _inside(fresh[0][slot], point)
                 and _choice_selected_slot(frame, fresh[0]) is None)
 
-    _choice_tap(battle, 'preview', point, 'preview-recorded-copy',
-                pending=pending, progress=progress, fresh_check=same_copy)
+    preview = _choice_tap(battle, 'preview', point, 'preview-recorded-copy',
+                          pending=pending, progress=progress, fresh_check=same_copy)
 
     def verified_button(frame):
         if _choice_selected_slot(frame, boxes) != slot:
             return None
+        progress['preview_selected'] = True
         rows = _choice_selected_title_rows(battle.context, frame)
         actual = compact_label(''.join(row.text for row in rows))
         if not actual or actual != title:
@@ -347,7 +398,8 @@ def _recorded_copy(battle, menu, guid, card_id, confirm, pending):
         # authorize confirmation on the same frame that established the title.
         return confirm(frame)
 
-    button = battle.poll(verified_button, 'recorded-copy-title')
+    button = _wait_copy_preview(battle, verified_button, 'recorded-copy-title', pending=pending,
+                                progress=progress, preview=preview, point=point, eligible=same_copy)
     point = _center(button)
 
     def same_confirmation(frame):
@@ -535,6 +587,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         views = (scan_move_viewports(battle.context, image, count, **scroll, previous=scrolls) if low
                  else ((image, None, enumerate(CHOICE_BOXES[:count])),))
         targets = []
+        visible_grid = False
         for frame, offset, cells in views if wanted else ():
             check_heading(frame)
             image = frame
@@ -547,6 +600,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                     hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset)
                 except ValueError:
                     continue
+                visible_grid = True
                 card_id = read_slot(frame, box, slot)
                 guids = eligible.get(card_id)
                 if guids:
@@ -555,6 +609,8 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                     break
             if len(targets) >= (len(menu.cards) if rank_move else wanted):
                 break
+        if move and wanted and not visible_grid and not scrolls and getattr(image, 'shape', None) == (1280, 720, 3):
+            raise TargetChanged('move-grid-loading')
         if rank_move:
             targets = _hiro_move_targets(menu, targets)
         if selection is not None and len(targets) != wanted:
@@ -575,6 +631,10 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                            progress=progress, box=box)
 
     picked = tuple((slot, guid) for slot, _, guid in targets)
+    if resumed and (move or menu.effect_type in (21, 30)):
+        # A later counter cannot supply a job for a torn cell retry.
+        for key in progress['steps']:
+            sent(key)
     if completed := sent('confirm'):
         return ChoiceReceipt(menu.effect, picked, completed['frame'], completed['job'], completed['owner'])
     _bind_targets(menu, progress, resumed=resumed)
@@ -633,15 +693,23 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         cancel = tap('confirm', cancel_point, 'cancel-move-choice', same_cancel)
         return ChoiceReceipt(menu.effect, (), cancel['frame'], cancel['job'], cancel['owner'])
 
+    def remember_checked(number):
+        if move and progress.get('checked', 0) < number:
+            # Publish with the next actual dispatch, never write another intent
+            # while the guard is still allowed to withdraw that dispatch.
+            progress['checked'] = number
+
     observed_box = None
     for number, (slot, card_id, _) in enumerate(targets, start=1):
-        if sent(f'select-{slot}'):
+        selected_job = sent(f'select-{slot}')
+        already_previewed = sent(f'preview-{slot}')
+        if (selected_job and (not move or not progress.get('quota'))
+                or move and already_previewed and progress.get('checked', 0) >= number):
             if progress.get('quota'):
                 battle.poll(lambda frame: True if (checked_count(frame) or 0) >= number else None,
                             'move-choice-count')
             continue
         current = battle.capture()
-        already_previewed = sent(f'preview-{slot}')
         checked = checked_count(current) if counted_panel and (
             progress.get('quota') or getattr(current, 'size', 0)) else None
         quota = progress.get('quota')
@@ -656,6 +724,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                 current, checked = battle.poll(with_count, 'move-choice-count')
             if already_previewed and checked >= number:
                 # A one-tap selection was already sent before the interruption.
+                remember_checked(number)
                 continue
             preselected = checked == number == len(targets) == 1
             if (not preselected and checked != number - 1) or (initial_count and number == 1 and not checked):
@@ -665,6 +734,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         # box only to *read* its marker. Never send from stored coordinates.
         if already_previewed and not preview and (stored_box := already_previewed.get('box')):
             if _choice_selected_slot(current, (tuple(stored_box),)) == 0:
+                remember_checked(number)
                 continue
         offset = None
         if low:
@@ -694,8 +764,9 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
             return same_cell(frame) and not conflicting_marker(frame, {i for i, _, _ in targets[:number-1]})
 
         show_preview = preview and not (menu.minimum == menu.maximum == 1)
-        tap(f'preview-{slot}', _center(box), 'preview-move-choice' if show_preview else 'select-move-choice',
-            same_preview, box=box)
+        initial_purpose = 'preview-move-choice' if show_preview else 'select-move-choice'
+        if not selected_job:
+            tap(f'preview-{slot}', _center(box), initial_purpose, same_preview, box=box)
 
         def selected(frame):
             if quota:
@@ -719,16 +790,54 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                 raise ValueError('idol_road_native_choice_slot_changed')
             return result
 
-        target = battle.poll(observed_selection, 'move-choice-selected')
+        def cell_taps():
+            return sum(1 for key in progress['steps'] if key.endswith(f'-{slot}')
+                       and key.startswith(('select-', 'preview-', 'retap')) and sent(key))
+
+        def wait_cell(probe, label, purpose, recheck):
+            if menu.effect_type in (21, 30) and menu.maximum == 1:
+                return _wait_copy_preview(battle, probe, label, pending=pending, progress=progress,
+                                          preview=sent(f'preview-{slot}'), point=_center(box), eligible=recheck)
+            if not move:
+                return battle.poll(probe, label)
+            retry = MoveCellRecheck()
+            again = object()
+
+            def unchanged(frame):
+                if quota and checked_count(frame) != number - 1:
+                    return False
+                if quota is None and confirm(frame) is not None:
+                    return False  # No counter and the commit button is already lit.
+                return recheck(frame) and probe(frame) is None
+
+            def inspect(frame):
+                result = probe(frame)
+                if result is not None:
+                    return result
+                if not unchanged(frame):
+                    retry.pending = None
+                elif retry.unchanged(battle.frame_id, slot, purpose, number - 1, quota, cell_taps()):
+                    return again
+
+            while (result := battle.poll(inspect, label)) is again:
+                tap(f'retap{cell_taps()}-{slot}', _center(box), purpose, unchanged, box=box)
+            return result
+
+        target = (box if selected_job else
+                  wait_cell(observed_selection, 'move-choice-selected', initial_purpose, same_preview))
         if preview and target != 'selected':
             def same_selection(frame):
                 return (same_cell(frame) and not conflicting_marker(frame, {i for i, _, _ in targets[:number]})
                         and selected(frame) == box)
 
-            tap(f'select-{slot}', _center(target), 'select-move-choice', same_selection)
+            if not selected_job:
+                if move and cell_taps() >= move_tap_limit(quota):
+                    raise ValueError('move_selection_unconfirmed')
+                tap(f'select-{slot}', _center(target), 'select-move-choice', same_selection)
             if quota:
-                battle.poll(lambda frame: True if checked_count(frame) == number else None,
-                            'move-choice-count')
+                wait_cell(lambda frame: True if checked_count(frame) == number else None,
+                          'move-choice-count', 'select-move-choice', same_selection)
+        remember_checked(number)
 
     def same_selection_targets(frame, *, rebind):
         if move and low_move_layout(frame) != low:
@@ -777,7 +886,12 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
             raise ValueError('idol_road_native_choice_slot_changed')
         return button
 
-    button = battle.poll(ready, 'move-choice-confirm')
+    try:
+        button = battle.poll(ready, 'move-choice-confirm')
+    except (TimeoutError, ExamNoProgress):
+        if record and progress.get('checked'):
+            battle.write_pending_record()
+        raise
     point = _center(button)
 
     def same_confirmation(frame):

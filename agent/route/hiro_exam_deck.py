@@ -587,6 +587,11 @@ def _combat_deck_button(image, opening_seen, find_stock):
     return x1 + x + half_w, y1 + y + half_h
 
 
+def _same_deck_button(previous, current):
+    return current is not None and all(abs(a - b) <= _DECK_LAYOUT_JITTER
+                                       for a, b in zip(previous, current, strict=True))
+
+
 def _deck_close_point(image, *, total, proposed=None):
     if not deck.is_deck_list(image) or (total is not None and deck.read_deck_size(image) != total):
         return None
@@ -706,8 +711,30 @@ def _retry_combat_deck_dialog(frame, rt, point, *, confirmed=None):
     return 'retry' if outcome == '通信エラー：retry' else 'no_input'
 
 
+def _close_combat_list(shoot, tap, total, sleep, clock, *, recover_retry=False):
+    """Use the normal deck-review close loop with the combat list's verified control."""
+    from agent.production.runtime.frame import Frame
+
+    after = point = None
+
+    def visible(image):
+        nonlocal after, point
+        if recover_retry and Frame(image, clock()).has_dialog:
+            raise ValueError('cultivation_hajime_deck_panel_changed')
+        if not deck.is_deck_list(image):
+            after = image
+            return False
+        # Keep the existing single visible 閉じる and deck-count checks. A
+        # changed list cannot authorize the reviewer's default coordinate.
+        point = _deck_close_point(image, total=total)
+        return point is not None
+
+    review._close(shoot, tap, lambda _: [(review.CLOSE_TEXTS[0], point)], sleep, clock, visible)
+    return after
+
+
 def close_open_hajime_combat_deck(device, ocr, *, recover_retry=False):
-    """Close the held combat panel once, then return to the original HUD."""
+    """Close the current held combat panel and observe the return to the HUD."""
     from agent.production.runtime.frame import Frame
     from agent.live_decision.hiro_maa_device import hiro_maa_ocr
 
@@ -731,20 +758,10 @@ def close_open_hajime_combat_deck(device, ocr, *, recover_retry=False):
         if not deck.is_deck_list(before):
             return False
         total = deck.read_deck_size(before)
-        fresh = device.screenshot()
-        if recover_retry and Frame(fresh, time.monotonic()).has_dialog:
-            raise ValueError('cultivation_hajime_deck_panel_changed')
-        if type(total) is not int or not (target := _deck_close_point(fresh, total=total)):
-            raise ValueError('cultivation_hajime_deck_control_changed')
-        device.tap(*target)
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            current = device.screenshot()
-            if recover_retry and Frame(current, time.monotonic()).has_dialog:
-                raise ValueError('cultivation_hajime_deck_panel_changed')
-            if not deck.is_deck_list(current):
-                return True
-            time.sleep(.25)
+        if type(total) is int and _close_combat_list(
+                device.screenshot, device.tap, total, time.sleep, time.monotonic,
+                recover_retry=recover_retry) is not None:
+            return True
     raise ValueError('cultivation_hajime_deck_control_changed')
 
 
@@ -1400,8 +1417,11 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
             if target is None:
                 raise ValueError('cultivation_hajime_deck_control_changed')
             x, y = target
-        elif not opening_seen(image) or deck.is_deck_list(image) or find_button(image) != (x, y):
-            raise ValueError('cultivation_hajime_deck_control_changed')
+        else:
+            current = find_button(image) if opening_seen(image) and not deck.is_deck_list(image) else None
+            if not _same_deck_button((x, y), current):
+                raise ValueError('cultivation_hajime_deck_control_changed')
+            x, y = current
         check_action_window()
         return rt.device.tap(x, y)
 
@@ -1510,16 +1530,23 @@ def _review_combat_hand_growth(rt, plan_type, opening_seen, inspection):
     point = battle_button(before)
     if point is None:
         return result
-    latest = shoot()
-    if battle_button(latest) != point:
+    button = battle_button(shoot())
+    if not _same_deck_button(point, button):
         return result
-    rt.device.tap(*point)
-    deadline = rt.clock() + review.OPEN_TIMEOUT + review.LATE_WATCH
+    ops.dispatch(rt.device.tap, button)
+    start = rt.clock()
+    deadline = start + review.OPEN_TIMEOUT + review.LATE_WATCH
+    retried = False
     while rt.clock() < deadline:
         sleep(.5)
         first = shoot()
         if deck.is_deck_list(first):
             break
+        if not retried and review.RETAP_AFTER <= rt.clock() - start < review.OPEN_TIMEOUT:
+            latest = battle_button(first)
+            if _same_deck_button(button, latest):
+                ops.dispatch(rt.device.tap, latest)
+                retried = True
     else:
         return result
     result['opened'] = True
@@ -1644,16 +1671,16 @@ def _review_combat_hand_growth(rt, plan_type, opening_seen, inspection):
                 result['hand_growth'] = values[0]
             report('selected', 'value_unverified' if result['hand_growth'] is None else 'read', frames, receipts)
     finally:
-        final = shoot()
-        can_close = _deck_close_point(final, total=total)
-        if can_close is not None:
-            rt.device.tap(*can_close)
+        back = _close_combat_list(shoot, rt.device.tap, total, sleep, rt.clock)
+        if back is not None:
             deadline = rt.clock() + 4
             while rt.clock() < deadline:
+                if opening_seen(back):
+                    result['closed'] = True
+                    break
                 sleep(.25)
                 back = shoot()
-                if not deck.is_deck_list(back) and opening_seen(back):
-                    result['closed'] = True
+                if deck.is_deck_list(back):
                     break
         if not result['closed']:
             result['hand_growth'] = None

@@ -24,7 +24,7 @@ from .live_core.device import bind_inputs
 from .live_core.events import emit
 from .live_core.actions import selected_target
 from .live_core.dialogs import resolve_overlay
-from .live_core.receipts import checked_job
+from .live_core.receipts import SELECT_RECOVERY, checked_job
 from .high_score.contracts import ActionKind, DecisionKind
 from .live_core.standalone import maa_exam_session as maa_exam_session
 
@@ -307,7 +307,7 @@ class MaaExam:
         """Only called if the permission/fee check actually replaced the dispatch image."""
         action = self.box.pending_action
         turns = self.box.request.state.turns_remaining
-        if phase in ('primary', 'card-open', 'drink-open', 'card-confirm') and resolve_overlay(
+        if phase in ('primary', 'card-open', 'drink-open', 'card-confirm', *SELECT_RECOVERY) and resolve_overlay(
                 self.host, image, kind=action.kind) is not None:
             return False
         if phase == 'primary':
@@ -321,6 +321,10 @@ class MaaExam:
                 return False
             x, y, w, h = hiro_hand_click_box(image, target[2])
             return x <= point[0] < x + w and y <= point[1] < y + h
+        if phase in SELECT_RECOVERY:
+            # The port checks the same SELECT and hand, even for the stage
+            # point used to deselect after two ineffective retaps.
+            return self.host.remaining_turns(image) in (None, turns)
         if phase == 'card-confirm':
             now = self.host.remaining_turns(image)
             return now in (None, turns) and selected_target(self.selects(image), point[0])
@@ -329,6 +333,8 @@ class MaaExam:
 
     def submit_tap(self, point, phase, *, same_hand=None):
         """Bind a physical target immediately before its one controller operation."""
+        if phase in SELECT_RECOVERY and same_hand is None:
+            return None
         action, request = self.box.pending_action, self.box.request
         point = tuple(map(int, point))
         if phase == 'primary' and action.kind is ActionKind.END_TURN:

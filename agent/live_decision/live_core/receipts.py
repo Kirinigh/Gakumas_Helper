@@ -75,8 +75,18 @@ def acknowledge_tap(tap, result, previous=()):
     return dict(tap, job=job)
 
 
+# A held SELECT can need two further taps, then a cancellation. Keep the
+# original confirmation job intact even if the process exits between taps.
+SELECT_RECOVERY = ('card-retap-1', 'card-retap-2', 'card-deselect')
+
+
+def selection_recovery_phase(phases):
+    if 'card-confirm' in phases and 'dialog-confirm' not in phases:
+        return next((phase for phase in SELECT_RECOVERY if phase not in phases), None)
+
+
 _PHASES = {
-    ActionKind.PLAY_CARD: {'card-open', 'card-confirm', 'dialog-confirm'},
+    ActionKind.PLAY_CARD: {'card-open', 'card-confirm', 'dialog-confirm', *SELECT_RECOVERY},
     ActionKind.USE_DRINK: {'drink-open', 'drink-use', 'dialog-confirm'},
     ActionKind.END_TURN: {'primary', 'dialog-confirm'},
 }
@@ -98,7 +108,9 @@ def require_bound_action(saved, action):
 def _require_phase(kind, phase, phases):
     if phase not in _PHASES.get(kind, ()):
         raise ValueError('考试点击阶段与动作不符。')
-    if ('dialog-confirm' in phases or phase in ('card-open', 'drink-open') and phases - {phase}
+    if ('dialog-confirm' in phases or 'card-deselect' in phases
+            or phase in SELECT_RECOVERY and selection_recovery_phase(phases) != phase
+            or phase in ('card-open', 'drink-open') and phases - {phase}
             or phase not in ('card-open', 'drink-open') and phase in phases):
         raise ValueError('该考试动作已派发，等待核销。')
 
@@ -108,6 +120,10 @@ def begin_exam_tap(pending, action, tap):
     if pending.get('sending') or pending.get('dispatch') or pending['action'] != asdict(action):
         raise ValueError('当前考试动作与上次未核销的输入不符。')
     _require_phase(action.kind, tap['phase'], {row['phase'] for row in pending['taps']})
+    if tap['phase'] in SELECT_RECOVERY:
+        verify_card_confirmation(pending, pending['confirmed'])
+        if pending.get('choices') or pending.get('choice_progress'):
+            raise ValueError('选牌效果已经开始，不能再点出牌。')
     pending.update(sending=tap['phase'], dispatch=tap)
 
 
@@ -136,7 +152,7 @@ def _check_choice_steps(steps, slots, frame, owner, job):
     confirm = steps.get('confirm') or {}
     # Some lists use one tap to preview and select, others need both.
     # Neither may silently move to a different cell with equivalent artwork.
-    touched = {int(key.split('-', 1)[1]) for key in steps if key.startswith(('select-', 'preview-'))}
+    touched = {int(key.split('-', 1)[1]) for key in steps if key.startswith(('select-', 'preview-', 'retap'))}
     if (not confirm.get('frame') or (confirm['frame'], confirm.get('owner'), checked_job(confirm.get('job')))
             != (frame, owner, checked_job(job)) or touched - {slot for slot, _ in slots}):
         raise ValueError('二次选牌确认与实际选择回执不符。')

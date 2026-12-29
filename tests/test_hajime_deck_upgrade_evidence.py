@@ -112,6 +112,21 @@ def test_strict_combat_deck_open_rechecks_the_discovered_footer_point(monkeypatc
         assert taps == [point]
 
 
+def test_combat_deck_open_uses_the_fresh_location_of_a_jittering_button(monkeypatch, combat_deck_footer):
+    seen, fresh = (555, 1211), (556, 1210)
+    images = iter(map(combat_deck_footer, (seen, fresh)))
+    taps = []
+
+    def review_once(shoot, click, find_button, **_):
+        click(*find_button(shoot()))
+        return dict(opened=False, closed=False, problems=[])
+
+    monkeypatch.setattr(review, 'review_deck', review_once)
+    runtime = Obj(screen=Obj(shot=lambda: Obj(img=next(images))), device=Obj(tap=lambda *xy: taps.append(xy)))
+    hiro_exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
+    assert taps == [fresh]
+
+
 def test_combat_hand_growth_rejects_a_moved_footer_point(combat_deck_footer):
     frames = iter((combat_deck_footer((555, 1211)), combat_deck_footer((573, 1211))))
     runtime = Obj(screen=Obj(shot=lambda: Obj(img=next(frames))),
@@ -649,6 +664,35 @@ def test_recover_held_combat_deck_confirms_unoccluded_close(monkeypatch, combat_
     assert taps == ([(522, 1158)] if end == 'count-changed' else [(522, 1158), (360, 1160)])
 
 
+@pytest.mark.parametrize('outcome', ['miss', 'changed', 'failed', 'covered'])
+def test_held_deck_retries_only_the_visible_close_on_the_same_list(monkeypatch, outcome):
+    ticks, taps = [0.], []
+    first, second, hud = object(), object(), object()
+    clock = Obj(monotonic=lambda: ticks[0], sleep=lambda dt: ticks.__setitem__(0, ticks[0] + dt))
+    monkeypatch.setattr(hiro_exam_deck, 'time', clock)
+    monkeypatch.setattr(frames_module, 'Frame', lambda img, _: Obj(has_dialog=img is second and outcome == 'covered'))
+    monkeypatch.setattr(deck, 'is_deck_list', lambda img: img is not hud)
+    monkeypatch.setattr(deck, 'read_deck_size', lambda img: 25 if img is second and outcome == 'changed' else 24)
+    monkeypatch.setattr(ops, 'ocr_boxes', lambda img: [('閉じる', 1., (330, 1148, 394 if img is second else 390, 1172))])
+
+    def tap(*point):
+        taps.append(point)
+        return False if outcome == 'failed' else len(taps)
+
+    device = Obj(screenshot=lambda: (first, second, hud)[len(taps)], tap=tap)
+    if outcome == 'miss':
+        assert hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+        assert taps == [(360, 1160), (362, 1160)] and ticks[0] == pytest.approx(1.6)
+    elif outcome == 'failed':
+        with pytest.raises(ops.DeviceError):
+            hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+        assert len(taps) == 1
+    else:
+        with pytest.raises(ValueError, match='cultivation_hajime_deck_(panel|control)_changed'):
+            hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+        assert len(taps) == 1
+
+
 @pytest.mark.parametrize('second_y,score,expected', [(291, .999, True), (310, .999, False), (290, .94, False)])
 def test_deck_empty_preview_uses_two_stable_labels_inside_the_panel(monkeypatch, second_y, score, expected):
     blank = 'スキルカードが選択されていません'
@@ -673,7 +717,8 @@ def test_deck_empty_preview_uses_two_stable_labels_inside_the_panel(monkeypatch,
                                   'different-no-title', 'partial-hand', 'partial-no-hud', 'conflicting-hud',
                                   'wrong-cursor', 'wrong-title', 'conflicting-value', 'unclosed', 'late-total',
                                   'unsigned-magnitude', 'magnitude-conflict', 'mixed-sign-evidence',
-                                  'noncanonical', 'list-evidence', 'bool-evidence', 'bool-magnitude'))
+                                  'noncanonical', 'list-evidence', 'bool-evidence', 'bool-magnitude',
+                                  'miss-opening', 'miss-close'))
 def test_combat_hand_growth_requires_the_exact_current_hand_cell(monkeypatch, case):
     opening, choose, close = (558, 1200), (120, 630), (360, 1160)
     wire = 'p_card-00-acc-0_002'
@@ -691,6 +736,9 @@ def test_combat_hand_growth_requires_the_exact_current_hand_cell(monkeypatch, ca
         nonlocal current
         point = (x, y)
         taps.append(point)
+        if (case == 'miss-opening' and taps == [opening]
+                or case == 'miss-close' and point == close and taps.count(close) == 1):
+            return
         current = {opening: 1, choose: 2, close: 5 if case == 'unclosed' else 0}[point]
 
     def shot():
@@ -763,12 +811,17 @@ def test_combat_hand_growth_requires_the_exact_current_hand_cell(monkeypatch, ca
         rt, 'ProducePlanType_Plan3', opening_seen=lambda image: image is images[0],
         inspect_hand_growth=(wire, 0, expected, read_value))
     expected_growth = (-2, 2) if case == 'unsigned-magnitude' else None
-    if case in ('exact', 'preselected', 'different-selected', 'partial-hand', 'late-total'):
+    if case in ('exact', 'preselected', 'different-selected', 'partial-hand', 'late-total', 'miss-opening', 'miss-close'):
         expected_growth = -2
     assert result == dict(opened=True, closed=case != 'unclosed', hand_growth=expected_growth)
-    assert taps == ([opening, close] if case in ('duplicate-hand', 'wrong-heading', 'preselected',
-                                               'partial-no-hud', 'conflicting-hud', 'different-no-title')
-                    else [opening, choose, close])
+    expected_taps = ([opening, close] if case in ('duplicate-hand', 'wrong-heading', 'preselected',
+                                                'partial-no-hud', 'conflicting-hud', 'different-no-title')
+                     else [opening, choose, close])
+    if case == 'miss-opening':
+        expected_taps.insert(0, opening)
+    if case == 'miss-close':
+        expected_taps.append(close)
+    assert taps == expected_taps
     assert events[0]['stage'] == 'before'
     assert all(len(view['upper_text']) == 16 and len(view['section_text']) == 12
                for event in events for view in event['views'])

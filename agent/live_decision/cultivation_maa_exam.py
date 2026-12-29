@@ -896,6 +896,11 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 # An already consumed bottle may disappear from the HUD behind
                 # its still-open choice panel. The topmost dialog owns the tap.
                 panel = pending_exam_panel(self.context, image, saved)
+                if (not panel and unchanged and pending.get('taps')
+                        and pending['taps'][-1]['phase'] == 'card-deselect'):
+                    # The marker has just cleared. Let the exam port verify the
+                    # unchanged playable hand and record a miss, without a tap.
+                    panel = 'card-deselect'
                 if not panel and unchanged and not pending['confirmed']:
                     # A first tap without SELECT or a bottle detail still needs the
                     # running loop's missed-action observation before a new decision.

@@ -11,6 +11,8 @@ SLOW_DIALOG = 5.
 SELECT_GRACE = 1.5
 ANIMATION_GAP = 0.4
 RECHECK_SELECTION = 0.8
+# Hiro produce/deck_review._close spaces dismissals of the same list by .8s.
+DETAIL_RETRY = 0.8
 STAGE_POINT = (360, 330)
 SELECT_DISTANCE = 70
 STALL = 180.

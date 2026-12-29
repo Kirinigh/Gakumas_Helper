@@ -70,6 +70,33 @@ class MoveFooter:
         return cls(cancel, selected, quota)
 
 
+def move_tap_limit(quota):
+    # Hiro _card_move_page counts preview and check together, per physical card.
+    return 3 if quota is None else 4
+
+
+@dataclass
+class MoveCellRecheck:
+    """Observe a failed click settling on the same cell in the existing poll loop.
+
+    A positive marker or increment is usable immediately. Only a miss needs
+    rechecking, and rereading the same capture cannot spend another tap.
+    """
+
+    pending: tuple | None = None
+
+    def unchanged(self, frame, slot, phase, count, quota, taps):
+        key = slot, phase, count, quota, taps
+        prior = self.pending
+        self.pending = key, frame
+        if not frame or not prior or prior[0] != key or not prior[1] or prior[1] == frame:
+            return False
+        if taps >= move_tap_limit(quota):
+            raise ValueError('move_selection_unconfirmed')
+        self.pending = None
+        return True
+
+
 def equivalent_instances(menu):
     """Only interchangeable copies may share a thumbnail match."""
     groups, identities = {}, {}
