@@ -168,13 +168,19 @@ def loaded_views(names, visible, rendered):
             result["missing_role_keys"] = sorted(roles.difference(labels))
         return result
 
-    return {
+    views = {
         "hand": summarize(prebuilt_card_art.gray("hand")),
         "enchant": summarize(prebuilt_card_art.gray("enchant")),
         "memory_art": summarize(prebuilt_card_art.art()),
         "memory_rendered": summarize(rendered),
         "grid": summarize(deck._grid_art_index(), by_base=True),
     }
+    # This is a second lookup after a missed exam cell, not a vote in the gray index.
+    index = deck._exam_cell_index()
+    if index is not None:
+        sides, _ = index
+        views["exam_cell_art"] = summarize((sides.names, sides.pixels))
+    return views
 
 
 def _coverage_sets(report):

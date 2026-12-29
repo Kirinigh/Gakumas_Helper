@@ -1708,6 +1708,12 @@ def exam_deck_card_reader(original, plan_type):
             card = None
         if card is not None and matches(card, category):
             return card
+        if card is None:
+            # Compare visible colour and texture before falling back
+            # to the coarse top-half thumbnail. Keep the same plan policy.
+            art = deck.match_exam_cell(cell)
+            if art is not None and (category is None or matches(art, category)):
+                return art
         try:
             family = load_formation_thumbnail_matcher().identify_deck_family(cell)
         except (ImportError, OSError, ModelIntegrityError):

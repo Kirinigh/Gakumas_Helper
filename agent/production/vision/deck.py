@@ -9,7 +9,7 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 from functools import cache
-from itertools import pairwise
+from itertools import product, pairwise
 from contextlib import contextmanager
 from collections import Counter, defaultdict
 from contextvars import ContextVar
@@ -195,6 +195,53 @@ def match_grid_card(crop):
     if count < GRID_SURE_VOTES or (len(ranked) > 1 and count == ranked[1][1]):
         asset = _resolve_art(ranked, grid_art_scores(crop), card_db.MIN_VOTES)
     return master.card_by_asset(asset) if asset is not None else None
+
+
+@cache
+def _exam_cell_index():
+    """Secondary exam evidence, kept out of the shared grid and SIFT vote."""
+    from .enchant_art import CELL_MASK, Sides
+    from .prebuilt_card_art import colour_views
+
+    gallery = colour_views()
+    if not gallery:
+        return None
+    sides = Sides.build(gallery[0], gallery, mask=CELL_MASK)
+    return (sides, CELL_MASK) if sides is not None else None
+
+
+def match_exam_cell(cell):
+    """Read the base illustration only. Grade and customization stay on the observed cell."""
+    from agent.production import master
+
+    from .memory_icons import _art_feat
+
+    if not isinstance(cell, np.ndarray) or cell.ndim != 3 or cell.dtype != np.uint8:
+        return None
+    # card_select crops to the bottom of the category letter. Its M
+    # template is 14px high, one row shorter than A on a 120px card.
+    if cell.shape == (119, 120, 3):
+        cell = cv2.copyMakeBorder(cell, 0, 1, 0, 0, cv2.BORDER_REPLICATE)
+    size = len(cell)
+    if cell.shape != (size, size, 3) or not GEOMETRY['dialog']['cell'] <= size <= GEOMETRY['list']['cell']:
+        return None
+    index = _exam_cell_index()
+    if index is None:
+        return None
+    sides, keep = index
+    # The framed icon has 87px of illustration per 96px cell. Letter
+    # anchors can also crop a small part of the edge, or move by one pixel.
+    border = round(size * .03) + 1
+    padded = cv2.copyMakeBorder(cell, border, border, border, border, cv2.BORDER_REPLICATE)
+    crops = []
+    for inset in (0, round(size * 4.5 / 96), 1 - border):
+        side = size - 2 * inset
+        for dy, dx in product((0, -1, 1), repeat=2):
+            top, left = border + inset + dy, border + inset + dx
+            crops.append(padded[top:top + side, left:left + side])
+    views = np.stack([_art_feat(crop, 0)[keep] for crop in crops])
+    key = sides.match_cell(views, crops)
+    return master.card_by_asset(base_asset(key)) if key else None
 
 
 def _badge(cell, box):

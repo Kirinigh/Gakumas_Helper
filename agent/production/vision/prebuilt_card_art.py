@@ -115,7 +115,7 @@ def render_archive() -> Path | None:
 
 
 def extra_paths(stock_names: list[str] | None = None) -> list[Path]:
-    """卡面专用的补图供手牌、附魔、回忆读取，不进入牌组小格的候选。"""
+    """卡面补图供同帧插画核对，不加入牌组灰度索引或特征投票。"""
     try:
         source = assets.source()
         folders = source.game_data_extra('skill_cards'), source.game_data_extra('skill_card_art')
@@ -222,9 +222,13 @@ def other_views(active):
     return {name: image for name, image in images(paths) if image.shape == (256, 256, 3)}
 
 
-def colour_views(extra):
+def colour_views(extra=None):
     """Additional poses corroborate a label without creating another skill."""
     primary = art()
-    if primary is None or not extra:
+    if primary is None:
+        return None
+    if extra is None:
+        extra = other_views(primary[0])
+    if not extra:
         return primary
     return merge(*primary, list(extra), [_feature('memory', img) for img in extra.values()])

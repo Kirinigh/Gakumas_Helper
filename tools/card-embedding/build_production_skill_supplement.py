@@ -3,9 +3,10 @@
 Use the same --lineage and --dataset inputs as check_formation_art_updates.
 Omit --output for an inventory only. Use --output <new folder> to stage a
 review candidate or add --verify to check its contents without writing.
-Shared images go in skill_cards. Only hand, enchant and memory readers see
-skill_card_art. To keep a reviewed second framing in the hand and enchant
-readers, pass --extra-view <label> and --stock-runtime. No stock replacement,
+Shared images go in skill_cards. Images in skill_card_art support hand,
+enchant, memory and exam illustration checks without changing grid votes.
+To keep a second framing for hand, enchant and exam illustration checks,
+pass --extra-view <label> and --stock-runtime. No stock replacement,
 display thumbnails, assumed role aliases, training or installation.
 """
 from __future__ import annotations

@@ -209,6 +209,7 @@ PUBLIC_TEST_ALLOWLIST = (
     "tests/test_archive_reuse.py",
     "tests/test_component_inventory.py",
     "tests/test_public_runtime_sources.py",
+    "tests/test_ind_exam_grid_art.py",
     "tests/test_audit_card_gallery_views.py",
     "tests/test_cultivation_p_items.py",
     "tests/test_exam_models.py",
