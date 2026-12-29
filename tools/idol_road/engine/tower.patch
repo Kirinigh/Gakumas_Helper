@@ -348,6 +348,31 @@
              EffectOp::ExamGimmickStartTurnCardDrawDown => self.apply_status(StatusKind::drawDown, e.v1, nz(turns, 1), e.status_val_fallback, e.status_turn_fallback, 0, NONE16),
              EffectOp::ExamLessonValueMultipleDependReviewOrAggressive => {
                  let t = nz(turns, 5);
+@@ -527,6 +528,11 @@
+                 self.apply_status(StatusKind::parameterBuff, 0, guarded_gain(before, e.v1), 0, 0, 0, NONE16)?;
+                 if e.v2 > 0 { self.write_scalar(StatusKind::concentration, retained(before, e.v2)); }
+                 Ok(())
++            }
++            EffectOp::ExamParameterBuffPerSearchCount => {
++                let matches = self.search_count_idx(e.search_idx)?;
++                let duration = e.v1 + gain_f(matches, e.v2);
++                self.apply_status(StatusKind::parameterBuff, 0, duration, 0, 0, 0, NONE16)
+             }
+             EffectOp::ExamLessonBuffPerSearchCount => {
+                 let matches = self.search_count_idx(e.search_idx)?;
+@@ -798,7 +804,11 @@
+             self.pick_cards(e.search_idx, cnt, e, false, &mut picked)?
+         };
+         let cmd_owned = self.st.in_play_card || self.st.in_turn_end;
+-        let fl = (free as u8) | ((cmd_owned as u8) << 1);
++        // Encore's own trigger has already been checked. Keep that provenance
++        // with the queued play, even after active_enchant has been restored.
++        let encore = free && sr.is_self && self.st.active_enchant != NONE16
++            && (self.enchant_ref(self.st.active_enchant as usize).flags & ENC_ENCORE) != 0;
++        let fl = (free as u8) | ((cmd_owned as u8) << 1) | if encore { Self::FORCED_ENCORE } else { 0 };
+         for i in 0..np {
+             self.push_force_play(picked.as_slice()[i], fl);
+         }
 --- a/crates/engine-core/src/sim/exec/enchants.rs
 +++ b/crates/engine-core/src/sim/exec/enchants.rs
 @@ -784,7 +784,10 @@
@@ -400,7 +425,43 @@
                  self.layer_ref(fixed_by as usize).value.max(0)
 --- a/crates/engine-core/src/sim/exec/turn.rs
 +++ b/crates/engine-core/src/sim/exec/turn.rs
-@@ -1066,14 +1066,7 @@
+@@ -136,7 +136,13 @@
+         }
+     }
+
++    pub(super) const FORCED_ENCORE: u8 = 4;
++
+     pub(crate) fn play_card_inner(&mut self, index: usize, free: bool, forced: bool, recorded: bool) -> FR {
++        self.play_with_source(index, free, forced, recorded, false)
++    }
++
++    fn play_with_source(&mut self, index: usize, free: bool, forced: bool, recorded: bool, encore: bool) -> FR {
+         if self.is_finished() || index >= self.hand_len() {
+             return Err(FastErr::Illegal);
+         }
+@@ -168,7 +174,11 @@
+         } else {
+             self.fm().forms[fc.form_idx as usize].play_trigger
+         };
+-        let usable = if interactive {
++        let usable = if encore {
++            // Do not re-test the original manual play requirement. Individual
++            // effect triggers, once-only links and replay limits still apply.
++            true
++        } else if interactive {
+             self.check_play_trigger(tidx)?
+         } else {
+             self.check_trigger_idx(tidx, None)?
+@@ -781,7 +791,7 @@
+             };
+             let prior_ae = self.st.active_enchant;
+             self.st.active_enchant = NONE16;
+-            let r = self.play_card_inner(hpos, free, true, false);
++            let r = self.play_with_source(hpos, free, true, false, fl & Self::FORCED_ENCORE != 0);
+             self.st.active_enchant = prior_ae;
+             let _ = r?;
+         }
+@@ -1066,14 +1076,7 @@
              ClauseKind::ConditionThresholdMultiple => self.score_of() as f64,
              ClauseKind::PlayCardLesson => self.last_play_has_flag(FORM_IS_ACT) as i32 as f64,
              ClauseKind::PlayCardSkill => self.last_play_has_flag(FORM_IS_MEN) as i32 as f64,
@@ -823,7 +884,15 @@
      ExamGimmickStartTurnCardDrawDown,
      ExamLessonValueMultipleDependReviewOrAggressive,
      ExamSearchPlayCardStaminaConsumptionChange,
-@@ -372,6 +373,7 @@
+@@ -299,6 +300,7 @@
+     ExamLessonAddBlock,
+     ExamMultipleConcentrationLesson,
+     ExamMultipleFullPowerLesson,
++    ExamParameterBuffPerSearchCount,
+ }
+
+ impl EffectOp {
+@@ -372,6 +374,7 @@
              "ExamGimmickParameterDebuff" => Self::ExamGimmickParameterDebuff,
              "ExamGimmickSlump" => Self::ExamGimmickSlump,
              "ExamGimmickLessonDebuff" => Self::ExamGimmickLessonDebuff,
@@ -831,7 +900,15 @@
              "ExamGimmickStartTurnCardDrawDown" => Self::ExamGimmickStartTurnCardDrawDown,
              "ExamLessonValueMultipleDependReviewOrAggressive" => Self::ExamLessonValueMultipleDependReviewOrAggressive,
              "ExamSearchPlayCardStaminaConsumptionChange" => Self::ExamSearchPlayCardStaminaConsumptionChange,
-@@ -908,7 +910,15 @@
+@@ -401,6 +404,7 @@
+             "ExamParameterBuffMultiplePerTurnReduce" => Self::ExamParameterBuffMultiplePerTurnReduce,
+             "ExamParameterBuffDependLessonBuff" => Self::ExamParameterBuffDependLessonBuff,
+             "ExamLessonBuffPerSearchCount" => Self::ExamLessonBuffPerSearchCount,
++            "ExamParameterBuffPerSearchCount" => Self::ExamParameterBuffPerSearchCount,
+             "ExamReviewValueMultiple" => Self::ExamReviewValueMultiple,
+             "ExamReviewDependExamBlock" => Self::ExamReviewDependExamBlock,
+             "ExamReviewDependExamCardPlayAggressive" => Self::ExamReviewDependExamCardPlayAggressive,
+@@ -908,7 +912,15 @@
  }
 
  #[derive(Clone)]
@@ -847,7 +924,7 @@
      pub settings: Settings,
      pub strict: bool,
      pub turn_end_recovery: i32,
-@@ -2364,6 +2374,7 @@
+@@ -2364,6 +2376,7 @@
              reset_aggressive: cfg.reset_aggressive,
              no_draw: cfg.no_draw,
              hosted_audition: cfg.hosted_audition,

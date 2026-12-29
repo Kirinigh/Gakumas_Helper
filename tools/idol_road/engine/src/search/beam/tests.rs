@@ -66,12 +66,33 @@ fn cutoff_returns_no_partial_candidate_and_no_equal_replacement() {
     assert_eq!(n, 0);
 }
 
-fn board() -> FastEngine {
+fn board_with_deck(deck: [&str; 4], turns: i32) -> FastEngine {
     let mut tables = data!({});
     for &name in REQUIRED_TABLES {
         tables[name] = data!([]);
     }
+    tables["ProduceCardSearch"] = data!([
+        {"id":"spent", "cardPositionType":"ProduceCardPositionType_Lost", "produceCardIds":["source"]},
+        {"id":"owner", "cardPositionType":"ProduceCardPositionType_Target", "isSelf":true}
+    ]);
+    tables["ProduceExamTrigger"] = data!([
+        {"id":"requires-good", "phaseTypes":["ProduceExamPhaseType_None"],
+         "fieldStatusTypes":["ProduceExamFieldStatusType_ParameterBuffUp"], "fieldStatusValues":[1]},
+        {"id":"start", "phaseTypes":["ProduceExamPhaseType_StartPlay"],
+         "fieldStatusTypes":["ProduceExamFieldStatusType_RemainingTurn"], "fieldStatusValues":[2]}
+    ]);
+    tables["ProduceExamStatusEnchant"] = data!([{
+        "id":"replay", "produceExamTriggerId":"start", "produceExamEffectIds":["auto"]
+    }]);
     tables["ProduceExamEffect"] = data!([
+        {"id":"brief", "effectType":"ExamParameterBuff", "effectTurn":1},
+        {"id":"block", "effectType":"ExamBlock", "effectValue1":5, "effectCount":1},
+        {"id":"again", "effectType":"ExamStatusEnchantEncore", "effectValue1":1,
+         "effectTurn":-1, "effectCount":1, "produceExamStatusEnchantId":"replay"},
+        {"id":"auto", "effectType":"ExamForcePlayCardSearch", "produceCardSearchId":"owner",
+         "pickRangeType":"ProducePickRangeType_All", "pickCountMin":1, "pickCountMax":1},
+        {"id":"duration", "effectType":"ExamParameterBuffPerSearchCount", "effectValue1":2,
+         "effectValue2":1500, "produceCardSearchId":"spent"},
         {"id":"good", "effectType":"ExamParameterBuff", "effectTurn":20},
         {"id":"excellent", "effectType":"ExamParameterBuffMultiplePerTurn", "effectTurn":1},
         {"id":"extra", "effectType":"ExamReviewCountAdd", "effectValue1":1, "effectTurn":2},
@@ -79,6 +100,15 @@ fn board() -> FastEngine {
         {"id":"burst", "effectType":"ExamLesson", "effectValue1":10, "effectCount":2}
     ]);
     tables["ProduceCard"] = data!([
+        {"id":"enable", "playEffects":[{"produceExamEffectId":"brief"}]},
+        {"id":"again", "playProduceExamTriggerId":"requires-good",
+         "playMovePositionType":"ProduceCardMovePositionType_Lost",
+         "playEffects":[{"produceExamEffectId":"block"},
+                        {"produceExamEffectId":"block","produceExamTriggerId":"requires-good"},
+                        {"produceExamEffectId":"again","isOncePlayEffect":true}]},
+        {"id":"source", "playMovePositionType":"ProduceCardMovePositionType_Lost"},
+        {"id":"other", "playMovePositionType":"ProduceCardMovePositionType_Lost"},
+        {"id":"count", "playEffects":[{"produceExamEffectId":"duration"}]},
         {"id":"build", "playEffects":[{"produceExamEffectId":"good"}]},
         {"id":"convert", "playEffects":[{"produceExamEffectId":"excellent"}]},
         {"id":"status", "playEffects":[{"produceExamEffectId":"extra"}, {"produceExamEffectId":"boost"}]},
@@ -90,13 +120,13 @@ fn board() -> FastEngine {
     let setup: Setup = serde_json::from_value(json!({
         "opening": {
             "planType":"ProducePlanType_Plan1",
-            "skipInitialTurnStart":true, "drawPerTurn":4, "playPerTurn":4,
-            "startTurn":1, "limitTurn":1, "stamina":20, "maxStamina":20,
+            "skipInitialTurnStart":true, "hostedAudition":turns > 1, "drawPerTurn":4, "playPerTurn":4,
+            "startTurn":1, "limitTurn":turns, "stamina":20, "maxStamina":20,
             "attributePermils":{"vocal":1000,"dance":1000,"visual":1000},
-            "deck":[{"id":"build","guid":"A"}, {"id":"convert","guid":"B"},
-                    {"id":"status","guid":"C"}, {"id":"hit","guid":"D"}]
+            "deck":[{"id":deck[0],"guid":"A"}, {"id":deck[1],"guid":"B"},
+                    {"id":deck[2],"guid":"C"}, {"id":deck[3],"guid":"D"}]
         },
-        "order":[1,2,3], "counts":[1,0,0], "npc_draws":0,
+        "order":[1,2,3], "counts":[turns,0,0], "npc_draws":0,
         "gimmick":"", "effect_count":0, "objective":{"rivals":[1]}
     })).unwrap();
     setup.board(master.into(), 42).unwrap().start().unwrap()
@@ -108,8 +138,40 @@ fn play(state: &mut FastEngine, id: &str) {
 }
 
 #[test]
+fn condition_duration_uses_only_matching_lost_instances_and_rounds_up_once() {
+    for (matches, turns) in [(0, 2), (1, 4), (2, 5)] {
+        let mut state = board_with_deck(["source", "source", "other", "count"], 1);
+        if matches < 2 {
+            play(&mut state, "other");
+        }
+        for _ in 0..matches {
+            play(&mut state, "source");
+        }
+        play(&mut state, "count");
+        assert_eq!(state.param_buff_turns(), turns);
+    }
+}
+
+#[test]
+fn encore_rechecks_each_effect_but_not_the_original_manual_play_requirement() {
+    let mut state = board_with_deck(["enable", "again", "hit", "hit"], 4);
+    let manual = (0..state.hand_len()).find(|&i| state.hand_card_id(i) == "again").unwrap();
+    assert!(state.clone().step(manual as i32).is_err());
+    play(&mut state, "enable");
+    play(&mut state, "again");
+    assert_eq!(state.block(), 10);
+    state.step(-1).unwrap();
+    assert_eq!(state.block(), 10);
+    state.step(-1).unwrap();
+    assert_eq!(state.param_buff_turns(), 0);
+    assert_eq!(state.block(), 15);
+    state.step(-1).unwrap();
+    assert_eq!(state.block(), 15);
+}
+
+#[test]
 fn the_engine_applies_every_good_layer_to_each_actual_hit() {
-    let mut state = board();
+    let mut state = board_with_deck(["build", "convert", "status", "hit"], 1);
     let mut features = Features::new(&state);
     play(&mut state, "build");
     assert_eq!(state.param_buff_turns(), 20);

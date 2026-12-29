@@ -26,6 +26,30 @@ python -m pytest -q tests/test_idol_road_engine.py tests/test_idol_road_search.p
 python -m pytest -q tools/idol_road/tests/test_tower_gakumas_engine.py tools/idol_road/tests/test_idol_road_engine_host.py
 ```
 
+上述 `pack_master.py` 只导出当前开发环境的主表。组装客户端时，[编成构建工具](../../deployment/formation_art.py)从已验证的考试规则包和随包竞技场资料生成普通挑战与高分挑战共用的卡牌数据，并以当前编译的引擎重新生成 `tower-master.gkmp`。组装时不复制开发环境的旧卡包。
+
+更新竞技场目录时，用 [卡表同步工具](../../sync_skill_card_catalog.py) 同时生成两张待审表，示例中的 `bundle` 指已核验的候选目录，`review` 是空的本地输出目录。
+
+```powershell
+python tools/sync_skill_card_catalog.py bundle/assets/arena-winrate/node_modules/gakumas-data/json review/skill_cards.csv --node bundle/assets/arena-gka/data/runtime/node --options-output review/customizations.json
+```
+
+以图库的官方编号和强化等级连接两个目录，采用原生规则的费用、次数和定制分支，逐级复核定制价格。定制详情的文字与动作格式来自 `gakumas-data`，正文为空时由原生卡表补足。旧的定制顺序只有在读屏和编成管理器能映射回相同分支时才保留。共用表和两个原生引擎保留普通消耗与直接消耗两项成长。旧版 Python 模拟器仅支持普通消耗成长，同向同值的成对变更在该模拟器编译时沿用原有的普通消耗处理。
+
+审查后将两张表同步到 `assets/data`。[主表构建工具](../../deployment/tower_card_master.py) 在组装目录中用相同来源复算。编成管理器的新增卡图来自识别图库，沿用原版展示补图范围。复测时让主进程和所有子进程使用同一份组装目录。
+
+### 主表正文与关联规则
+
+GKA 原生数据省略了本地化说明。更新主表时，从同一批已验证的 `source-snapshot.json`、`effect-snapshot.json` 和对应的 `*.yaml.verified.gz` 生成差异。以下 `catalog.tables` 使用组装前的 Hiro 固定输入，`verified` 指向该批核验资料。
+
+```powershell
+python tools/deployment/tower_card_text.py catalog.tables bundle/assets/arena-gka/data/runtime/node verified review/tower_card_text.json
+```
+
+生成时对照技能卡、考试效果、附加状态和关联道具的全部既有记录。旧说明有改动时，只改原位置的文字字段。核对差异后更新 `tools/deployment/tower_card_text.json`，重建并复核运行目录和高分卡包。原生输入与旧主表的战斗值有冲突时，按报出的表名、编号、等级和字段核查两边来源，不能直接用新文字覆盖旧规则。
+
+组装会沿每个已绑定编号检查全部强化等级、各级定制、触发条件和随机卡池。隐藏精炼的 0 级和 1 级、只提供普通版的卡、没有官方编号和卡图的占位各按自身资料处理。构建用的说明差异不单独安装。
+
 ## 高分挑战的离线试算与路线预览
 
 有一份编成 JSON 即可试算。以下命令读取指定文件，使用假设的开局种子。试算不会打开编成库或游戏控制器，也不会生成当日种子或实机成绩。

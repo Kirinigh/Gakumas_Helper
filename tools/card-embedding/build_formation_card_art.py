@@ -65,7 +65,7 @@ def catalog_rows(path: Path):
     roles = sorted({row["characterId"] for row in towers})
     if len({(row["id"], row["upgradeCount"]) for row in cards}) != len(cards):
         raise ValueError("Duplicate card ID and upgrade count")
-    return json.loads(metadata["snapshot"])["commit"], roles, cards
+    return json.loads(metadata["snapshot"]), roles, cards
 
 
 def art_names(classification, datasets):
@@ -323,7 +323,8 @@ def _usage(reports):
 def build(catalog, classification, datasets, output, verify=False):
     if not verify and output.exists():
         raise FileExistsError(f"Use a new directory or --verify: {output}")
-    revision, roles, cards = catalog_rows(catalog)
+    snapshot, roles, cards = catalog_rows(catalog)
+    revision = snapshot["commit"]
     index = json.loads(classification.read_bytes())
     primary, supplements = [], []
     for root in datasets:
@@ -336,8 +337,14 @@ def build(catalog, classification, datasets, output, verify=False):
     bindings, art, reports = art_names(index, primary)
     sprites = {}
     if supplements:
-        names, missing, refinements = _display_bindings(roles, cards, bindings, art)
-        sprites = _read_sprites(supplements[0], revision, names, missing)
+        # The frozen display archive describes only the original tower snapshot.
+        # Appended arena cards must resolve through the same primary art as recognition.
+        original = len(cards) - snapshot.get("arena_additions", {}).get("ProduceCard", 0)
+        if not 0 < original <= len(cards):
+            raise ValueError("Invalid original tower inventory")
+        archive_names, missing, refinements = _display_bindings(roles, cards[:original], bindings, art)
+        names = archive_names | required_names(roles, cards[original:], bindings)
+        sprites = _read_sprites(supplements[0], revision, archive_names, missing)
         # Report the separate, unapproved display source last. It must never
         # acquire classifier trust or inherit an older gallery's approval.
         reports.append(
@@ -346,7 +353,7 @@ def build(catalog, classification, datasets, output, verify=False):
                 "source_type": "formation_display_only",
                 "manifest_sha256": SPRITE_MANIFEST,
                 "archive_sha256": SPRITE_ARCHIVE,
-                "art_names": len(names),
+                "art_names": len(archive_names),
                 "role_variants": len(sprites) - len(refinements),
                 "hidden_refinements": len(refinements),
                 "redistribution": None,

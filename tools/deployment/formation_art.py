@@ -35,15 +35,21 @@ MASTER = "0ba551c6c3f80abbc17ff046393c5a7461cf4167"
 HIRO = ROAD + "/rust_gnrpa/" + HIRO_REVISION
 CATALOG = HIRO + "/vendor/gakumas-player/data/master/" + MASTER + "/catalog.tables"
 HIRO_MANIFEST = HIRO + "/runtime-manifest.json"
+MASTER_POINTER = HIRO + "/vendor/gakumas-player/data/master/current.json"
+CARD_FEATURES = HIRO + "/assets/pack/card-index-v1/features.npz"
+CARD_RENDERS = HIRO + "/assets/pack/card-index-v1/rendered-memory.npz"
 # Building a data-only candidate must remain reproducible after selecting
 # its output as the package target. Never accept both in the release check.
 HIRO_SOURCE_SHA = "89e92029039ef815102508c4dbac04d040b629a853b918d62843462e4af9d4eb"
 HIRO_SHA = "b9d5609283c299d4741d4ae435e89f0a667f2bf5461140854836efed2053a4eb"
+# The verified rule input remains reproducible by itself. Only the derived
+# runtime containing the paired arena card additions is a release target.
+TOWER_SHA = "97b9a446d567eab2ed5267eed28e96731b89702d3851a2f1d6816c91329cffe1"
 WORKER = "idol-road-engine.exe"
 ENGINE_REVISION = "b9d8a91a6326a56b91e7497f2e20f805179469fa"
 RUNTIME = {
     "seedlock_fast.exe": "68662a102e12ca7d3796c4bf6e2e82dc169f4556bec949a897871dd338b4737f",
-    "tower-master.gkmp": "f77ad7ac386d4001a42523b358a6a9e178db0e4814e7d7d2699078f35bc13001",
+    "tower-master.gkmp": "941601ce0315e45fe910e4e089a4ce0b48426fdf5e9076ea529f1dd8187b5d7d",
     "LICENSE.gakumas-engine": "d8cc0cdaf759e418969d0ca1434be4951efb3d65899184acdfefc8a917820df1",
     "LICENSE.seedlock-fast": "d8cc0cdaf759e418969d0ca1434be4951efb3d65899184acdfefc8a917820df1",
 }
@@ -77,6 +83,12 @@ DISPLAY_MANIFEST = "21aec019ac0a8518c37baf8d4fcbca41c125ca9d2c8cc554d9dfe62f9e34
 DISPLAY_ARCHIVE = "b6a4d9d8cae0916e20904c8626864f39e1c3f757a602e6412af1f40271a045d3"
 DISPLAY_COUNTS = (2061, 4, 3, 2, 2, 2, 3, 1, 85, 4, 3, 4, 2, 1, 0)
 GALLERY_V2 = CLASSIFIER_V2[:-1] + (DISPLAY_MANIFEST,)
+CLASSIFIER_V3 = CLASSIFIER_V2 + ("d42512de854db193c33133310aa998896f94601248c3e8076f0473c65363b975",)
+GALLERY_V3 = CLASSIFIER_V3 + (DISPLAY_MANIFEST,)
+DISPLAY_COVERAGE = {
+    GALLERY_V2: (DISPLAY_COUNTS, 2328, 2039),
+    GALLERY_V3: (DISPLAY_COUNTS[:-1] + (1, 4), 2333, 2044),
+}
 PUBLIC_ART: dict[tuple[str, ...], tuple[str, str]] = {
     GKH_GALLERY_SOURCES: (
         "c09bba08496422982676ea89988ff50aa74b97c993846bd623c2630e551627a5",
@@ -85,6 +97,10 @@ PUBLIC_ART: dict[tuple[str, ...], tuple[str, str]] = {
     GALLERY_V2: (
         "041fce017123d012a5285dcb5672668e127349ed2318cffac36d7b8303a3619f",
         "GKH-formation-thumbnails-72-v2",
+    ),
+    GALLERY_V3: (
+        "3c07d511436bae1826fbf5bbad064bd49ee8f7d565c9cf3c140db88c0722a0fa",
+        "GKH-formation-thumbnails-72-v3",
     ),
 }
 
@@ -157,13 +173,22 @@ def gallery(folder: Path, required: set[str]) -> tuple[dict[str, str], dict[str,
     return physical, files
 
 
+def bound_card_files(root: Path, expected: str) -> dict:
+    """Check both sides of the card reader's binding against the pinned manifest."""
+    _regular(root / HIRO_MANIFEST)
+    if digest(root / HIRO_MANIFEST) != expected:
+        raise ValueError("Unexpected tower runtime manifest")
+    manifest = json.loads((root / HIRO_MANIFEST).read_bytes())
+    for name in (CATALOG, MASTER_POINTER, CARD_FEATURES, CARD_RENDERS):
+        _regular(root / name)
+        if digest(root / name) != manifest["files"].get(name.removeprefix(HIRO + "/")):
+            raise ValueError(f"Wrong formation master or index: {name}")
+    return manifest
+
+
 def catalog(root: Path) -> tuple[list, dict, set]:
     """Independent oracle from the exact tables which the packaged bridge opens."""
-    if digest(root / HIRO_MANIFEST) != HIRO_SHA:
-        raise ValueError("Unexpected tower runtime manifest")
-    expected = json.loads((root / HIRO_MANIFEST).read_bytes())["files"][CATALOG.removeprefix(HIRO + "/")]
-    if digest(root / CATALOG) != expected:
-        raise ValueError("Wrong formation master")
+    bound_card_files(root, TOWER_SHA)
     with zipfile.ZipFile(root / CATALOG) as archive:
         def rows(table):
             return [json.loads(line)[-1] for line in archive.read(f"tables/{table}.jsonl").splitlines()]
@@ -208,8 +233,9 @@ def _approval(root: Path, files: dict, pins: tuple[str, ...]) -> str:
     classifier = _classifier_sources(root)
     if DISPLAY_MANIFEST in classifier or len(set(classifier)) != len(classifier):
         raise ValueError("Invalid formation classifier inventory")
-    if pins == GALLERY_V2:
-        if MASTER != DISPLAY_MASTER or classifier[:len(CLASSIFIER_V2)] != CLASSIFIER_V2:
+    if pins in DISPLAY_COVERAGE:
+        reviewed = CLASSIFIER_V3 if pins == GALLERY_V3 else CLASSIFIER_V2
+        if MASTER != DISPLAY_MASTER or classifier[:len(reviewed)] != reviewed:
             raise ValueError("Reviewed formation classifier or master changed")
     else:
         participating = set(pins)
@@ -237,6 +263,8 @@ def admit(root: Path, report: dict, files: dict) -> dict:
             or any("source_type" in row for row in primary)
             or any(row.get("source_type") != "formation_display_only" for row in extra)):
         raise ValueError("Formation generator input does not match the shipped classifier")
+    selected = [row for row in sources if row["selected_names"]]
+    pins = tuple(row["manifest_sha256"].lower() for row in selected)
     if extra:
         # Recheck the build report independently of the generator. Source flags
         # describe the raw inputs and never authorize publishing the originals.
@@ -248,19 +276,18 @@ def admit(root: Path, report: dict, files: dict) -> dict:
             "selected_names": 151, "role_variants": 141, "hidden_refinements": 10,
             "art_names": 2328, "redistribution": None,
         }
+        if pins not in DISPLAY_COVERAGE:
+            raise ValueError("Unexpected formation thumbnail source order")
+        coverage, names, png = DISPLAY_COVERAGE[pins]
         counts = tuple(row["selected_names"] for row in primary)
         if (extra != [expected] or report.get("catalog") != DISPLAY_MASTER
                 or report.get("usage") != "LOCAL_VALIDATION_ONLY"
-                or counts[:len(DISPLAY_COUNTS)] != DISPLAY_COUNTS or sum(counts) != 2177
-                or (report.get("names"), report.get("png"), report.get("aliases")) != (2328, 2039, 289)):
+                or counts[:len(coverage)] != coverage or sum(counts) != sum(coverage)
+                or (report.get("names"), report.get("png"), report.get("aliases")) != (names, png, 289)):
             raise ValueError("Unexpected formation display supplement or coverage")
-    selected = [row for row in sources if row["selected_names"]]
-    pins = tuple(row["manifest_sha256"].lower() for row in selected)
     # The historical dataset builder stamps local use on its raw training inputs.
     # Preserve that report. The project reviewed only the exact derivative below.
-    if extra and pins != GALLERY_V2:
-        raise ValueError("Unexpected formation thumbnail source order")
-    if pins not in (GKH_GALLERY_SOURCES, GALLERY_V2) and (
+    if pins != GKH_GALLERY_SOURCES and pins not in DISPLAY_COVERAGE and (
         report.get("usage") != "PUBLIC_DISPLAY"
         or any(row.get("redistribution") != "PUBLIC_DISPLAY" for row in selected)
     ):
@@ -316,7 +343,9 @@ def _worker_input(snapshot: Path, runtime: Path, expected: str) -> None:
 
 
 def stage_runtime(snapshot: Path, root: Path, runtime: Path, engine_sha256: str) -> None:
-    """Copy only the named bridge files, pinned tower tools and existing compact Hiro runtime."""
+    """Rebuild both tower masters from the verified rules and the staged arena data."""
+    import subprocess
+
     from tools.deployment import hiro_master_build_input as master
 
     _regular(runtime, directory=True)
@@ -330,9 +359,18 @@ def stage_runtime(snapshot: Path, root: Path, runtime: Path, engine_sha256: str)
     (root / ROAD).mkdir(parents=True, exist_ok=False)
     shutil.copyfile(runtime / WORKER, root / ROAD / WORKER)
     for name, expected in RUNTIME.items():
+        if name == "tower-master.gkmp":
+            continue  # Regenerated below. The previous build's pack is never copied.
         _payload(runtime / name, expected)
         shutil.copyfile(runtime / name, root / ROAD / name)
     master._copy_verified(hiro, root / HIRO, tables | other)
+    builder = snapshot / "tools/deployment/tower_card_master.py"
+    result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", builder, root.resolve()],
+                            capture_output=True, encoding="utf-8", errors="replace")
+    if result.returncode:
+        raise ValueError("Tower card projection failed: " + result.stderr[-1200:])
+    bound_card_files(root, TOWER_SHA)
+    _payload(root / ROAD / "tower-master.gkmp", RUNTIME["tower-master.gkmp"])
     target = root / "tools/idol_road"
     target.mkdir(parents=True, exist_ok=False)
     for name in TOOLS:
@@ -365,7 +403,7 @@ def stage_art(snapshot: Path, root: Path, datasets, ui: dict) -> dict:
         shutil.copytree(generated, root / ART)
         display = check_display(root, generated)
     return {
-        "source": dict(hiro_revision=HIRO_REVISION, hiro_runtime_manifest_sha256=HIRO_SHA,
+        "source": dict(hiro_revision=HIRO_REVISION, hiro_runtime_manifest_sha256=TOWER_SHA,
                        hiro_master_revision=MASTER, idol_road_engine_sha256=digest(root / ROAD / WORKER)),
         "formation_art": dict(provenance, ui_inputs=ui["inputs"], display=display),
         "critical_files": {name: digest(root / name).upper() for name in _critical(files)},
@@ -384,7 +422,7 @@ def validate_binding(root: Path, build: dict, interface: dict) -> tuple | None:
     if claim["ui_inputs"] != ui_inputs(Path(__file__).resolve().parents[2]):
         raise ValueError("Rebuild Core from this release checkout's exported formation inputs")
     source = build.get("source", {})
-    if (source.get("hiro_revision") != HIRO_REVISION or source.get("hiro_runtime_manifest_sha256") != HIRO_SHA
+    if (source.get("hiro_revision") != HIRO_REVISION or source.get("hiro_runtime_manifest_sha256") != TOWER_SHA
             or source.get("hiro_master_revision") != MASTER
             or source.get("idol_road_engine_sha256") != digest(root / ROAD / WORKER)):
         raise ValueError("Unpaired formation runtime or engine")

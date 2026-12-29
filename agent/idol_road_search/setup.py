@@ -14,19 +14,24 @@ def official_cards():
 @cache
 def branch_labels():
     """Use master descriptions, or the equivalent local label for numeric growth."""
+    master = catalog().master
+    return customization_labels(master.rows("ProduceCardGrowEffect"), master.rows("ProduceCardCustomize"))
+
+
+def customization_labels(growth, customizations):
+    """Use the same branch labels for the staged catalog and the loaded master."""
     names = {
         "ParameterBuffTurnAdd": "好調+", "BlockAdd": "元気+", "CostReduce": "コスト値-",
         "ReviewAdd": "好印象+", "AggressiveAdd": "やる気+",
-        "LessonAdd": "パラメータ+", "StaminaConsumptionDownTurnAdd": "消費軽減+",
+        "LessonAdd": "パラメータ+", "StaminaConsumptionDownTurnAdd": "消費体力減少+",
         "LessonBuffAdd": "集中+", "LessonCountAdd": "パラメータ上昇回数+", "FullPowerPointAdd": "全力値+",
         "CostLessonBuffReduce": "集中コスト値-", "CostPenetrateReduce": "体力消費コスト値-", "EffectChange": "効果変更",
         "LessonDependBlockAdd": "元気分パラメータ+", "LessonDependExamReviewAdd": "好印象分パラメータ+",
     }
-    master = catalog().master
     grows = {row["id"]: row["effectType"].removeprefix("ProduceCardGrowEffectType_")
-             for row in master.rows("ProduceCardGrowEffect")}
+             for row in growth}
     labels = {}
-    for row in master.rows("ProduceCardCustomize"):
+    for row in customizations:
         if row["customizeCount"] != 1:
             continue
         effects = row["produceCardGrowEffectIds"]
@@ -35,10 +40,11 @@ def branch_labels():
     return labels
 
 
-def branch_order(local, official):
+def branch_order(local, official, *, names=None):
     # Correct a permutation only when every option on this card has a unique
     # counterpart. Missing or repeated labels leave the original order intact.
-    labels = [branch_labels().get(key) for key in official]
+    names = branch_labels() if names is None else names
+    labels = [names.get(key) for key in official]
     if len(set(local)) == len(local) and set(local) == set(labels):
         by_label = dict(zip(labels, official, strict=True))
         official = [by_label[name] for name in local]

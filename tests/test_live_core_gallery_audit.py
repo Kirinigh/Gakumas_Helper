@@ -13,10 +13,12 @@ from tools.task275.live_core_gallery_audit import (
     bound_cards,
     enabled_ids,
     card_catalog,
+    loaded_views,
     icon_coverage,
     indexed_cards,
     item_templates,
     rental_options,
+    inconsistencies,
     support_coverage,
     rendered_coverage,
 )
@@ -129,6 +131,30 @@ def test_memory_requires_real_loaded_images_and_keeps_distinct_families():
     assert rendered_coverage(names, set(), (["red", "blue"], images), {})["physical"] == 2
     with pytest.raises(ValueError, match="memory"):
         rendered_coverage(names, set(), (["red", "blue"], images[:, :12]), {})
+
+
+def test_reader_mismatch_does_not_hide_behind_the_archived_labels(monkeypatch):
+    from agent.production.vision import deck, prebuilt_card_art
+
+    monkeypatch.setattr(prebuilt_card_art, "gray", lambda key: None)
+    monkeypatch.setattr(prebuilt_card_art, "art", lambda: None)
+    monkeypatch.setattr(deck, "_grid_art_index", lambda: (["card"], np.ones((1, 6))))
+    names = {"card-hrnm": "skill"}
+    assert indexed_cards(names, ["card-hrnm"], [0])["families"] == 1
+    views = loaded_views(names, {"skill", "missing"}, None)
+    assert views["grid"] == {"labels": 1, "families": 1, "missing_visible": ["missing"]}
+    assert views["hand"]["labels"] == 0
+    items = {"covered": 12, "sources": {"declared_without_pixels": [], "unusable_by_size": {"44": []}}}
+    support = dict(field_conflicts={}, invalid_limits=[], index_without_pixels=[], pixels_without_index=[],
+                   missing_ids=["uncollected"], hif11=dict(missing_options=[], extra_options=[],
+                                                         inconsistent_options=[], unavailable=[]))
+    report = dict(readers=views, support=support, hiro_items=items, gkh_items=items)
+    assert inconsistencies(report) == ["readers.hand", "readers.enchant", "readers.memory_art", "readers.memory_rendered"]
+    report["readers"] = {"grid": views["grid"]}
+    assert not inconsistencies(report)
+    support["source_differences"] = {"hiro": [], "masked": ["one"]}
+    support["hif11"]["missing_options"] = ["expected"]
+    assert inconsistencies(report) == ["support.source_differences.masked", "support.hif11.missing_options"]
 
 
 def _tile(level):

@@ -517,6 +517,14 @@ def _compile_card_modification(value: str) -> CardModification | None:
     statements = _split_top_level(value)
     if not statements:
         return None
+    # Legacy simulation can apply only the normal cost delta. Preserve its
+    # prior result for an identical pair without truncating the shared data.
+    if (
+        len(statements) == 2
+        and _CARD_COST_RE.fullmatch(statements[0])
+        and statements[1] == statements[0].replace("g.cost", "g.staminaCost", 1)
+    ):
+        statements = statements[:1]
     for statement in statements:
         if match := _CARD_SCORE_RE.fullmatch(statement):
             score_bonus += int(match.group(1))

@@ -61,12 +61,14 @@ class FormationArtTests(unittest.TestCase):
         )
         self.pin()
 
-    def write_catalog(self, *, wrong_role=False, bad_hash=False):
+    def write_catalog(self, *, wrong_role=False, bad_hash=False, appended=0):
         towers = [{"id": f"tower_001-{role}", "characterId": role} for role in self.roles]
         if wrong_role:
             towers[0]["characterId"] = self.roles[1]
         tables = {"Tower": towers, "ProduceCard": self.cards}
         snapshot = {"commit": "fixture", "table_counts": {key: len(rows) for key, rows in tables.items()}}
+        if appended:
+            snapshot["arena_additions"] = {"ProduceCard": appended}
         hashes = {}
         with zipfile.ZipFile(self.catalog, "w") as z:
             for table, rows in tables.items():
@@ -180,6 +182,28 @@ class FormationArtTests(unittest.TestCase):
         self.assertEqual(self.build(verify=True)["action"], "verify")
         with self.assertRaisesRegex(ValueError, "Cannot replace"):
             BUILDER.render({ROLE}, {ROLE: None}, {ROLE: b"other"})
+
+    def test_appended_arena_cards_require_primary_art_not_a_new_sprite_release(self):
+        self.sprite_fixture()
+        asset = "img_general_skillcard_new"
+        self.add_dataset("new", {asset: webp((10, 20, 30, 160))}, [(5, "new", 0, asset), (6, "new", 1, asset)])
+        folder = self.root / "new"
+        self.datasets.append(folder)
+        classification = json.loads(self.classification.read_bytes())
+        classification["sources"]["datasets"].append({
+            "dataset_id": "new", "manifest_sha256": digest((folder / "dataset_manifest.json").read_bytes())})
+        for grade in range(2):
+            classification["cards"].append(dict(business_id=5 + grade, internal_id="new", upgraded=bool(grade), asset_id=asset))
+        write_json(self.classification, classification)
+        self.cards.extend(dict(id="new", assetId=asset, isCharacterAsset=False, upgradeCount=g) for g in range(4))
+        self.write_catalog(appended=4)
+        report = self.build()
+        self.assertEqual((report["names"], report["datasets"][-1]["art_names"]), (7, 6))
+        self.assertTrue((self.output / (asset + ".png")).is_file())
+        self.cards[-1]["assetId"] = self.refine
+        self.write_catalog(appended=4)
+        with self.assertRaisesRegex(ValueError, "Unbound card or changed art"):
+            self.build(verify=True)
 
     def test_display_source_never_grants_its_own_use(self):
         for label in ("first", "extra"):

@@ -143,6 +143,50 @@ def rendered_coverage(names, visible, gallery, bound):
     return result
 
 
+def loaded_views(names, visible, rendered):
+    """Static labels survive an incompatible master pointer. Check real consumers too."""
+    from agent.production.vision import deck, prebuilt_card_art
+
+    def summarize(view, *, by_base=False):
+        if view is None:
+            return {"labels": 0, "families": 0, "missing_visible": sorted(visible)}
+        labels, matrix = view
+        if len(labels) != len(matrix):
+            raise ValueError("Loaded gallery has inconsistent labels")
+        binding = {deck.base_asset(k): v for k, v in names.items()} if by_base else names
+        families = {binding[key] for key in labels if key in binding}
+        return {"labels": len(labels), "families": len(families), "missing_visible": sorted(visible - families)}
+
+    return {
+        "hand": summarize(prebuilt_card_art.gray("hand")),
+        "enchant": summarize(prebuilt_card_art.gray("enchant")),
+        "memory_art": summarize(prebuilt_card_art.art()),
+        "memory_rendered": summarize(rendered),
+        "grid": summarize(deck._grid_art_index(), by_base=True),
+    }
+
+
+def inconsistencies(report):
+    """Keep source/reader failures separate from intentional scope exclusions."""
+    failed = [f"readers.{name}" for name, view in report["readers"].items() if not view["families"]]
+    support = report["support"]
+    for name in ("field_conflicts", "invalid_limits", "index_without_pixels", "pixels_without_index"):
+        if support[name]:
+            failed.append("support." + name)
+    for view, differences in support.get("source_differences", {}).items():
+        if differences:
+            failed.append("support.source_differences." + view)
+    for name in ("missing_options", "extra_options", "inconsistent_options", "unavailable"):
+        if support["hif11"][name]:
+            failed.append("support.hif11." + name)
+    for group in ("hiro_items", "gkh_items"):
+        record = report[group]
+        if (not record["covered"] or record["sources"]["declared_without_pixels"]
+                or any(record["sources"]["unusable_by_size"].values())):
+            failed.append(group + ".sources")
+    return failed
+
+
 def item_templates(directory, *, hud=False):
     """Check the effective loose/compact overlays at every size the clients consume."""
     from agent.production.vision.items import _icon_images
@@ -319,7 +363,9 @@ def audit(assets, display=None, *, support_source=None):
         result = bound_cards(forms, classification, enabled)
         result["missing_visible"] = sorted(visible - result["by_family"].keys())
         output["gkh"][label] = result
-    output["memory"] = rendered_coverage(names, visible, card_icon_render.templates(), output["gkh"])
+    rendered = card_icon_render.templates()
+    output["memory"] = rendered_coverage(names, visible, rendered, output["gkh"])
+    output["readers"] = loaded_views(names, visible, rendered)
     support = support_coverage(packs / "support", data["SupportCard"], data["SupportCardLevelLimit"],
                                source=support_source)
     options = json.loads((assets / "tasks/produce.json").read_bytes())["option"]
@@ -337,6 +383,7 @@ def audit(assets, display=None, *, support_source=None):
     for group, folder in (("hiro_items", packs / "icons/pitem"), ("gkh_items", assets / "data/hif_item_icons")):
         keys, sources = item_templates(folder, hud=group == "gkh_items")
         output[group] = {**icon_coverage(data["ProduceItem"], keys), "sources": sources}
+    output["inconsistencies"] = inconsistencies(output)
     return output
 
 
@@ -345,5 +392,9 @@ if __name__ == "__main__":
     parser.add_argument("--assets", type=Path, default=Path("assets"))
     parser.add_argument("--display", type=Path, help="Optional complete 72px formation display gallery")
     parser.add_argument("--support-source", type=Path, help="Original support PNG directory, compared in memory only")
+    parser.add_argument("--check", action="store_true", help="Exit nonzero on unusable readers or inconsistent references")
     args = parser.parse_args()
-    print(json.dumps(audit(args.assets, args.display, support_source=args.support_source), ensure_ascii=False, indent=2))
+    report = audit(args.assets, args.display, support_source=args.support_source)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.check and report["inconsistencies"]:
+        raise SystemExit(1)

@@ -52,6 +52,10 @@ def stage_item_compatible(row, plan, plan_types):
 
 
 def stage_item_aliases(directory, forms, plan, official_items, plan_types):
+    return bind_stage_items(item_crosswalk(directory), forms, plan, official_items, plan_types)
+
+
+def bind_stage_items(entries, forms, plan, official_items, plan_types):
     """Join local IDs and master aliases by artwork, compatible plan and exact grade.
 
     Keep unresolved keys as negative evidence. A valid alias must never
@@ -68,7 +72,7 @@ def stage_item_aliases(directory, forms, plan, official_items, plan_types):
     if len(metadata) != len(forms):
         raise ValueError("ambiguous stage item metadata")
     groups = defaultdict(list)
-    for row in item_crosswalk(directory):
+    for row in entries:
         key = str(row["business_id"])
         if "plan" in row:
             form = (row["plan"], row.get("upgraded"))

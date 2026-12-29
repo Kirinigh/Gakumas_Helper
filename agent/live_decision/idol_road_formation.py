@@ -20,6 +20,8 @@ import numpy as np
 from agent.utils.runtime_paths import resolve_runtime_path
 from agent.card_selection.embedding import EmbeddingCardRecognizer
 from agent.p_item_recognition.identity import (
+    item_crosswalk,
+    bind_stage_items,
     stage_item_forms,
     local_counter_keys,
     stage_item_aliases,
@@ -251,33 +253,78 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
 
 
 @lru_cache(maxsize=1)
+def _arena_memory_items(directory):
+    """Supply missing memory artwork from the shared arena gallery, never from a saved team."""
+    from agent.p_item_recognition import PItemRenderedReferenceGallery, focus_p_item_art
+
+    classification = directory.parent / 'p_item_classification.json'
+    root = directory.parent.parent / 'resource/base/model/embedding/p_item_reference'
+    if not classification.is_file() or not (root / 'manifest.json').is_file():
+        return (), {}
+    current = item_crosswalk(directory)
+    known = {row['asset_name'] for row in current}
+    ids = {str(row['business_id']) for row in current}
+    missing = []
+    for item in json.loads(classification.read_bytes())['items']:
+        source = item['source']
+        card = source.get('official')
+        if (not card or not item['reference_available'] or source['catalog_mode'] != 'stage'
+                or card['assetId'] in known or str(item['business_id']) in ids
+                or card['isUpgraded'] is not item['upgraded']):
+            continue
+        missing.append(dict(business_id=item['business_id'], asset_name=card['assetId'], official_id=card['id'],
+                            upgraded=item['upgraded'], plan=item['plan']))
+    if not missing:
+        return (), {}
+    gallery = PItemRenderedReferenceGallery.load(root)
+    images = dict(zip(gallery.p_item_ids, gallery.rendered_bgr, strict=True))
+    assets = {}
+    for row in missing:
+        cid = row['business_id']
+        if row['upgraded'] or cid not in images or cid in gallery.provisional_p_item_ids:
+            continue
+        # Both grades use the same artwork. The real badge is read separately.
+        rgb = np.asarray(focus_p_item_art(images[cid][:, :, ::-1]))
+        assets[row['asset_name']] = np.dstack((rgb[:, :, ::-1], np.any(rgb != 255, axis=2).astype(np.uint8) * 255))
+    return tuple(row for row in missing if row['asset_name'] in assets and row['business_id'] in images
+                 and row['business_id'] not in gallery.provisional_p_item_ids), assets
+
+
+def _extra_memory_icons(directory, existing):
+    for path in sorted((directory / 'official-art').glob('*.webp')):
+        if path.stem not in existing:
+            pixels = cv2.imdecode(np.frombuffer(path.read_bytes(), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+            yield path.stem, pixels
+            existing.add(path.stem)
+    for asset, pixels in _arena_memory_items(directory)[1].items():
+        if asset not in existing:
+            yield asset, pixels
+
+
+@lru_cache(maxsize=1)
 def _formation_memory_icon_library(directory, size):
     from agent.production.vision import items
     folder = hiro_route_file(Path('assets/pack/icons/pitem/index.json')).parent
     library = items.IconLibrary.load(folder, size)
     if not library.keys:
         return library, items.MIN_SCORE, items.MIN_MARGIN
-    existing = set(library.keys)
     supplements = []
-    for path in sorted((directory / 'official-art').glob('*.webp')):
-        if path.stem in existing:
-            continue
-        pixels = cv2.imdecode(np.frombuffer(path.read_bytes(), dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    for asset, pixels in _extra_memory_icons(directory, set(library.keys)):
         if pixels is None or pixels.ndim != 3 or pixels.shape[2] != 4:
-            raise ValueError('idol_road_formation_item_reference_invalid:' + path.stem)
+            raise ValueError('idol_road_formation_item_reference_invalid:' + asset)
         icon = cv2.resize(pixels, (size, size), interpolation=cv2.INTER_AREA)
         # Match extra local artwork on the same scale and mask as Hiro's PNGs.
         mask = np.repeat(icon[:, :, 3] > 128, 3).astype(np.float32)
         count = mask.sum()
         if not count:
-            raise ValueError('idol_road_formation_item_reference_invalid:' + path.stem)
+            raise ValueError('idol_road_formation_item_reference_invalid:' + asset)
         # Formation tiles are bright. Render the local RGBA art on a light
         # background so transparent WebP border pixels do not dominate its edges.
         alpha = icon[:, :, 3:4].astype(np.float32) / 255
         foreground = icon[:, :, :3] * alpha + 255 * (1 - alpha)
         template = items._highpass(foreground).ravel()
         template = (template - (template * mask).sum() / count) * mask
-        supplements.append((path.stem, template / (np.linalg.norm(template) + 1e-6), mask, count))
+        supplements.append((asset, template / (np.linalg.norm(template) + 1e-6), mask, count))
     if supplements:
         keys, templates, masks, counts = zip(*supplements, strict=True)
         library = items.IconLibrary(keys=[*library.keys, *keys],
@@ -395,6 +442,25 @@ def _memory_item_ids(directory, plan, forms):
     return stage_item_aliases(directory, forms, plan, master.rows('ProduceItem'), _PLANS)
 
 
+@lru_cache(maxsize=3)
+def _arena_memory_aliases(directory, plan):
+    """Keep the shared HUD catalog intact. Arena-only artwork belongs to formation slots."""
+    from agent.production.bench_bridge import tower
+
+    extra, _ = _arena_memory_items(directory)
+    if not extra:
+        return {}, {}, {}
+    forms, aliases = bind_stage_items(extra, (), plan, tower.master().rows('ProduceItem'), _PLANS)
+    assets = defaultdict(list)
+    for row in extra:
+        key = str(row['business_id'])
+        if key in aliases:
+            if aliases[key] != row['official_id']:
+                aliases[key] = None
+            assets[row['asset_name']].append(key)
+    return forms, aliases, assets
+
+
 def local_formation_items(directory, metadata, plan, item_ids):
     """Retain local counter keys and translate old numeric saves with the same catalog."""
     from agent.production.bench_bridge import tower as bench_bridge_tower
@@ -402,6 +468,7 @@ def local_formation_items(directory, metadata, plan, item_ids):
     if not item_ids:
         return
     _, aliases = _formation_item_catalog(directory, metadata, plan)
+    aliases = aliases | _arena_memory_aliases(directory, plan)[1]
     numbers = local_counter_keys(aliases)
     known = set(aliases.values())
     for key in item_ids:
@@ -430,6 +497,8 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
     result = [item['id'] for item in fixed_items or ()]
     fixed_ids = frozenset(result)
     references, crosswalk = load_hud_references(directory, frozenset(metadata_by_id.keys() - fixed_ids), (size,))
+    forms, extra, assets = _arena_memory_aliases(directory, plan)
+    metadata_by_id, aliases, crosswalk = metadata_by_id | forms, aliases | extra, crosswalk | assets
     compatible_assets = {asset for asset, keys in crosswalk.items() if not aliases.keys().isdisjoint(keys)}
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     # The caller supplies the fixed rows after matching the formation icons.

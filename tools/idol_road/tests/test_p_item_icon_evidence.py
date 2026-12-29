@@ -42,6 +42,40 @@ def read_memory(frame, plan):
     return formation.read_formation_items(frame, ICONS, metadata, plan, fixed_items=())
 
 
+def test_arena_artwork_extends_memory_slots_without_replacing_original_gallery_or_grade():
+    from agent.p_item_recognition import PItemRenderedReferenceGallery
+    from agent.p_item_recognition.preprocess import P_ITEM_ART_BOX
+
+    root = ICONS.parent.parent / 'resource/base/model/embedding/p_item_reference'
+    source = PItemRenderedReferenceGallery.load(root)
+    references = dict(zip(source.p_item_ids, source.rendered_bgr, strict=True))
+    _, old = hud.load_hud_references(ICONS, frozenset(), (44,))
+    added, art = formation._arena_memory_items(ICONS)
+    assert not old.keys() & art.keys()
+    # A future HUD update may own some or all of the currently missing pairs.
+    hud_ids = {key for group in old.values() for key in group}
+    added_ids = {str(row['business_id']) for row in added}
+    assert not hud_ids & added_ids
+    for plain in (520, 522, 526, 528, 530, 534, 536):
+        assert {str(plain), str(plain + 1)} <= hud_ids | added_ids
+    left, top, right, bottom = P_ITEM_ART_BOX
+    # This earlier pair exists even in the original, pre-projection master.
+    # Use the raw arena crop, not the mask prepared for the Tower matcher.
+    for n, grade in ((520, 0), (521, 1)):
+        frame = np.full((1280, 720, 3), 220, np.uint8)
+        frame[600:644, 116:160] = cv2.resize(references[n][top:bottom, left:right], (44, 44), interpolation=cv2.INTER_AREA)
+        if grade:
+            frame[594:597, 149:162] = (0, 0, 255)
+            frame[591:600, 154:157] = (0, 0, 255)
+        assert read_memory(frame, PlanType.SENSE) == (f'pitem_01-3-394-{grade}',)
+        with pytest.raises(ValueError, match='formation_item_icon_unread'):
+            read_memory(frame, PlanType.LOGIC)
+    frame[591:603, 151:166] = 220
+    frame[594:596, 154:157] = (0, 0, 255)
+    with pytest.raises(ValueError, match='formation_item_identity_unread'):
+        read_memory(frame, PlanType.SENSE)
+
+
 @pytest.mark.parametrize(('plan', 'art', 'plain'), [
     (PlanType.SENSE, '1-015', 120), (PlanType.SENSE, '1-018', 128), (PlanType.SENSE, '1-022', 304),
     (PlanType.LOGIC, '1-013', 116), (PlanType.LOGIC, '1-014', 118), (PlanType.LOGIC, '1-016', 152),

@@ -13,7 +13,6 @@ sys.path[:0] = [str(ROOT), str(ROOT / "agent")]
 if (ROOT / "runtimes/win-x64/native").is_dir():
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "runtimes/win-x64/native")
 
-from agent.idol_road_search.stage import catalog
 from agent.live_decision.hiro_runtime import HIRO_MASTER_REVISION
 
 
@@ -50,8 +49,11 @@ def tower_effects(master):
             "ProduceExamStatusEnchant": enchants}
 
 
-def build_pack(worker, output):
-    master = catalog().master
+def build_pack(worker, output, *, master=None):
+    if master is None:
+        from agent.idol_road_search.stage import catalog
+
+        master = catalog().master
     if master.cat.info.get("commit") != HIRO_MASTER_REVISION:
         raise ValueError("Unexpected Tower master revision")
     tables = json.loads(subprocess.check_output([worker, "tables"]))
