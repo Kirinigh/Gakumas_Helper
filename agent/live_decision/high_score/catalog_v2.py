@@ -963,7 +963,10 @@ def compile_skill_card_catalog(
 ) -> CompiledCardCatalog:
     source = Path(path)
     source_bytes = source.read_bytes()
-    rows = list(csv.DictReader(source_bytes.decode("utf-8-sig").splitlines()))
+    # The gallery and permanent customizations also cover cards whose effects
+    # are handled only by the native engines. Keep this compiler's pool explicit.
+    rows = [row for row in csv.DictReader(source_bytes.decode("utf-8-sig").splitlines())
+            if row.get("metadataOnly") != "TRUE"]
     rows_by_id = {str(row["id"]): row for row in rows}
     selected = [row for row in rows if row.get("plan") == plan_type.value.lower()]
     if len(include_free_card_ids) != len(set(include_free_card_ids)):

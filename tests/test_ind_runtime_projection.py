@@ -12,6 +12,7 @@ from tools.task275 import live_core_runtime as projected
     'src/hiro/runtime/loop.py', 'src/hiro/vision/pages.py', 'src/hiro/vision/pages.pyc',
     'src/hiro/defaults/activate.ps1', 'assets/pack/training.py', 'tools/daily.cmd',
     'vendor/gakumas-player/run.py', 'src/hiro/devices/driver.dll', 'src/hiro/brain/download.json',
+    'assets/pack/icons/pitem/other.library',
 ))
 def test_excludes_application_source_and_launchers(path):
     assert projected.destination(path) is None
@@ -22,6 +23,7 @@ def _pinned_source(root, monkeypatch, *, omit=None):
         *projected.master.master_paths(projected.art.MASTER), projected.NATIVE, 'tower_bindings.json',
         'src/hiro/defaults/schedule_templates.json', 'src/hiro/vision/layout_default.json',
         'src/hiro/vision/selector.png', 'src/hiro/runtime/loop.py', 'assets/pack/vision.npz',
+        'assets/pack/icons/pitem/index.json', 'assets/pack/icons/pitem/pitem.library',
         'vendor/gakumas-player/gakumas_exam/enums.json', 'vendor/gakumas-player/gakumas_exam/status_classes.json',
         'vendor/gakumas-player/gakumas_exam/effect_target_types.json', 'vendor/gakumas-player/gakumas_exam/battle.py',
         'vendor/gakumas-player/gakumas_produce/produce.py', 'LICENSE', 'LICENSE.GPL-3.0',
@@ -56,15 +58,21 @@ def test_projection_keeps_the_paired_rules_and_remaps_only_data(tmp_path, monkey
     assert not (out / 'src/hiro').exists()
     assert (out / 'data/production/vision/selector.png').read_bytes() == b'src/hiro/vision/selector.png'
     assert (out / projected.NATIVE).read_bytes() == (alternate if new_module else source / projected.NATIVE).read_bytes()
-    for name in ('LICENSE', 'LICENSE.GPL-3.0', 'assets/pack/vision.npz', 'vendor/gakumas-player/gakumas_exam/enums.json'):
+    for name in ('LICENSE', 'LICENSE.GPL-3.0', 'assets/pack/vision.npz', 'vendor/gakumas-player/gakumas_exam/enums.json',
+                 'assets/pack/icons/pitem/index.json', 'assets/pack/icons/pitem/pitem.library'):
+        assert name in files
         assert (out / name).read_bytes() == before[Path(name)]
     assert before == {p.relative_to(source): p.read_bytes() for p in source.rglob('*') if p.is_file()}
     with pytest.raises(FileExistsError):
         projected.project(source, out)
 
 
-def test_missing_rule_registry_cannot_be_reported_as_a_complete_projection(tmp_path, monkeypatch):
-    src = _pinned_source(tmp_path / 'reference', monkeypatch, omit='vendor/gakumas-player/gakumas_exam/enums.json')
+@pytest.mark.parametrize('missing', (
+    'vendor/gakumas-player/gakumas_exam/enums.json',
+    'assets/pack/icons/pitem/index.json', 'assets/pack/icons/pitem/pitem.library',
+))
+def test_missing_runtime_input_cannot_be_reported_as_a_complete_projection(tmp_path, monkeypatch, missing):
+    src = _pinned_source(tmp_path / 'reference', monkeypatch, omit=missing)
     with pytest.raises(ValueError, match='Missing pinned'):
         projected.project(src, tmp_path / 'input')
     assert not (tmp_path / 'input').exists()

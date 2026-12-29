@@ -15,6 +15,9 @@ from tools.deployment import formation_art as art
 from tools.deployment import hiro_master_build_input as master
 
 NATIVE = 'src/gakumas_exam_rs.pyd'
+# The index supplies names only. Tower formation and the item rail read the
+# 44 px and 66 px images from this compact bank instead of loose PNGs.
+PITEM_ICONS = ('assets/pack/icons/pitem/index.json', 'assets/pack/icons/pitem/pitem.library')
 PLAYER = 'vendor/gakumas-player/'
 DATA = ('assets/pack/', 'resources/game_data/', 'data/value_tables/', PLAYER + 'data/', 'native-master/')
 RULES = (PLAYER + 'gakumas_exam/', PLAYER + 'gakumas_produce/')
@@ -23,7 +26,7 @@ CONFIG = ('vision/', 'defaults/')
 
 def destination(name):
     """Return a relative asset name or None. Never ship the reference launcher or its code."""
-    if name in (NATIVE, 'tower_bindings.json', 'LICENSE', 'LICENSE.GPL-3.0'):
+    if name in (NATIVE, *PITEM_ICONS, 'tower_bindings.json', 'LICENSE', 'LICENSE.GPL-3.0'):
         return name
     extension = PurePosixPath(name).suffix
     if extension in {'.py', '.json'} and name.startswith(RULES):
@@ -65,7 +68,7 @@ def project(source, output, *, native=None, expected_native=None, check_existing
         replacement = name == NATIVE and native is not None
         targets[relative] = native if replacement else source / name
         files[relative] = expected_native if replacement else digest
-    if not {NATIVE, 'tower_bindings.json', 'data/production/vision/layout_default.json',
+    if not {NATIVE, *PITEM_ICONS, 'tower_bindings.json', 'data/production/vision/layout_default.json',
             *(PLAYER + 'gakumas_exam/' + n + '.json' for n in ('enums', 'status_classes', 'effect_target_types')),
             'data/production/defaults/schedule_templates.json', *tables} <= files.keys():
         raise ValueError('Missing pinned game resources')

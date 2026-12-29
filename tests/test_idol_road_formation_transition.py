@@ -1,4 +1,4 @@
-"""Reversible page-two gestures only. No real controller, archive or game."""
+"""Reversible Tower navigation only. No real controller, archive or game."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -29,7 +29,9 @@ def reader(monkeypatch):
     tasker = SimpleNamespace(stopping=False)
     battle.context = SimpleNamespace(tasker=tasker)
 
-    def click(point, *, purpose):
+    def click(point, *, purpose, revalidate=None):
+        if revalidate is not None:
+            assert revalidate(battle.image)
         events.append((purpose, point))
         return next(jobs)
 
@@ -39,7 +41,8 @@ def reader(monkeypatch):
 
     def overview(image):
         edge, layer, x = map(int, image[0, 0])
-        return SimpleNamespace(layer=layer, page=1 if edge == 0 else 2, previous_page=(x + 100, 673))
+        return SimpleNamespace(layer=layer, page=1 if edge == 0 else 2,
+                               previous_page=(x + 100, 673), next_page=(x + 294, 673))
 
     def poll(read, purpose):
         for at, image in battle.frames:
@@ -73,6 +76,140 @@ def test_page_back_uses_reobserved_arrow_only_once(reader):
                      (4., frame(2)), (5., frame(2)), (6., frame(0))]
     assert battle.show_page((262, 673), 1) is battle.frames[-1][1]
     assert events == [('formation-page-1', (262, 673)), ('formation-page-1', (264, 673))]
+
+
+@pytest.mark.parametrize('algorithm', ['recorded', 'gakumas-engine', 'uinet-2.1'])
+@pytest.mark.parametrize('page', [1, 2])
+def test_page_miss_with_three_memories_on_both_tower_routes(reader, monkeypatch, algorithm, page):
+    battle, events, _ = reader
+    battle.algorithm = algorithm
+    battle.tower_navigation = algorithm == 'recorded'
+    battle.hiro_policy_route = algorithm != 'recorded'
+    monkeypatch.setattr(tower, 'has_fourth_formation_memory', lambda _: False)
+    origin, end, x = (1, 0, 262) if page == 1 else (0, 1, 456)
+    battle.image = frame(origin)
+    battle.frames = [(.1, frame(origin)), (2.1, frame(origin)), (2.6, frame(origin, x=264)), (3., frame(end))]
+    assert battle.show_page((x, 673), page) is battle.frames[-1][1]
+    assert events == [(f'formation-page-{page}', (x, 673)), (f'formation-page-{page}', (x + 2, 673))]
+
+
+def test_ordinary_formation_scroll_rechecks_its_edge(reader):
+    battle, events, _ = reader
+    battle.tower_navigation = False
+    battle.hiro_policy_route = True
+    battle.algorithm = 'gakumas-engine'
+    battle.frames = [(2.1, frame()), (2.6, frame()), (3., frame(2)), (3.6, frame(2))]
+    assert battle.scroll_formation_deck(True) is battle.frames[-1][1]
+    assert len(events) == 2 and events[0] == events[1]
+
+
+def test_guard_refresh_after_missed_detail_does_not_tap_a_late_popup(reader):
+    battle, events, clock = reader
+    grid, detail = _detail_grid()
+
+    def click(point, *, purpose, revalidate=None):
+        if revalidate:
+            assert not revalidate(detail)
+            raise tower.TargetChanged(purpose)
+        events.append(point)
+        return 70
+
+    def poll(read, purpose, *, duration):
+        for clock.now, image in ((2., grid), (2.6, grid), (3., detail)):
+            battle.sequence += 1
+            if (seen := read(image)) is not None:
+                return seen
+
+    battle.click, battle.poll = click, poll
+    assert formation._toggle_detail(battle, grid, grid, (120, 375, 82, 84), opening=True) is detail
+    assert events == [(161, 417)]
+
+
+@pytest.mark.parametrize('change', ['cell', 'tooltip', 'dialog', 'header', 'day', 'lost-job', 'stop', 'timeout'])
+def test_detail_retry_needs_the_original_target(reader, change):
+    battle, events, clock = reader
+    grid, panel = _detail_grid()
+    opening = change != 'tooltip'
+    original = grid if opening else panel
+    changed = original.copy()
+    if change == 'cell':
+        changed[390:428, 131:192] = 30
+    elif change == 'tooltip':
+        changed[139:162, 48:260] = 210
+    elif change == 'dialog':
+        changed[890:940, 30:690] = (10, 160, 255)
+        changed[900:920, 68:190] = 255
+        assert formation.tower_entry_header(changed) == (890, 940)
+    elif change == 'header':
+        changed[:110, :200] = 130
+    if change == 'lost-job':
+        battle.click = lambda point, *, purpose: events.append((purpose, point))
+
+    def poll(read, purpose, *, duration):
+        for index, at in enumerate([.2, 2., 5. if change == 'timeout' else 2.5, 3., 3.5]):
+            clock.now = at
+            if index >= 2:
+                if change == 'day':
+                    clock.day = 'tomorrow'
+                elif change == 'stop':
+                    battle.context.tasker.stopping = True
+            battle.sequence += 1
+            battle.image = changed if index == 2 else original
+            assert read(battle.image) is None
+        raise tower.ExamNoProgress(purpose)
+
+    battle.poll = poll
+    box = (120, 375, 82, 84) if opening else formation.tooltip(panel)
+    with pytest.raises(tower.ExamNoProgress):
+        formation._toggle_detail(battle, grid, original, box, opening=opening)
+    assert len(events) == 1
+
+
+def _detail_grid():
+    grid = frame()
+    grid[375:459, 120:202] = (240, 160, 45)
+    detail = grid.copy()
+    detail[118:310, 20:370] = 255
+    detail[139:162, 48:260] = 75
+    return grid, detail
+
+
+@pytest.mark.parametrize('miss', ['open', 'close', 'neither'])
+def test_customization_recovers_only_the_missed_half(reader, monkeypatch, miss):
+    battle, events, clock = reader
+    grid, detail = _detail_grid()
+    frames = [(.1, detail)]
+    if miss == 'open':
+        frames = [(.1, grid), (2., grid), (2.5, grid), (3., grid), (3.5, detail)]
+    if miss == 'close':
+        frames.extend([(1., detail), (2.2, detail), (2.7, detail), (3., detail)])
+    frames.append((4., grid))
+    observations = iter(frames)
+    battle.image = grid
+    battle.capture = lambda: battle.image
+    battle.ocr = lambda image: [SimpleNamespace(text='card+', box=(45, 160, 150, 24))]
+    monkeypatch.setattr(formation, 'resolve_customizations', lambda *args: ['custom'])
+
+    def click(point, *, purpose, revalidate=None):
+        if revalidate is not None:
+            assert revalidate(battle.image)
+        events.append((purpose, point))
+        return len(events)
+
+    def poll(read, purpose, *, duration):
+        assert duration == (4 if purpose == 'tower-card-tooltip' else 5)
+        for clock.now, battle.image in observations:
+            battle.sequence += 1
+            value = read(battle.image)
+            if value is not None:
+                return value
+        pytest.fail(purpose)
+
+    battle.click, battle.poll = click, poll
+    assert formation.read_detail(battle, grid, (120, 375, 82, 84), 25, {}, 1, None) == ['custom']
+    opened = [(161, 417)] * (2 if miss == 'open' else 1)
+    closed = [(702, 22)] * (2 if miss == 'close' else 1)
+    assert [point for _, point in events] == opened + closed
 
 
 @pytest.mark.parametrize('down', [False, True])

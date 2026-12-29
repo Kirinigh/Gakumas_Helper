@@ -242,7 +242,26 @@ def tower_retry_selected(image, label, *, opposite=False):
     return int(np.count_nonzero(orange)) >= 75
 
 
+@dataclass(frozen=True)
+class RetryButtons:
+    label: tuple[int, int]
+    ok: tuple[int, int] | None
+    selected: bool
+    opposite: bool
+
+    @property
+    def confirmation(self):
+        return self.ok if self.selected and not self.opposite else None
+
+
 def sample_retry_target(image, ocr, *, rebuild, confirm, ok_box):
+    buttons = sample_retry_buttons(image, ocr, rebuild=rebuild, ok_box=ok_box)
+    if buttons is not None:
+        return buttons.confirmation if confirm else buttons.label
+    return None
+
+
+def sample_retry_buttons(image, ocr, *, rebuild, ok_box):
     """Recognize only the free in-exam restart sheet, including its discard warning."""
     roi = tower_retry_dialog_roi(image)
     if roi is None or ok_box is None:
@@ -267,16 +286,15 @@ def sample_retry_target(image, ocr, *, rebuild, confirm, ok_box):
             and abs(left[1] - right[1]) < 15):
         return None
     label = left if rebuild else right
-    if not confirm:
-        center = label[1] + label[3] // 2
-        if 980 <= center <= 1090:
-            return (187 if rebuild else 505), center
-        return None
-    if not tower_retry_selected(image, label) or tower_retry_selected(image, right if rebuild else left):
+    center = label[1] + label[3] // 2
+    if not 980 <= center <= 1090:
         return None
     x, y, w, h = ok_box
-    center = x + w // 2, y + h // 2
-    return center if 380 <= center[0] <= 630 and 1120 <= center[1] <= 1200 else None
+    ok = x + w // 2, y + h // 2
+    if not (380 <= ok[0] <= 630 and 1120 <= ok[1] <= 1200):
+        ok = None
+    return RetryButtons((187 if rebuild else 505, center), ok, tower_retry_selected(image, label),
+                        tower_retry_selected(image, right if rebuild else left))
 
 
 def tower_retry_dialog_roi(image):

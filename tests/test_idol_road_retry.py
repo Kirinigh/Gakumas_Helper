@@ -11,6 +11,7 @@ import pytest
 from agent.live_decision import idol_road_maa
 from agent.production.runtime import guard
 from agent.production.runtime.frame import Frame
+from agent.live_decision.live_core.replay import ReplayInputs
 from agent.live_decision.idol_road_navigation import tower_exam_menu, tower_exam_retry, sample_retry_target
 
 
@@ -151,6 +152,100 @@ def sample_dialog():
         ("編成して再挑戦", (100, 1021, 174, 29)), ("同じ編成で再挑戦", (406, 1023, 199, 26)),
     ]
     return frame, [SimpleNamespace(text=text, box=box, score=1.0) for text, box in contents]
+
+
+@pytest.mark.parametrize('mode', ['ordinary', 'engine', 'sample', 'sample-rebuild'])
+@pytest.mark.parametrize('case', ['miss', 'already-changed', 'late', 'unknown', 'lost', 'duplicate',
+                                  'miss-twice', 'cost', 'budget', 'both'])
+def test_only_an_unchanged_opposite_radio_gets_one_more_option_tap(battle, monkeypatch, mode, case):
+    sample = mode.startswith('sample')
+    rebuild = mode == 'sample-rebuild'
+    image, contents = sample_dialog()
+    left, right = image[1030:1044, 76:89], image[1030:1044, 382:396]
+    current, target = (right, left) if rebuild else (left, right)
+    current[:] = (0, 122, 255)
+    target[:] = 255
+    if not sample:
+        del contents[2]
+    body = ''.join(row.text for row in contents[1:])
+    dialog = dict(kind='retry_confirm', title='再挑戦確認', body=body, danger=False)
+    monkeypatch.setattr(Frame, 'dialog', property(lambda _: dialog))
+    monkeypatch.setattr(guard, 'word_at', lambda *_: '')
+    clock = SimpleNamespace(now=0.)
+    monkeypatch.setattr(idol_road_maa, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    battle.algorithm = 'recorded' if sample else 'gakumas-engine' if mode == 'engine' else 'recommended'
+    battle.target.return_value = (388, 1142, 173, 40)
+    battle.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+    battle.ocr.return_value = contents
+    battle.sequence = 0
+    sent = []
+    reserve = Mock() if mode == 'engine' else None
+
+    def budget():
+        if sent and case == 'budget':
+            raise ValueError('idol_road_retry_limit_reached')
+        if sent and case == 'late':
+            current[:] = 255
+            target[:] = (0, 122, 255)
+
+    battle.check_screen_retry_budget.side_effect = budget
+    if case == 'late':
+        monkeypatch.setattr(guard, 'FRESH_S', -1.)
+
+    def capture():
+        battle.sequence += 1
+        battle.frame_id = f'fixture-{battle.sequence}'
+        battle.image = image.copy()
+        return battle.image
+
+    def poll(read, purpose):
+        for _ in range(12):
+            clock.now += .6
+            hit = read(battle.capture())
+            if hit is not None:
+                return hit
+        raise TimeoutError(purpose)
+
+    def post(point, *, purpose):
+        sent.append(purpose)
+        if purpose != 'retry-confirm':
+            if case == 'cost':
+                contents.append(SimpleNamespace(text='チケット', box=(96, 1080, 112, 20)))
+            if case == 'both':
+                target[:] = (0, 122, 255)
+            if case in ('unknown', 'already-changed') or (len(sent) == 2 and case == 'miss'):
+                current[:] = 255
+                if case != 'unknown':
+                    target[:] = (0, 122, 255)
+        if case == 'lost':
+            return None
+        return 100 if case == 'duplicate' else 100 + len(sent)
+
+    battle.capture, battle.poll, battle.click = capture, poll, post
+
+    def run():
+        if sample:
+            inputs = ReplayInputs(battle, Mock())
+            with inputs.observe('retry'):
+                result = battle.confirm_sample_retry(rebuild=rebuild, check=Mock())
+            assert inputs.retry_receipt(rebuild, result) == 100 + len(sent)
+            assert [tap['purpose'] for tap in inputs.pending['taps']] == sent
+        else:
+            battle.enter_formation_retry(rebuild=False, reserve=reserve)
+
+    purpose = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
+    if case in ('miss', 'already-changed', 'late'):
+        run()
+        expected = [purpose] * (2 if case == 'miss' else 1) + ['retry-confirm']
+    else:
+        with pytest.raises((TimeoutError, ValueError)):
+            run()
+        expected = [purpose] * (2 if case in ('duplicate', 'miss-twice') else 1)
+    assert sent == expected
+    if case in ('miss', 'late', 'budget'):
+        assert battle.check_screen_retry_budget.call_count == 2
+    if reserve is not None:
+        assert reserve.call_count == int('retry-confirm' in sent)
 
 
 def test_sample_confirm_needs_exact_dialog_and_only_requested_radio():

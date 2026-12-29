@@ -1,26 +1,24 @@
 """Shared badge/detail semantics for the HIF thumbnail overview."""
 
 import re
-import csv
 import json
 import math
 import unicodedata
 from types import SimpleNamespace
-from pathlib import Path
 from collections import Counter
 
 import cv2
 
 try:
     from agent.utils.effect_text import normalize_score_effect_text
-    from agent.arena_winrate.catalog import ArenaEntityCatalog
+    from agent.route.customization import CustomizationCatalog
     from agent.arena_winrate.customization_badge import (
         measure_customization_badge,
         stable_customization_badge_presence,
     )
 except ModuleNotFoundError:
     from utils.effect_text import normalize_score_effect_text
-    from arena_winrate.catalog import ArenaEntityCatalog
+    from route.customization import CustomizationCatalog
     from arena_winrate.customization_badge import (
         measure_customization_badge,
         stable_customization_badge_presence,
@@ -28,13 +26,7 @@ except ModuleNotFoundError:
 
 
 def load_customization_catalog(card_path, customization_path):
-    with Path(card_path).open(encoding='utf-8-sig', newline='') as stream:
-        cards = list(csv.DictReader(stream))
-    for row in cards:
-        row['id'] = int(row['id'])
-        row['upgraded'] = str(row['upgraded']).upper() == 'TRUE'
-    customizations = json.loads(Path(customization_path).read_text(encoding='utf-8'))
-    return ArenaEntityCatalog(cards, customizations)
+    return CustomizationCatalog.load(card_path, customization_path).identity_catalog
 
 
 def inspect_thumbnail_customizations(frames, slots):

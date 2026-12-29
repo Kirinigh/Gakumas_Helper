@@ -47,3 +47,18 @@ def test_only_reviewed_advisor_regressions_can_be_copied(tmp_path):
     assert snapshot._validate_snapshot(output)["files_scanned"] == len(paths)
     with pytest.raises(snapshot.PublicSnapshotError, match="would drop"):
         snapshot._retain_public_inputs(source, output, {"tests/test_missing.py"})
+
+
+def test_skill_card_sync_and_offline_checks_are_source_only():
+    for name in (
+        "tools/sync_skill_card_catalog.py", "tests/test_skill_card_customization_coverage.py",
+        "tests/test_ind_interval_ack.py", "tests/test_ind_prodintervals.py",
+        "tests/test_ind_cancel_receipts.py", "tests/test_live_core_daily.py",
+        "tests/test_live_core_routes.py", "tests/test_live_core_tops.py",
+        "tools/task275/live_core_tops.py", "tools/task275/live_core_reference.py",
+    ):
+        assert snapshot._is_allowlisted_public_file(Path(name))
+        assert (ROOT / name).is_file()
+    for name in ("tests/steps.jsonl", "tests/test_live_core_private.py", "tools/task275/live_core_replay.py",
+                 "tools/sync_skill_card_catalog.local.py", "tools/task275/catalog.tables"):
+        assert not snapshot._is_allowlisted_public_file(Path(name))

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from agent.live_decision.idol_road_maa import _center
 from agent.live_decision.hiro_maa_device import hiro_maa_vision
 from agent.live_decision.live_core.choices import covers_point
+from agent.live_decision.live_core.session import TargetChanged
 from agent.live_decision.idol_road_formation import read_formation_overview
 
 from .engine import Route
@@ -44,6 +45,18 @@ class Session:
     def _bind(self, state):
         self.current = state
         self.player.inputs.bind(state, lambda: self.store.checkpoint(self.deck, self.day, state))
+
+    def _withdraw(self, error, repeated, phase, **state):
+        # Only an explicit withdrawal before the first tap disproves the saved
+        # intent. A lost receipt (including a pending send) is never a miss.
+        pending = self.player.inputs.pending
+        if (error.args not in (("select-card",), ("open-drink",), ("tower-route-skip",), ("tower-sample-skip",))
+                or "sending" in pending or pending.get("taps") or "job" in pending):
+            raise error
+        self._save(phase, **state)
+        self.player.pending_action = None
+        if repeated:
+            raise ValueError("点前画面连续变化，本步未派发") from error
 
     def _formation_page(self, image):
         overview = read_formation_overview(self.battle.formation_ocr(image))
@@ -103,8 +116,14 @@ class Session:
                 raise ValueError("未取得唯一种子，保留最后一回合")
             # Persist the intent first. If interrupted, require a later turn
             # before another SKIP so an unacknowledged click cannot be doubled.
-            self._save("sample", rows=data, waiting=True)
-            self.player.skip(screen)
+            for repeated in (False, True):
+                self._save("sample", rows=data, waiting=True)
+                try:
+                    self.player.skip(screen)
+                    break
+                except TargetChanged as error:
+                    self._withdraw(error, repeated, "sample", rows=data, waiting=False)
+                    screen = self._read_sample(rows, False)
             waiting = True
 
     def _finish_sample(self, seed, turns_done, *, rebuild, route=None):
@@ -195,7 +214,14 @@ class Session:
             def ready(offset=index):
                 self._save("play", seed=seed, route=snapshot, offset=offset, in_flight=True)
 
-            if result := self.player.dispatch(exam, move, menus, screen, on_ready=ready):
+            for repeated in (False, True):
+                try:
+                    result = self.player.dispatch(exam, move, menus, screen, on_ready=ready)
+                    break
+                except TargetChanged as error:
+                    self._withdraw(error, repeated, "play", seed=seed, route=snapshot, offset=index, in_flight=False)
+                    screen = self.player.wait(f"第 {index + 1} 步重读", expected=[before])
+            if result:
                 return self._settle(seed, route, result)
             exam = after
             if not exam.ended:

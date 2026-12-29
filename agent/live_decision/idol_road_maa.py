@@ -102,13 +102,14 @@ from .idol_road_card_rules import (
     tower_stage_descriptions,
 )
 from .idol_road_navigation import (
+    RetryButtons,
     tower_exam_menu,
     tower_exam_retry,
     next_unseen_floor,
     tower_date_button,
     tower_entry_header,
     read_floor_overview,
-    sample_retry_target,
+    sample_retry_buttons,
     tower_retry_selected,
     read_tower_navigation,
     tower_retry_dialog_roi,
@@ -159,6 +160,68 @@ def read_exam_card_catalog(plan, *, native):
 def _center(box):
     x, y, width, height = box
     return x + width // 2, y + height // 2
+
+
+def watch_navigation(battle, receipt, unchanged, repeat, *, delay=2., timeout=12.):
+    """Retry a reversible control once within its existing poll, never a battle input."""
+    from .idol_road_navigation import tower_game_day
+
+    sequence = getattr(battle, 'sequence', None)
+    if type(receipt) is not int or receipt <= 0 or sequence is None:
+        return None
+    day, start = tower_game_day(), time.monotonic()
+    first = None
+
+    def observe(image, *args):
+        nonlocal sequence, first
+        # Any skipped frame (including communication recovery), changed view or
+        # dispatched retry retires this observation for the rest of the poll.
+        if sequence is None:
+            return
+        expected, sequence = sequence + 1, None
+        if battle.sequence != expected or battle.context.tasker.stopping or not unchanged(image, *args):
+            return
+        now = time.monotonic()
+        if now - start >= delay and first is None:
+            first = now
+        if first is None or now - first < STABLE_GAP:
+            sequence = expected
+            return
+        if (battle.sequence != expected or battle.context.tasker.stopping or tower_game_day() != day
+                or now - start >= timeout):
+            return
+        try:
+            repeat(image, *args)
+        except TargetChanged:
+            # The guard refreshed before dispatch. Let the normal reader see the destination.
+            return
+
+    return observe
+
+
+def _watch_retry_option(battle, source, jobs, purpose, read, *, check=None):
+    """Only the radio label is reversible. The final OK never belongs to this watch."""
+    from .hiro_maa_exam import confirmed_tower_job
+
+    if not source.opposite or source.selected or source.ok is None:
+        return None
+
+    def repeat(image, _):
+        if check is not None:
+            check()
+        battle.check_screen_retry_budget()
+
+        def prepare():
+            # The sample guard always refreshes. The result guard refreshes stale frames.
+            if battle.image is not image and read(battle.image) != source:
+                raise TargetChanged(purpose)
+
+        job = confirmed_tower_job(battle.click(source.label, purpose=purpose, prepare=prepare))
+        if job in jobs:
+            raise ValueError('再挑战选项点击回执重复')
+        jobs.append(job)
+
+    return watch_navigation(battle, jobs[0], lambda image, seen: seen == source, repeat)
 
 
 def _raised_card_matches(host, image, boxes, slot, expected):
@@ -615,24 +678,21 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         goal = '未满三星' if target_stars == 3 else '未通关'
         raise ValueError(f'偶像之路总览未找到可挑战的{goal}楼层')
 
-    def _formation_navigation_retry(self, source, receipt, send, *, source_bottom=None):
-        """One reversible move from an unchanged high-score grid, within the original poll."""
-        if (getattr(self, 'algorithm', None) != 'recorded' or not self.tower_navigation
-                or getattr(source, 'shape', None) != (1280, 720, 3)):
-            return None
-        from .idol_road_navigation import tower_game_day
+    def _formation_navigation_retry(self, source, receipt, *, page=2, slide=None, source_bottom=None):
+        """The recorded and ordinary tower readers share the same reversible controls."""
+        from agent.idol_road_search.formation import tooltip, same_grid
 
-        # A missing job ID skips only the optional recovery, not a successful transition.
-        if type(receipt) is not int or receipt <= 0:
+        recorded = self.tower_navigation and getattr(self, 'algorithm', None) == 'recorded'
+        if not (recorded or getattr(self, 'hiro_policy_route', False)):
             return None
-        day = tower_game_day()
-        start, sequence = time.monotonic(), self.sequence
-        previous = None
-        enabled = True
+        if getattr(source, 'shape', None) != (1280, 720, 3):
+            return None
 
         def position(image):
-            if tower_entry_header(image) is not None or not has_fourth_formation_memory(image):
+            if tower_entry_header(image) is not None:
                 return None
+            if page == 1 or not has_fourth_formation_memory(image):
+                return () if slide is None else None
             top = formation_deck_at_edge(image, False)
             bottom = formation_deck_at_edge(image, True)
             if top == bottom or (source_bottom is not None and bottom != source_bottom):
@@ -642,55 +702,42 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 return bottom, row
             return None
 
-        def observe(frame, overview=None):
-            nonlocal enabled, previous, sequence
-            if not enabled or self.context.tasker.stopping:
-                return
-            # A moving card row, obscured page or a communication recovery
-            # breaks the uninterrupted evidence for this particular gesture.
-            if (frame.shape != source.shape or self.sequence != sequence + 1
-                    or cv2.absdiff(source[365:650, 14:710], frame[365:650, 14:710]).mean() >= 2.5):
-                enabled = False
-                return
-            sequence = self.sequence
-            now = time.monotonic()
-            if now - start < 2. or (previous and now - previous[0] < STABLE_GAP):
-                return
-            from agent.idol_road_search.formation import tooltip, same_grid
+        original = anchor = arrow = None
 
-            enabled = False
-            if tooltip(source) is not None or not same_grid(frame, source):
-                return
-            anchor = position(source)
-            if anchor is None or position(frame) != anchor:
-                return
-            original = read_formation_overview(self.formation_ocr(source))
+        def unchanged(frame, overview=None):
+            nonlocal original, anchor, arrow
+            if not same_grid(frame, source):
+                return False
+            if original is None:
+                if tooltip(source) is not None:
+                    return False
+                original = read_formation_overview(self.formation_ocr(source))
+                anchor = position(source)
+            if not original or not original.layer or original.page != page or anchor is None or position(frame) != anchor:
+                return False
             current = overview or read_formation_overview(self.formation_ocr(frame))
-            if (not original or not current or not original.layer or current.layer != original.layer
-                    or original.page != 2 or current.page != 2 or not current.previous_page):
-                return
-            x, y = current.previous_page
-            if not (245 <= x <= 278 and 655 <= y <= 690):
-                return
-            if previous is None:
-                previous = (now, frame)
-                enabled = True
-                return
-            if (self.sequence != sequence or not same_grid(frame, previous[1]) or tower_game_day() != day
-                    or self.context.tasker.stopping
-                    or time.monotonic() - start >= 12.):
-                return
-            send(current, anchor)
+            if not current or current.layer != original.layer or current.page != page:
+                return False
+            arrow = current.previous_page if page == 2 else current.next_page
+            if not arrow:
+                return False
+            return abs(arrow[0] - (262 if page == 2 else 457)) <= 17 and 655 <= arrow[1] <= 690
 
-        return observe
+        def repeat(_frame, _overview=None):
+            if slide is not None:
+                slide(anchor)
+            else:
+                point = arrow
+                self.click(point, purpose=f'formation-page-{3 - page}',
+                           revalidate=lambda image: unchanged(image) and point == arrow)
+
+        return watch_navigation(self, receipt, unchanged, repeat)
 
     def show_page(self, point, page):
         source = getattr(self, 'image', None)
         purpose = f'formation-page-{page}'
         receipt = self.click(point, purpose=purpose)
-        retry = self._formation_navigation_retry(
-            source, receipt, lambda current, _: self.click(current.previous_page, purpose=purpose)
-        ) if page == 1 else None
+        retry = self._formation_navigation_retry(source, receipt, page=3 - page)
 
         def read(image):
             found = read_formation_overview(self.formation_ocr(image))
@@ -703,7 +750,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         return self.poll(read, purpose)
 
     def scroll_formation_deck(self, toward_bottom, *, swipe=True):
-        def slide(_overview=None, anchor=None):
+        def slide(anchor=None):
             start, end = (583, 430) if toward_bottom else (430, 583)
             if anchor is not None:
                 # Move within the reobserved grid, not a stale row position.
@@ -720,7 +767,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         retry = None
         if swipe:
             retry = self._formation_navigation_retry(
-                getattr(self, 'image', None), slide(), slide, source_bottom=not toward_bottom)
+                getattr(self, 'image', None), slide(), slide=slide, source_bottom=not toward_bottom)
 
         previous = None
 
@@ -1053,27 +1100,35 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self.confirm_sample_retry(rebuild=rebuild, check=check)
 
     def confirm_sample_retry(self, *, rebuild, check):
+        def dialog(image):
+            ok = self.target('IdolRoadSampleRetryConfirm', image)
+            return sample_retry_buttons(image, self.ocr, rebuild=rebuild, ok_box=ok)
+
         # Before every tap wait for the entire dialog to stop sliding.
-        def stable_point(confirm):
+        def stable_point(confirm, watch=None):
             previous = None
 
             def read(image):
                 nonlocal previous
-                ok = self.target('IdolRoadSampleRetryConfirm', image)
-                point = sample_retry_target(image, self.ocr, rebuild=rebuild, confirm=confirm, ok_box=ok)
+                seen = dialog(image)
+                if watch is not None:
+                    watch(image, seen)
+                point = (seen.confirmation if confirm else seen.label) if seen else None
                 stable = point is not None and point == previous
                 previous = point
-                return point if stable else None
+                return seen if stable else None
 
             stage = 'confirm' if confirm else 'option'
             return self.poll(read, f'tower-sample-retry-{stage}')
 
         with guarded_sample_retry(self, rebuild):
             self.check_screen_retry_budget()
-            label = stable_point(False)
+            buttons = stable_point(False)
             check()
-            self.click(label, purpose='retry-rebuild-formation' if rebuild else 'retry-same-formation')
-            ok = stable_point(True)
+            purpose = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
+            jobs = [self.click(buttons.label, purpose=purpose)]
+            watch = _watch_retry_option(self, buttons, jobs, purpose, dialog, check=check)
+            ok = stable_point(True, watch).confirmation
             check()
             self.click(ok, purpose='retry-confirm')
 
@@ -1082,7 +1137,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         option = '編成して再挑戦' if rebuild else '同じ編成で再挑戦'
         name = 'rebuild-formation' if rebuild else 'same-formation'
 
-        def dialog(image, *, confirming=False):
+        def dialog(image):
             roi = tower_retry_dialog_roi(image)
             if roi is None:
                 return None
@@ -1108,12 +1163,13 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             ok = self.target('IdolRoadRetryConfirm', image)
             if len(choices) != 1 or ok is None:
                 return None
-            if confirming and tower_retry_selected(image, choices[0], opposite=True):
-                return None
             ox, oy = _center(ok)
             # Hiro locates the footer independently of the dialog text.
             # Rounded corners can end the white text region above the OK center.
-            return (tuple(choices[0]), ok) if x <= ox < x + w and 900 <= oy <= 1260 else None
+            if x <= ox < x + w and 900 <= oy <= 1260:
+                return RetryButtons(_center(choices[0]), (ox, oy), tower_retry_selected(image, choices[0]),
+                                    tower_retry_selected(image, choices[0], opposite=True))
+            return None
 
         def retry_page(image):
             found = dialog(image)
@@ -1136,28 +1192,35 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 self._tower_retry_result = None
             return None
 
-        label, _ = self.poll(retry_page, f'{name}-retry-dialog')
+        buttons = self.poll(retry_page, f'{name}-retry-dialog')
         self.check_screen_retry_budget()
         self._tower_retry_result = None
-        option_job = self.click(_center(label), purpose=f'retry-{name}')
+        purpose = f'retry-{name}'
+        jobs = [self.click(buttons.label, purpose=purpose)]
+        watch = _watch_retry_option(self, buttons, jobs, purpose, dialog)
 
         def selected(image):
-            choice = dialog(image, confirming=True)
-            if choice is not None and (reserve is None or tower_retry_selected(image, choice[0])):
-                return choice[1]
-            return None
+            choice = dialog(image)
+            if watch is not None:
+                watch(image, choice)
+            if choice is None or choice.opposite:
+                return None
+            # Older layouts without radios keep their original confirmation path.
+            if reserve is None and not buttons.opposite and not buttons.selected:
+                return choice.ok
+            return choice.confirmation
 
         if reserve is None:
             ok = self.poll(selected, f'{name}-retry-confirm')
-            self.click(_center(ok), purpose='retry-confirm')
+            self.click(ok, purpose='retry-confirm')
             return
 
         from .hiro_maa_exam import confirmed_tower_job
 
-        option_job = confirmed_tower_job(option_job)
+        jobs[0] = confirmed_tower_job(jobs[0])
         ok = self.poll(selected, f'{name}-retry-confirm')
         reserve()
-        if confirmed_tower_job(self.click(_center(ok), purpose='retry-confirm')) == option_job:
+        if confirmed_tower_job(self.click(ok, purpose='retry-confirm')) in jobs:
             raise ValueError('idol_road_engine_resume_unverified')
 
     def read_tower_opening(self, image):

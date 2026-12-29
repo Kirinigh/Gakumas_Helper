@@ -485,7 +485,7 @@ class Playback:
 
     def skip(self, screen):
         if not screen.observation.end_available or screen.observation.frame_id != self.battle.frame_id:
-            raise ValueError("跳过前画面发生变化")
+            raise TargetChanged("tower-sample-skip")
         self.skip_current(screen.observation.turns)
 
     def _skip_at(self, image, remaining, point):
@@ -501,7 +501,7 @@ class Playback:
         skip = battle.current_skip(fresh, remaining)
         if (not skip or battle_choice_buttons(fresh) or battle_dialog_header(fresh) is not None
                 or not battle.recognition("ProduceRecognitionHealthFlag", fresh)):
-            raise ValueError("跳过前回合或按钮发生变化")
+            raise TargetChanged(purpose)
         self.pending_action = GameAction(ActionKind.END_TURN)
         self.dialog_confirmed = False
         self.inputs.pending.update(action=asdict(self.pending_action), frame=battle.frame_id, remaining=remaining)

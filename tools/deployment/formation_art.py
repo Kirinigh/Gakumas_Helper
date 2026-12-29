@@ -38,7 +38,7 @@ HIRO_MANIFEST = HIRO + "/runtime-manifest.json"
 # Building a data-only candidate must remain reproducible after selecting
 # its output as the package target. Never accept both in the release check.
 HIRO_SOURCE_SHA = "89e92029039ef815102508c4dbac04d040b629a853b918d62843462e4af9d4eb"
-HIRO_SHA = "660279bab908ac3fb79f7ab1ec76ffe208982e4a67ce495d63b591c1240568f1"
+HIRO_SHA = "b9d5609283c299d4741d4ae435e89f0a667f2bf5461140854836efed2053a4eb"
 WORKER = "idol-road-engine.exe"
 ENGINE_REVISION = "b9d8a91a6326a56b91e7497f2e20f805179469fa"
 RUNTIME = {

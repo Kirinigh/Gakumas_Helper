@@ -12,6 +12,7 @@ from agent.idol_road_search import live, playback
 from agent.idol_road_search.live import Session
 from agent.idol_road_search.store import Archive
 from agent.idol_road_search.options import Options
+from agent.live_decision.live_core.session import TargetChanged
 
 
 @pytest.fixture
@@ -84,6 +85,129 @@ def test_interrupted_move_requires_successor_even_after_client_restart(run):
     reopen(run).run("exam", state, Mock())
     assert run.battle.events == ["tower-enter-challenge"] + ["play"] * 5 + ["stop"]
     assert run.store.pending(run.day) is None
+
+
+def _guarded_play(run, fault):
+    battle = run.battle
+    posted = []
+    withdrawn = []
+
+    def guarded(point, *, purpose, prepare, revalidate=None):
+        state = run.store.pending(run.day)[1]
+        assert state['in_flight'] and state['offset'] == battle.state.index
+        if fault == 'after-intent':
+            prepare()
+            raise TargetChanged(purpose)
+        if ((purpose == 'select-card' and (fault == 'twice' or fault == 'once' and not withdrawn))
+                or (purpose == 'confirm-card' and fault == 'after-selection')):
+            withdrawn.append(purpose)
+            raise TargetChanged(purpose)
+        prepare()
+        posted.append(purpose)
+        if purpose == 'confirm-card':
+            Battle.click(battle, point, purpose=purpose)
+        return len(posted)
+
+    guarded.replay_guard = True
+
+    def submit(before, action):
+        battle.click((450, 880), purpose='select-card')
+        battle.click((450, 880), purpose='confirm-card')
+
+    battle.click = guarded
+    battle.submit = submit
+    return posted, withdrawn
+
+
+def test_withdrawn_before_first_tap_reobserves_original_step_once(run):
+    posted, withdrawn = _guarded_play(run, 'once')
+    run.player.wait = Mock(wraps=run.player.wait)
+    run.run('exam', None, lambda: RECORD)
+    assert withdrawn == ['select-card']
+    assert posted == ['select-card', 'confirm-card'] * 5
+    assert run.player.wait.call_args_list[0].kwargs['expected'] == run.player.wait.call_args_list[1].kwargs['expected']
+    assert run.store.pending(run.day) is None
+
+
+def test_twice_withdrawn_is_not_a_phantom_submission_on_resume(run):
+    posted, withdrawn = _guarded_play(run, 'twice')
+    with pytest.raises(ValueError, match='未派发'):
+        run.run('exam', None, lambda: RECORD)
+    state = run.store.pending(run.day)[1]
+    assert not posted and len(withdrawn) == 2
+    assert state['in_flight'] is False and state['offset'] == 0 and not state['pending']
+    posted, _ = _guarded_play(run, 'never')
+    reopen(run).run('exam', state, Mock())
+    assert posted == ['select-card', 'confirm-card'] * 5
+
+
+def test_withdrawn_step_never_follows_a_different_turn(run):
+    posted, _ = _guarded_play(run, 'once')
+    submit = run.battle.submit
+
+    def changed(before, action):
+        try:
+            submit(before, action)
+        finally:
+            run.battle.state = position(2, 10)
+
+    run.battle.submit = changed
+    with pytest.raises(ValueError, match='不符'):
+        run.run('exam', None, lambda: RECORD)
+    assert not posted
+    state = run.store.pending(run.day)[1]
+    assert state['in_flight'] is False and state['offset'] == 0
+
+
+@pytest.mark.parametrize('fault', ['missing-skip', 'withdrawn', 'twice', 'after-intent'])
+def test_sample_rechecks_only_an_explicitly_unsent_skip(run, monkeypatch, fault):
+    monkeypatch.setattr(live, 'confirm', lambda *args: [123])
+    battle = run.battle
+    attempts = []
+
+    def guarded(point, *, purpose, prepare, revalidate=None):
+        assert purpose == 'tower-sample-skip'
+        assert run.store.pending(run.day)[1]['waiting']
+        attempts.append(battle.state.index)
+        if fault == 'twice' or (fault == 'withdrawn' and len(attempts) == 1):
+            raise TargetChanged(purpose)
+        prepare()
+        if fault == 'after-intent':
+            raise TargetChanged(purpose)
+        return Battle.click(battle, point, purpose=purpose)
+
+    guarded.replay_guard = True
+    battle.click = guarded
+    if fault == 'missing-skip':
+        current_skip = battle.current_skip
+        battle.current_skip = Mock(side_effect=[None] + [current_skip(battle.state, 5)] * 3)
+    if fault in ('twice', 'after-intent'):
+        with pytest.raises(ValueError if fault == 'twice' else TargetChanged):
+            run._sample({})
+        state = run.store.pending(run.day)[1]
+        assert state['waiting'] == ('sending' in state['pending']) == (fault == 'after-intent')
+        assert attempts == ([0, 0] if fault == 'twice' else [0])
+        assert not battle.events and len(state['rows']) == 1
+        return
+    seed, rows = run._sample({})
+    assert seed == 123 and len(rows) == 4
+    assert attempts == ([0, 0, 1, 2] if fault == 'withdrawn' else [0, 1, 2])
+    assert battle.events == ['tower-sample-skip'] * 3
+
+
+@pytest.mark.parametrize('fault', ['after-selection', 'after-intent'])
+def test_withdrawal_after_any_possible_input_does_not_repeat_the_move(run, fault):
+    posted, _ = _guarded_play(run, fault)
+    with pytest.raises(TargetChanged):
+        run.run('exam', None, lambda: RECORD)
+    state = run.store.pending(run.day)[1]
+    assert state['in_flight'] and state['offset'] == 0
+    assert ('sending' in state['pending']) == (fault == 'after-intent')
+    assert posted == (['select-card'] if fault == 'after-selection' else [])
+    with pytest.raises(ValueError, match='不符'):
+        reopen(run).run('exam', state, Mock())
+    assert posted == (['select-card'] if fault == 'after-selection' else [])
+    assert run.store.pending(run.day)[1] == state
 
 
 @pytest.mark.parametrize("offset", [-1, 6])

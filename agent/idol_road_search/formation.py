@@ -13,7 +13,7 @@ from agent.route.customization import CustomizationCatalog
 from agent.utils.runtime_paths import resolve_runtime_path
 from agent.arena_winrate.catalog import ArenaCatalogError
 from agent.arena_winrate.card_cost import GenericCostReferenceGallery
-from agent.live_decision.idol_road_maa import _data
+from agent.live_decision.idol_road_maa import _data, watch_navigation
 from agent.live_decision.idol_road_battle import IdolRoadLoadout
 from agent.arena_winrate.customization_badge import measure_customization_badge, stable_customization_badge_presence
 from agent.live_decision.idol_road_formation import (
@@ -31,6 +31,7 @@ from agent.live_decision.idol_road_formation import (
     read_formation_fixed_item_assets,
 )
 from agent.live_decision.idol_road_card_rules import bind_tower_stage
+from agent.live_decision.idol_road_navigation import tower_entry_header
 
 from .setup import branch_order, official_cards
 from .stage import StageReading, catalog, read_parameters
@@ -149,12 +150,47 @@ def same_grid(image, reference):
     return cv2.absdiff(image[region], reference[region]).mean() < 2.5
 
 
-def read_detail(battle, reference, box, business_id, card, count, cost_values):
+def _toggle_detail(battle, reference, source, box, *, opening):
+    """Keep the card and its tooltip separate: closing a tooltip must never reselect the card."""
     x, y, w, h = box
-    if not same_grid(battle.capture(), reference):
+    point = (x + w // 2, y + h // 2) if opening else (702, 22)
+    purpose = "tower-card-detail" if opening else "tower-close-card-detail"
+    timeout = 4 if opening else 5
+
+    def unchanged(frame):
+        if frame.shape != source.shape or tower_entry_header(frame) is not None:
+            return False
+        if opening:
+            if not same_grid(frame, reference):
+                return False
+        elif tooltip(frame) != box:
+            return False
+        # The grid average alone can hide a change to one small thumbnail.
+        return all(cv2.absdiff(frame[region], source[region]).mean() < 2.5 for region in (
+            np.s_[:120, :210], np.s_[365:700, 14:710], np.s_[y:y + h, x:x + w]))
+
+    def repeat(_frame):
+        battle.click(point, purpose=purpose + "-retry", revalidate=unchanged)
+
+    receipt = battle.click(point, purpose=purpose)
+    retry = watch_navigation(battle, receipt, unchanged, repeat, timeout=timeout)
+
+    def read(frame):
+        arrived = tooltip(frame) if opening else same_grid(frame, reference)
+        if arrived:
+            return frame
+        if retry:
+            retry(frame)
+        return None
+
+    return battle.poll(read, "tower-card-tooltip" if opening else "tower-restore-deck", duration=timeout)
+
+
+def read_detail(battle, reference, box, business_id, card, count, cost_values):
+    source = battle.capture()
+    if not same_grid(source, reference):
         raise ValueError("打开详情前卡组位置改变")
-    battle.click((x + w // 2, y + h // 2), purpose="tower-card-detail")
-    image = battle.poll(lambda frame: frame if tooltip(frame) else None, "tower-card-tooltip", duration=4)
+    image = _toggle_detail(battle, reference, source, box, opening=True)
     try:
         for attempt in range(3):
             rect = tooltip(image)
@@ -180,9 +216,9 @@ def read_detail(battle, reference, box, business_id, card, count, cost_values):
                 time.sleep(.16)
                 image = battle.capture()
     finally:
-        if tooltip(battle.capture()) is not None:
-            battle.click((702, 22), purpose="tower-close-card-detail")
-            battle.poll(lambda frame: same_grid(frame, reference) or None, "tower-restore-deck", duration=5)
+        current = battle.capture()
+        if (panel := tooltip(current)) is not None:
+            _toggle_detail(battle, reference, current, panel, opening=False)
 
 
 def read_cards(battle, image, plan, *, fourth, bottom, report):

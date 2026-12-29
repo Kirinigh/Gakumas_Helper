@@ -56,18 +56,28 @@ def observe_customization_result(card, *, frame_ids, rows_by_frame, card_catalog
     return CustomizationResult(card.instance_id, card.card_id, frame_ids)
 
 
+def _catalog_card(row):
+    """Restore the scalar types expected by the arena's detail matchers."""
+    card = dict(row, id=int(row['id']))
+    for key in ('upgraded', 'unique', 'forceInitialHand'):
+        if key in card:
+            card[key] = str(card[key]).upper() == 'TRUE'
+    for key in ('limit', 'unlockPlv', 'pIdolId'):
+        if card.get(key) not in (None, ''):
+            card[key] = int(card[key])
+    return card
+
+
 class CustomizationCatalog:
     """Use existing local card/option IDs, maxima and level-dependent prices."""
     def __init__(self, cards, options):
-        self.cards = {str(row['id']): dict(row) for row in cards}
+        self.cards = {str(row['id']): _catalog_card(row) for row in cards}
         self.options = {str(row['id']): dict(row) for row in options}
         if len(self.cards) != len(cards) or len(self.options) != len(options):
             raise ValueError('duplicate HIF customization catalog ID')
         # Reuse the existing read-only legality index. Do not create a second
         # interpretation of which permanent options belong to a business ID.
-        indexed_cards = [dict(row, id=int(row['id']),
-                             upgraded=str(row.get('upgraded')).upper() == 'TRUE') for row in cards]
-        self.identity_catalog = ArenaEntityCatalog(indexed_cards, options)
+        self.identity_catalog = ArenaEntityCatalog(list(self.cards.values()), options)
 
     @classmethod
     def load(cls, card_path: str | Path, option_path: str | Path):
@@ -80,7 +90,7 @@ class CustomizationCatalog:
 
     def rules(self, card_id):
         card = self.cards.get(card_id)
-        if card is None or str(card.get('upgraded')).upper() != 'TRUE':
+        if card is None or not card.get('upgraded'):
             raise ValueError('customization requires one known upgraded card')
         ids = tuple(str(value) for value in self.identity_catalog.available_customization_ids(int(card_id)))
         if not ids or len(set(ids)) != len(ids):
