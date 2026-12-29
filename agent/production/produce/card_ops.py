@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from collections.abc import Callable
 
 from agent.production.produce import ops
-from agent.production.loop.errors import DriveTimeoutError
 from agent.production.devices.active import clock as _clock
 from agent.production.devices.active import sleep as _sleep
 from agent.production.devices.active import device
@@ -539,27 +538,18 @@ class _Exchange:
         from agent.production.vision.ui_templates import tpl
 
         deadline, absent = _clock() + CHANGE_STAGE_TIMEOUT, 0
-        submitted = confirmed = False
         while _clock() < deadline:
             _sleep(CHANGE_POLL)
-            frame = device.screenshot()
-            if confirmed and _change_confirmation(frame) is not None:
+            frame = ops.read_frame(device.screenshot)
+            if (confirm_change_dialog(frame, self.run)
+                    or _tap_change2_confirm(frame, self.layout['event'])
+                    or tpl(_STAGE2_TITLE).exists(frame)):
                 absent = 0
-            elif not confirmed and confirm_change_dialog(frame, self.run):
-                submitted = confirmed = True
-                absent = 0
-            elif not submitted and _tap_change2_confirm(frame, self.layout['event']):
-                submitted, absent = True, 0
-            elif tpl(_STAGE2_TITLE).exists(frame) or (submitted and _change_button(frame, self.layout['event']) is not None):
-                # 标题可能暂时被遮住。按钮仍在只说明页面未关，不能再提交一次。
-                absent = 0
-            else:
-                absent += 1
-                if absent == 2:
-                    self.run.snap(frame, 'stage2-done')
-                    return True
-        if submitted:
-            raise DriveTimeoutError('换卡已提交，未观察到确认框关闭')
+                continue
+            absent += 1
+            if absent >= 2:
+                self.run.snap(frame, 'stage2-done')
+                return True
         return False
 
     def execute(self, index, remove_index):
@@ -692,36 +682,25 @@ def _edit_commit(run, kind, area, image, cancelable):
     label = _EDIT[kind][0]
     button = ops.find_text(run.ocr(image), (label,), region=(240 if cancelable else 0, 1100, 720, 1220), exact=True)
     run.tap(button or (CARD_OP_BUTTON_TAP_WITH_CANCEL if cancelable else CARD_OP_BUTTON_TAP[kind]))
-    confirmed = False
+    last_press = run.clock() - 1.
 
     def done(frame):
-        nonlocal confirmed
+        nonlocal last_press
         rows = run.ocr(frame)
         if ops.find_text(rows, (label + 'しました',)):
             return True
-        right = (360, 1080, 720, 1240)
-        point = ops.find_text(rows, (label + 'する', '決定', 'はい', 'OK'), region=right)
-        if not point and (same_label := ops.find_text(rows, (label,), region=right)):
-            # 相談删卡前后两个「削除」位置相同。原卡格仍在时只认确认标题。
-            if read_card_dialog(frame, area)['cards']:
-                from agent.production.vision.deck import confirm_kind
-
-                if kind != 'remove' or confirm_kind(frame) != 'delete':
-                    return False
-            point = same_label
-        if point:
-            if not confirmed:
+        if run.clock() - last_press >= 1.:
+            point = ops.find_text(rows, (label + 'する', label, '決定', 'はい', 'OK'), region=(360, 1080, 720, 1240))
+            if point:
                 run.snap(frame, 'confirm')
                 run.tap(point)
-                confirmed = True
-            return False
+                last_press = run.clock()
+                return False
         return not read_card_dialog(frame, area)['cards'] and not shop.cancel_visible(frame)
 
     success, last = run.until(done, CARD_OP_DONE_TIMEOUT)
     run.snap(last, 'done' if success else 'not-done')
-    if not success:
-        raise DriveTimeoutError(f'已提交{label}，未观察到完成或关闭')
-    return True
+    return success
 
 
 def _card_op(kind, card_id, *, shoot=None, click=None, clock=_clock, sleep=_sleep, ocr=None, calib=True,
@@ -834,30 +813,23 @@ def pitem_commit(self, index, *, shoot=None, click=None, clock=_clock, sleep=_sl
         seen = ops.wait_change(image, roi=PITEM_ACQUIRE_BTN, timeout=PITEM_ACQUIRE_TIMEOUT, **options)
         if seen.changed:
             return True
-        raise DriveTimeoutError('P 道具已提交领取，未观察到按钮变化')
+        image = seen.img
     return False
 
 
 def _select_reward(center, attempts, sleep):
-    """未派发领取返回 False。已派发后只观察，不再选卡或点下一组奖励。"""
+    """慢速选卡和选饮料共用灰按钮流程，亮起后的文字确认交回宿主。"""
     from agent.production.vision.ui_templates import tpl
-
-    def lit(image):
-        return ops.orange_lit(image, ops.RECEIVE_ROI)
 
     disabled = tpl('InProduce.AcquireBtnDisabled')
     for _ in range(attempts):
         _tap(*center)
-        frame = device.screenshot()
-        if disabled.find(frame) is not None:
-            sleep(.5)
-            frame = device.screenshot()
-        if lit(frame) and (point := ops.find_receive(frame)) is not None:
-            ops._receive_once(point, lit, 3., device.screenshot, device.click, _clock, sleep)
+        button = disabled.find(ops.read_frame(device.screenshot))
+        if button is None:
             return True
-        if disabled.find(frame) is None:
-            return False
-        sleep(2)
+        sleep(.5)
+        _tap(*button.center)
+        sleep(2.)
     return False
 
 

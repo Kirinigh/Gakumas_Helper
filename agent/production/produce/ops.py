@@ -302,10 +302,14 @@ def _receive_once(point, lit, timeout, shoot, click, clock, sleep):
         # 领取后的 OCR 异常不可当作未领取再走慢速提交。
         raise DriveTimeoutError(f'已提交「受け取る」，关闭画面读取失败 {error}') from error
     if not result.changed:
-        raise DriveTimeoutError('已提交「受け取る」，尚未确认弹窗关闭')
+        # 与 Hiro 相同，领取已派发。转场由宿主 verify 核实，不再退回候选选择。
+        logger.info('「受け取る」按钮仍在，交给页面复核')
+        return None
+    return True
 
 
-def fast_acquire(card_center, *, shoot=None, click=None, sleep=sleep, clock=now, lit_timeout=1.5, close_timeout=3.):
+def fast_acquire(card_center, *, shoot=None, click=None, sleep=sleep, clock=now, lit_timeout=1.5, close_timeout=3.) -> bool | None:
+    """False 未提交，None 已点待复核，True 已观察到关页。仅未提交时可退回慢路径。"""
     shoot, click = shoot or device.screenshot, click or device.click
     base_s, base_v = button_sv(read_frame(shoot), RECEIVE_ROI)
 
@@ -313,25 +317,30 @@ def fast_acquire(card_center, *, shoot=None, click=None, sleep=sleep, clock=now,
         s, v = button_sv(image, RECEIVE_ROI)
         return _lit(s, v, base_v) or s - base_s >= RECEIVE_SAT_GAIN
 
-    dispatch(click, card_center)
-    ready = observe(lambda img: 'lit' if lit(img) else None, lit_timeout, shoot=shoot,
-                    clock=clock, sleep=sleep, delay_first=True)
-    if not ready.changed:
-        return False  # 尚未派发领取，交给调用方检查设置弹窗。
-    _receive_once(RECEIVE_TAP, lit, close_timeout, shoot, click, clock, sleep)
-    return True
+    for _ in range(2):
+        dispatch(click, card_center)
+        ready = observe(lambda img: 'lit' if lit(img) else None, lit_timeout, shoot=shoot,
+                        clock=clock, sleep=sleep, delay_first=True)
+        if ready.changed:
+            break
+    else:
+        return False
+    return _receive_once(RECEIVE_TAP, lit, close_timeout, shoot, click, clock, sleep)
 
 
 def confirm_acquire(tries=3, *, timeout=3.):
-    """慢路径仅补未派发、可见且亮起的领取按钮。"""
-    if tries <= 0:
-        return 0
-    image = read_frame(device.screenshot)
-    point = find_receive(image)
-    if point is None or not orange_lit(image, RECEIVE_ROI):
-        return 0
-    _receive_once(point, lambda img: orange_lit(img, RECEIVE_ROI), timeout, device.screenshot, device.click, now, sleep)
-    return 1
+    """按当前帧的「受け取る」文字定位，等待该按钮区域变化后再查。"""
+    count = 0
+    for _ in range(tries):
+        frame = read_frame(device.screenshot)
+        point = find_receive(frame)
+        if point is None:
+            break
+        dispatch(device.click, point)
+        count += 1
+        x, y = point
+        wait_change(frame, roi=(x - 80, y - 25, 160, 50), timeout=timeout, use_signature=False)
+    return count
 
 
 def reroll_confirm_action(texts):

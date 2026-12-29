@@ -121,12 +121,8 @@ def _clear_recover_dialog(r, *, accept):
     r.snap(image, 'stale-recover-dialog')
     point = (find_text(boxes, '回復する', region=DIALOG_BUTTONS) if accept
              else find_text(boxes, 'キャンセル', region=shop.CANCEL_TEXT_REGION))
-    if point is None:
-        return False
-    r.tap(point)
+    r.tap(point or ((500, 1160) if accept else (220, 1160)))
     closed, _ = r.until(lambda im: not _recover_dialog(r.ocr(im)) and (not accept or shop.shelf_shown(im)), SETTLE_TIMEOUT)
-    if accept and not closed:
-        raise DriveTimeoutError('已提交回復，未观察到确认框关闭')
     return closed
 
 
@@ -157,21 +153,18 @@ def _set_amount(r, times):
             break
 
 
-def _confirm(r, labels, *, selected=None):
-    # 强化选卡页和收费确认框共用右下按钮。原选中格仍在，不能把同一按钮再点一遍。
-    earliest = r.clock() + (SKIP_EVERY if selected is not None else 0)
-    sent = False
+def _confirm(r, labels, *, wait_first=False):
+    next_press = r.clock() + (SKIP_EVERY if wait_first else 0)
 
     def tick(image):
-        nonlocal sent
-        if sent or r.clock() < earliest:
+        nonlocal next_press
+        if r.clock() < next_press:
             return
         point = find_text(r.ocr(image), labels, region=DIALOG_BUTTONS)
-        if point is None or (selected is not None and shop.selected(image, selected)):
-            return
-        r.snap(image, 'confirm')
-        r.tap(point)
-        sent = True
+        if point:
+            r.snap(image, 'confirm')
+            r.tap(point)
+            next_press = r.clock() + SKIP_EVERY
 
     return tick
 
@@ -198,14 +191,8 @@ def _recover(r, info, target_hp=None):
         after = read_hp(image, r.ocr)
         return (hp is not None and after is not None and after[0] > hp[0]) or _debited(r, image, points)
 
-    before_confirm = len(r.taps)
     ok, image = r.until(applied, SETTLE_TIMEOUT, tick=_confirm(r, RECOVER_CONFIRM))
     r.snap(image, 'back')
-    if not ok and len(r.taps) > before_confirm:
-        # 完整读回未扣费且未变化，沿用失败回传；只看到原弹窗或余额缺失时没有重试依据。
-        if (not shop.shelf_shown(image) or _recover_dialog(r.ocr(image)) or hp is None or points is None
-                or read_hp(image, r.ocr) != hp or shop.read_p(image, r.ocr) != points):
-            raise DriveTimeoutError('已提交回復，尚未核实体力与 P 点')
     return r.result(ok, None if ok else '回復后体力没增加、P 点也没减少', page_after=PAGE if ok or shop.shelf_shown(image) else None)
 
 
@@ -247,25 +234,12 @@ def _upgrade(r, card_index, info, card_id=None, choose_card=None, deck_size=None
         return (find_text(r.ocr(image), '強化しました') is not None
                 or (shop.shelf_shown(image) and _debited(r, image, points)))
 
-    done, image = r.until(upgraded, SETTLE_TIMEOUT, tick=_confirm(r, UPGRADE_CONFIRM, selected=position))
+    done, image = r.until(upgraded, SETTLE_TIMEOUT, tick=_confirm(r, UPGRADE_CONFIRM, wait_first=True))
     r.snap(image, 'back')
     if not done:
-        raise DriveTimeoutError('已提交強化，未见「強化しました」且未核实扣款')
+        return r.result(False, '未见「強化しました」且未核实扣款', page_after=None)
     back = shop.shelf_shown(image) or r.until(shop.shelf_shown, SETTLE_TIMEOUT)[0]
     return r.result(True, page_after=PAGE if back else None)
-
-
-class ExitWait:
-    """同一次离店的已派发动作。商店和主循环中断共用一次「本戦へ」确认。"""
-
-    def __init__(self, taps):
-        self.taps = list(taps)
-        # tap_end 在「終了」之后只可能提交「本戦へ」，坐标取决于本次读到的按钮。
-        self.submitted = list(shop.END_TAP) in self.taps[:-1]
-
-    def confirm(self, point):
-        self.taps.append(list(point))
-        self.submitted = True
 
 
 def _end(r):

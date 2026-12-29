@@ -5,7 +5,7 @@ produce/hif.py（AGPL-3.0-or-later，部分流程源自 kotones-auto-assistant�
 import logging
 from dataclasses import replace
 
-from agent.production.loop.errors import ResumeBlocked, DriveTimeoutError
+from agent.production.loop.errors import ResumeBlocked
 from agent.production.produce.ops import dispatch
 from agent.production.contracts.action import Action, ActionKind
 from agent.production.contracts.execution import ExecutionResult
@@ -185,9 +185,6 @@ class RewardPages:
             if result.ok:
                 type(self).exclude_failures = 0
                 return None
-            # 排除提交后没有看到补位结果时，确认框可能还在。不能刷新或按旧候选领取。
-            if result.page_after is None and any(tuple(tap) == card_exclude.EXCLUDE_TAP for tap in result.taps):
-                raise DriveTimeoutError(f"カード除去已派发，未能核实补位：{result.error}")
             type(self).exclude_failures += 1
             failed = f"カード除去失败（{result.error}），改为拿卡"
         if can_refresh and self._reroll(obs, replace(decision, action=Action(ActionKind.REROLL)), start):
@@ -257,13 +254,13 @@ class RewardPages:
 
         def submit():
             nonlocal received
-            if hif.ops.fast_acquire(target) or (self._settings_dialog("SELECT_CARD") and hif.ops.fast_acquire(target)):
-                received = True
-            else:
-                received = card_ops.card_select_commit(choice.rect)
-                # 慢路径也会等待已提交的领取关闭。只有明确未发出领取时，才可补一次亮按钮。
-                if received is False:
-                    received = bool(self._confirm_acquire())
+            received = hif.ops.fast_acquire(target)
+            if received is False and self._settings_dialog("SELECT_CARD"):
+                received = hif.ops.fast_acquire(target)
+            if received is False:
+                selected = card_ops.card_select_commit(choice.rect)
+                confirmed = self._confirm_acquire()
+                received = selected or bool(confirmed)
             return received
 
         result = self._act(submit, Action.activate_effect(index), page_before="SELECT_CARD", taps=[list(target)])
@@ -271,7 +268,7 @@ class RewardPages:
             return replace(result, ok=False, error="「受け取る」一直是灰的，没领到卡")
         if result.ok:
             self._last_pick = (ids, hif.time.monotonic())
-            if received:
+            if received is not False:
                 self._remember_card(getattr(choice.card, "_id", None))
         return result
 

@@ -360,8 +360,9 @@ def _leave(r, *, interval):
             r.until(shelf_shown, END_IDLE_WAIT)
     start = r.shoot()
     r.snap(start, 'end-open')
-    if cancel_visible(start):
-        # 访问收尾可能紧跟一次失败的离店操作。前一个框不能算本次点击的响应。
+    # 已有明确的离店框时直接处理。购买或刷新残框不属于本次离店。
+    in_dialog = cancel_visible(start)
+    if in_dialog and not find_text(r.ocr(start), ('相談終了確認', 'インターバル終了確認')):
         return r.result(False, '上一确认框未关闭，未再次点「終了」', page_after=None)
     if not interval and gone(start) and gone(r.shoot()):
         return r.result(True, page_after=None)
@@ -371,11 +372,9 @@ def _leave(r, *, interval):
         consecutive = consecutive + 1 if gone(image) else 0
         return consecutive >= (1 if interval else END_LEFT_FRAMES)
 
-    submitted = False
-
     def confirm(image):
-        nonlocal submitted
-        if submitted or not cancel_visible(image):
+        nonlocal next_press
+        if r.clock() < next_press or not cancel_visible(image):
             return
         labels = r.ocr(image)
         point = find_text(labels, END_CONFIRM_TEXTS, region=(360, 1080, 720, 1240))
@@ -384,16 +383,18 @@ def _leave(r, *, interval):
         if point:
             r.snap(image, 'end-confirm')
             r.tap(point)
-            submitted = True
+            next_press = r.clock() + SKIP_EVERY
 
-    for _ in range(1 if interval else 1 + END_RETAPS):
-        r.tap(END_TAP)
+    for attempt in range(1 if interval else 1 + END_RETAPS):
+        if attempt or not in_dialog:
+            r.tap(END_TAP)
+        next_press = r.clock()
         consecutive = 0
         ok, image = r.until(left, END_TIMEOUT, tick=confirm)
         r.snap(image, 'end')
         if ok:
             return r.result(True, page_after=None)
-        if submitted or not shelf_shown(image):
+        if not shelf_shown(image):
             break
     return r.result(False, '点「終了」后没离开商店')
 

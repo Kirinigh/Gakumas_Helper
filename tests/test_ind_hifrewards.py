@@ -12,7 +12,7 @@ from agent.production.state import catalog
 from agent.production.produce import ops
 from agent.production.contracts import Action, Decision, Candidate, GameState, ActionKind, ExecutionResult
 from agent.production.vision.ocr import Box, Text
-from agent.production.loop.errors import ResumeBlocked, DriveTimeoutError
+from agent.production.loop.errors import ResumeBlocked
 from agent.production.devices.base import DeviceError
 from agent.production.vision.card_select import CardOption
 from agent.production.produce.hif_rewards import RewardPages
@@ -237,12 +237,12 @@ def test_previously_failed_exclusions_use_policy_pick_if_no_refresh(page):
 
 
 @pytest.mark.parametrize("submitted", [True, False])
-def test_only_an_unsubmitted_slow_pick_may_use_the_lit_button(page, submitted):
+def test_slow_pick_checks_current_receive_button_after_selection(page, submitted):
     ops.fast_acquire.return_value = False
     ops.confirm_acquire.return_value = 1
     page.card_ops.card_select_commit.return_value = submitted
     page.on_select_card()
-    assert ops.confirm_acquire.call_count == int(not submitted)
+    ops.confirm_acquire.assert_called_once_with(3)
     assert page.last.ok and page.deciders.farm_picked == {"b": 1}
 
 
@@ -364,7 +364,7 @@ def _lit_frames(closed, roi):
     sim = _Campaign()
     core = object.__new__(hif.HifCore)
     core.s, core.rec, core.deciders = sim.s, sim.rec, sim.deciders
-    core.s.verify = Mock(side_effect=lambda action, **kw: ExecutionResult(action, kw["left_ok"], taps=kw["taps"]))
+    core.s.verify = Mock(side_effect=lambda action, **kw: ExecutionResult(action, closed and kw["left_ok"], taps=kw["taps"]))
     before = np.zeros((1280, 720, 3), dtype=np.uint8)
     lit = before.copy()
     x, y, width, height = roi
@@ -400,12 +400,7 @@ def test_bound_offer_reader_and_host_submit_once_even_when_lit_button_lingers(mo
     monkeypatch.setattr(card_select, "base_card_options", base)
     monkeypatch.setattr(extract, "_dialog_counter", lambda *_: 0)
     with active.bound(runtime), extract.readers(select_card_options=read):
-        if closed:
-            core.on_select_card()
-        else:
-            # 领取已发出的超时是任务交回，不能按未派发的普通 TimeoutError 再走页面校验。
-            with pytest.raises(DriveTimeoutError, match="受け取る"):
-                core.on_select_card()
+        core.on_select_card()
     assert read.call_count == 2
     base.assert_not_called()
     assert extract.select_card_options("after") == []
@@ -416,12 +411,12 @@ def test_bound_offer_reader_and_host_submit_once_even_when_lit_button_lingers(mo
         assert sim.last.ok and sim.deciders.farm_picked == {"b": 1}
         assert core.s.verify.call_count == 1 and core.s.verify.call_args.kwargs["retries"] == 0
     else:
-        assert not sim.records and not sim.deciders.farm_picked and not hasattr(core, "_last_pick")
-        core.s.verify.assert_not_called()
+        assert not sim.last.ok and not sim.deciders.farm_picked and not hasattr(core, "_last_pick")
+        core.s.verify.assert_called_once()
 
 
 @pytest.mark.parametrize("closed", [False, True])
-def test_hosted_item_commit_waits_for_button_change_without_resending(monkeypatch, closed):
+def test_hosted_item_uses_two_attempts_only_while_button_is_unchanged(monkeypatch, closed):
     from agent.production.vision import extract
     from agent.production.devices import active
     from agent.production.produce import hif, card_ops
@@ -430,12 +425,7 @@ def test_hosted_item_commit_waits_for_button_change_without_resending(monkeypatc
     monkeypatch.setattr(hif, "screen_texts", lambda _: [])
     monkeypatch.setattr(extract, "extract", lambda *_: (dict(options=[dict(color=k) for k in ("red", "yellow", "green")]), 0))
     with active.bound(runtime):
-        if closed:
-            core.on_select_pitem(None)
-            assert sim.last.ok and sim.last.action == Action.activate_effect(1)
-        else:
-            with pytest.raises(DriveTimeoutError, match="P 道具"):
-                core.on_select_pitem(None)
-            assert not sim.records
-            core.s.verify.assert_not_called()
-    assert sim.taps == [card_ops.PITEM_CENTERS[1], ops.center(card_ops.PITEM_ACQUIRE_BTN)]
+        core.on_select_pitem(None)
+        assert sim.last.ok is closed and sim.last.action == Action.activate_effect(1)
+        core.s.verify.assert_called_once()
+    assert sim.taps == [card_ops.PITEM_CENTERS[1]] + [ops.center(card_ops.PITEM_ACQUIRE_BTN)] * (1 if closed else 2)

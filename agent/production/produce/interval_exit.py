@@ -24,23 +24,16 @@ def _forced_title(img):
 
 def end_interval(*, timeout=TIMEOUT, clock=now):
     deadline = clock() + timeout
-    sent = set()
     while clock() < deadline:
         image = device.screenshot()
         if _forced_title(image):
             raise HandBack('轮间遇到日期切换或数据更新，交回主循环续跑', kind='forced_title', category='date_change')
-        confirming = tpl('InProduce.HifIntervalConfirm.Title').find(image) is not None
-        if confirming:
+        if tpl('InProduce.HifIntervalConfirm.Title').find(image) is not None:
             target = tpl('InProduce.HifIntervalConfirm.ButtonConfirm').find(image)
-            step = 'confirm'
         else:
             target = tpl('InProduce.HifInterval.ButtonEnd').find(image)
             if target is None and not tpl('InProduce.HifInterval.Title').exists(image):
                 return True
-            step = 'end' if target else 'animation'
-        # 确认框遮住旧页时不点空白。已提交本战后只观察，不重按残留的结束键。
-        if 'confirm' not in sent and step not in sent and (target or not confirming and not sent):
-            dispatch(device.click, target.rect.center if target else BLANK_TAP)
-            sent.add(step)
+        dispatch(device.click, target.rect.center if target else BLANK_TAP)
         sleep(1. if target else .3)
     return False

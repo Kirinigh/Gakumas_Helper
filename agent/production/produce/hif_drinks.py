@@ -177,12 +177,13 @@ class DrinkPages:
                 missed = card_ops.drink_select_commit(None) is False
                 return not missed
             x1, y1, x2, y2 = boxes[index]
-            if hif.ops.fast_acquire(((x1 + x2) // 2, (y1 + y2) // 2)):
-                # 已收到关窗回执，再查领取可能会点到下一组奖励。
+            selected = hif.ops.fast_acquire(((x1 + x2) // 2, (y1 + y2) // 2))
+            if selected is True:
                 return True
-            if card_ops.drink_select_commit(index) is False:
-                # 逐步提交明确未发领取时，才可检查本页是否有可点的亮按钮。
-                missed = not self._confirm_acquire()
+            if selected is False:
+                selected = card_ops.drink_select_commit(index)
+            confirmed = self._confirm_acquire()
+            missed = selected is False and not confirmed
             return not missed
 
         # 满栏未显示红标时，ChinAI 在本次提交接管换瓶。保留原动作及唯一回执。

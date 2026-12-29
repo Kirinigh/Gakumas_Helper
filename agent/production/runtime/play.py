@@ -150,7 +150,7 @@ def _after_countdown(rt, frame):
     return start is not None and stamp is not None and 0 <= stamp - start < COUNTDOWN_QUIET_S
 
 
-def _advance_blank(rt, frame, page, fields, *, allow_blank):
+def _advance_blank(rt, frame, page, fields):
     from agent.production.vision import pages
 
     if page in SHOW_PAGES:
@@ -166,9 +166,6 @@ def _advance_blank(rt, frame, page, fields, *, allow_blank):
         if _after_countdown(rt, frame):
             # 日程框正在淡入。等待也是一次处理，不再点左上角。
             return True
-        if not allow_blank:
-            # 初 Legend 认不出的页面交给主循环继续观察，保留前面的明确场景和转场等待。
-            return False
         return blank.burst(
             [row.text for row in frame.texts],
             shoot=lambda: rt.screen.shot().img,
@@ -181,7 +178,7 @@ def _advance_blank(rt, frame, page, fields, *, allow_blank):
     return True
 
 
-def advance(rt, frame, hit, *, allow_blank=True) -> bool:
+def advance(rt, frame, hit) -> bool:
     """主处理器没有接管时，判定本拍应交回、推进或等待。"""
     page = hit.name
     fields = getattr(hit, "fields", None) or {}
@@ -205,7 +202,7 @@ def advance(rt, frame, hit, *, allow_blank=True) -> bool:
         return True
     if scenes.first_run_settings(rt, frame):
         return True
-    return _advance_blank(rt, frame, page, fields, allow_blank=allow_blank)
+    return _advance_blank(rt, frame, page, fields)
 
 
 def recover_date_change(rt, session) -> None:

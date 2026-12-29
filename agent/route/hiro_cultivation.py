@@ -525,7 +525,7 @@ def _hiro_interval_execution(rt, execute, *, runner=None):
 
     def finish(action, fields, result, *, retry=True):
         end_point = list(shop.END_TAP)
-        departure = interval.ExitWait(result.taps)
+        departure = list(result.taps)
         successor = {'commu', 'HIF_EXAM_BRIEFING', 'HIF_EXAM', 'HIF_FINALS_RANKING', 'HIF_EXAM_RESULT'}
         next_page = None
 
@@ -534,7 +534,7 @@ def _hiro_interval_execution(rt, execute, *, runner=None):
             if hit.name in successor:
                 next_page = hit.name
                 return True
-            return not departure.submitted and hit.name == interval.PAGE and shop.shelf_shown(frame.img)
+            return hit.name == interval.PAGE and shop.shelf_shown(frame.img)
 
         started = rt.clock()
         previous = getattr(rt, 'interval_exit_wait', None)
@@ -544,12 +544,10 @@ def _hiro_interval_execution(rt, execute, *, runner=None):
         finally:
             rt.interval_exit_wait = previous
         elapsed = rt.clock() - started
-        result = replace(result, taps=departure.taps, waited_s=result.waited_s + elapsed, seconds=result.seconds + elapsed)
+        result = replace(result, taps=departure, waited_s=result.waited_s + elapsed, seconds=result.seconds + elapsed)
         if next_page:
             return replace(result, ok=True, error=None, page_after=next_page)
         if not ok or not retry:
-            if departure.submitted:
-                raise ResumeBlocked('已派发轮间「本戦へ」，尚未核实转场')
             return replace(result, ok=False, error=result.error or '尚未核实离开轮间')
         # A clean shop is visible with no previous 「本戦へ」 submission.
         resumed = execute(action, fields)
@@ -847,19 +845,9 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             if receipts is None or page_before not in ('ACTION_SELECT', 'STUDY', 'OUTING', 'EVENT_CHOICE', 'SELECT_CARD'):
                 return super()._act(commit, action, page_before=page_before, **options)
 
-            def commit_once():
-                chosen = getattr(self, 'last_action_choice', None) if page_before == 'ACTION_SELECT' else None
-                if receipts.pending and not receipts.can_replace_cancelled(chosen):
-                    return False  # Only repeat the observation, never the submitted choice.
-                if getattr(chosen, 'option', None) == 'rest':
-                    from .cultivation_dispatch import confirm_rest
-
-                    return confirm_rest(rt, self.s, receipts)
-                if getattr(chosen, 'option', None) in ('shop', 'training'):
-                    # A visible alternative can differ from the decider's first choice.
-                    return receipts.submit(self.s, page_before, commit, point=chosen.rect.center,
-                                           option=chosen.option, attr=chosen.attr)
-                return receipts.submit(self.s, page_before, commit)
+            chosen = getattr(self, 'last_action_choice', None) if page_before == 'ACTION_SELECT' else None
+            if receipts.pending and not receipts.can_replace_cancelled(chosen):
+                return super()._act(lambda: False, action, page_before=page_before, **options)
 
             if page_before == 'SELECT_CARD':
                 def next_offer():
@@ -868,7 +856,25 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
                             and receipts.reward_changed(frame))
 
                 options['same_page_changed'] = next_offer
-            return super()._act(commit_once, action, page_before=page_before, **options)
+                return super()._act(lambda: receipts.submit(self.s, page_before, commit),
+                                    action, page_before=page_before, **options)
+
+            # One decision owns the whole sequence, including same-page attempts.
+            # A later invocation still sees the original outstanding receipt.
+            run_action = super()._act
+
+            def execute():
+                return run_action(commit, action, page_before=page_before, **options)
+
+            previous = receipts.pending
+            target = {} if chosen is None else dict(option=chosen.option, attr=chosen.attr,
+                                                    point=None if chosen.option == 'rest' else chosen.rect.center)
+            result = receipts.submit(self.s, page_before, execute, **target)
+            if not result.ok and result.page_after == page_before and receipts.pending is not previous:
+                # A completed negative verification belongs to Hiro's repeat guard.
+                # Keeping it pending here would turn all later menu reads into STAY.
+                receipts.clear()
+            return result
 
         def _reroll(self, obs, d, t0, *, page='SELECT_CARD', taps=None):
             advisor = current_campaign()
@@ -907,8 +913,7 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         def _finish_exam(self, label):
             if mode != 'qualify' or not label.startswith('qualify-'):
                 return super()._finish_exam(label)
-            # Hand back to the same result handler used after a restart.
-            # The upstream finisher re-taps an unchanged Next on every loop.
+            # The result handler owns the current Next sequence and its receipt.
             self.rec.log('exam_end', exam=label)
             on_qualifier_result(rt, rt.screen.shot(), None)
 
@@ -1330,6 +1335,26 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             if ending:
                 core.rec.log('exam_failed', exam=label)
                 session.note(f'{label} 未通过，已选择结束培育')
+            else:
+                # Follow Hiro's exam finisher only inside this navigation. Never
+                # restart the exam, re-evaluate a ticket or replay a saved Next.
+                until = runtime.clock() + hif.EXAM_END_LOOP_TIMEOUT
+                settle = dict(shoot=lambda: runtime.screen.shot().img, clock=runtime.clock,
+                              sleep=hif.sleep, timeout=hif.EXAM_END_SETTLE)
+                while True:
+                    hif.ops.wait_change(frame.img, roi=button.rect.xywh, use_signature=False, **settle)
+                    hif.ops.wait_stable(**settle)
+                    hif.sleep(.3)
+                    if runtime.clock() >= until:
+                        break
+                    frame = runtime.screen.shot()
+                    button = nav.find(frame, 'Common.ButtonNext')
+                    if button is None or not matches(read_qualifier_result(frame.img)):
+                        break
+                    before = receipts.device.last_dispatch if receipts else None
+                    nav.tap_match(runtime, button)
+                    if receipts:
+                        receipts.accept(receipts.pending, before, button.rect.center)
             return loop.DONE
 
         rt.handlers['HIF_EXAM_RESULT'] = on_qualifier_result
@@ -1348,14 +1373,7 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
         if record_ranking is not None:
             rt.handlers['HIF_FINALS_RANKING'] = record_final
     advance_page = play.advance
-    if mode == 'hajime' and difficulty == 'legend':
-        def advance_legend(runtime, frame, hit):
-            # Preserve positive scene handlers. An unidentified Legend page
-            # must reach the watchdog without receiving the generic blank tap.
-            return play.advance(runtime, frame, hit, allow_blank=hit.name != 'unknown')
-
-        advance_page = advance_legend
-    elif mode in ('qualify', 'main'):
+    if mode in ('qualify', 'main'):
         from agent.production.runtime import opening
 
         defeat_exit_submitted = False

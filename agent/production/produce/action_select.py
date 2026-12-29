@@ -17,30 +17,35 @@ def _await(check, timeout, interval, clock):
 
 
 def _rest(clock):
-    # 主任务把确认交给 RouteReceipts。独立日程调用也只提交一次确认。
     confirm = tpl('InProduce.RestConfirmBtn')
-    image = device.screenshot()
-    button = confirm.find(image)
-    if button is None:
-        rest = tpl('InProduce.Rest').find(image)
-        if rest is None:
-            raise TimeoutError('未找到休息按钮')
-        ops.dispatch(device.click, rest.center)
-        seen = _await(confirm.exists, REST_TIMEOUT, .5, clock)
-        button = confirm.find(seen.img) if seen.changed else None
-        if button is None:
+    deadline = clock() + REST_TIMEOUT
+    while True:
+        frame = ops.read_frame(device.screenshot)
+        if confirm.exists(frame):
+            break
+        rest = tpl('InProduce.Rest').find(frame)
+        if rest is not None:
+            ops.dispatch(device.click, rest.center)
+        if clock() >= deadline:
             raise TimeoutError('尚未观察到休息确认框')
-    ops.dispatch(device.click, button.center)
-    if not _await(lambda img: not confirm.exists(img), REST_TIMEOUT, .5, clock).changed:
-        raise TimeoutError('已提交休息确认，弹窗仍显示')
+        sleep(.5)
+
+    deadline = clock() + REST_TIMEOUT
+    # 切入确认步骤时重新取当前位置，避免沿用已经消失的按钮。
+    while (button := confirm.find(ops.read_frame(device.screenshot))) is not None:
+        ops.dispatch(device.click, button.center)
+        if clock() >= deadline:
+            raise TimeoutError('休息确认框仍显示')
+        sleep(.5)
 
 
 def action_commit(button, *, clock=now):
     if button.option == 'rest':
         return _rest(clock)
-    ops.dispatch(device.click, button.rect.center)
-    # 原有三次点击间隔仍留给切页，此处不向新页面发送后两次点击。
+    # 首击可能只显示 SELECT。三次同点输入属于同一项日程，完成后才等按钮消失。
+    point = button.rect.center
     for _ in range(3):
+        ops.dispatch(device.click, point)
         sleep(.3)
     if not button.template:
         sleep(.8)

@@ -6,6 +6,7 @@ from functools import partial
 from agent.production.loop.errors import ResumeBlocked
 
 _CHOICES = {'INITIAL_CHOICE', 'STUDY', 'OUTING', 'NIA_SALES_EVENT'}
+_NIA_MENUS = {'NIA_SALES_PLACE', 'NIA_SALES_EVENT', 'NIA_AUDITION_SELECT'}
 _STORES = {'HIF_ROUND_INTERVAL', 'CONSULT'}
 _EXAM = {'EXAM', 'HIF_EXAM', 'PRACTICE', 'EXAM_CARD_MOVE'}
 _RESULTS = {'HIF_EXAM_RESULT', 'HAJIME_EXAM_RESULT', 'NIA_EXAM_RESULT', 'HIF_FINALS_RANKING'}
@@ -39,28 +40,6 @@ def _changed_offer(previous, current):
                for (first, before), (second, after) in zip(previous, current, strict=True))
 
 
-def confirm_rest(runtime, session, receipts):
-    """The rest confirmation is a separate input. Never send it twice while it fades."""
-    from agent.production.produce import ops as produce_ops
-    from agent.production.produce import action_select as action
-    confirm = action.tpl('InProduce.RestConfirmBtn')
-    image = runtime.screen.shot().img
-    button = confirm.find(image)
-    if button is None:
-        rest = action.tpl('InProduce.Rest').find(image)
-        if rest is None:
-            raise TimeoutError('休息按钮已不在当前页面')
-        runtime.device.tap(*rest.center)
-        ready = produce_ops.wait_change(
-            image, done=confirm.exists, timeout=action.REST_TIMEOUT, interval=.5, use_signature=False,
-            shoot=lambda: runtime.screen.shot().img, clock=runtime.clock, sleep=action.sleep)
-        button = confirm.find(ready.img) if ready.changed else None
-        if button is None:
-            raise TimeoutError('尚未观察到休息确认框')
-    return receipts.submit(session, 'ACTION_SELECT', lambda: runtime.device.tap(*button.center),
-                           point=button.center, option='rest')
-
-
 class RouteReceipts:
     """Only the existing Produce report owns the segment's outstanding inputs."""
 
@@ -86,6 +65,8 @@ class RouteReceipts:
 
     def submit(self, session, page, perform, *, point=None, item=None, ending=False, manual=None, option=None, attr=None, retry=None):
         """Reserve the action in this save, then bind the actual SDK receipt to it."""
+        from agent.production.devices import active
+
         previous = self.pending
         advancing = (not retry and page == 'HIF_EXAM_RESULT' and previous and previous['page'] == page
                      and previous.get('phase') == 'returned')
@@ -93,7 +74,9 @@ class RouteReceipts:
                       and previous.get('phase') == 'retrying' and previous.get('label') == retry[0]
                       and 'retry_kind' not in previous)
         replacing = page == 'ACTION_SELECT' and previous is not None and previous is self.reconsidering
-        if previous and not (advancing or replacing or confirming):
+        continuing = (previous is not None and previous is getattr(session, '_nia_menu_receipt', None)
+                      and page == previous['page'])
+        if previous and not (advancing or replacing or confirming or continuing):
             raise ResumeBlocked('上一笔培育操作仍待核实')
         fields = session.state.page_fields or {}
         page = 'INITIAL_CHOICE' if page == 'EVENT_CHOICE' else page
@@ -133,27 +116,41 @@ class RouteReceipts:
                 self.clear()
 
         before = self.device.last_dispatch
+        sent = []
         try:
-            result = perform()
+            if (page == 'ACTION_SELECT' or page in _CHOICES) and active.active():
+                with active.record_click(lambda *_: sent.append(self.device.last_dispatch)):
+                    result = perform()
+            else:
+                result = perform()
         except BaseException:
             after = self.device.last_dispatch
             if after is not None and after is not before and after.status == 'not_sent':
-                not_sent()  # The controller explicitly rejected it before dispatch.
+                # A rejected later press does not undo earlier input in this action.
+                if sent:
+                    self.accept(row, before, point or sent[-1].point, receipt=sent[-1])
+                else:
+                    not_sent()
             elif after is not None and after is not before and after.status == 'succeeded':
                 self.accept(row, before, point or after.point)
             raise
         after = self.device.last_dispatch
-        if not advancing and point is None and after is before:
-            # A preview can decline to submit when its options have changed.
+        if (page == 'SELECT_CARD' and result is False) or (not advancing and point is None and after is before):
+            # Selection taps alone do not reserve an unclaimed reward on every later frame.
             not_sent()
         else:
             self.accept(row, before, point or getattr(after, 'point', ()))
+            if page in _NIA_MENUS and not manual:
+                # The current NiaPages owns ACT_WAIT_S and re-reads the visible option.
+                # A restored session must never inherit permission to repeat an old start.
+                session._nia_menu_receipt = row
         return result
 
     def cancel_action(self, runtime, option, point):
         """Keep the original day choice until a fresh menu confirms its cancellation."""
         row = self.pending
-        if 'cancel' in row:
+        # The interrupt has already observed this same dialog again after TAP_GAP_S.
+        if 'cancel' in row and (not _acknowledged(row['cancel']) or row.get('option') != option):
             return False
         if (row['segment'] != runtime.session.trace.mode or row.get('option') != option
                 or not _acknowledged(row)):
@@ -225,6 +222,8 @@ class RouteReceipts:
 
                 _mark_deck_pending(session.state)
         elif hit.name == row['page']:
+            if row is getattr(session, '_nia_menu_receipt', None):
+                return False
             previous = row.get('step')
             fields = hit.fields or {}
             current = fields.get('step')
@@ -280,10 +279,11 @@ class RouteReceipts:
 
         return recorded_refill(self, segment)
 
-    def accept(self, row, before, point):
+    def accept(self, row, before, point, *, receipt=None):
         from agent.live_decision.live_core.receipts import checked_job
 
-        receipt = self.device.last_dispatch
+        if receipt is None:
+            receipt = self.device.last_dispatch
         if (receipt is None or receipt is before or receipt.operation != 'post_click'
                 or tuple(receipt.point) != tuple(point) or receipt.status != 'succeeded'):
             raise ResumeBlocked('培育输入已提交，未收到本次 Maa 点击回执')

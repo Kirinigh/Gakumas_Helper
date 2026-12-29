@@ -110,7 +110,7 @@ class ShopPages:
         return shop.execute_shop
 
     def _consult_visit(self, ctx):
-        from . import hif, shop
+        from . import hif
 
         execute = self._shop_executor()
         day = (self.s.state.produce or {}).get('step')
@@ -155,10 +155,6 @@ class ShopPages:
             if action.kind is ActionKind.SHOP_END:
                 if result.ok:
                     return True
-                # 离开执行器已自行核实过弹窗与转场，不再对这次提交补发另一笔离店动作。
-                if any(tuple(tap) == shop.END_TAP for tap in result.taps):
-                    self.s.recover('tap_no_effect', f'相談已提交离店，尚未核实切页：{result.error}')
-                    return False
                 break
             if result.ok:
                 streak = 0

@@ -182,27 +182,38 @@ class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, Ev
             self.s.recover('llm_invalid', f'{page}：{(d.warnings or [d.reason])[0]}')
 
     def _act(self, commit, action, *, page_before, taps, expect=None, trust_commit=True, same_page_changed=None):
-        """只发一次。提交超时仍看后态，不能因按钮未变或观察超时重发。"""
-        try:
-            submitted = commit() is not False
-        except TimeoutError as error:
-            self.s.note(f'commit 超时：{error}')
-            submitted = None
-        # 授课、外出及事件靠后态确认。已由提交器核实的动作不增加等待。
-        reads = 1 + TAP_RETRIES if submitted and not trust_commit else 1
-        for attempt in range(reads):
+        """日程按钮未消失或事件双击后仍在原页时，在本次选择内按原上限补按。"""
+        attempts = 1 + TAP_RETRIES if page_before == _ACTION or not trust_commit else 1
+        for attempt in range(attempts):
+            try:
+                submitted = commit() is not False
+            except TimeoutError as error:
+                self.s.note(f'commit 超时：{error}')
+                submitted = None
+            except ValueError:
+                if not attempt or trust_commit:
+                    raise
+                # 重找事件按钮时可能已经离页，复核上一次操作，不把识别错误当作成功。
+                submitted = False
             result = self.s.verify(action, page_before=page_before, taps=taps, expect=expect,
                                    retries=attempt, left_ok=trust_commit and submitted is True)
             if submitted is False:
-                # 事件预览时页面可能自行切换。没有发出确认就不能结算这一项。
+                if attempt and result.ok:
+                    return result
                 return replace(result, ok=False, error=f'{page_before} 未提交本次动作')
             if result.ok:
-                break
+                return result
             if submitted and result.page_after == page_before and same_page_changed and same_page_changed():
-                # 同日连续领取时页面名不变。调用方以原候选与本次校验的最后一帧核对。
                 return replace(result, ok=True, expected_transition=True, error=None)
-            self.s.recover('tap_no_effect', f'{action} 第 {attempt + 1} 次观察后页面仍是 {page_before}')
-            if attempt + 1 < reads:
+            if submitted and trust_commit:
+                # 公开课结果也可能判为日程页。已确认原按钮消失就不再点原坐标。
+                choice = getattr(self, 'last_action_choice', None)
+                if page_before == _ACTION and choice and (choice.option == 'rest' or choice.template):
+                    self.s.note(f'{action} 已完成日程操作，原页面签名仍在')
+                    return replace(result, ok=True, expected_transition=None, error=None)
+                return result
+            self.s.recover('tap_no_effect', f'{action} 第 {attempt + 1} 次操作后页面仍是 {page_before}')
+            if attempt + 1 < attempts:
                 device.screenshot()
         return result
 

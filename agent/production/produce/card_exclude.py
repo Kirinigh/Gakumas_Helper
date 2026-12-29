@@ -30,20 +30,19 @@ def exclude_enabled(img):
 
 def _resolve(run, selected, prompt):
     """选中边框本身会改变卡行。只和选中后的画面比，提示先于补牌也算已除去。"""
-    returned = confirmed = False
+    returned = False
 
     def observe(img):
-        nonlocal returned, confirmed
+        nonlocal returned
         boxes = run.ocr(img)
         if find_text(boxes, DONE_TEXTS):
             return True
         if find_text(boxes, prompt) and roi_diff(selected, img, CARDS_ROI) > 12:
             returned = True
             return True
-        if not confirmed and (button := find_text(boxes, CONFIRM_TEXTS, region=DIALOG_BUTTONS)):
+        if button := find_text(boxes, CONFIRM_TEXTS, region=DIALOG_BUTTONS):
             run.snap(img, 'confirm')
             run.tap(button)
-            confirmed = True
         return False
 
     accepted, img = run.until(observe, DONE_TIMEOUT)

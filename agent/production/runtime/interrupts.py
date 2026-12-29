@@ -443,14 +443,12 @@ def consult_end_confirm(frame, rt):
 def interval_end_confirm(frame, rt):
     if _kind(frame) == 'interval_end':
         departure = getattr(rt, 'interval_exit_wait', None)
-        if departure is not None and departure.submitted:
-            return '轮间「本戦へ」已提交，等待转场'
         p = _position(frame, lambda s: '本戦へ' in s, INTERVAL_END_GO, right=True)
         msg = 'インターバル終了確認，点「本戦へ」'
 
         def submitted():
             if departure is not None:
-                departure.confirm(p)
+                departure.append(list(p))
             rt.interval_end_count = getattr(rt, 'interval_end_count', 0) + 1
             return msg
 

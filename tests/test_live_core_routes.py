@@ -60,6 +60,22 @@ def _outcome(score=15200, rank=1):
     return Obj(score=score, rank=rank, failed=False)
 
 
+@pytest.mark.parametrize('difficulty', ['regular', 'pro', 'master', 'legend'])
+def test_hajime_unknown_transition_keeps_shared_hiro_advance(tmp_path, difficulty):
+    import numpy as np
+
+    rt, _, _, _ = _runtime(tmp_path, 'hajime', pytest.fail, difficulty=difficulty)
+    frame = rt.screen.frame
+    frame.img = np.zeros((128, 72, 3), dtype=np.uint8)
+    frame.t = 0.
+    frame.texts = [Obj(text='購入', rect=hiro_module('vision.ocr').Box(420, 1060, 475, 1090))]
+    assert not rt.advance(rt, frame, _page('unknown'))
+    assert not rt.device.taps
+    frame.texts = []
+    assert rt.advance(rt, frame, _page('unknown'))
+    assert rt.device.taps == [(12, 12)] * 3
+
+
 @pytest.mark.parametrize('mode,label', [('hajime', 'hajime-final'), ('nia', 'nia-mid2#audition-2'),
                                          ('main', 'r2'), ('qualify', 'qualify-2')])
 def test_route_calls_only_selected_battle_and_ignores_residual_exam_frame(tmp_path, monkeypatch, mode, label):
@@ -553,7 +569,7 @@ def test_nia_fallback_requires_active_authorization_and_actual_action_job(receip
         assert events[0]['sdk_success'] is (True if type(receipt) is int else None)
 
 
-def test_same_choice_retry_observes_without_redispatch(tmp_path, monkeypatch):
+def test_same_choice_retry_shares_one_reservation_until_transition(tmp_path, monkeypatch):
     rt, core, _, _ = _runtime(tmp_path, 'main', lambda *_: _outcome())
     contracts = hiro_module('contracts')
     action = contracts.Action.event_select(1)
@@ -566,7 +582,8 @@ def test_same_choice_retry_observes_without_redispatch(tmp_path, monkeypatch):
     monkeypatch.setattr(core.s, 'verify', observe)
     monkeypatch.setattr(hiro_module('produce.hif'), 'device', Obj(screenshot=lambda: 'recheck'))
     result = core._act(lambda: rt.device.tap(400, 900), action, page_before='STUDY', taps=[], trust_commit=False)
-    assert result.ok and attempts == [0, 1] and rt.device.taps == [(400, 900)]
+    assert result.ok and attempts == [0, 1] and rt.device.taps == [(400, 900)] * 2
+    assert [w['route_pending']['job_id'] for w in rt.device.writes] == [None, 2]
     assert rt.handlers['STUDY'](rt, rt.screen.frame, _page('STUDY', choices=core.s.state.page_fields['choices'])).kind == 'stay'
 
 
@@ -588,15 +605,69 @@ def test_active_lesson_panel_and_orphan_move_never_use_reward_policy(tmp_path, m
     assert not rt.device.taps
 
 
+@pytest.mark.parametrize('successor', ['same', 'next', 'other-exam', 'other-score', 'stuck'])
+def test_qualifier_follows_only_the_same_visible_next_during_settlement(tmp_path, monkeypatch, successor):
+    import numpy as np
+
+    from agent.route import hiro_hif_exam as hif
+
+    rt, core, _, events = _runtime(tmp_path, 'qualify', lambda *_: _outcome())
+    now = [0.]
+    rt.clock = lambda: now[0]
+    rt.sleep = lambda dt: now.__setitem__(0, now[0] + dt)
+    monkeypatch.setattr(hiro_module('produce.hif'), 'sleep', rt.sleep)
+    rect = hiro_module('vision.ocr').Box
+    form = np.zeros((1280, 720, 3), np.uint8)
+    frames = [Obj(img=form.copy()) for _ in range(3)]
+    for index, frame in enumerate(frames):
+        frame.img[0, 0] = index
+    rt.screen.shot = lambda: frames[int(bool(rt.device.taps)) if successor == 'stuck' else len(rt.device.taps)]
+
+    def find(frame, key):
+        i = int(frame.img[0, 0, 0])
+        if key == 'Common.ButtonNext' and (i == 0 or i == 1 and successor != 'next'):
+            return Obj(rect=rect(150 + 5*i, 1145, 190 + 5*i, 1165))
+
+    def read(image):
+        changed = image[0, 0, 0] != 0
+        return dict(exam=2 if changed and successor == 'other-exam' else 1, passed=True,
+                    score=99 if changed and successor == 'other-score' else 15200)
+
+    monkeypatch.setattr(hif, 'read_qualifier_result', read)
+    monkeypatch.setattr(core, '_battle_label', lambda _: 'qualify-1')
+    monkeypatch.setattr(hiro_module('runtime.nav'), 'find', find)
+    assert rt.handlers['EXAM'](rt, frames[0], _page('EXAM')).kind == 'done'
+    expected = [(170, 1155), (175, 1155)] if successor == 'same' else [(170, 1155)]
+    if successor == 'stuck':
+        assert 90 <= rt.clock() < 93
+        assert 2 < len(rt.device.taps) <= 45
+        expected = [(170, 1155)] + [(175, 1155)] * (len(rt.device.taps) - 1)
+    assert rt.device.taps == expected
+    assert rt.device.route_receipts.pending['job_id'] == len(expected)
+    assert sum(row.get('event') == 'exam_end' for row in events) == 1
+
+
 def test_qualifier_next_on_same_result_is_observed_not_replayed(tmp_path, monkeypatch):
+    import numpy as np
+
     from agent.route import hiro_hif_exam as hif
 
     monkeypatch.setattr(hif, 'read_qualifier_result', lambda _: dict(exam=1, passed=True, score=15200))
     rt, core, _, _ = _runtime(tmp_path, 'qualify', lambda *_: _outcome())
     nav = hiro_module('runtime.nav')
-    button = Obj(rect=Obj(center=(170, 1155)))
+    button = Obj(rect=hiro_module('vision.ocr').Box(150, 1145, 190, 1165))
+    rt.screen.frame.img = np.zeros((1280, 720, 3), np.uint8)
+    now = [0.]
+    rt.clock = lambda: now[0]
+    rt.sleep = lambda dt: now.__setitem__(0, now[0] + dt)
+    monkeypatch.setattr(hiro_module('produce.hif'), 'sleep', rt.sleep)
     monkeypatch.setattr(core, '_battle_label', lambda _: 'qualify-1')
-    monkeypatch.setattr(nav, 'find', lambda *_: button)
+    def install_result(runtime):
+        runtime.clock, runtime.sleep = rt.clock, rt.sleep
+        runtime.screen.frame.img = rt.screen.frame.img
+        monkeypatch.setattr(nav, 'find', lambda *_: None if runtime.device.taps else button)
+
+    install_result(rt)
     assert rt.handlers['EXAM'](rt, rt.screen.frame, _page('EXAM')).kind == 'done'
     assert rt.device.taps == [(170, 1155)]
     hit = _page('HIF_EXAM_RESULT')
@@ -608,6 +679,7 @@ def test_qualifier_next_on_same_result_is_observed_not_replayed(tmp_path, monkey
     assert sent['route_pending']['job_id'] == 1
     for report, count in ((returned, 1), (sending, 0), (sent, 0), ({}, 0)):
         resumed, _, _, _ = _runtime(tmp_path, 'qualify', pytest.fail, report=report)
+        install_result(resumed)
         resumed.gkh_resume_exam = True
         for _ in range(3):
             resumed.handlers[hit.name](resumed, resumed.screen.frame, hit)
