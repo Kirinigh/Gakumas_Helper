@@ -18,12 +18,12 @@ from .hif_card_retry import read_exam_select_markers
 from .live_core.loop import ExamLoop, ReturnToRoute
 from .hiro_maa_device import hiro_maa_ocr, hiro_maa_vision, maa_guard_screen
 from .live_core.ports import NativePort, ScreenPort, token_for
-from .live_core.tower import RETRY_COST_WORDS
+from .live_core.tower import SAMPLE_WARNING, RETRY_COST_WORDS, retry_cost_word
 from .idol_road_status import VisibleStatus
 from .live_core.device import bind_inputs
 from .live_core.events import emit
 from .live_core.actions import selected_target
-from .live_core.choices import covers_point, covers_drink_point
+from .live_core.choices import covers_point, prompt_label, covers_drink_point
 from .live_core.dialogs import resolve_overlay, battle_dialog_header
 from .live_core.receipts import SELECT_RECOVERY, checked_job
 from .high_score.contracts import ActionKind, DecisionKind
@@ -53,27 +53,26 @@ def confirmed_tower_job(result):
 def _check_sample_retry(host, frame, point, purpose, rebuild):
     from .idol_road_navigation import sample_retry_target
 
-    # A sample restart always warns that the in-progress attempt is
-    # discarded. Require the exact prompt and target on a fresh frame.
-    dialog = frame.dialog
+    # The scoped reader verifies the sample warning and actual option.
+    # A broad OCR pass can contradict those rows but need not repeat them.
+    dialog = frame.dialog or {}
     option = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
+    text = prompt_label((dialog.get('title') or '') + (dialog.get('body') or ''))
     if (getattr(host, 'algorithm', None) != 'recorded'
-            or purpose not in (option, 'retry-confirm') or not dialog or dialog['kind'] != 'retry_confirm'
-            or dialog['title'] != '再挑戦確認'
-            or any(w in dialog['title'] + dialog.get('body', '') for w in RETRY_COST_WORDS)):
+            or purpose not in (option, 'retry-confirm') or retry_cost_word(text)):
         raise ValueError('无法确认免费再挑战，未点击')
-    warning = '進行中のデータは破棄されます'
-    body = ''.join(dialog.get('body', '').split())
     from agent.production.runtime import guard
-    text = body.replace(warning, '', 1)
     word = guard.word_at(frame, *point) or ''
-    if warning not in body or any(guard.contains(text, w) or guard.contains(word, w) for w in guard.HARD_WORDS):
+    if (dialog.get('kind') in ('retire', 'data_discard')
+            or '破棄' in text.replace(SAMPLE_WARNING, '') or 'リタイア' in text
+            or any(guard.contains(word, w) for w in guard.HARD_WORDS)):
         raise ValueError('再挑战警告与采样局不符，未点击')
-    target = sample_retry_target(frame.img, host.ocr, rebuild=rebuild,
-                                 confirm=purpose == 'retry-confirm',
-                                 ok_box=host.target('IdolRoadSampleRetryConfirm', frame.img))
-    if target is None or any(abs(a - b) > 5 for a, b in zip(point, target, strict=True)):
+    confirm = purpose == 'retry-confirm'
+    ok = host.target('IdolRoadSampleRetryConfirm', frame.img)
+    target = sample_retry_target(frame.img, host.ocr, rebuild=rebuild, confirm=confirm, ok_box=ok)
+    if target is None or not (covers_point(ok, point) if confirm else point[0] == target[0] and 980 <= point[1] <= 1090):
         raise ValueError('再挑战弹窗或选项发生变化，未点击')
+    return point if confirm else target
 
 
 @contextmanager
@@ -101,7 +100,7 @@ def _guard_exam_clicks(host, label, *, sample_rebuild=None, opening_frame=None):
                     raise TargetChanged(purpose)
                 return _TARGET_MOVED
         else:
-            _check_sample_retry(host, tap_screen.shot(), point, purpose, sample_rebuild)
+            point = _check_sample_retry(host, tap_screen.shot(), point, purpose, sample_rebuild)
         if prepare is not None:
             prepare()
         return dispatch(point, purpose=purpose)

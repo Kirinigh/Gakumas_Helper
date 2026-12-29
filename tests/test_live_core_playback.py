@@ -81,6 +81,16 @@ def test_route_is_verified_before_the_challenge_button(session):
     assert not session.battle.events and session.store.pending("today") is None
 
 
+def test_same_recorded_card_mapping_can_be_rebuilt_without_changing_owner_or_routes(session):
+    host = session.battle
+    host.native_rules = deepcopy(host.native_rules)
+    session.player._check_host()
+    host.native_rules.cards[("left", 1)] = ["other"]
+    with pytest.raises(ValueError):
+        session.player._check_host()
+    assert not host.events
+
+
 @pytest.mark.parametrize("job", [None, True, -1, NS(job_id=17, succeeded=False), NS(job_id=17)])
 def test_real_challenge_requires_a_checked_job_and_cannot_double_send(session, job):
     click = session.battle.click = Mock(return_value=job)
@@ -161,6 +171,26 @@ def test_drink_requires_its_actual_slot_to_be_consumed(session, occupied):
     assert battle.click.call_count == 2
 
 
+def test_replay_accepts_a_shifted_rack_after_use_and_keeps_the_original_job(session):
+    player, battle = session.player, session.battle
+    screen = battle.observe_live(battle.state)
+    before = replace(screen, observation=replace(screen.observation, drinks=((0, "tea"), (1, "water")),
+                                                 available_drinks=(0, 1)))
+    after = replace(screen, observation=replace(screen.observation, drinks=((0, "water"),),
+                                                available_drinks=(0,)))
+    battle.click = Mock(side_effect=[63, 64])
+
+    def submit(_, action):
+        battle.click((30, 90), purpose="open-drink")
+        battle.click((90, 90), purpose="use-drink")
+
+    battle.submit = submit
+    player.dispatch(battle.state, Move(("drink", 0)), (), before)
+    battle.observe_live = Mock(return_value=after)
+    assert player.wait("feedback", expected=[battle.state.frame], feedback_from=battle.state.frame) is after
+    assert player.inputs.pending["job"] == 64 and battle.click.call_count == 2
+
+
 def test_maa_rebound_slot_is_recorded_separately_from_the_planned_instance(session):
     battle = session.battle
     screen = battle.observe_live(battle.state)
@@ -234,7 +264,8 @@ def test_stable_intent_without_a_physical_binding_never_unlocks_a_menu_or_feedba
 
 @pytest.mark.parametrize("case", [
     "stable", "equivalent-reorder", "different-reorder", "removed", "late-reorder", "late-removed",
-    "unread", "unavailable", "stale", "changed-cost",
+    "unread", "unavailable", "stale", "changed-cost", "art", "neighbour-masked", "target-masked",
+    "changed-status", "real-flat-mask", "real-raised-mask", "real-other-changed", "real-cost-changed",
 ])
 def test_same_face_slots_through_actual_submit_and_guard(monkeypatch, case):
     # Exercise the original host's target reread, selection and confirmation,
@@ -267,15 +298,19 @@ def test_same_face_slots_through_actual_submit_and_guard(monkeypatch, case):
     boxes = tuple((x, 884, 190, 250) for x in (62, 265, 468))
     template = Battle().observe_live(before)
     current = replace(template, boxes=boxes[:len(seen)], observation=replace(
-        template.observation, frame_id=host.frame_id, hand=seen, playable=(1, 2)))
+        template.observation, frame_id=host.frame_id, hand=seen, playable=(1, 2),
+        statuses=(("motivation", 0),) if case == "changed-status" else ()))
     slot = 2 if case == "equivalent-reorder" else 1
 
-    def reread(frame):
+    def reread(frame, *, bound_slot=None):
         assert frame is host.image
         if case == "unread":
             return None
+        hand = {"neighbour-masked": ("a", "a", None), "target-masked": ("a", None, "b")}.get(case, fresh)
         return replace(current, boxes=boxes[:len(fresh)], observation=replace(
-            current.observation, hand=fresh, playable=(0, 2) if case == "unavailable" else (1, 2),
+            current.observation, hand=hand, playable=(0, 2) if case == "unavailable" else (1, 2),
+            status_slots=("animation",) if case == "art" else (),
+            statuses=(("motivation", 3),) if case == "changed-status" else (),
             stamina=68 if case == "changed-cost" else current.observation.stamina,
             frame_id=current.observation.frame_id if case == "stale" else host.frame_id))
 
@@ -287,6 +322,34 @@ def test_same_face_slots_through_actual_submit_and_guard(monkeypatch, case):
     host.read_live_hand_form = lambda image, box, index, card, title: card
     host._hif_has_select = lambda context, image, box: bool(sent) and box == boxes[slot]
 
+    if case.startswith("real-"):
+        # Keep both the official card reader and its public observation cache.
+        # A masked neighbour may justify one target check, never a new decision.
+        del host.observe_live
+        raised = (boxes[0], (265, 857, 190, 250), boxes[2])
+        host.hand_boxes = lambda _: (raised if sent and case == "real-raised-mask" else boxes, (1, 2))
+        host._hif_has_select = lambda context, image, box: bool(sent) and box[0] == boxes[slot][0]
+        host.live_hand_titles = lambda *_: ({1: "a"}, set(), {})
+        host.target = lambda *_: None
+        host.recognition = lambda *_: False
+        prior = current.observation
+        host.read_exam_position = lambda _: (prior.attribute, prior.score)
+        host.read_stamina = lambda _: prior.stamina + int(case == "real-cost-changed")
+        host.read_genki = lambda _: prior.genki
+        host.remaining_turns = lambda _: prior.turns
+        host.card_id = lambda image, box, index, **kw: (
+            ("b" if case == "real-other-changed" else "a"), "a", None)[index]
+        host.estimate_occluded_upgrades = lambda _img, _boxes, ids, _: (ids, frozenset())
+        host._faded_hand_form = lambda *_: None
+        host.read_live_drinks = lambda *_: {}
+        host.kernel = NS()
+        host.is_trouble_card = lambda _: False
+        host.numbers = lambda *_: None
+        host.read_status_value = lambda *_: None
+        monkeypatch.setattr(idol_road_maa, "read_tower_status_values", lambda *_: {})
+        host.live_screen = current
+        assert host.observe_live(host.image) is None
+
     def poll(read, purpose):
         result = read(host.capture())
         if result is None:
@@ -295,11 +358,15 @@ def test_same_face_slots_through_actual_submit_and_guard(monkeypatch, case):
 
     host.poll = poll
     player = playback.Playback(host, Engine(), Mock(), Mock())
-    if case in ("stable", "equivalent-reorder"):
+    if case in ("stable", "equivalent-reorder", "art", "neighbour-masked", "real-flat-mask", "real-raised-mask"):
         player.dispatch(before, Move(("play", 1)), (), current)
         assert (player.pending_action.card_instance_id, player.pending_action.source_slot) == ("y", slot)
         assert [tap["job"] for tap in player.inputs.pending["taps"]] == [101, 102]
-        assert sent == [(boxes[slot][0] + 95, 1009)] * 2
+        assert sent == [(boxes[slot][0] + 95, 1009),
+                        (boxes[slot][0] + 95, 982 if case == "real-raised-mask" else 1009)]
+        if case.startswith("real-"):
+            assert host.observe_live(host.image) is None
+            assert host.live_screen.observation.hand == original
     else:
         with pytest.raises((ValueError, playback.ExamNoProgress), match="同名异定制|画面与路线不符|current-card-target"):
             player.dispatch(before, Move(("play", 1)), (), current)
@@ -519,6 +586,30 @@ def test_recorded_move_restores_the_retried_cell_without_replaying_a_checked_slo
     assert [tap["job"] for tap in pending["taps"]] == [1, 2, 3, 4, 5]
     assert [tap["point"] for tap in pending["taps"]] == [[35, 230]] * 4 + [[465, 1110]]
     assert pending["choices"][0]["job_id"] == 5 and pending["choices"][0]["slots"] == [[0, "y"]]
+
+
+@pytest.mark.parametrize("change", ["frame", "centre", "outside", "run", "job", "unacknowledged"])
+def test_choice_recovery_uses_the_issued_job_and_real_cell_without_replaying(panel, change):
+    inputs = panel.player.inputs
+    step = dict(owner="run", frame="frame", job=18, point=[41, 19], box=(30, 10, 24, 26),
+                purpose="preview-recorded-copy")
+    tap = dict(phase="choice", run="run", frame="frame", job=18, point=[41, 19], purpose=step["purpose"])
+    if change in ("frame", "unacknowledged"):
+        step["frame"] = "summary"
+        if change == "unacknowledged":
+            step["job"] = None
+    elif change in ("centre", "outside"):
+        step["point"] = [42 if change == "centre" else 100, 19]
+    else:
+        tap[change] = "other" if change == "run" else 19
+    inputs.pending.update(choice_progress={"steps": {"preview": step}}, taps=[tap])
+    if change in ("frame", "centre"):
+        inputs.restore_choice()
+        assert step["job"] == 18 and tap["point"] == [41, 19] and tap["frame"] == "frame"
+    else:
+        with pytest.raises(ValueError):
+            inputs.restore_choice()
+    assert not panel.session.battle.events
 
 
 @pytest.mark.parametrize("change", ["missing", "wrong", "duplicate"])

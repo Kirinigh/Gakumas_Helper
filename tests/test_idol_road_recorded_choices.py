@@ -113,22 +113,32 @@ def test_copy_binds_unique_physical_thumbnail_and_returns_the_confirm_job(panel)
 @pytest.mark.parametrize("effect", [21, 30])
 def test_copy_uses_the_bound_grid_while_last_card_shrinks(panel, monkeypatch, effect):
     # The last thumbnail shrinks on touch. Its border no longer proves grid length.
-    grid = Mock(side_effect=[BOXES, BOXES, ValueError("HIF choice visible grid differs")])
+    grid = Mock(side_effect=[BOXES, ValueError("HIF choice visible grid differs")])
     monkeypatch.setattr(choice, "hif_choice_grid", grid)
-    markers = iter((None, None, 1))
+    markers = iter((None, 1))
     monkeypatch.setattr(choice, "_choice_selected_slot", lambda *_: next(markers))
     result = panel.run(replace(COPY, effect_type=effect), requested=("a",))
     assert result.slots == ((1, "a"),) and result.job_id == 102
-    assert grid.call_count == 2
+    assert grid.call_count == 1
     assert panel.events == [("preview-recorded-copy", (125, 230)), ("confirm-recorded-copy", (465, 1110))]
 
 
-def test_copy_waits_for_two_matching_grids_before_preview(panel, monkeypatch):
-    grid = Mock(side_effect=[BOXES, ValueError("grid moving"), BOXES, BOXES])
+def test_copy_uses_first_complete_layout_after_animation(panel, monkeypatch):
+    grid = Mock(side_effect=[ValueError("grid moving"), BOXES])
     monkeypatch.setattr(choice, "hif_choice_grid", grid)
     assert panel.run().job_id == 102
-    assert grid.call_count == 4
+    assert grid.call_count == 2
     assert [event for event, _ in panel.events] == ["preview-recorded-copy", "confirm-recorded-copy"]
+
+
+@pytest.mark.parametrize('effect', [21, 30])
+def test_copy_can_bind_the_target_without_an_unrelated_face_or_a_second_title(panel, monkeypatch, effect):
+    panel.battle.formation_matcher.identify_visible_target.side_effect = (
+        lambda _, box, plan: '222' if box == BOXES[0] else None)
+    monkeypatch.setattr(choice, '_choice_selected_title_rows', lambda *_: [])
+    receipt = panel.run(replace(COPY, effect_type=effect))
+    assert receipt.slots == ((0, 'b'),)
+    assert panel.events == [('preview-recorded-copy', (35, 230)), ('confirm-recorded-copy', (465, 1110))]
 
 
 def test_incomplete_grid_does_not_preview_or_confirm(panel, monkeypatch):

@@ -130,6 +130,21 @@ def test_missed_cell_has_one_budget_across_reentry_and_never_confirms(page, coun
     assert len(page.taps) == bound and all('confirm' not in phase for phase, *_ in page.taps)
 
 
+def test_one_fresh_miss_after_regular_exam_poll_can_retry_without_another_count_read(page, monkeypatch):
+    from agent.live_decision.live_core import timing, choices
+
+    now = [0.]
+    monkeypatch.setattr(choices, 'monotonic', lambda: now[0])
+    page.footer = '0/1 移動'
+    assert page.read('sent')
+    now[0] += timing.POLL
+    assert page.read('sent') and len(page.taps) == 1
+    assert page.read('miss') and len(page.taps) == 2
+    page.selected, page.enabled, page.footer = NINTH, True, '1/1 移動'
+    assert page.read('checked') and page.read('leaving')
+    assert [t[0] for t in page.taps] == ['preview-move-choice'] * 2 + ['confirm-move-choice']
+
+
 def test_missed_preview_is_not_permission_to_tap_a_changed_card(page):
     page.footer = '0/1 移動'
     assert page.read('preview') and page.read('waiting')
@@ -251,7 +266,7 @@ def test_same_face_cells_multi_select_and_overlay_resume(page):
 
 
 @pytest.mark.parametrize('button, expected', [
-    ('く決定', True), ('✓レ决定', True), ('購入決定', False), ('購入して決定', False), ('決定する', False)])
+    ('く決定', True), ('✓レ决定', True), ('', True), ('購入決定', False), ('購入して決定', False), ('決定する', False)])
 def test_move_label_and_limit_prompt_keep_the_same_ocr_tolerance(page, button, expected):
     page.title, page.footer = '山札の一番上へ移动', 'キャンセル 0/2 移动'
     del page.cells[0]

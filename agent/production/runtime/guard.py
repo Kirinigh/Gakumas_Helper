@@ -35,6 +35,16 @@ def word_at(frame: Frame, x: int, y: int):
     return None
 
 
+def _dialog_term(dialog, words):
+    title, body = dialog['title'], dialog.get('body', '')
+    if words and (dialog.get('kind') == 'retry_confirm' or '再挑戦' in title + body):
+        from .tower import DIALOG_WORDS, retry_cost
+
+        if words == DIALOG_WORDS:
+            return retry_cost(dialog)
+    return next((term for term in words if term in title or term in body), None)
+
+
 def check_tap(screen: Screen, x, y, dialog_words=()):
     frame = screen.frame
     if frame is None or screen.clock() - frame.t > FRESH_S:
@@ -43,15 +53,12 @@ def check_tap(screen: Screen, x, y, dialog_words=()):
     word = word_at(frame, x, y) or ''
     dialog = frame.dialog if frame.has_dialog else None
     if dialog is not None and not any(label in word for label in SAFE_ON_DANGER):
-        title, body = dialog['title'], dialog.get('body', '')
+        title = dialog['title']
         reason = None
         if dialog['danger']:
             reason = f'危险弹窗「{title}」开着'
-        else:
-            for term in dialog_words:
-                if term in title or term in body:
-                    reason = f'弹窗「{title}」含「{term}」'
-                    break
+        elif term := _dialog_term(dialog, dialog_words):
+            reason = f'弹窗「{title}」含「{term}」'
         if reason:
             raise DangerBlocked(f'{reason}，只能点キャンセル：拦下 ({x}, {y}) {word or "（空白处）"}')
     if word:

@@ -40,6 +40,8 @@ def guarded(monkeypatch):
             text = image.title
         elif roi == (140, 1100, 520, 120):
             text = '移動' if image.quota is None else f'{image.count}/{image.quota} 移動'
+        elif roi == (380, 1100, 280, 110):
+            return [NS(text=image.footer_text, box=OK)] if getattr(image, 'footer_text', '') else []
         else:
             assert roi == (120, 780, 500, 420)
             text = image.limit
@@ -328,15 +330,29 @@ def test_reentry_keeps_the_selected_rule_identity_even_when_local_art_id_is_unch
     assert run(guarded, menu=same).job_id == 102
 
 
-def test_missing_limit_button_does_not_fall_back_to_a_historical_coordinate(guarded):
+def test_bound_limit_with_empty_button_read_uses_the_hiro_point_once(guarded):
     pending = guarded.pending_record['pending']
     pending['move_limit'] = {'move_job': 61}
     guarded.current.confirm = None
+    guarded.refreshes = [{}]
     assert choice.confirm_move_limit(guarded, guarded.current, pending)
-    assert pending['move_limit'] == {'move_job': 61}
-    assert not guarded.events and not guarded.snapshots and not guarded.guard_calls
+    assert pending['move_limit'] == dict(move_job=61, job=101, owner='run', frame='fresh-1')
     guarded.current.confirm = OK
     assert choice.confirm_move_limit(guarded, guarded.current, pending)
+    assert guarded.events == [('confirm-move-limit', (523, 1159))]
+
+
+@pytest.mark.parametrize('replaced', [dict(limit='ドリンク使用確認'), dict(footer_text='購入決定'), dict(confirm=CANCEL)])
+def test_limit_fallback_loses_its_authority_if_replaced_before_dispatch(guarded, replaced):
+    pending = guarded.pending_record['pending']
+    pending['move_limit'] = {'move_job': 61}
+    guarded.current.confirm = None
+    guarded.refreshes = [replaced]
+    with pytest.raises(TargetChanged, match='confirm-move-limit'):
+        choice.confirm_move_limit(guarded, guarded.current, pending)
+    assert pending['move_limit'] == {'move_job': 61}
+    assert not guarded.events and not guarded.snapshots
+    guarded.current.confirm = OK
     assert choice.confirm_move_limit(guarded, guarded.current, pending)
     assert guarded.events == [('confirm-move-limit', choice._center(OK))]
 
@@ -349,6 +365,7 @@ def test_native_move_limit_uses_the_same_label_after_refresh(guarded, text, expe
     pending = guarded.pending_record['pending']
     pending['move_limit'] = {'move_job': 61}
     guarded.current.limit = 'スキルカード選択確認'
+    guarded.current.footer_text = text
     guarded.choice_text = lambda image, node, pattern, roi: OK if re.fullmatch(pattern, text) else None
     guarded.refreshes = [{}]
     assert choice.confirm_move_limit(guarded, guarded.current, pending)

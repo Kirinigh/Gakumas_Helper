@@ -46,8 +46,9 @@ from .live_core import tower as tower_flow
 from .drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
 from .hiro_maa_exam import guarded_sample_retry, guarded_tower_result
 from .hif_card_retry import read_exam_hand_strip, same_readable_resources, read_exam_select_markers
+from .live_core.hand import observed_card_slot
 from .hif_entry_round import read_entry_turn
-from .hif_upstream_ui import HIF_SKIP_RECOGNITION, upstream_drink_actions
+from .hif_upstream_ui import HIRO_SKIP_BOX, HIF_SKIP_RECOGNITION, upstream_drink_actions
 from .hif_choice_panel import hif_choice_grid, _choice_selected_slot
 from .hif_gkms_runtime import require_resources, require_uinet21_resources
 from .idol_road_battle import (
@@ -1080,7 +1081,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def retry_from_exam(self, remaining, *, rebuild, check):
         def menu(image):
             point = tower_exam_menu(image)
-            if point and self.current_skip(image, remaining) and self.recognition('ProduceRecognitionHealthFlag', image):
+            if point and self.current_skip(image, remaining):
                 return point
             return None
 
@@ -1098,31 +1099,25 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             ok = self.target('IdolRoadSampleRetryConfirm', image)
             return sample_retry_buttons(image, self.ocr, rebuild=rebuild, ok_box=ok)
 
-        # Before every tap wait for the entire dialog to stop sliding.
-        def stable_point(confirm, watch=None):
-            previous = None
-
+        def retry_point(confirm, watch=None):
             def read(image):
-                nonlocal previous
                 seen = dialog(image)
                 if watch is not None:
                     watch(image, seen)
                 point = (seen.confirmation if confirm else seen.label) if seen else None
-                stable = point is not None and point == previous
-                previous = point
-                return seen if stable else None
+                return seen if point is not None else None
 
             stage = 'confirm' if confirm else 'option'
             return self.poll(read, f'tower-sample-retry-{stage}')
 
         with guarded_sample_retry(self, rebuild):
             self.check_screen_retry_budget()
-            buttons = stable_point(False)
+            buttons = retry_point(False)
             check()
             purpose = 'retry-rebuild-formation' if rebuild else 'retry-same-formation'
             jobs = [self.click(buttons.label, purpose=purpose)]
             watch = _watch_retry_option(self, buttons, jobs, purpose, dialog, check=check)
-            ok = stable_point(True, watch).confirmation
+            ok = retry_point(True, watch).confirmation
             check()
             self.click(ok, purpose='retry-confirm')
 
@@ -1148,7 +1143,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             if '再挑戦' not in title or 'ステージを再挑戦' not in body:
                 return None
             content = ''.join(text for text, _ in visible)
-            if any(word in content for word in tower_flow.RETRY_COST_WORDS):
+            if tower_flow.retry_cost_word(content):
                 raise ValueError('idol_road_retry_dialog_shows_cost')
             if '破棄' in content:
                 return None  # A mid-exam sample has its own explicit discard confirmation.
@@ -1947,7 +1942,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         hud.note_ranking(self, image, rank, score=score)
         return attribute, score
 
-    def observe_live(self, image, *, blocked_drink_slot=None):
+    def observe_live(self, image, *, blocked_drink_slot=None, bound_slot=None):
+        if bound_slot is not None:
+            # A single-target proof must never populate the decision or feedback cache.
+            return self._read_live(image, blocked_drink_slot, bound_slot=bound_slot)
         if image is not getattr(self, 'image', None):
             return hud.observe_hud(self, image, blocked_drink_slot)
         basis = self.live_screen
@@ -1958,26 +1956,25 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         self._live_reads[blocked_drink_slot] = basis, observed
         return observed
 
-    def _read_live(self, image, blocked_drink_slot):
+    def _read_live(self, image, blocked_drink_slot, *, bound_slot=None):
         skip = self.target('ProduceRecognitionSkipRound', image, HIF_SKIP_RECOGNITION)
-        if skip is None or not self.recognition('ProduceRecognitionHealthFlag', image):
+        if skip is None and (battle_choice_buttons(image) or battle_dialog_header(image) is not None):
             return None
         boxes, playable = self.hand_boxes(image)
         if not hand_row_ready(boxes):
             return None
         if not boxes and not self.recognition('ProduceRecognitionNoCards', image):
             return None
-        return self._read_hand_frame(image, blocked_drink_slot, skip, boxes, playable)
+        # The hand reader also binds the turn, attribute, score and resources.
+        # A second independent health icon is not part of Hiro's playable test.
+        return self._read_hand_frame(image, blocked_drink_slot, skip or HIRO_SKIP_BOX, boxes, playable, bound_slot)
 
     def read_recorded_preview(self, image, slot):
         """Read an already selected card only as evidence for the pending replay tap.
 
         Never cache this raised row as a playable hand or accept it as a successor.
         """
-        if self.algorithm != 'recorded' or not self.recognition('ProduceRecognitionHealthFlag', image):
-            return None
-        skip = self.current_skip(image, self.live_screen.observation.turns)
-        if skip is None:
+        if self.algorithm != 'recorded' or self.live_screen is None:
             return None
         boxes, playable = preview_hand_boxes(image, self, *self.hand_boxes(image), slot=slot,
                                             count=len(self.live_screen.boxes))
@@ -1987,7 +1984,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         expected = self.live_screen.observation.hand[slot]
         if not _raised_card_matches(self, image, boxes, slot, expected):
             return None
-        return self._read_hand_frame(image, None, skip, boxes, playable)
+        # The raised target, its title and the actual resources below identify
+        # this preview. The SKIP region is only used to read its recovery value.
+        return self._read_hand_frame(image, None, HIRO_SKIP_BOX, boxes, playable, slot)
 
     def _recorded_preview_title(self, image, boxes, slot, expected):
         # A full-strip text rectangle can extend past both edges of a raised
@@ -2039,7 +2038,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                                       self.loadout.idol.plan.value.lower(), dimmed=False)
         return matched if matched in forms else None
 
-    def _read_hand_frame(self, image, blocked_drink_slot, skip, boxes, playable):
+    def _read_hand_frame(self, image, blocked_drink_slot, skip, boxes, playable, bound_slot=None):
         from agent.production.vision import region_cache as vision_region_cache
 
         attribute, score = self.read_exam_position(image)
@@ -2067,10 +2066,13 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                     explicit_upgrades = explicit_upgrades | {slot}
         hand = tuple(self.read_live_hand_form(image, boxes[i], i, cid, titles.get(i)) for i, cid in enumerate(hand))
         hand, estimated_upgrades = self.estimate_occluded_upgrades(image, boxes, hand, turns)
-        if any(cid is None for cid in hand):
-            return None
+        if None in hand:
+            if (bound_slot is None or self.algorithm != 'recorded' or not 0 <= bound_slot < len(hand)
+                    or hand[bound_slot] is None):
+                return None
         # Hiro treats Trouble cards as playable despite their naturally gray art.
-        playable = tuple(i for i, cid in enumerate(hand) if i in playable or self.is_trouble_card(cid))
+        playable = tuple(i for i, cid in enumerate(hand)
+                         if i in playable or cid is not None and self.is_trouble_card(cid))
         visible_bottles = self.read_live_drinks(image, blocked_drink_slot)
         if visible_bottles is None:
             return None
@@ -2164,14 +2166,15 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                     return False
                 if purpose == 'confirm-card':
                     found = selected(image)[0]
-                    if not covers_point(found, point) or self.current_skip(image, first.observation.turns) is None:
+                    if not covers_point(found, point):
                         return False
                     boxes, playable = preview_hand_boxes(image, self, *self.hand_boxes(image), slot=slot,
                                                         count=len(first.boxes))
                     if len(boxes) != len(first.boxes) or slot not in playable or not covers_point(boxes[slot], point):
                         return False
                     if self._hif_card_is_raised(found):
-                        return _raised_card_matches(self, image, boxes, slot, first.observation.hand[slot])
+                        return (self.remaining_turns(image) == first.observation.turns
+                                and _raised_card_matches(self, image, boxes, slot, first.observation.hand[slot]))
                 ready = self.current_card_target(image, first, slot)
                 return ready is not None and ready[1] == slot and covers_point(ready[2], point)
 
@@ -2346,22 +2349,38 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         if before.hand.count(target_id) != 1:
             return None
         observed = tuple(at_slot if index == slot else read_id(index) for index in range(len(boxes)))
-        expected = Counter(before.hand)
-        if Counter(observed) != expected:
+        actual = observed_card_slot(before.hand, observed, slot)
+        if actual is None:
             current = TowerScreen(replace(before, hand=observed, playable=playable), boxes, first.skip, first.drinks)
-            observed = self.read_overlapping_forms(image, current, expected).observation.hand
-            if Counter(observed) != expected:
+            observed = self.read_overlapping_forms(image, current, Counter(before.hand)).observation.hand
+            actual = observed_card_slot(before.hand, observed, slot)
+            if actual is None:
                 return None
-        actual = observed.index(target_id)
         if actual not in playable and not self.is_trouble_card(target_id):
             return None
+        if observed[actual] is None:
+            if getattr(self, 'algorithm', None) == 'recorded' or actual in titles:
+                return None
+            # Keep the previous decision anchor. Do not report an inferred card
+            # as a freshly observed title or as proof of an action.
+            return replace(first, boxes=boxes), actual, boxes[actual]
         self.log(dict(event='idol_road_current_card_rebound', previous_slot=slot, current_slot=actual,
                       card_id=target_id, frame_id=self.frame_id))
         return replace(first, boxes=boxes, observation=replace(before, hand=observed)), actual, boxes[actual]
 
     def current_skip(self, image, turns):
+        if turns is None or self.remaining_turns(image) != turns:
+            return None
         skip = self.target('ProduceRecognitionSkipRound', image, HIF_SKIP_RECOGNITION)
-        return skip if skip is not None and self.remaining_turns(image) == turns else None
+        if skip is not None:
+            return skip
+        if (getattr(self, 'live_screen', None) is None or battle_choice_buttons(image)
+                or battle_dialog_header(image) is not None):
+            return None
+        boxes, _ = self.hand_boxes(image)
+        if hand_row_ready(boxes) and (boxes or self.recognition('ProduceRecognitionNoCards', image)):
+            return HIRO_SKIP_BOX
+        return None
 
     def advance_exam_animation(self, image, *, ranking=False):
         purpose = 'advance-tower-finish-animation' if ranking else 'advance-tower-animation'
@@ -2387,9 +2406,16 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def current_drink_target(self, image, action, turns):
         if self.current_skip(image, turns) is None:
             return None
-        drink = self.drink_reader.read_slots(image)[action.source_slot]
+        slot = action.source_slot
+        drink = self.drink_reader.read_slots(image)[slot]
         if drink['state'] == 'OCCUPIED' and drink['available'] is True and drink['drink_id'] == action.drink_id:
             return drink['center']
+        if drink['state'] == 'UNKNOWN' and self.live_screen is not None and self.live_screen.observation.turns == turns:
+            from .drink_icons import weak_slot_point
+
+            previous = self.live_screen.drinks.get(slot)
+            if previous and previous['available'] is True and previous['drink_id'] == action.drink_id:
+                return weak_slot_point(image, slot, drink)
         return None
 
     def retry_selection_target(self, image, first, slot):
@@ -2399,14 +2425,11 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             fresh = self.read_overlapping_forms(image, fresh, Counter(before.hand))
             after = fresh.observation
             if (not same_readable_resources((before.stamina, before.genki), (after.stamina, after.genki))
-                    or (before.turns, before.attribute, before.drinks, Counter(before.hand)) != (
-                        after.turns, after.attribute, after.drinks, Counter(after.hand))):
+                    or (before.turns, before.attribute) != (after.turns, after.attribute)):
                 return None
-            if before.hand != after.hand:
-                card = before.hand[slot]
-                if after.hand.count(card) != 1:
-                    return None
-                slot = after.hand.index(card)
+            slot = observed_card_slot(before.hand, after.hand, slot)
+            if slot is None:
+                return None
             boxes = fresh.boxes
         if not boxes or any(self._hif_has_select(self.context, image, box) for box in boxes):
             return None
@@ -2535,12 +2558,14 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 current = self.observe_live(image)
                 if current is None:
                     return None
-                # As in the recorded SKIP path, moving status artwork or a
-                # covered digit cannot contradict a known numeric effect.
-                known = dict(source.observation.statuses)
-                if any(name in known and known[name] != value for name, value in current.observation.statuses):
-                    return None
-                return signature(current.observation)
+                position = signature(current.observation)
+                if recorded:
+                    # A planned route also needs its original score, resources and hand.
+                    known = dict(source.observation.statuses)
+                    if not same_position(signature(source.observation), position) or any(
+                            name in known and known[name] != value for name, value in current.observation.statuses):
+                        return None
+                return position
 
             def retry_open(image):
                 if self.context.tasker.stopping:

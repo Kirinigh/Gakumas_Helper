@@ -49,7 +49,7 @@ def _validated(data):
     if token is None:
         # A title-bound choice can be the first event. It owns only its
         # sub-jobs, never a synthetic hand signature or primary receipt.
-        if set(data) != {'token', 'moves'} or not data['moves']:
+        if (not data.get('moves') or any(data.get(k) for k in ('sending', 'receipts', 'confirmed', 'phases', 'taps'))):
             raise ValueError('screen_exam_move_mismatch')
         receipts, sending, kind = [], None, None
     else:
@@ -119,11 +119,12 @@ def _validated(data):
     if layout is not None:
         hud, positions = layout
         layout = tuple(hud), None if positions is None else tuple(_point(pos) for pos in positions)
-    # These summaries are always reconstructed from the same job rows.
-    if ('confirmed' in data and data['confirmed'] != confirmed
-            or 'phases' in data and set(data['phases']) != phases
-            or 'taps' in data and [_point(p) for p in data['taps']] != taps):
-        raise ValueError('screen_exam_receipt_mismatch')
+    # Display coordinates and phase lists are projections. The actual job
+    # rows determine both. A reference to a different confirmation is not.
+    if (claimed := data.get('confirmed')) is not None:
+        if (confirmed is None or checked_job(claimed['job']) != confirmed['job']
+                or (claimed['run'], claimed['phase']) != (confirmed['run'], confirmed['phase'])):
+            raise ValueError('screen_exam_receipt_mismatch')
     return dict(token=token, signature=signature, card_point=point, layout=layout, taps=taps, phases=sorted(phases),
                 receipts=receipts, sending=sending, confirmed=confirmed, moves=moves,
                 unavailable=data.get('unavailable', False), reason=data.get('reason'))

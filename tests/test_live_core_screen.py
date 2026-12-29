@@ -134,7 +134,7 @@ def test_three_ineffective_actions_can_skip_even_while_recommendation_is_waiting
     assert loop.force_skip and not taps
     visible.floating = next_screen == 'floating'
     loop._live(reader.frame(visible.image))
-    assert taps == ([(660, 780)] if next_screen == 'same' else [])
+    assert taps == {'same': [(660, 780)], 'no-button': [(663, 781)]}.get(next_screen, [])
     assert 'ProduceRecognitionCards' not in visible.calls
     if taps:
         assert not loop.force_skip and port.attempt.token == 'skip'
@@ -225,6 +225,23 @@ def test_bottle_recheck_keeps_physical_holes_and_compares_ids(visible):
     visible.bottles = [bottle(0)]
     assert reader.decide(reader.frame(visible.image), memory) == 'play:2'
     assert len(memory.history) == 2
+
+
+def test_screen_can_open_a_previously_identified_bottle_on_a_weak_read_but_never_invent_an_id(visible):
+    import numpy as np
+
+    visible.bottles = [bottle(1)]
+    reader = screen.ScreenReader(visible.host, policy='recommended', opening_drinks=True)
+    memory = reader.new_memory('opening')
+    assert reader.decide(reader.frame(visible.image), memory) == 'drink:1'
+    visible.image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    visible.image[1172:1228, 119:175, 1] = 255
+    visible.bottles = [dict(slot=1, center=[147, 1200], state='unknown', score=.44)]
+    weak = reader.frame(visible.image)
+    assert reader.drink_point(weak, 1) == (147, 1200)
+    assert 1 not in weak.bottles and dict(weak.drink_slots)[1] is None
+    visible.image = np.zeros_like(visible.image)
+    assert reader.drink_point(reader.frame(visible.image), 1) is None
 
 
 def test_unknown_bottle_disagreement_and_duplicate_positions_have_no_point(visible):

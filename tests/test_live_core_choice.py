@@ -645,6 +645,36 @@ def test_native_move_missing_retry_job_never_accepts_a_later_count_as_its_receip
     assert len(host.events) == 2
 
 
+@pytest.mark.parametrize('repeat_source', [False, True])
+def test_native_move_reuses_one_fresh_poll_after_the_screen_has_settled(host, monkeypatch, repeat_source):
+    from agent.live_decision.live_core import choices
+
+    _missed_move(host, monkeypatch, counted=True)
+    now = [0.]
+    monkeypatch.setattr(choices, 'monotonic', lambda: now[0])
+    checks = []
+
+    def poll(probe, label):
+        if repeat_source and label == 'move-choice-selected':
+            now[0] += .4
+            assert probe(host.image) is None  # No second tap from the dispatch image.
+        for _ in range(5):
+            now[0] += .4
+            checks.append(label)
+            host.frame_id = f'frame-{len(checks)}'
+            if len(host.events) == 2:
+                host.checked = 1
+            if (answer := probe(host.image)) is not None:
+                return answer
+        raise TimeoutError(label)
+
+    host.poll = poll
+    receipt = run(host, confirm=lambda _: CONFIRM if host.checked else None)
+    assert receipt.job_id == 103
+    assert checks.count('move-choice-selected') == 2  # one miss, one accepted
+    assert [purpose for purpose, _ in host.events] == ['preview-move-choice'] * 2 + ['confirm-move-choice']
+
+
 def test_native_move_late_counter_ends_missed_cell_poll_before_retap(host, monkeypatch):
     _missed_move(host, monkeypatch, counted=True)
     poll = host.poll

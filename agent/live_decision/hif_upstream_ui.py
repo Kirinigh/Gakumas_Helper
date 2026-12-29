@@ -19,6 +19,9 @@ from .upstream_hif_card_ui import BattleRecognitionMixin
 
 UPSTREAM_REVISION = 'fb8fd00cfcab031d9a968888ac2fa48b299b241b'
 
+# Hiro exec/exam.SKIP_BUTTON is in corners. Maa expects the same box as xywh.
+HIRO_SKIP_BOX = (621, 739, 85, 85)
+
 # Match the shared Maa node, including both crops of the full-stamina arrow.
 HIF_SKIP_RECOGNITION = dict(recognition='TemplateMatch', roi=[590, 720, 130, 120],
     template=['produce/skip_round.png', 'produce/skip_round_1.png',

@@ -11,13 +11,14 @@ from agent.live_decision.hif_card_retry import read_exam_select_markers, recheck
 from agent.live_decision.live_core.rules import NativeChoice, ChoiceReceipt
 from agent.live_decision.hif_choice_panel import hif_choice_grid, _choice_selected_slot
 from agent.live_decision.idol_road_choice import confirm_move_limit, execute_native_choice, following_choice_visible
-from agent.live_decision.live_core.replay import ReplayInputs, card_identity, check_choice_receipt
+from agent.live_decision.live_core.replay import ReplayInputs, route_change, card_identity, check_choice_receipt
 from agent.live_decision.live_core.timing import SLOW_DIALOG, SELECT_GRACE, dismissal_due
-from agent.live_decision.live_core.actions import selected_target
+from agent.live_decision.live_core.actions import bound_marker
 from agent.live_decision.live_core.choices import NATIVE_PANELS, NATIVE_HEADINGS, equivalent_instances
 from agent.live_decision.live_core.choices import covers_point as _contains
 from agent.live_decision.live_core.dialogs import battle_dialog_header
 from agent.live_decision.live_core.session import TargetChanged
+from agent.live_decision.live_core.receipts import drink_consumed
 from agent.live_decision.high_score.contracts import CardRef, ActionKind, GameAction
 
 from .setup import official_cards
@@ -38,25 +39,6 @@ def _played_card_floating(image):
     return vision_hand_slots.played_card_floating(image)
 
 
-def _route_change(source, screen, frame):
-    """Hiro Frame.signature plus the score, attribute and independently read numeric evidence.
-
-    The full status column contains animated icons, OCR alternatives and unread
-    slots. Their visibility can change while the same turn is waiting for input.
-    """
-    before, now = source.observation, screen.observation
-    for field in ("turns", "attribute", "score", "stamina", "genki", "hand", "playable",
-                  "drinks", "available_drinks"):
-        if getattr(before, field) != getattr(now, field):
-            return field
-    if not now.end_available or now.rejected_score is not None:
-        return "unverified"
-    known = dict(before.statuses)
-    known.setdefault("good_impression_turns", frame.review)
-    known.setdefault("motivation", frame.aggressive)
-    return next((name for name, value in now.statuses if name in known and known[name] != value), None)
-
-
 @dataclass
 class _RouteSkip:
     """One acknowledged tap, valid only while observing that dispatch."""
@@ -64,11 +46,11 @@ class _RouteSkip:
     job: int
     last_frame: str
     frame: Frame
-    unchanged_since: float | None = None
+    sent_at: float
     reason: str = "waiting"
 
     def change(self, screen):
-        return _route_change(self.source, screen, self.frame)
+        return route_change(self.source, screen, self.frame)
 
 
 @dataclass(frozen=True)
@@ -127,7 +109,8 @@ class Playback:
 
     def _check_host(self):
         if (self.battle.algorithm != "recorded" or self.battle.native_session is not None
-                or self.battle.native_rules is not self.catalog or self.battle.guard_tower_controls is not True):
+                or self.battle.guard_tower_controls is not True
+                or getattr(self.battle.native_rules, "cards", None) != self.catalog.cards):
             raise ValueError("重放只允许在独立的偶像之路重放会话执行")
 
     def hand(self, screen):
@@ -234,7 +217,6 @@ class Playback:
                 tap.reason = "turns"
             else:
                 tap.reason = "unread"
-            tap.unchanged_since = None
             return
         obs = screen.observation
         if changed := tap.change(screen):
@@ -243,22 +225,15 @@ class Playback:
             return
         if not obs.frame_id or obs.frame_id in (tap.last_frame, prior.frame_id) or obs.frame_id != battle.frame_id:
             tap.reason = "stale"
-            tap.unchanged_since = None
             return
         tap.last_frame = obs.frame_id
-        now = time.monotonic()
-        if tap.unchanged_since is None:
-            tap.reason = "waiting"
-            tap.unchanged_since = now
-            return
-        if now - tap.unchanged_since < EXAM_CHANGE_TIMEOUT:
+        if time.monotonic() - tap.sent_at < EXAM_CHANGE_TIMEOUT:
             return
         # Consume the allowance before any further input, even on a lost
         # receipt. Never reuse the original button coordinates.
         self._route_skip = None
-        self._check_host()
         skip = battle.current_skip(image, prior.turns)
-        if (not skip or not battle.recognition("ProduceRecognitionHealthFlag", image) or obs.frame_id != battle.frame_id):
+        if not skip or obs.frame_id != battle.frame_id:
             tap.reason = "control"
             return
         point = _center(skip)
@@ -270,9 +245,7 @@ class Playback:
             return (current is not None and current.observation.frame_id == battle.frame_id != tap.last_frame
                     and tap.change(current) is None)
 
-        job = self.inputs.tap("skip", point, "tower-route-skip-retry", revalidate=same_skip)
-        if job == tap.job:
-            raise ValueError("结束回合的补点回执重复，已暂停")
+        self.inputs.tap("skip", point, "tower-route-skip-retry", revalidate=same_skip)
         tap.reason = "retried"
 
     def _observe_select(self, image):
@@ -288,16 +261,10 @@ class Playback:
                 return False
             markers, _ = read_exam_select_markers(battle.context, img, read_strip=battle.read_hand_strip)
             centers = tuple(map(_center, markers))
-            if not selected_target(centers, _center(anchor)[0]):
+            hit = bound_marker(centers, _center(anchor)[0], previous=marker)
+            if hit is None:
                 return False
-            # Hiro rechecks the same physical label, not the number of OCR
-            # boxes. Keep every hit on both the original marker and this card.
-            original = marker or centers[0]
-            if not all(abs(x - original[0]) <= 30 and abs(y - original[1]) <= 30
-                       and abs(x - _center(anchor)[0]) <= 30 and abs(y - anchor[1] - anchor[3]) <= 30
-                       for x, y in centers):
-                return False
-            marker = centers[0]
+            marker = marker or hit
             return True
 
         def selected(img, anchor):
@@ -309,7 +276,7 @@ class Playback:
             last = battle.frame_id
             preview = battle.read_recorded_preview(img, pending.slot)
             if (preview is None or preview.observation.frame_id != last or battle.frame_id != last
-                    or _route_change(pending.source, preview, pending.frame)):
+                    or route_change(pending.source, preview, pending.frame, bound_slot=pending.slot)):
                 return None
             box = preview.boxes[pending.slot]
             if (abs(_center(box)[0] - _center(tap.box)[0]) <= 30
@@ -324,7 +291,6 @@ class Playback:
                 self._route_select = None
             return
         self._route_select = None
-        self._check_host()
         box = recheck_persistent_select(image, tap.box, selected=selected, capture=battle.capture,
                                         stopping=lambda: battle.context.tasker.stopping)
         if box is None:
@@ -335,9 +301,7 @@ class Playback:
             current = selected(fresh, tap.box)
             return current is not None and _contains(current, point)
 
-        job = self.inputs.tap("confirm-retry", point, "tower-route-confirm-retry", revalidate=same_confirmation)
-        if job == tap.job:
-            raise ValueError("选牌确认的补点回执重复，已暂停")
+        self.inputs.tap("confirm-retry", point, "tower-route-confirm-retry", revalidate=same_confirmation)
 
     def _needs_score_settle(self, expected):
         """Distinguish the active skill's scoring animation from passive score ticks."""
@@ -368,14 +332,13 @@ class Playback:
                 route_skip = self._route_skip = None
         transitioning = False
         unread_since = None
-        observe_only = False
 
         def inspect(image):
             nonlocal previous, last, transitioning, unread_since
             self.check()
             now = time.monotonic()
             slow = unread_since is not None and now - unread_since >= SLOW_DIALOG
-            if not observe_only and self._confirm(image, slow=slow):
+            if self._confirm(image, slow=slow):
                 previous = None
                 transitioning = True
                 return None
@@ -433,6 +396,7 @@ class Playback:
                 # A hidden engine instance or action counter cannot prove a
                 # transition. A consumed drink has its own observable slot.
                 if (drink is not None and drink in dict(obs.drinks)
+                        and not drink_consumed(self.inputs.pending.get("drinks", ()), obs.drinks, drink)
                         or drink is None and self.matches(screen, feedback_from)):
                     previous = None
                     return None
@@ -479,16 +443,14 @@ class Playback:
         if settlement:
             duration = 60
         def poll():
-            nonlocal observe_only
             try:
                 return battle.poll(read, purpose, duration=duration)
             except ExamNoProgress:
                 if not route_skip or not transitioning or settlement:
                     raise
-                # Allow one observation-only window at the timeout boundary.
+                # Disarm the action. Only cancellation or detail-close can clear a late cover.
                 self.check()
-                observe_only = True
-                self._route_skip = None
+                self._route_skip = self._route_select = None
                 self.pending_action = None
                 return battle.poll(read, purpose, duration=EXAM_CHANGE_TIMEOUT)
 
@@ -529,16 +491,14 @@ class Playback:
     def _skip_at(self, image, remaining, point):
         skip = self.battle.current_skip(image, remaining)
         return (skip and _contains(skip, point) and not battle_choice_buttons(image)
-                and battle_dialog_header(image) is None
-                and self.battle.recognition("ProduceRecognitionHealthFlag", image))
+                and battle_dialog_header(image) is None)
 
     def skip_current(self, remaining, *, purpose="tower-sample-skip"):
         self._before_input()
         battle = self.battle
         fresh = battle.capture()
         skip = battle.current_skip(fresh, remaining)
-        if (not skip or battle_choice_buttons(fresh) or battle_dialog_header(fresh) is not None
-                or not battle.recognition("ProduceRecognitionHealthFlag", fresh)):
+        if not skip or battle_choice_buttons(fresh) or battle_dialog_header(fresh) is not None:
             raise TargetChanged(purpose)
         self.pending_action = GameAction(ActionKind.END_TURN)
         self.dialog_confirmed = False
@@ -739,7 +699,7 @@ class Playback:
             job = self.skip_current(screen.observation.turns, purpose="tower-route-skip")
             if choices:
                 return self._choices(choices)
-            self._route_skip = _RouteSkip(screen, job, self.battle.frame_id, frame)
+            self._route_skip = _RouteSkip(screen, job, self.battle.frame_id, frame, time.monotonic())
             return
         if operation == "play":
             source = move.token[1]
@@ -763,6 +723,8 @@ class Playback:
         self._dismissal = None
         pending = self.inputs.pending
         pending.update(action=asdict(action), frame=screen.observation.frame_id, hand=screen.observation.hand)
+        if operation == "drink":
+            pending["drinks"] = screen.observation.drinks
         if operation == "play" and frame.hand.count(frame.hand[source]) > 1 and not _equivalent_copies(
                 before, frame.hand[source]):
             # Order locates the planned instance, but a face-only rebind by the

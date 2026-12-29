@@ -76,6 +76,8 @@ class Selected(Battle):
             rows.append(marker)
         if image == "overlap":
             rows.append(SimpleNamespace(text="SELEC1", box=(421, 1103, 92, 24)))
+        if image == "split":
+            rows.insert(0, SimpleNamespace(text="SELEC1", box=(387, 1105, 88, 24)))
         return SimpleNamespace(hit=image != "gone", filtered_results=rows)
 
     def hand_boxes(self, image):
@@ -92,8 +94,10 @@ class Selected(Battle):
     def live_hand_titles(self, image, boxes):
         return {1: "a" if image == "wrong" else "b"}, (), {}
 
-    def _read_hand_frame(self, image, blocked, skip, boxes, playable):
-        changes = {"different": {"hand": ("b", "b")}, "hp": {"stamina": 69}, "score": {"score": 1}}
+    def _read_hand_frame(self, image, blocked, skip, boxes, playable, bound_slot=None):
+        changes = {"different": {"hand": ("b", "b")}, "hp": {"stamina": 69}, "score": {"score": 1},
+                   "other_turn": {"turns": self.before.observation.turns - 1},
+                   "masked": {"hand": (None, "b")}, "no_target": {"hand": ("a", None)}}
         obs = replace(self.before.observation, frame_id=self.frame_id, **changes.get(image, {}))
         return replace(self.before, observation=obs, boxes=boxes)
 
@@ -130,6 +134,8 @@ def test_one_confirmation_after_grace_and_recheck_on_still_selected_original(rep
 
 @pytest.mark.parametrize("first, second", [
     ("raised", "duplicate"), ("duplicate", "raised"), ("overlap", "duplicate"), ("overlap", "overlap"),
+    ("raised", "no_hud"), ("masked", "masked"),
+    ("split", "raised"), ("raised", "split"),
 ])
 def test_same_select_can_be_read_twice_without_losing_the_single_retry(replay, first, second):
     driver, b = replay
@@ -171,7 +177,7 @@ def test_raised_title_crop_stops_at_the_next_card():
 
 @pytest.mark.parametrize("signal", [
     "gone", "moved", "ambiguous", "lowered", "two", "disabled", "wrong", "different", "hp", "score",
-    "other_turn", "stale", "no_hud",
+    "other_turn", "stale", "no_target",
 ])
 def test_recheck_never_taps_through_a_change_or_unreadable_preview(replay, signal):
     driver, b = replay

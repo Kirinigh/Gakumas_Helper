@@ -114,6 +114,48 @@ def test_skip_refresh_uses_the_current_button_rectangle(guarded, host, offset, e
     assert host.taps == ([SKIP] if expected else [])
 
 
+@pytest.mark.parametrize("visible, clear", [(True, True), (False, True), (True, False)])
+def test_fixed_skip_is_available_on_a_known_exam_frame_only(host, visible, clear):
+    from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
+
+    port = _screen(host)
+    img = _frame(skip=False)
+    current = NS(remaining=3, img=img, cards=(object(),) if visible else (), floating=not clear, empty_hand=False)
+    point = port._point(current, 'skip', initial=NS(remaining=3))
+    assert point == ((663, 781) if clear and visible else None)
+    assert port._point(current, 'skip', initial=NS(remaining=2)) is None
+
+    battle = object.__new__(IdolRoadMaaBattle)
+    battle.target = lambda *_: None
+    battle.live_screen = NS(observation=NS(turns=3))
+    battle.remaining_turns = lambda _: 3
+    battle.recognition = lambda *_: False
+    boxes = ((264, 880 if clear else 720, 192, 248),)
+    battle.hand_boxes = lambda _: (boxes if visible else (), (0,))
+    assert battle.current_skip(img, 3) == ((621, 739, 85, 85) if visible and clear else None)
+    assert battle.current_skip(img, 2) is None
+
+
+def test_three_stale_refreshes_use_only_the_next_decision_frame(host):
+    port = _screen(host)
+    port.dialog_top = lambda _: None
+    captures = []
+
+    def capture():
+        captures.append(True)
+        return _frame(2)
+
+    port._capture = capture
+    for i in range(5):
+        port.last_image = _frame()
+        frame = port.recognize(port.last_image)
+        assert port.dispatch(frame, force_skip=False) is (i == 3)
+        if i == 3:
+            assert port.attempt.frame.img is frame.img
+            port.attempt = None
+    assert host.taps == [SKIP] and len(captures) == 4
+
+
 @pytest.mark.parametrize('target, expected', [((147, 1213), True), ((233, 1200), False), (None, False)])
 def test_drink_refresh_allows_the_same_icon_in_the_other_exam_row(guarded, host, target, expected):
     point = (147, 1200)
@@ -343,6 +385,31 @@ def _observe(port, host, current, *, recheck=None, guard_frame=None):
     host.image = current if recheck is None else recheck
     host.refreshed = host.image if guard_frame is None else guard_frame
     return port.reconcile(port.recognize(current))
+
+
+@pytest.mark.parametrize('other, changed', [('B', False), (None, False), ('C', True)])
+def test_select_uses_readable_cards_and_keeps_real_conflicts(selected, other, changed):
+    assert selected._selection_has_changed(_selected('again', hand=('A', other))) is changed
+
+
+@pytest.mark.parametrize('names, expected', [(('A', 'B'), True), ((None, 'B'), True), ((None, None), False),
+                                            (('Z', 'B'), False), (('B', 'A'), False)])
+def test_screen_target_can_use_unchanged_other_slots_but_not_a_different_card(host, names, expected):
+    port = _screen(host)
+    port.reader.physical_slot = lambda *_: 0
+    cards = [NS(rect=NS(center=(x, 920))) for x in (180, 420)]
+
+    def view(hand):
+        return NS(remaining=3, cards=cards, signature=(3, 8, 1, tuple((x, True) for x in hand), ()))
+
+    assert port._point(view(names), 'play:0', initial=view(('A', 'B'))) == ((180, 920) if expected else None)
+
+
+@pytest.mark.parametrize('marks', [((197, 1100), (243, 1100)), ((243, 1100), (195, 1100), (285, 1100))])
+def test_persistent_select_uses_the_bound_card_even_when_the_ocr_word_splits(selected, host, marks):
+    assert _observe(selected, host, _selected('split', markers=marks),
+                    recheck=_selected('whole')) is Effect.WAIT
+    assert host.taps == [(240, 970)] * 2 + [(243, 990)]
 
 
 def test_held_select_retaps_without_replacing_the_confirmation_or_reopening(selected, host):

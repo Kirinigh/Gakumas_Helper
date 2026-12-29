@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from time import monotonic
 from typing import NamedTuple
 from dataclasses import dataclass
 
@@ -23,12 +24,18 @@ def control_center(box):
 
 def control_hits(boxes):
     """Group only boxes already filtered for the same visible control."""
-    # Repeated reads of one label can disagree by a few pixels. Use Hiro's
-    # first matching point only when every box covers every candidate centre.
     boxes = tuple(boxes)
     hits = {control_center(box): box for box in boxes}
-    if len(hits) > 1 and all(covers_point(box, point) for box in boxes for point in hits):
+    if len(hits) < 2:
+        return hits
+    if all(covers_point(box, point) for box in boxes for point in hits):
         return {control_center(boxes[0]): boxes[0]}
+    # OCR may include the complete button and the word at one end of it.
+    # Only a nested sequence identifies one word. A chain of overlaps does not.
+    ordered = sorted(boxes, key=lambda b: b[2] * b[3])
+    if all(covers_point(outer, (x, y)) and covers_point(outer, (x + w - 1, y + h - 1))
+           for (x, y, w, h), outer in zip(ordered, ordered[1:])):
+        return {control_center(ordered[0]): ordered[0]}
     return hits
 
 
@@ -73,6 +80,7 @@ def compact_label(text):
 # selection owner re-reads its controls. Card identity has separate rules.
 _PROMPT_GLYPHS = str.maketrans('确认终决细详闭变弃选择强动发查战开长换', '確認終決細詳閉変棄選択強動発査戦開長換')
 MOVE_LIMIT_CONFIRM = r'[✓✔レくメ]{0,2}[決决]定'
+MOVE_LIMIT_ROI = (380, 1100, 280, 110)
 
 
 def prompt_label(text):
@@ -88,6 +96,23 @@ def is_move_limit_text(text):
     """Read only the dialog text. The host must also have a partial move receipt."""
     title = prompt_label(text)
     return '選択確認' in title or '上限まで選択せず' in title
+
+
+def move_limit_point(host, image, *, proposed=None):
+    """Hiro _card_move_page after a confirmed partial move, on its own prompt."""
+    if search := getattr(host, 'choice_text', None):
+        if box := search(image, 'IdolRoadChoiceCommit', MOVE_LIMIT_CONFIRM, MOVE_LIMIT_ROI):
+            return proposed if proposed and covers_point(box, proposed) else control_center(box)
+    # A filtered miss may mean either no text or an entirely different control.
+    read = getattr(host, 'ocr', None)
+    rows = read(image, roi=MOVE_LIMIT_ROI) if read else ()
+    labels = [(compact_label(row.text), row) for row in rows if row.text and row.text.strip()]
+    if not labels:
+        return (523, 1159)
+    hits = control_hits(tuple(row.box) for label, row in labels if re.fullmatch(MOVE_LIMIT_CONFIRM, label))
+    if len(hits) == 1:
+        point, box = next(iter(hits.items()))
+        return proposed if proposed and covers_point(box, proposed) else point
 
 
 @dataclass(frozen=True)
@@ -117,25 +142,23 @@ def move_tap_limit(quota):
     return 3 if quota is None else 4
 
 
-@dataclass
 class MoveCellRecheck:
-    """Observe a failed click settling on the same cell in the existing poll loop.
+    """Reuse time already spent in the exam loop instead of matching two OCR tuples."""
 
-    A positive marker or increment is usable immediately. Only a miss needs
-    rechecking, and rereading the same capture cannot spend another tap.
-    """
+    def __init__(self):
+        self.started = monotonic()
+        self.first = None
 
-    pending: tuple | None = None
+    def ready(self, frame):
+        from agent.production.produce.ops import POLL_INTERVAL
 
-    def unchanged(self, frame, slot, phase, count, quota, taps):
-        key = slot, phase, count, quota, taps
-        prior = self.pending
-        self.pending = key, frame
-        if not frame or not prior or prior[0] != key or not prior[1] or prior[1] == frame:
+        if not frame or frame == self.first:
             return False
-        if taps >= move_tap_limit(quota):
-            raise ValueError('move_selection_unconfirmed')
-        self.pending = None
+        # A synchronous poll can return the just-posted preview. Defer that
+        # one early miss, never a positive marker or a counter increment.
+        if self.first is None:
+            self.first = frame
+            return monotonic() - self.started >= POLL_INTERVAL
         return True
 
 

@@ -5,6 +5,7 @@ from functools import cached_property
 from dataclasses import dataclass
 from collections.abc import Callable
 
+from .hand import hand_or_empty
 from ..exam_hand import anchor_exam_hand
 from ..hif_card_retry import read_exam_select_markers
 from ..high_score.policy_factory import build_battle_policy
@@ -111,7 +112,7 @@ class _CardRect:
         return self.x2 - self.x1
 
 
-def _read_drinks(image, cache):
+def _read_drinks(image, cache, weak_points):
     """Only an observed empty slot can prove a bottle disappeared after use."""
     from agent.production import master
     from agent.production.vision import items
@@ -126,6 +127,12 @@ def _read_drinks(image, cache):
         if row['state'] == 'empty':
             continue
         observed[slot] = None
+        if row['state'] == 'unknown':
+            from ..drink_icons import weak_slot_point
+
+            if point := weak_slot_point(image, slot, row):
+                weak_points[slot] = point
+            continue
         if row['state'] != 'drink' or not row.get('asset'):
             continue
         drink = master.drink_by_asset(row['asset'])
@@ -152,6 +159,7 @@ class ScreenFrame:
     drink_slots: tuple
     empty_hand: bool | None = None
     read_ranking: Callable | None = None
+    weak_points: dict | None = None
 
     @cached_property
     def floating(self):
@@ -229,8 +237,9 @@ class ScreenReader:
         self._hud_frame = image, hud
         cards = [hif.HandCard(_CardRect(*c.rect, c.rect.center), c.letter, c.available, c.card)
                  if c is not None else None for c in hif.hand_cards(image, cache=hif.EXAM_CACHE)]
-        return ScreenFrame(image, observed, *hud, cards, *_read_drinks(image, hif.EXAM_CACHE),
-                           read_ranking=self._ranking)
+        weak_points = {}
+        return ScreenFrame(image, observed, *hud, cards, *_read_drinks(image, hif.EXAM_CACHE, weak_points),
+                           read_ranking=self._ranking, weak_points=weak_points)
 
     def signature(self, image):
         from agent.production.vision import hand_slots as vision_hand_slots
@@ -251,23 +260,17 @@ class ScreenReader:
         return tuple((x + w // 2, y + h // 2) for x, y, w, h in marks)
 
     def usable(self, frame):
-        if frame.remaining is None:
-            return False
-        if any(card is not None for card in frame.cards):
-            return True
-        # An animation with no visible letters cannot establish an empty hand.
-        if frame.empty_hand is None:
-            result = self.host.context.run_recognition('ProduceRecognitionNoCards', frame.img)
-            frame.empty_hand = bool(getattr(result, 'hit', False))
-        return frame.empty_hand
+        return frame.remaining is not None and hand_or_empty(self.host, frame)
 
     def drink_point(self, frame, slot):
         visible = frame.bottles.get(slot)
         # The port can wait for a quiet frame before opening. The same bottle
         # on the next turn no longer belongs to the original decision.
-        if self.last_state is None or visible is None or frame.remaining != self._decision_turn or frame.floating:
+        if self.last_state is None or frame.remaining != self._decision_turn or frame.floating:
             return None
         expected = [d.drink_id for d in self.last_state.drinks if d.slot == slot]
+        if visible is None:
+            return (frame.weak_points or {}).get(slot) if len(expected) == 1 else None
         drink, (x, y, width, height) = visible
         return (x + width // 2, y + height // 2) if expected == [drink.id] else None
 

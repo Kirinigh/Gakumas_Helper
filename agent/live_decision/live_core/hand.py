@@ -12,6 +12,43 @@ from ..upgrade import compact_ocr_text
 HALF_WIDTH = 96
 
 
+def hand_or_empty(host, frame):
+    if any(card is not None for card in frame.cards):
+        return True
+    # No letters in an animation do not establish an empty hand.
+    if frame.empty_hand is None:
+        result = host.context.run_recognition('ProduceRecognitionNoCards', frame.img)
+        frame.empty_hand = bool(getattr(result, 'hit', False))
+    return frame.empty_hand
+
+
+def observed_card_slot(expected, observed, slot):
+    """Hiro's slot preference, unique visible form and original-slot exclusion."""
+    if len(expected) != len(observed) or not 0 <= slot < len(expected):
+        return None
+    target = expected[slot]
+    # A blank neighbour is not a different hand. A visible new form or
+    # an excess copy still needs a new decision.
+    if not target or Counter(x for x in observed if x is not None) - Counter(expected):
+        return None
+    if observed[slot] == target:
+        return slot
+    if expected.count(target) != 1:
+        return None
+    if observed.count(target) == 1:
+        return observed.index(target)
+    if observed[slot] is None and all(a is not None and a == observed[i]
+                                     for i, a in enumerate(expected) if i != slot):
+        return slot
+    return None
+
+
+def hand_changed(before, current):
+    """Use only actual conflicting cards, never turn a blank neighbour into progress."""
+    return (len(before) != len(current)
+            or any(a is not None and b is not None and a != b for a, b in zip(before, current)))
+
+
 def badge_layout(observed, detected, *, ready, same_box, preview=None):
     """Bind measured A/M/T badges to physical cards, ignoring only supported fragments."""
     slots = sorted(observed, key=lambda slot: slot.letter.center.x)

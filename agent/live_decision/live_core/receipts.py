@@ -9,19 +9,28 @@ def drink_consumed(before, after, slot):
     """Verify a confirmed Use on the original physical slot, with or without gap closing.
 
     A missing row is an observed empty slot. Unread slots are explicit (slot, None).
-    Only a completely identified rack can prove a shift onto the consumed slot.
+    For a shift, the replacement itself must be known. Unrelated covered
+    neighbours must not contradict the actual left-to-right order.
     """
     previous, current = dict(before), dict(after)
     if len(previous) != len(before) or len(current) != len(after) or not previous.get(slot):
         return False
     del previous[slot]
-    if not all(previous.values()) or not all(current.values()):
-        return slot not in current
-    return (previous == current or
-            dict(enumerate(value for _, value in sorted(previous.items()))) == current)
+
+    def consistent(rack):
+        return rack.keys() == current.keys() and all(
+            not value or not rack[i] or rack[i] == value for i, value in current.items())
+
+    if slot not in current and consistent(previous):
+        return True
+    packed = dict(enumerate(previous[i] for i in sorted(previous)))
+    return consistent(packed) and (slot not in current or bool(current[slot]) and current[slot] == packed[slot])
 
 
-def checked_job(result, *, error='缺少有效的 Maa 点击回执'):
+_MISSING_JOB = '缺少有效的 Maa 点击回执'
+
+
+def checked_job(result, *, error=_MISSING_JOB):
     """Accept an already checked ID or an explicitly successful Maa job."""
     job = result if type(result) is int else (
         getattr(result, 'job_id', None) if getattr(result, 'succeeded', None) is True else None)
@@ -33,9 +42,8 @@ def checked_job(result, *, error='缺少有效的 Maa 点击回执'):
 def finish_hif_click(controller, posted, record, phase):
     """Join the completed job to the exact tap that the HIF host just authorized."""
     completed = posted.wait()
-    if getattr(completed, 'succeeded', None) is not True:
-        raise ValueError('HIF click lacks a successful Maa job')
-    job = checked_job(completed, error='HIF click lacks a successful Maa job')
+    job = checked_job(getattr(completed, 'job_id', None) if getattr(completed, 'succeeded', None) is True else None,
+                      error='HIF click lacks a successful Maa job')
     original = getattr(posted, 'job_id', None)
     if original is not None and checked_job(original) != job:
         raise ValueError('HIF click job changed while waiting')
@@ -66,9 +74,9 @@ def tap_intent(*, phase, frame, point, purpose, run):
     return dict(phase=phase, frame=frame, point=[int(x), int(y)], purpose=purpose, run=run, job=None)
 
 
-def acknowledge_tap(tap, result, previous=()):
+def acknowledge_tap(tap, result, previous=(), *, error=_MISSING_JOB):
     """Job IDs are scoped to the task that sent the tap, including after a restart."""
-    job = checked_job(result)
+    job = checked_job(result, error=error)
     if tap.get('job') is not None or any(
             old.get('run') == tap['run'] and old.get('job') == job for old in previous):
         raise ValueError('重复的 Maa 点击回执')
@@ -148,21 +156,29 @@ def verify_card_confirmation(pending, job):
     return job
 
 
-def _check_choice_steps(steps, slots, frame, owner, job):
+def _choice_job(steps):
     confirm = steps.get('confirm') or {}
+    return confirm.get('owner'), checked_job(confirm.get('job'))
+
+
+def _check_choice_steps(steps, slots):
     # Some lists use one tap to preview and select, others need both.
     # Neither may silently move to a different cell with equivalent artwork.
     touched = {int(key.split('-', 1)[1]) for key in steps if key.startswith(('select-', 'preview-', 'retap'))}
-    if (not confirm.get('frame') or (confirm['frame'], confirm.get('owner'), checked_job(confirm.get('job')))
-            != (frame, owner, checked_job(job)) or touched - {slot for slot, _ in slots}):
+    if touched - {slot for slot, _ in slots}:
         raise ValueError('二次选牌确认与实际选择回执不符。')
 
 
 def verify_choice_confirmation(menu, progress, receipt):
     """A completed confirmation may be journaled once without clicking its button again."""
-    _check_choice_steps(progress['steps'], receipt.slots, receipt.frame_id, receipt.owner, receipt.job_id)
+    steps = progress['steps']
+    _check_choice_steps(steps, receipt.slots)
     by_instance = {card.instance_id: card.card_id for card in menu.cards}
-    if (progress['effect'] != menu.effect or receipt.effect != menu.effect
+    # On first recording the dispatch frame must actually be the one
+    # returned by the confirmation, never the earlier preview's frame.
+    if (_choice_job(steps) != (receipt.owner, checked_job(receipt.job_id))
+            or steps['confirm'].get('frame') != receipt.frame_id
+            or progress['effect'] != menu.effect or receipt.effect != menu.effect
             or tuple((slot, guid) for slot, _, guid in progress['targets']) != receipt.slots
             or any(by_instance.get(guid) != card_id for _, card_id, guid in progress['targets'])):
         raise ValueError('二次选牌确认与实际选择回执不符。')
@@ -184,6 +200,7 @@ def verify_pending_dispatch(pending, *, choice_panel=False):
         if not isinstance(owner, str) or not owner or key in issued:
             raise ValueError('考试回执来源缺失或作业号重复。')
         issued.add(key)
+        return key
 
     phases = set()
     for tap in pending['taps']:
@@ -199,13 +216,14 @@ def verify_pending_dispatch(pending, *, choice_panel=False):
     if (kind is ActionKind.USE_DRINK and 'drink-use' not in phases
             and (choice_panel or choices or progress or pending.get('move_cards'))):
         raise ValueError('只有开瓶回执，无法将选牌效果归给这瓶饮料。')
-    for receipt in choices:
-        check(receipt.get('owner'), receipt.get('job_id'))
-    completed = pending.get('choice_steps', ())
-    if len(completed) > len(choices):
-        raise ValueError('二次选牌缺少已保存的回执。')
-    for steps, receipt in zip(reversed(completed), reversed(choices)):
-        _check_choice_steps(steps, receipt['slots'], receipt['frame_id'], receipt['owner'], receipt['job_id'])
+    # Step details are optional. Join them to the actual confirmation, not
+    # to an array offset or the frame used later to summarize the selection.
+    confirmed = {check(r.get('owner'), r.get('job_id')): r for r in choices}
+    for steps in pending.get('choice_steps', ()):
+        receipt = confirmed.pop(_choice_job(steps), None)
+        if receipt is None:
+            raise ValueError('二次选牌缺少已保存的回执。')
+        _check_choice_steps(steps, receipt['slots'])
         for key, step in steps.items():
             if key != 'confirm':
                 check(step.get('owner'), step.get('job'))

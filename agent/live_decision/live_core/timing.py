@@ -19,6 +19,7 @@ DETAIL_RETRY = 0.8
 CANCEL_RETRY = 1.
 STAGE_POINT = (360, 330)
 SELECT_DISTANCE = 70
+STALE_MAX = 3
 STALL = 180.
 CLOCK_GAP = 300.
 LEAVE_AFTER = 4.
@@ -74,7 +75,9 @@ class DrinkRecheck:
             # The standalone Maa panel verifies its own checkpoint before opening.
             return True
         current = read_position()
-        if not same_position(before, current):
+        # An unopened bottle is not a use. Let the transition finish and
+        # compare the two latest clear frames, not the old resource digits.
+        if current is None or (before is not None and before[0][0] != current[0][0]):
             self.previous = None
             return False
         calm = same_position(self.previous, current)

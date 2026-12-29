@@ -80,15 +80,23 @@ def test_ignored_tap_retries_once_on_stable_original_turn_and_rebinds_button(rou
     b.batches = [[(.1, None), (.5, b.before), (8., b.before), (8.6, b.before), (9., None),
                   (10., b.after), (10.3, b.after)]]
     assert feedback(driver).observation.turns == 4
-    assert b.events == [(0., "tower-route-skip", (640, 760)), (8.6, "tower-route-skip-retry", (644, 760))]
+    assert b.events == [(0., "tower-route-skip", (640, 760)), (8., "tower-route-skip-retry", (643, 760))]
     assert b.now == 10.3 and driver.pending_action is None
 
 
-def test_unreadable_frames_break_the_unchanged_interval(route):
+def test_unreadable_frames_cannot_tap_but_do_not_restart_the_response_timeout(route):
     driver, b = route
     b.batches = [[(.1, b.before), (7.9, None), (8.5, b.before), (9., b.after), (9.3, b.after)]]
     feedback(driver)
-    assert b.taps() == ["tower-route-skip"]
+    assert b.taps() == ["tower-route-skip", "tower-route-skip-retry"]
+    assert b.events[-1][0] == 8.5
+
+
+def test_first_fresh_reread_after_a_slow_capture_does_not_start_a_second_timeout(route):
+    driver, b = route
+    b.batches = [[(9., b.before), (9.3, b.after), (9.6, b.after)]]
+    feedback(driver)
+    assert b.taps() == ["tower-route-skip", "tower-route-skip-retry"]
 
 
 def test_animated_status_column_and_late_numeric_reads_do_not_cancel_skip(route):
@@ -161,17 +169,23 @@ def test_counter_advances_before_hand_and_score_late_in_the_poll(route):
     assert b.durations == [32, 8] and b.taps() == ["tower-route-skip"]
 
 
-def test_extra_observation_after_timeout_cannot_even_dismiss_a_cover(route):
+@pytest.mark.parametrize('phase, allowed', [('auxiliary', 'tower-cancel-dialog'), ('detail-close', 'tower-close-detail'),
+                                           ('dialog-confirm', None), ('drink-use', None)])
+def test_late_transition_only_dismisses_an_identified_cover(route, phase, allowed):
     driver, b = route
 
     def late_cover():
-        b.dialog = ((140, 1118, 120, 60), "auxiliary")
+        b.dialog = ((140, 1118, 120, 60), phase)
         return None
 
+    def payout():
+        b.dialog = None
+        return b.after
+
     b.turn_hint = 4
-    b.batches = [[(.1, None), (32., None)], [(32.1, late_cover), (35., b.after), (35.3, b.after)]]
+    b.batches = [[(.1, None), (32., None)], [(32.1, late_cover), (35., payout), (35.3, b.after)]]
     assert feedback(driver).observation.score == 10
-    assert b.durations == [32, 8] and b.taps() == ["tower-route-skip"]
+    assert b.durations == [32, 8] and b.taps() == ["tower-route-skip"] + ([allowed] if allowed else [])
 
 
 def test_skip_payout_only_restores_stamina_at_timeout(route):
@@ -278,7 +292,8 @@ def test_retry_requires_live_button_new_frame_and_separate_receipt(route, monkey
     b.batches = [[(.1, b.before), (9., b.before), (20., b.before)]]
     with pytest.raises(InterruptedError if reason == "stop" else ValueError):
         feedback(driver)
-    assert b.taps().count("tower-route-skip-retry") == int(reason in ("lost", "duplicate"))
+    # A visible button on the same live turn does not need a second HUD template.
+    assert b.taps().count("tower-route-skip-retry") == int(reason in ("lost", "duplicate", "health"))
 
 
 def test_unacknowledged_initial_click_cannot_arm_a_retry():

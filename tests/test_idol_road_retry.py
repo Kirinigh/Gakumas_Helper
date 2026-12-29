@@ -54,12 +54,49 @@ def test_retry_same_formation(battle):
     battle.check_screen_retry_budget.assert_called_once()
 
 
-@pytest.mark.parametrize("cost", ["ジュエル", "アイテム", "チケット", "回数"])
+@pytest.mark.parametrize("cost", ["ジュエル", "アイテム", "チケット", "回数", "有償", "課金", "有料", "購入"])
 def test_cost_before_selection(battle, cost):
     battle.ocr.return_value = rows("ステージを再挑戦" + cost)
     with pytest.raises(ValueError, match="idol_road_retry_dialog_shows_cost"):
         idol_road_maa.IdolRoadMaaBattle.enter_same_formation_retry(battle)
     battle.click.assert_not_called()
+
+
+def test_tower_limits_cost_words_to_the_actual_retry(battle):
+    from agent.production.runtime.tower import retry_cost
+    from agent.live_decision.hiro_maa_exam import _exam_dialog_words
+
+    assert _exam_dialog_words("tower-normal") == ("ジュエル", "アイテム", "チケット", "回数")
+    assert _exam_dialog_words("hif-final") == ()
+    battle.ocr.return_value = rows("ステージを再挑戦しますか？購入不要")
+    idol_road_maa.IdolRoadMaaBattle.enter_same_formation_retry(battle)
+    assert battle.click.call_count == 2
+    assert retry_cost(dict(title="再挑戦確認", body="有料ではありません")) is None
+    assert retry_cost(dict(title="再挑戦確認", body="購入不要、チケット1枚")) == "チケット"
+    assert retry_cost(dict(title="再挑戦確認", body="有 料 です")) == "有料"
+
+
+@pytest.mark.parametrize('title, body, point, block', [
+    ('スキルカード', '有償分の表示', 'OK', False),
+    ('再挑戦確認', '購入不要', 'OK', False),
+    ('再挑戦確認', '有料です', 'OK', True),
+    ('再挑戦確認', '購入不要 チケット 1枚', 'OK', True),
+    ('再挑戦確認', '有料です', 'キャンセル', False),
+    ('スキルカード', '', '購入', True),
+])
+def test_the_last_refresh_only_checks_charges_on_a_retry_and_keeps_hard_words(monkeypatch, title, body, point, block):
+    from agent.live_decision.hiro_maa_exam import _exam_dialog_words
+
+    data = dict(title=title, body=body, danger=False)
+    frame = SimpleNamespace(has_dialog=True, dialog=data)
+    screen = SimpleNamespace(frame=SimpleNamespace(t=0.), clock=lambda: 1., shot=lambda: frame)
+    monkeypatch.setattr(guard, 'word_at', lambda *_: point)
+    words = _exam_dialog_words("tower-result")
+    if block:
+        with pytest.raises(guard.DangerBlocked):
+            guard.check_tap(screen, 474, 1162, words)
+    else:
+        guard.check_tap(screen, 474, 1162, words)
 
 
 def test_cost_before_confirmation(battle):
@@ -271,6 +308,53 @@ def test_sample_confirm_needs_exact_dialog_and_only_requested_radio():
     contents.pop()
     contents[2].text = "プロデュースデータを破棄します"
     assert target(False) is None
+
+
+@pytest.mark.parametrize('obscured', ['heading', 'question', 'other-label', 'fragment', 'repeat'])
+def test_sample_can_use_a_single_clear_retry_sheet_once(battle, monkeypatch, obscured):
+    frame, contents = sample_dialog()
+    if obscured == 'fragment':
+        contents[2].text = '※進行中のデータは破棄されま'
+    elif obscured == 'repeat':
+        contents.append(contents[3])
+    else:
+        del contents[{'heading': 0, 'question': 1, 'other-label': 4}[obscured]]
+    # The broad OCR crop did not repeat the warning that the sheet itself shows.
+    data = dict(kind='retry_confirm', title=' 再挑 戦確認 ', body='ステージを再挑戦しますか？')
+    monkeypatch.setattr(Frame, 'dialog', property(lambda _: data))
+    monkeypatch.setattr(guard, 'word_at', lambda *_: '')
+    battle.algorithm = 'recorded'
+    battle.capture = lambda: frame
+    battle.ocr.return_value = contents
+    battle.poll = lambda probe, _: probe(frame)
+    battle.target.side_effect = [(388, 1142, 173, 40), (388, 1142, 173, 40),
+                                 (388, 1142, 173, 40), (402, 1142, 150, 40)]
+    battle.click.side_effect = [101, 102]
+    battle.confirm_sample_retry(rebuild=True, check=Mock())
+    assert [c.args[0] for c in battle.click.call_args_list] == [(187, 1035), (474, 1162)]
+
+
+@pytest.mark.parametrize("change", ["other-data", "wrong-label", "different-point", "need-cost", "retire"])
+def test_retry_warning_is_scoped_to_the_same_sample_and_actual_button(monkeypatch, change):
+    from agent.live_decision.hiro_maa_exam import _check_sample_retry
+
+    frame, contents = sample_dialog()
+    if change == "other-data":
+        contents[2].text = "プロデュースデータを破棄します"
+    if change == "wrong-label":
+        del contents[3]
+    if change == "need-cost":
+        contents.append(SimpleNamespace(text="有料", box=(150, 990, 100, 24)))
+    obj = SimpleNamespace(img=frame, dialog=dict(kind='retry_confirm', title='再挑戦確認',
+                                                 body='進行中のデータは破棄されます'))
+    if change == 'retire':
+        obj.dialog['kind'] = 'retire'
+    h = SimpleNamespace(algorithm='recorded', target=Mock(return_value=(388, 1142, 173, 40)),
+                        ocr=Mock(return_value=contents))
+    monkeypatch.setattr(guard, 'word_at', lambda *_: '')
+    point = (320, 1162) if change == 'different-point' else (474, 1162)
+    with pytest.raises(ValueError, match='未点击'):
+        _check_sample_retry(h, obj, point, 'retry-confirm', True)
 
 
 def test_sample_confirmation_has_no_failure_notification():

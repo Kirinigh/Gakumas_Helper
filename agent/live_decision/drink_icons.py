@@ -31,6 +31,25 @@ def _accepted_icon(score, margin):
     return (score >= MIN_SCORE and margin >= MIN_MARGIN) or (score >= LOW_SCORE and margin >= LOW_MARGIN)
 
 
+def weak_slot_point(image, slot, row):
+    """Only locate a known bottle. A weak icon never establishes identity or consumption."""
+    if row.get('reason') != 'weak_icon' and not (
+            row.get('state') == 'unknown' and (row.get('score') or 0) >= EMPTY_MAX):
+        return None
+    center = row.get('center')
+    if not center or row.get('available') is False or row.get('drink_id') is not None:
+        return None
+    x, y = center
+    cx, cy = EXAM_CENTERS[slot]
+    if x != cx or y - cy not in ROW_OFFSETS:
+        return None
+    half = ICON_SIZE // 2
+    crop = image[y-half:y+half, x-half:x+half]
+    if cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1].mean() >= GREY_SAT_MAX:
+        return x, y
+    return None
+
+
 class DrinkIconRecognizer:
     """Compare bottle interiors by masked high-pass correlation, per physical slot."""
 

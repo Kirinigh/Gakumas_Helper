@@ -102,6 +102,33 @@ def test_even_equivalent_copies_must_preserve_the_actual_cell():
         verify_pending_dispatch(pending)
 
 
+@pytest.mark.parametrize('changed', [None, 'owner', 'job', 'slot', 'lost-step', 'duplicate'])
+def test_optional_step_details_bind_by_the_actual_job_not_history_position_or_summary_frame(changed):
+    pending = dispatched_drink()
+    steps = {'select-3': dict(owner='b', frame='seen', job=5),
+             'confirm': dict(owner='b', frame='dispatch', job=6)}
+    pending.update(choices=[dict(owner='b', frame_id='summary', job_id=6, slots=[[3, 'selected']]),
+                            dict(owner='c', frame_id='other', job_id=6, slots=[[0, 'other']])],
+                   choice_steps=[steps])
+    if changed == 'owner':
+        steps['confirm']['owner'] = 'd'
+    if changed == 'job':
+        steps['confirm']['job'] = 7
+    if changed == 'slot':
+        pending['choices'][0]['slots'][0][0] = 4
+    if changed == 'lost-step':
+        steps['select-3']['job'] = None
+    if changed == 'duplicate':
+        pending['choice_steps'].append(steps)
+    saved = json.dumps(pending)
+    if changed:
+        with pytest.raises(ValueError):
+            verify_pending_dispatch(pending)
+    else:
+        verify_pending_dispatch(pending)
+    assert json.dumps(pending) == saved
+
+
 @pytest.fixture
 def exam(tmp_path):
     from agent.live_decision.cultivation_maa_exam import CultivationMaaExam

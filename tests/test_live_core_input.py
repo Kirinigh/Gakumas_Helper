@@ -84,6 +84,13 @@ def test_multiple_markers_need_a_single_physical_target():
     assert port.taps == [('card-open', CARD, 7001), ('card-confirm', CARD, 7002)]
 
 
+@pytest.mark.parametrize('offsets', [(-22, 0, 22), (22, 0, -22), (0, 22, -22)])
+def test_initial_select_uses_the_card_not_the_first_ocr_fragment(offsets):
+    port = Port(lambda p: Screen(markers=tuple((CARD[0] + dx, 1107) for dx in offsets)))
+    assert port.actions.play(READY, CARD).confirmed
+    assert [phase for phase, *_ in port.taps] == ['card-open', 'card-confirm']
+
+
 @pytest.mark.parametrize('hud', [
     ((4, 19, 8), HAND),
     ((4, None, None), None),
@@ -125,6 +132,12 @@ def test_stale_marker_can_also_arrive_after_the_missed_selection_retry():
     (('11', '11', '52'), ('11', '11', '52'), 1),
     (('11', '52', '11'), ('11', '11', '52'), 2),
     (('11', '11', '52'), ('11', '52', '11'), None),
+    (('11', '52', '56'), (None, '11', '52'), 2),
+    (('11', '52', '56'), ('11', None, '56'), 1),
+    (('11', '52', '56'), ('11', '57', '56'), None),
+    (('11', '52', '56'), (None, None, '56'), None),
+    (('11', '52', '56'), ('57', '11', '52'), None),
+    (('11', '52', '56'), ('52', '11', '52'), None),
 ])
 def test_host_rebinds_the_current_card_or_refuses_an_ambiguous_swap(old, current, expected):
     from agent.live_decision.idol_road_maa import TowerFrame, TowerScreen, IdolRoadMaaBattle
@@ -133,7 +146,8 @@ def test_host_rebinds_the_current_card_or_refuses_an_ambiguous_swap(old, current
     before = TowerFrame('before', 5, 'vocal', 4200, 19, 8, old, (), (0, 1, 2))
     screen = TowerScreen(before, boxes, SKIP, {})
     host = SimpleNamespace(current_skip=lambda img, turns: SKIP, hand_boxes=lambda img: (boxes, before.playable),
-                           live_hand_titles=lambda img, row: ({}, (), ()), card_id=lambda img, box, i: current[i],
+                           live_hand_titles=lambda img, row: ({}, (), ()), card_id=lambda img, box, i, **kw: current[i],
+                           read_overlapping_forms=lambda img, screen, expected: screen,
                            read_live_hand_form=lambda img, box, i, cid, title: cid, frame_id='now', log=lambda event: None)
     target = IdolRoadMaaBattle.current_card_target(host, READY, screen, 1)
     if expected is None:
@@ -164,9 +178,10 @@ def test_old_select_that_disappears_or_moves_is_not_retapped(image):
     assert port.taps == []
 
 
-def test_old_select_is_rechecked_once_then_only_confirmed():
+@pytest.mark.parametrize('first', [SELECTED, Screen(markers=((CARD[0] - 38, 1107), *SELECTED.markers))])
+def test_old_select_is_rechecked_once_then_only_confirmed(first):
     port = Port(lambda p: Screen(markers=((CARD[0] + 30, 1077),)))
-    assert port.actions.play(SELECTED, CARD).confirmed
+    assert port.actions.play(first, CARD).confirmed
     assert port.taps == [('card-confirm', CARD, 7001)]
     assert port.now == .8
 
@@ -311,17 +326,21 @@ def test_late_detail_during_calm_recheck_preempts_the_second_open():
     assert port.taps == [('drink-open', BOTTLE, 7001), ('drink-use', USE, 7002)]
 
 
-def test_conflicting_resource_then_masked_digit_is_not_a_stable_pair():
+@pytest.mark.parametrize('later, retry', [(None, True), (18, True), (17, False)])
+def test_open_retry_uses_hiro_lite_same_for_the_latest_digit_pair(later, retry):
     def frame(p):
         if not p.taps:
             return READY
         if p.now < 3.1:
             return Screen(hud=((5, 18, 8), HAND))
-        return Screen(hud=((5, None, 8), HAND)) if p.now < 3.5 else DETAIL
+        return Screen(hud=((5, later, 8), HAND)) if p.now < 3.5 else DETAIL
 
     port = Port(frame)
     assert port.actions.drink(READY, BOTTLE).confirmed
-    assert port.taps == [('drink-open', BOTTLE, 7001), ('drink-use', USE, 7002)]
+    if retry:
+        assert port.taps == [('drink-open', BOTTLE, 7001), ('drink-open', BOTTLE, 7002), ('drink-use', USE, 7003)]
+    else:
+        assert port.taps == [('drink-open', BOTTLE, 7001), ('drink-use', USE, 7002)]
 
 
 def test_visible_detail_without_use_is_distinct_from_two_missed_opens():
@@ -345,6 +364,53 @@ def test_bottle_is_not_reopened_on_a_changed_unknown_or_covered_screen(after):
     result = port.actions.drink(READY, BOTTLE)
     assert not result.confirmed and not result.unavailable
     assert port.taps == [('drink-open', BOTTLE, 7001)]
+
+
+@pytest.mark.parametrize('hud', [((5, 18, 11), HAND), ((5, 19, 8), HAND[1:])])
+def test_open_retry_uses_the_current_calm_screen_on_the_same_turn(hud):
+    port = Port(lambda p: DETAIL if len(p.taps) > 1 else Screen(hud=hud) if p.taps else READY)
+    assert port.actions.drink(READY, BOTTLE).confirmed
+    assert [tap[0] for tap in port.taps] == ['drink-open', 'drink-open', 'drink-use']
+
+
+@pytest.mark.parametrize('case', ['weak', 'empty', 'other', 'grey', 'no-previous', 'different-turn', 'catalog'])
+def test_native_bottle_refresh_reuses_only_the_known_occupied_slot(case):
+    import numpy as np
+
+    from agent.live_decision.drink_icons import EXAM_CENTERS
+    from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
+
+    center = EXAM_CENTERS[1]
+    pixels = np.zeros((1280, 720, 3), dtype=np.uint8)
+    if case != 'grey':
+        pixels[1172:1228, center[0]-28:center[0]+28, 1] = 250
+    row = dict(state='UNKNOWN', reason='weak_icon', drink_id=None, available=None, center=center)
+    if case == 'empty':
+        row.update(state='EMPTY')
+    if case == 'other':
+        row.update(state='OCCUPIED', available=True, drink_id='22')
+    if case == 'catalog':
+        row['reason'] = 'incomplete_icon_catalog'
+    first = SimpleNamespace(observation=SimpleNamespace(turns=4 if case == 'different-turn' else 5),
+                            drinks={1: dict(state='OCCUPIED', drink_id='14', available=True)})
+    host = SimpleNamespace(live_screen=first if case != 'no-previous' else None,
+                           drink_reader=SimpleNamespace(read_slots=lambda _: [{}, row]),
+                           current_skip=lambda img, turn: SKIP)
+    action = SimpleNamespace(source_slot=1, drink_id='14')
+    target = IdolRoadMaaBattle.current_drink_target(host, pixels, action, 5)
+    assert target == (center if case == 'weak' else None)
+
+
+@pytest.mark.parametrize('current, consumed', [
+    (((0, '22'), (1, None)), True), (((0, None), (1, '31')), False),
+    (((0, '22'), (1, '35')), False), (((0, '22'), (1, None), (2, '31')), False),
+    (((0, '14'), (1, '31')), False),
+    (((1, '22'), (2, None)), True), (((1, '88'), (2, '31')), False),
+])
+def test_drink_use_acknowledges_visible_shift_without_needing_every_neighbour(current, consumed):
+    from agent.live_decision.live_core.receipts import drink_consumed
+
+    assert drink_consumed(((0, '14'), (1, '22'), (2, '31')), current, 0) is consumed
 
 
 @pytest.mark.parametrize('jobs, detail', [([None], True), ([7, None], True), ([7, None], False)])

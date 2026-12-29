@@ -2,12 +2,41 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import field, dataclass
+
+from .choices import control_hits, prompt_label
 
 MAX_TRIES = 3
 ENTRY_WAIT_S = 5.
 RESULT_REDO_S = 10.
-RETRY_COST_WORDS = ('ジュエル', 'アイテム', 'チケット', '回数', '課金', '有償', '購入', '有料')
+RETRY_COST_WORDS = ('ジュエル', 'アイテム', 'チケット', '回数')
+SAMPLE_WARNING = '進行中のデータは破棄'
+
+
+def retry_cost_word(text):
+    """Only inspect other payment language on the actual retry, not every exam overlay."""
+    text = re.sub(r'(購入|課金)は?不要|有[料償]ではありません', '', prompt_label(text))
+    return next((word for word in (*RETRY_COST_WORDS, '課金', '有償', '購入', '有料') if word in text), None)
+
+
+def sample_retry_label(rows, *, rebuild):
+    """Read the requested option and active-exam warning from the same sheet."""
+    records = [(prompt_label(row.text), row.box) for row in rows]
+    text = ''.join(label for label, _ in records)
+    if (not ('再挑戦確認' in text or 'ステージを再挑戦' in text) or SAMPLE_WARNING not in text
+            or retry_cost_word(text) or 'リタイア' in text or '破棄' in text.replace(SAMPLE_WARNING, '')):
+        return None
+    name = '編成して再挑戦' if rebuild else '同じ編成で再挑戦'
+    labels = control_hits(box for label, box in records if label.strip('○●◯◎') == name)
+    if len(labels) != 1:
+        return None
+    box, = labels.values()
+    x, y, width, height = box
+    left, right = (0, 360) if rebuild else (360, 720)
+    if left <= x < (187 if rebuild else 505) < x + width <= right and 980 <= y + height // 2 <= 1090:
+        return box
+    return None
 
 
 def is_result_overlay(text):

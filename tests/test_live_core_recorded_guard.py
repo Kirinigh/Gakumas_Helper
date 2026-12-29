@@ -61,6 +61,7 @@ class SyntheticTower:
         h.ocr = lambda *args, **opts: ()
         h.poll = self.poll
         h.current_skip = lambda img, turns: (610, 720, 60, 80) if self.scene(img) not in ("next", "ranking") and turns == 5 else None
+        h.remaining_turns = lambda img: 4 if self.scene(img) in ("next", "ranking") else 5
         h.pending_dialog_button = lambda *_, **kw: None
         h.recognition = lambda name, img: name == "ProduceRecognitionHealthFlag" and self.scene(img) != "ranking"
         h.read_hiro_tower_settlement = lambda img: self.ranking if self.scene(img) == "ranking" else None
@@ -131,7 +132,7 @@ class SyntheticTower:
             return None
         return self.read(image, (LEFT, RIGHT))
 
-    def preview(self, image, blocked, skip, boxes, playable):
+    def preview(self, image, blocked, skip, boxes, playable, bound_slot=None):
         return self.read(image, boxes)
 
     def poll(self, read, purpose, **kwargs):
@@ -504,7 +505,7 @@ def verify_refresh(monkeypatch, operation, transition):
         assert any(receipt in saved.get("taps", ()) for saved in scene.saved)
 
 
-@pytest.mark.parametrize("signal", ["ranking", "hp", "other_turn", "wrong", "no_hud"])
+@pytest.mark.parametrize("signal", ["ranking", "hp", "other_turn", "wrong", "no_target", "no_hud"])
 def test_conflict_and_old_select(monkeypatch, signal):
     h = Selected()
     p, history = driver(h, monkeypatch)
@@ -512,7 +513,10 @@ def test_conflict_and_old_select(monkeypatch, signal):
     h.read_hiro_tower_settlement = lambda img: ExamSettlement(1, None, None) if img == "ranking" else None
     h.queue = [(0.3, signal), (1.9, "raised"), (2.7, "raised"), (3.0, "after"), (3.3, "after")]
     p.wait("review", expected=[position(2, 10).frame], feedback_from=h.state.frame)
-    assert h.events == ["confirm-card"], (signal, h.events)
+    expected = ["confirm-card"]
+    if signal == "no_hud":  # The actual HP, target and turn are known despite a missing icon.
+        expected.append(("tower-route-confirm-retry", (471, 981)))
+    assert h.events == expected, (signal, h.events)
 
 
 @pytest.mark.parametrize("signal", ["header", "panel"])
@@ -613,7 +617,7 @@ def test_non_equivalent_after_first_tap(monkeypatch, seen):
     def hand():
         return seen if sent else original
 
-    def observed(_img):
+    def observed(_img, *, bound_slot=None):
         return replace(
             template,
             boxes=raised if sent else boxes,
@@ -670,7 +674,7 @@ def test_initial_confirm_refresh(monkeypatch, scenario):
         assert scene.player.inputs.pending["taps"][-1]["frame"] == "tower-frame-4"
 
 
-@pytest.mark.parametrize("scenario", ["same", "drift2", "reordered"])
+@pytest.mark.parametrize("scenario", ["same", "drift2", "reordered", "skip-hidden"])
 def test_unequal_copy_primary_refresh(monkeypatch, scenario):
     scene = SyntheticTower(monkeypatch, "select", "same")
     scene.slow, scene.refresh = 3, 4
@@ -685,7 +689,7 @@ def test_unequal_copy_primary_refresh(monkeypatch, scenario):
     def ids():
         return ("a", "b", "a") if scene.seen == 4 and scenario == "reordered" else ("a", "a", "b")
 
-    def observed(_img, *_):
+    def observed(_img, *_, bound_slot=None):
         return replace(
             template, boxes=boxes(), observation=replace(template.observation, hand=ids(), playable=(0, 1, 2), frame_id=host.frame_id)
         )
@@ -702,6 +706,8 @@ def test_unequal_copy_primary_refresh(monkeypatch, scenario):
     host.read_hand_strip = lambda _: NS(hit=True, filtered_results=[NS(text="SELECT", box=(316, 1106, 88, 24))])
     host._hif_has_select = select
     host.observe_live = host._read_hand_frame = observed
+    if scenario == "skip-hidden":
+        host.current_skip = lambda *_: (624, 741, 82, 81) if scene.seen < 3 else None
     try:
         scene.player.dispatch(before, Move(("play", 1)), (), observed(host.image))
     except (ValueError, TargetChanged):

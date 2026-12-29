@@ -266,35 +266,18 @@ def sample_retry_buttons(image, ocr, *, rebuild, ok_box):
     roi = tower_retry_dialog_roi(image)
     if roi is None or ok_box is None:
         return None
-    # This exact warning refers to the current sample attempt. Other dialogs
-    # mentioning discard, retirement or additional costs must never qualify.
-    expected = {'再挑戦確認', 'ステージを再挑戦しますか?', '進行中のデータは破棄されます',
-                '編成して再挑戦', '同じ編成で再挑戦'}
-    fields = {}
-    for row in ocr(image, roi=roi):
-        x, y, w, h = row.box
-        if y >= 1110:
-            continue
-        text = ''.join(row.text.split()).replace('？', '?').lstrip('※')
-        if text not in expected or text in fields:
-            return None
-        fields[text] = row.box
-    if fields.keys() != expected:
+    from .live_core.tower import sample_retry_label
+
+    label = sample_retry_label(ocr(image, roi=roi), rebuild=rebuild)
+    if label is None:
         return None
-    left, right = fields['編成して再挑戦'], fields['同じ編成で再挑戦']
-    if not (left[0] < 187 < left[0] + left[2] < 360 < right[0] < 505 < right[0] + right[2]
-            and abs(left[1] - right[1]) < 15):
-        return None
-    label = left if rebuild else right
     center = label[1] + label[3] // 2
-    if not 980 <= center <= 1090:
-        return None
     x, y, w, h = ok_box
     ok = x + w // 2, y + h // 2
     if not (380 <= ok[0] <= 630 and 1120 <= ok[1] <= 1200):
         ok = None
     return RetryButtons((187 if rebuild else 505, center), ok, tower_retry_selected(image, label),
-                        tower_retry_selected(image, right if rebuild else left))
+                        tower_retry_selected(image, label, opposite=True))
 
 
 def tower_retry_dialog_roi(image):

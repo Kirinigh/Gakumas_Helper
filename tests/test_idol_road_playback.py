@@ -376,14 +376,18 @@ def test_extra_turn_repeats_last_attribute():
     assert exam.frame.attribute == "Da"
 
 
-@pytest.mark.parametrize("title, marker, expected", [
-    ("夢色リップ＋", 1, True),
-    ("みんな大好き+", 1, False),
-    ("夢色リップ+", 0, False),
-    ("", 1, False),
-    ("夢色リップ", 1, False),
+@pytest.mark.parametrize("title, marker, observed, button, expected", [
+    ("夢色リップ＋", 1, "b", True, True),
+    ("みんな大好き+", 1, "b", True, False),
+    ("夢色リップ+", 0, "b", True, False),
+    # A blank title can be replaced by the observed face in the marked
+    # physical slot. Neither a missing face nor a missing button can confirm.
+    ("", 1, "b", True, True),
+    ("", 1, None, True, False),
+    ("", 1, "b", False, False),
+    ("夢色リップ", 1, "b", True, False),
 ])
-def test_select_specific_copy_target_instead_of_first(monkeypatch, title, marker, expected):
+def test_select_specific_copy_target_instead_of_first(monkeypatch, title, marker, observed, button, expected):
     image = np.zeros((1280, 720, 3), dtype=np.uint8)
     boxes = ((40, 300, 50, 70), (150, 300, 50, 70))
     menu = NativeChoice("copy", 30, 3, 0, 1, (CardRef("first", "a"), CardRef("second", "b")), ("Hand", "Hand"))
@@ -400,10 +404,16 @@ def test_select_specific_copy_target_instead_of_first(monkeypatch, title, marker
                 return result
         raise playback.ExamNoProgress(purpose)
 
+    def face(frame, box, plan):
+        return "a" if box == boxes[0] else observed if battle.click.called else "b"
+
+    def confirm(frame):
+        return (460, 1080, 60, 30) if button else None
+
     battle = SimpleNamespace(
         algorithm="recorded", frame_id="frame", client_size=(720, 1280), capture=lambda: image,
         click=Mock(side_effect=[1, 3]),
-        formation_matcher=SimpleNamespace(identify_visible_target=lambda frame, box, plan: "a" if box == boxes[0] else "b"),
+        formation_matcher=SimpleNamespace(identify_visible_target=face),
         loadout=SimpleNamespace(idol=SimpleNamespace(plan="logic")),
         kernel=SimpleNamespace(cards={"b": SimpleNamespace(name="夢色リップ+")}),
         poll=poll, context=Mock(), log=Mock(),
@@ -411,13 +421,13 @@ def test_select_specific_copy_target_instead_of_first(monkeypatch, title, marker
     if not expected:
         with pytest.raises(playback.ExamNoProgress, match="recorded-copy-title"):
             idol_road_choice.execute_native_choice(
-                battle, image, menu, ActionKind.CHOOSE_TARGET, confirm=Mock(), requested=("second",),
+                battle, image, menu, ActionKind.CHOOSE_TARGET, confirm=confirm, requested=("second",),
             )
         assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == ["preview-recorded-copy"]
         return
     receipt = idol_road_choice.execute_native_choice(
         battle, image, menu, ActionKind.CHOOSE_TARGET,
-        confirm=lambda frame: (460, 1080, 60, 30), requested=("second",),
+        confirm=confirm, requested=("second",),
     )
     assert receipt.slots == ((1, "second"),)
     assert (receipt.frame_id, receipt.job_id) == ("frame", 3)

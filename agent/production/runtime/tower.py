@@ -12,6 +12,7 @@ from agent.live_decision.live_core.tower import (
     TowerRun,
     FloorScroll,
     record_result,
+    retry_cost_word,
     is_result_overlay,
 )
 
@@ -28,4 +29,4 @@ def retry_cost(dialog: dict | None) -> str | None:
     if not dialog:
         return '（没读到确认框）'
     label = (dialog.get('title') or '') + (dialog.get('body') or '')
-    return next((word for word in DIALOG_WORDS if word in label), None)
+    return retry_cost_word(label)

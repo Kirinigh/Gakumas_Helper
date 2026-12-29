@@ -214,6 +214,15 @@ def test_same_center_does_not_hide_a_narrower_region_when_another_control_is_pre
     assert len(hits) == 2
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+def test_nested_button_label_uses_the_shared_visible_word(reverse):
+    rows = [SimpleNamespace(text='決定', box=box) for box in ((380, 1140, 120, 40), (390, 1146, 22, 28))]
+    if reverse:
+        rows.reverse()
+    hits = dialogs._button_boxes(rows, '決定', 1000)
+    assert list(hits) == [(401, 1160)]
+
+
 def test_choice_confirmation_belongs_to_the_move_receipt():
     image = _frame(885)
     host = _host(image, _row('スキルカード選択確認', 175, 910), _row('上限まで選択せず実行しますか？', 330, 1000),

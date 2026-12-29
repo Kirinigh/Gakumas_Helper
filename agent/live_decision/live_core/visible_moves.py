@@ -10,13 +10,12 @@ import cv2
 from agent.live_decision.live_core.session import TargetChanged
 
 from .choices import (
-    MOVE_LIMIT_CONFIRM,
     MoveFooter,
     MoveCellRecheck,
-    control_hits,
     prompt_label,
     compact_label,
     move_tap_limit,
+    move_limit_point,
     rank_move_targets,
     is_move_limit_text,
 )
@@ -364,11 +363,11 @@ class VisibleMoves:
         self._sending = None
         self._last_sent_frame = receipt['frame']
         self.panel.sent.append(step)
-        self._recheck.pending = None
+        self._recheck = MoveCellRecheck()
         self._save()
         self.host.log(dict(event='screen_move_tap', **receipt))
 
-    def _limit_buttons(self, image):
+    def _limit_button(self, image, *, proposed=None):
         panel = self.panel
         if (not panel or ('confirm-move-choice', None) not in panel.sent
                 or not panel.quota or panel.selected >= panel.quota):
@@ -378,9 +377,7 @@ class VisibleMoves:
             return None
         if ('confirm-move-limit', None) in panel.sent:
             return ()
-        rows = self.host.ocr(image, roi=(380, 1100, 280, 110))
-        return control_hits(tuple(row.box) for row in rows
-                            if re.fullmatch(MOVE_LIMIT_CONFIRM, compact_label(row.text))).values()
+        return move_limit_point(self.host, image, proposed=proposed) or ()
 
     def _title(self, image):
         if battle_dialog_header(image) is not None:
@@ -407,8 +404,7 @@ class VisibleMoves:
         try:
             bubble = vision_card_move.bubble(image)
             if phase == 'confirm-move-limit':
-                boxes = self._limit_buttons(image) if not bubble else None
-                return bool(boxes and len(boxes) == 1 and _contains(next(iter(boxes)), point))
+                return not bubble and self._limit_button(image, proposed=point) == point
             if not bubble or ('confirm-move-choice', None) in panel.sent:
                 return False
             title = self._title(image)
@@ -458,10 +454,10 @@ class VisibleMoves:
         if self._last_sent_frame is not None and self._last_sent_frame == self.host.frame_id:
             return True
         if not vision_card_move.bubble(image):
-            boxes = self._limit_buttons(image)
-            if boxes and len(boxes) == 1:
-                self._send('confirm-move-limit', _center(next(iter(boxes))))
-            return boxes is not None
+            point = self._limit_button(image)
+            if point:
+                self._send('confirm-move-limit', point)
+            return point is not None
         title = self._title(image)
         if '移動' not in title:
             return opening_hold  # A detected choice panel still covers SKIP.
@@ -586,11 +582,11 @@ class VisibleMoves:
             if retry:
                 if (panel.sent[-1] != (phase, slot) or panel.quota is None and button is not None
                         or panel.quota is not None and count is None):
-                    self._recheck.pending = None
                     return
-                if not self._recheck.unchanged(self.host.frame_id, slot, phase, count, panel.quota,
-                                               panel.cell_taps(slot)):
+                if not self._recheck.ready(self.host.frame_id):
                     return
+                if panel.cell_taps(slot) >= move_tap_limit(panel.quota):
+                    raise ValueError('move_selection_unconfirmed')
             elif phase == 'preview-move-choice' and ('select-move-choice', slot) in panel.sent:
                 return  # A preview that vanished after the check is not a new first tap.
             if cells is None:

@@ -20,8 +20,17 @@ class ActionResult:
 
 def selected_target(markers, x):
     """Overlapping OCR hits may name one marker. Two distinct cards are inconclusive."""
-    return bool(markers) and all(abs(mx - x) <= SELECT_DISTANCE and abs(mx - markers[0][0]) <= 30
-                                 for mx, _ in markers)
+    return bool(markers) and all(abs(mx - x) <= SELECT_DISTANCE for mx, _ in markers)
+
+
+def bound_marker(markers, x, *, previous=None):
+    """Use the hit nearest the target; only the retained marker needs to stay put."""
+    if not selected_target(markers, x):
+        return None
+    if previous is not None:
+        px, py = previous
+        markers = (m for m in markers if abs(m[0] - px) <= 30 and abs(m[1] - py) <= 30)
+    return min(markers, key=lambda m: abs(m[0] - x), default=None)
 
 
 def selection_changed(before, current, point):
@@ -100,22 +109,21 @@ class ExamActions:
             return ActionResult(False, False, 'card-target-unavailable')
         x, _ = point
         markers = self.port.selects(image)
-        if any(abs(mx - x) > SELECT_DISTANCE for mx, _ in markers):
+        anchor = bound_marker(markers, x)
+        if markers and anchor is None:
             if not self._sent(STAGE_POINT, 'auxiliary'):
                 return ActionResult(False, False, 'deselect-unacknowledged')
             self.sleep(.6)
             image = self.port.capture()
             if not self._clear(image):
                 return ActionResult(False, False, 'deselect-interrupted')
-        elif markers:
+        elif anchor is not None:
             # A marker already present on entry could be the previous card flying out.
-            mx, my = markers[0]
             before = self.port.signature(image)
             self.sleep(RECHECK_SELECTION)
             image = self.port.capture()
             current = self.port.selects(image) if self._clear(image) else ()
-            if selected_target(current, x) and any(abs(px - mx) <= 30 and abs(py - my) <= 30
-                                                   for px, py in current):
+            if bound_marker(current, x, previous=anchor) is not None:
                 return self._confirm_selection(before, image, point)
             return ActionResult(False, False, 'select-moved')
 

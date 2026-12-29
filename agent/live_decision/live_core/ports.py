@@ -8,17 +8,18 @@ from dataclasses import field, asdict, dataclass
 from agent.live_decision.live_core.session import TargetChanged
 
 from . import timing
+from .hand import hand_changed, hand_or_empty, observed_card_slot
 from .loop import Effect, ReturnToRoute
 from .events import emit
 from .memory import ExamJournal
-from .actions import ExamActions, selected_target, selection_changed
+from .actions import ExamActions, bound_marker, selected_target, selection_changed
 from .choices import covers_point, covers_drink_point
 from .dialogs import resolve_overlay, visible_drink_use, read_native_choice, battle_dialog_header
 from .receipts import SELECT_RECOVERY, tap_intent, checked_job, drink_consumed, acknowledge_tap, selection_recovery_phase
 from ..exam_hud import battle_choice_buttons
 from ..exam_hand import hiro_hand_click_box
 from ..exam_loop import ExamNoProgress
-from ..hif_upstream_ui import HIF_SKIP_RECOGNITION, upstream_drink_actions
+from ..hif_upstream_ui import HIRO_SKIP_BOX, HIF_SKIP_RECOGNITION, upstream_drink_actions
 from ..high_score.contracts import ActionKind
 
 _ACTIONS = {'play': ActionKind.PLAY_CARD, 'drink': ActionKind.USE_DRINK, 'skip': ActionKind.END_TURN}
@@ -37,6 +38,19 @@ def token_for(action):
 def _center(box):
     x, y, w, h = box
     return int(x + w // 2), int(y + h // 2)
+
+
+def _skip_box(host, frame, initial):
+    if frame.remaining is None or initial.remaining != frame.remaining or getattr(frame, 'floating', False):
+        return None
+    name = 'ProduceRecognitionSkipRound'
+    hit = host.context.run_recognition(name, frame.img, pipeline_override={name: HIF_SKIP_RECOGNITION})
+    if getattr(hit, 'hit', False):
+        return hit.best_result.box
+    # As in Hiro, a recognized playable frame is enough, including an empty hand.
+    if hasattr(frame, 'cards') and hand_or_empty(host, frame):
+        return HIRO_SKIP_BOX
+    return None
 
 
 @dataclass
@@ -124,6 +138,7 @@ class ExamPort:
         self.journal.panel(self.memory, getattr(host, 'opening_panel', None))
         self.attempt = None
         self.last_image = None
+        self.stale_streak = 0
         self.last_state = None
         self.last_animation = float('-inf')
         self.missed_token = None
@@ -136,6 +151,7 @@ class ExamPort:
 
     def progress(self):
         self.journal.progress()
+        self.stale_streak = 0
         self.missed_token = None
         self.same_misses = 0
 
@@ -151,6 +167,15 @@ class ExamPort:
             raise ExamNoProgress('maa_exam_stopped')
         self.last_image = self._capture()
         return self.last_image
+
+    def _dispatch_image(self, frame):
+        # Hiro skips only the redundant freshness probe after three misses.
+        # Use the *next* decision's image. The target and final Maa guard still run.
+        if self.stale_streak >= timing.STALE_MAX:
+            self.stale_streak = 0
+            if self.last_image is frame.img and not self.host.context.tasker.stopping:
+                return frame.img
+        return self.capture()
 
     def dialog_top(self, image):
         header = battle_dialog_header(image)
@@ -249,13 +274,21 @@ class ExamPort:
     def _choice_started(self):
         return False
 
+    def _can_issue(self, phase):
+        """The same one-shot phases apply to native and screen-only actions."""
+        active = self.attempt
+        if phase in SELECT_RECOVERY:
+            return (active is not None and bool(self._recovery_mark)
+                    and phase == selection_recovery_phase(active.phases))
+        if phase in ('card-confirm', 'drink-use', 'dialog-confirm', 'primary'):
+            return active is not None and phase not in active.phases
+        return True
+
     def _same_selection(self, image):
         if self._recovery_mark is None or self._choice_started():
             return False
-        x, y = self._recovery_mark
-        markers = self.selects(image)
-        return (selected_target(markers, self.attempt.card_point[0])
-                and any(abs(x - sx) <= 30 and abs(y - sy) <= 30 for sx, sy in markers)
+        return (bound_marker(self.selects(image), self.attempt.card_point[0],
+                             previous=self._recovery_mark) is not None
                 and not self._selection_has_changed(image))
 
     def _check_selection(self, image):
@@ -270,12 +303,12 @@ class ExamPort:
         marks = self.selects(image)
         if not marks:
             return False
-        if not selected_target(marks, marks[0][0]):
+        on_target = bound_marker(marks, active.card_point[0])
+        if on_target is None and not selected_target(marks, marks[0][0]):
             return True
         if self._selection_has_changed(image):
             return False
-        x, y = marks[0]
-        on_target = selected_target(marks, active.card_point[0])
+        x, y = on_target or marks[0]
         if active.confirmed and not on_target:
             return False
         self.sleep(timing.RECHECK_SELECTION)
@@ -285,8 +318,8 @@ class ExamPort:
             return True
         if not on_target:
             markers = self.selects(current)
-            if (selected_target(markers, x) and not selected_target(markers, active.card_point[0])
-                    and any(abs(x - sx) <= 30 and abs(y - sy) <= 30 for sx, sy in markers)
+            if (bound_marker(markers, x, previous=(x, y)) is not None
+                    and not selected_target(markers, active.card_point[0])
                     and not self._selection_has_changed(current)):
                 self.tap(*timing.STAGE_POINT, phase='auxiliary')
             return True
@@ -493,7 +526,8 @@ class NativePort(ExamPort):
             before = (target or self.host.live_screen).observation
             if observed.turns != before.turns:
                 return True
-            if observed.hand != before.hand and (self.attempt.confirmed or len(observed.hand) == len(before.hand)):
+            if ((self.attempt.confirmed or len(observed.hand) == len(before.hand))
+                    and hand_changed(before.hand, observed.hand)):
                 return True
             if self.attempt.confirmed and (
                     observed.drinks != before.drinks or observed.attribute != before.attribute
@@ -506,12 +540,7 @@ class NativePort(ExamPort):
         active = self.attempt
         if phase == 'auxiliary':
             return bridge.tap(x, y, phase=phase, revalidate=lambda img: self._same_auxiliary(img, (x, y)))
-        if active is None:
-            return None
-        if phase in SELECT_RECOVERY and (
-                not self._recovery_mark or phase != selection_recovery_phase(active.phases)):
-            return None
-        if phase in ('card-confirm', 'drink-use', 'dialog-confirm', 'primary') and phase in active.phases:
+        if active is None or not self._can_issue(phase):
             return None
         if phase == 'card-open' and self.last_image is not active.frame.img:
             box = self.host.retry_selection_target(self.last_image, active.frame.screen, active.slot)
@@ -583,7 +612,7 @@ class NativePort(ExamPort):
         bridge.last_job = None
         # Rebind while the original owner still holds this action. Detect layout
         # changes before dispatch rather than trusting the model's slot number.
-        image = self.capture()
+        image = self._dispatch_image(frame)
         point = None
         if image is not None and self.dialog_top(image) is None:
             if action.kind is ActionKind.PLAY_CARD:
@@ -602,6 +631,7 @@ class NativePort(ExamPort):
                 target = self.host.current_skip(image, request.state.turns_remaining)
                 if target is not None:
                     point = _center(target)
+            self.stale_streak = self.stale_streak + 1 if point is None else 0
         if point is None:
             self._discard()
             self.attempt = None
@@ -811,11 +841,7 @@ class ScreenPort(ExamPort):
 
     def tap(self, x, y, *, phase):
         attempt = self.attempt
-        if phase in SELECT_RECOVERY and (
-                attempt is None or not self._recovery_mark or phase != selection_recovery_phase(attempt.phases)):
-            return None
-        if phase in ('card-confirm', 'drink-use', 'dialog-confirm', 'primary') and (
-                attempt is None or phase in attempt.phases):
+        if not self._can_issue(phase):
             return None
         if phase == 'drink-open':
             target = self.reader.drink_point(self.recognize(self.last_image), attempt.slot)
@@ -849,14 +875,15 @@ class ScreenPort(ExamPort):
         receipt = self.device.last_dispatch
         if receipt is None or receipt is prior or receipt.status != 'succeeded':
             raise ExamNoProgress('maa_exam_receipt_missing')
-        job = checked_job(receipt.receipt_id)
-        if primary:
-            attempt.receipts.append(acknowledge_tap(attempt.sending, job, attempt.receipts))
-            attempt.sending = None
-            attempt.taps.append((x, y))
-            attempt.phases.add(phase)
-            self.save_screen_pending()
-        return job
+        if not primary:
+            return checked_job(receipt.receipt_id)
+        sent = acknowledge_tap(attempt.sending, receipt.receipt_id, attempt.receipts)
+        attempt.receipts.append(sent)
+        attempt.sending = None
+        attempt.taps.append((x, y))
+        attempt.phases.add(phase)
+        self.save_screen_pending()
+        return sent['job']
 
     def _card_covers(self, image, point):
         """The original tap must still hit the same legal physical slot, not its exact centre."""
@@ -883,7 +910,7 @@ class ScreenPort(ExamPort):
         if phase == 'card-open':
             return self._card_covers(image, point)
         if phase == 'primary':
-            return covers_point(self._skip_box(self.recognize(image), self.attempt.frame), point)
+            return covers_point(_skip_box(self.host, self.recognize(image), self.attempt.frame), point)
         if phase == 'drink-open':
             target = self._point(self.recognize(image), self.attempt.token, initial=self.attempt.frame)
             return covers_drink_point(target, point)
@@ -914,16 +941,9 @@ class ScreenPort(ExamPort):
     def _animate(self, image):
         return self._is_animation(image) and self.tap(*timing.STAGE_POINT, phase='animation') is not None
 
-    def _skip_box(self, frame, initial):
-        if frame.remaining is None or initial.remaining != frame.remaining or getattr(frame, 'floating', False):
-            return None
-        name = 'ProduceRecognitionSkipRound'
-        hit = self.host.context.run_recognition(name, frame.img, pipeline_override={name: HIF_SKIP_RECOGNITION})
-        return hit.best_result.box if getattr(hit, 'hit', False) else None
-
     def _point(self, frame, token, *, initial):
         if token == 'skip':
-            box = self._skip_box(frame, initial)
+            box = _skip_box(self.host, frame, initial)
             return _center(box) if box is not None else None
         if frame.remaining is None or initial.remaining != frame.remaining:
             return None
@@ -932,9 +952,12 @@ class ScreenPort(ExamPort):
             return None
         if token.startswith('drink:'):
             return self.reader.drink_point(frame, slot)
-        if (len(frame.cards) != len(initial.cards) or not frame.cards[slot]
-                or initial.signature[3][slot][0] != frame.signature[3][slot][0]):
+        if len(frame.cards) != len(initial.cards) or not frame.cards[slot]:
             return None
+        before = tuple(card[0] for card in initial.signature[3])
+        current = tuple(card[0] for card in frame.signature[3])
+        if before[slot] != current[slot] and observed_card_slot(before, current, slot) != slot:
+            return None  # The recommendation belongs to the physical slot, not a name.
         return tuple(map(int, frame.cards[slot].rect.center))
 
     def _discard(self):
@@ -962,18 +985,22 @@ class ScreenPort(ExamPort):
             return False
         self.last_state = self.reader.last_state
         observed = getattr(self.session, 'last', None)
-        image = self.capture()
+        image = self._dispatch_image(frame)
         if image is None or self.dialog_top(image) is not None:
             if advisor is not None:
                 advisor.resolve(False)
             return False
         current = self.recognize(image)
         point = self._point(current, token, initial=frame)
+        self.stale_streak = self.stale_streak + 1 if point is None else 0
         if point is None:
             if advisor is not None:
                 advisor.resolve(False)
             return False
-        self.attempt = Attempt(token, self.clock(), current, observed if observed is not prior else None,
+        # If the icon faded during the refresh, the decision frame is the
+        # last direct evidence of the original rack. Keep the weak read unknown.
+        source = frame if token.startswith('drink:') else current
+        self.attempt = Attempt(token, self.clock(), source, observed if observed is not prior else None,
                                advised=advisor is not None and advisor.pending is not None)
         self.moves.remember(self.last_state, token)
         if not self._execute(current, point):
@@ -1009,9 +1036,9 @@ class ScreenPort(ExamPort):
         if current[0] is not None and current[0] != before[0]:
             return True
         if self.attempt.confirmed and (
-                len(current[3]) != len(before[3]) or current[4] != before[4]
+                current[4] != before[4]
                 or any(a is not None and b is not None and a != b for a, b in zip(current[1:3], before[1:3]))
-                or any(a and b and a != b for (a, _), (b, _) in zip(current[3], before[3]))):
+                or hand_changed([a for a, _ in before[3]], [b for b, _ in current[3]])):
             return True
         slot = self.attempt.slot
         if slot < len(current[3]) == len(before[3]):

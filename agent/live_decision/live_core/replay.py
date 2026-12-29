@@ -3,8 +3,32 @@
 from uuid import uuid4
 from contextlib import contextmanager
 
+from .hand import hand_changed
 from .choices import covers_point
 from .receipts import tap_intent, checked_job, acknowledge_tap, verify_choice_confirmation
+
+
+def route_change(source, screen, frame=None, *, bound_slot=None):
+    """Compare observed facts. An animated status icon is not a numerical change."""
+    before, now = source.observation, screen.observation
+    for field in ("turns", "attribute", "score", "stamina", "genki", "drinks"):
+        if getattr(before, field) != getattr(now, field):
+            return field
+    known = dict(before.statuses)
+    if bound_slot is not None:  # Binding a physical target, not advancing a route.
+        if (hand_changed(before.hand, now.hand) or not 0 <= bound_slot < len(now.hand)
+                or now.hand[bound_slot] is None or bound_slot not in now.playable):
+            return "hand"
+    else:
+        for field in ("hand", "playable", "available_drinks"):
+            if getattr(before, field) != getattr(now, field):
+                return field
+    if frame is not None:
+        if not now.end_available or now.rejected_score is not None:
+            return "unverified"
+        known.setdefault("good_impression_turns", frame.review)
+        known.setdefault("motivation", frame.aggressive)
+    return next((name for name, value in now.statuses if name in known and known[name] != value), None)
 
 
 class ReplayInputs:
@@ -30,7 +54,7 @@ class ReplayInputs:
             raise ValueError("只有目标意图，缺少实际出牌回执")
 
     def _verify_fixed_slot(self, point, purpose):
-        """Recheck the whole hand at the physical tap, including a selection retry."""
+        """Recheck the actual source on each tap, without requiring every neighbour."""
         pending, battle = self.pending, self.battle
         slot = pending["fixed_slot"]
         target = pending.get("physical_card")
@@ -52,10 +76,10 @@ class ReplayInputs:
                     and any(battle._hif_card_is_raised(b) for b in battle.hand_boxes(image)[0])):
                 fresh = battle.read_recorded_preview(image, slot)
             else:
-                fresh = battle.observe_live(image)
+                fresh = battle.observe_live(image, bound_slot=slot)
         if (fresh is None or fresh.observation.frame_id != battle.frame_id
-                or fresh.observation.frame_id == pending["frame"] or not battle.same_live(battle.live_screen, fresh)
-                or slot not in fresh.observation.playable or slot >= len(fresh.boxes)):
+                or fresh.observation.frame_id == pending["frame"] or slot >= len(fresh.boxes)
+                or route_change(battle.live_screen, fresh, bound_slot=slot)):
             raise ValueError("同名异定制，实时手牌或原槽位无法核实")
         if not covers_point(fresh.boxes[slot], point):
             raise ValueError("同名异定制，目标点与原槽位不符")
@@ -160,19 +184,24 @@ class ReplayInputs:
         if "job" in limit:
             steps.append(limit)
         for step in steps:
+            # A completed step has a unique job. Until that write lands,
+            # the original dispatch frame and point are our only binding.
+            job = checked_job(step["job"]) if step.get("job") is not None else None
             matches = [tap for tap in self.pending.get("taps", ())
                        if tap["phase"] == "choice" and tap["run"] == step.get("owner")
-                       and tap["frame"] == step.get("frame")
                        and tap["purpose"] == step.get("purpose", "confirm-move-limit")
-                       and tap["point"] == list(step.get("point", tap["point"]))]
+                       and (tap["job"] == job if job is not None else
+                            tap["frame"] == step.get("frame") and tap["point"] == list(step.get("point", ())))]
             if len(matches) != 1:
                 raise ValueError("选牌回执缺失或冲突，未重复派发")
-            job = checked_job(matches[0]["job"])
-            if step.get("job") is None:
-                step["job"] = job
-                self.save()
-            elif checked_job(step["job"]) != job:
+            tap = matches[0]
+            point = step.get("point", tap["point"])
+            if list(point) != tap["point"] and not all(covers_point(step.get("box"), p)
+                                                      for p in (point, tap["point"])):
                 raise ValueError("选牌回执冲突，未重复派发")
+            if job is None:
+                step["job"] = checked_job(tap["job"])
+                self.save()
 
 
 def card_identity(identity):
