@@ -19,6 +19,7 @@ from tools.task275.live_core_gallery_audit import (
     item_templates,
     rental_options,
     inconsistencies,
+    coverage_changes,
     support_coverage,
     rendered_coverage,
 )
@@ -26,6 +27,105 @@ from tools.task275.live_core_gallery_audit import (
 
 def _card(wire, art, *, grade=0, character=False):
     return dict(id=wire, assetId=art, upgradeCount=grade, isCharacterAsset=character)
+
+
+def test_compare_actual_rules_by_grade_and_level_without_treating_text_format_as_a_rule():
+    from tools.task275.live_core_gallery_audit import _rule_rows
+
+    def tables():
+        return {
+            "ProduceCard": [dict(id="a", upgradeCount=0, rarity="ProduceCardRarity_Ssr", isInitial=False)],
+            "ProduceCardCustomize": [dict(id="b", customizeCount=n, producePoint=n*10) for n in (1, 2)],
+            "ProduceCardGrowEffect": [dict(id="c", timing="turn-start")],
+            "ProduceItem": [dict(id="d", isExamEffect=True)],
+        }
+
+    runtime, candidate = tables(), tables()
+    runtime["ProduceCard"][0]["produceDescriptions"] = ["literal"]
+    candidate["ProduceCard"][0]["rarity"] = "ProduceCardRarity_SSR"
+    candidate["ProduceCardCustomize"].reverse()
+    candidate["ProduceItem"].append(dict(id="e", isExamEffect=False, assetId="alt"))
+    result = _rule_rows(runtime, candidate)
+    assert not any(t["conflicts"] for t in result.values())
+    assert result["ProduceItem"]["non_exam_only"][0]["id"] == "e"
+    candidate["ProduceCard"][0]["isInitial"] = 0
+    candidate["ProduceCardCustomize"][0]["producePoint"] += 1
+    candidate["ProduceCardGrowEffect"][0]["timing"] = "turn-end"
+    candidate["ProduceItem"][1]["isExamEffect"] = True
+    report = _rule_rows(runtime, candidate)
+    assert report["ProduceCard"]["conflicts"][0]["fields"] == ["isInitial"]
+    assert report["ProduceCardCustomize"]["conflicts"] == [{"key": ("b", 2), "fields": ["producePoint"]}]
+    assert report["ProduceCardGrowEffect"]["conflicts"][0]["fields"] == ["timing"]
+    assert report["ProduceItem"]["conflicts"] == [{"key": ("e",), "only_in": "rules"}]
+    candidate["ProduceCard"].append(candidate["ProduceCard"][0])
+    with pytest.raises(ValueError, match="Duplicate rule identity"):
+        _rule_rows(runtime, candidate)
+
+
+def test_joint_rebuild_reports_a_stale_price_and_a_missing_disabled_label(tmp_path, monkeypatch):
+    from tools import sync_skill_card_catalog
+    from tools.task275 import live_core_gallery_audit as audit
+
+    assets, candidate = tmp_path / "approved", tmp_path / "inventory"
+    active = dict(business_id=2, internal_id="a", asset_id="card", upgraded=True)
+    disabled = dict(business_id=3, internal_id=None, asset_id=None, upgraded=False)
+    for root, rows in ((assets, [active, disabled]), (candidate, [active])):
+        (root / "data").mkdir(parents=True)
+        (root / "data/skill_card_classification.json").write_text(json.dumps({"cards": rows}), encoding="utf-8")
+    (assets / "data/skill_cards.csv").write_bytes(b"1,2\r\n")
+    options = assets / "data/customizations.json"
+    options.write_bytes(b"[11]")
+
+    def rebuild(data, catalog, output, *, node, options_output):
+        output.write_bytes(b"1,2\n")
+        options_output.write_bytes(b"[12]")
+        return {"tables": {}}, [active]
+
+    monkeypatch.setattr(sync_skill_card_catalog, "sync", rebuild)
+    monkeypatch.setattr(audit, "enabled_ids", lambda *a, masked: set() if masked else {"2"})
+    originals = {key: {"by_family": {"a": ["2"]}, "unbound": []} for key in audit.GALLERIES}
+    _, skills = audit._paired_skills(assets, candidate, None, originals)
+    assert options.read_bytes() == b"[11]"
+    assert skills["changed_ids"] == ["3"]
+    assert skills["stale_files"] == ["customizations.json"]
+    problems = audit._paired_conflicts({"skills": skills, "rules": {}, "item_text": {"status": "REVIEW"},
+                                        "formation_items": {"unbound": ["7"]},
+                                        "cultivation_items": {"counts": {"unresolved": 1, "no_fixed_counter": 2}}})
+    assert set(problems) == {"paired.customizations.json", "paired.skill_identity", "paired.gallery.masked",
+                             "paired.item_text", "paired.cultivation_items.unresolved", "paired.formation_items.unbound"}
+
+
+def test_formation_art_is_counted_once_and_each_grade_still_needs_the_right_alias(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent.live_decision import idol_road_formation as formation
+    from tools.task275.live_core_gallery_audit import _formation_items
+
+    rows = [dict(id=wire, assetId="extra", libraryHidden=False, isExamEffect=True, isUpgraded=grade)
+            for wire, grade in (("one", False), ("two", True))]
+    forms = [dict(business_id=n, official_id=row["id"], asset_name="extra", plan="free", upgraded=row["isUpgraded"])
+             for n, row in enumerate(rows)]
+    keys = ["extra"]
+    mapped = {plan: {"0": "one", "1": "two"} for plan in formation.PlanType}
+    monkeypatch.setattr(formation, "_formation_memory_icon_library", lambda d, size: (SimpleNamespace(keys=keys), 0, 0))
+    monkeypatch.setattr(formation, "_arena_memory_items", lambda d: (forms, {"extra": object()}))
+    monkeypatch.setattr(formation, "_arena_memory_aliases", lambda d, plan: ({}, mapped[plan], {}))
+    report = _formation_items(tmp_path, rows)
+    assert report["shared_art"] == ["extra"] and report["shared_forms"] == 2
+    assert not report["missing_visible_exam"] and not report["unbound"]
+    mapped[formation.PlanType.LOGIC]["1"] = "one"
+    assert _formation_items(tmp_path, rows)["unbound"] == ["1"]
+    rows[0]["isUpgraded"] = True
+    assert _formation_items(tmp_path, rows)["unbound"] == ["0", "1"]
+    keys.clear()
+    assert _formation_items(tmp_path, rows)["missing_visible_exam"] == ["extra"]
+
+
+def test_offline_item_audit_uses_the_runtime_cultivation_plan_codes():
+    from tools.audit_cultivation_p_items import _PLANS as offline
+    from agent.live_decision.cultivation_maa_exam import _PLANS as active
+
+    assert offline == active
 
 
 def test_role_suffix_only_covers_declared_families_and_retains_missing_variants():
@@ -155,6 +255,41 @@ def test_reader_mismatch_does_not_hide_behind_the_archived_labels(monkeypatch):
     support["source_differences"] = {"hiro": [], "masked": ["one"]}
     support["hif11"]["missing_options"] = ["expected"]
     assert inconsistencies(report) == ["support.source_differences.masked", "support.hif11.missing_options"]
+
+
+def test_reader_role_gaps_are_not_carried_over_to_the_family_only_grid(monkeypatch):
+    from agent.production.vision import deck, prebuilt_card_art
+
+    names = {"card-hrnm": "one", "card-hmsz": "one", "other-hmsz": "hidden", "art": "two"}
+    monkeypatch.setattr(prebuilt_card_art, "gray", lambda key: (["card-hrnm", "art"], np.ones((2, 6))))
+    monkeypatch.setattr(prebuilt_card_art, "art", lambda: None)
+    monkeypatch.setattr(deck, "_grid_art_index", lambda: (["card", "art"], np.ones((2, 6))))
+    views = loaded_views(names, {"one", "two"}, None)
+    assert views["hand"]["missing_visible"] == []
+    assert views["hand"]["missing_role_keys"] == ["card-hmsz"]
+    assert views["memory_art"]["missing_role_keys"] == ["card-hmsz", "card-hrnm"]
+    assert "missing_role_keys" not in views["grid"]
+
+
+def test_coverage_changes_show_equal_count_swaps_without_assuming_old_report_coverage():
+    icons = {key: {"missing_visible": []} for key in ("hiro_items", "gkh_items", "hiro_drinks", "gkh_drinks")}
+
+    def snapshot(key):
+        return dict(**icons, support={"missing_ids": [key]}, readers={"hand": {"missing_visible": []}},
+                    gkh={"hand": {"by_family": {key: ["2"]}, "unbound": []}},
+                    paired={"item_text": {"missing_ids": []}, "cultivation_items": {"review": {}}})
+
+    a, b = snapshot("old"), snapshot("new")
+    b["readers"]["hand"]["missing_role_keys"] = ["new-hrnm"]
+    a["paired"]["cultivation_items"]["review"]["local_text_conflicts"] = [123]
+    delta = coverage_changes(a, b)
+    assert delta["not_compared"] == ["readers.hand.missing_role_keys"]
+    assert delta["changes"] == {
+        "support.missing_ids": {"added": ["new"], "removed": ["old"]},
+        "gkh.hand.bindings": {"added": [("new", "2")], "removed": [("old", "2")]},
+        "cultivation_items.local_text_conflicts": {"added": [], "removed": [123]},
+    }
+    assert coverage_changes(b, b) == {"changes": {}, "not_compared": []}
 
 
 def _tile(level):

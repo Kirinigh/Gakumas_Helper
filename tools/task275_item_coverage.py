@@ -61,6 +61,13 @@ APPROVED_GALLERIES = {
         "+gakumas-tools@59bc132a514675c8010f5ba91fee9476cdc937f5+published-ui-crops-v1",
         "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B",
     ),
+    # p_item_production_source_published_ui_20261227.json retained all
+    # 466 original PNGs and added 534..537. This is still an offline audit.
+    "466 inherited reference PNGs and four published UI crops": (
+        "base-gallery-sha256@DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B"
+        "+gakumas-tools@b226d4f6faeddf897c63855c92736521ea3a0b3a+published-ui-crops-v1",
+        "489D974ADE03F224AC0700E7742F0F9586B964AB8B7C4ED42B94FEA1F8D95CA7",
+    ),
 }
 
 

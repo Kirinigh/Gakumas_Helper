@@ -115,10 +115,11 @@ def render_archive() -> Path | None:
 
 
 def extra_paths(stock_names: list[str] | None = None) -> list[Path]:
-    """补图只能添加新名称，保留基准库的同名原图。"""
+    """卡面专用的补图供手牌、附魔、回忆读取，不进入牌组小格的候选。"""
     try:
-        directory = assets.source().game_data_extra('skill_cards')
-        if directory is None:
+        source = assets.source()
+        folders = source.game_data_extra('skill_cards'), source.game_data_extra('skill_card_art')
+        if not any(folders):
             return []
         if stock_names is None:
             index = _load(None)
@@ -126,7 +127,13 @@ def extra_paths(stock_names: list[str] | None = None) -> list[Path]:
                 return []
             stock_names = index[0]
         occupied = set(stock_names)
-        return sorted(p for p in directory.glob('*.png') if p.stem not in occupied and p.is_file())
+        supplements = {}
+        for directory in folders:
+            if directory is not None:
+                for path in directory.glob('*.png'):
+                    if path.stem not in occupied and path.is_file():
+                        supplements.setdefault(path.stem, path)
+        return sorted(supplements.values(), key=lambda path: path.name)
     except OSError as exc:
         _log.warning('卡面补图不可读，%s', exc)
         return []
@@ -203,3 +210,21 @@ def gray(key: str):
 
 def art():
     return _expanded('memory')
+
+
+def other_views(active):
+    """Read explicitly staged crops only for exact existing illustrations."""
+    folder = assets.source().game_data_extra('skill_card_views')
+    if not folder:
+        return {}
+    labels = set(active)
+    paths = sorted(file for file in folder.glob('*.png') if file.stem in labels)
+    return {name: image for name, image in images(paths) if image.shape == (256, 256, 3)}
+
+
+def colour_views(extra):
+    """Additional poses corroborate a label without creating another skill."""
+    primary = art()
+    if primary is None or not extra:
+        return primary
+    return merge(*primary, list(extra), [_feature('memory', img) for img in extra.values()])

@@ -4,6 +4,12 @@ Run with python -m tools.task275.live_core_gallery_audit --assets assets.
 Only the exact master ID, art key and grade join a GKH reference to a card.
 Use --support-source with the original support PNG folder to compare all
 three views by key. The report does not enable or transfer any references.
+Use --paired-candidate with a staged recognition inventory to also rebuild
+skill and customization tables in a temporary folder, compare native rules,
+and verify P-item text, artwork and identities. Use --rules-node when the
+matching GKArenaTool runtime/node is staged separately.
+Use --previous with a saved JSON report to list per-reader ID changes.
+This comparison never changes the current report's --check outcome.
 """
 
 import json
@@ -147,15 +153,19 @@ def loaded_views(names, visible, rendered):
     """Static labels survive an incompatible master pointer. Check real consumers too."""
     from agent.production.vision import deck, prebuilt_card_art
 
+    roles = {key for key, wire in names.items() if wire in visible and deck.base_asset(key) != key}
+
     def summarize(view, *, by_base=False):
-        if view is None:
-            return {"labels": 0, "families": 0, "missing_visible": sorted(visible)}
-        labels, matrix = view
+        labels, matrix = view if view is not None else ([], [])
         if len(labels) != len(matrix):
             raise ValueError("Loaded gallery has inconsistent labels")
         binding = {deck.base_asset(k): v for k, v in names.items()} if by_base else names
         families = {binding[key] for key in labels if key in binding}
-        return {"labels": len(labels), "families": len(families), "missing_visible": sorted(visible - families)}
+        result = {"labels": len(labels), "families": len(families), "missing_visible": sorted(visible - families)}
+        # The grid reader strips role suffixes before returning its labels.
+        if not by_base:
+            result["missing_role_keys"] = sorted(roles.difference(labels))
+        return result
 
     return {
         "hand": summarize(prebuilt_card_art.gray("hand")),
@@ -164,6 +174,40 @@ def loaded_views(names, visible, rendered):
         "memory_rendered": summarize(rendered),
         "grid": summarize(deck._grid_art_index(), by_base=True),
     }
+
+
+def _coverage_sets(report):
+    """Use consumer IDs, not totals. Don't treat absent checks in older reports as empty sets."""
+    groups = {"support.missing_ids": set(report["support"]["missing_ids"])}
+    for name, reader in report["readers"].items():
+        for field in ("missing_visible", "missing_role_keys"):
+            if field in reader:
+                groups[f"readers.{name}.{field}"] = set(reader[field])
+    for name, view in report["gkh"].items():
+        groups[f"gkh.{name}.bindings"] = {(wire, key) for wire, keys in view["by_family"].items() for key in keys}
+        groups[f"gkh.{name}.unbound"] = set(view["unbound"])
+    for name in ("hiro_items", "gkh_items", "hiro_drinks", "gkh_drinks"):
+        groups[name + ".missing_visible"] = set(report[name]["missing_visible"])
+    if "paired" in report:
+        paired = report["paired"]
+        groups["item_text.missing_ids"] = set(paired["item_text"]["missing_ids"])
+        if "formation_items" in paired:
+            groups["formation_items.missing_visible_exam"] = set(paired["formation_items"]["missing_visible_exam"])
+            groups["formation_items.unbound"] = set(paired["formation_items"]["unbound"])
+        review = paired["cultivation_items"]["review"]
+        for name in ("missing_master", "unresolved", "text_identity_conflicts", "local_without_body",
+                     "local_text_conflicts", "owned_counter_only", "no_fixed_counter", "multiple_schedules"):
+            groups["cultivation_items." + name] = set(review.get(name, ()))
+    return groups
+
+
+def coverage_changes(previous, current):
+    before, after = _coverage_sets(previous), _coverage_sets(current)
+    changes = {}
+    for key in sorted(before.keys() & after.keys()):
+        if before[key] != after[key]:
+            changes[key] = {"added": sorted(after[key] - before[key]), "removed": sorted(before[key] - after[key])}
+    return {"changes": changes, "not_compared": sorted(before.keys() ^ after.keys())}
 
 
 def inconsistencies(report):
@@ -184,6 +228,8 @@ def inconsistencies(report):
         if (not record["covered"] or record["sources"]["declared_without_pixels"]
                 or any(record["sources"]["unusable_by_size"].values())):
             failed.append(group + ".sources")
+    if "paired" in report:
+        failed.extend(_paired_conflicts(report["paired"]))
     return failed
 
 
@@ -339,7 +385,151 @@ def _drink_keys(directory, pack):
             if (directory / f"{key}.png").is_file() or name in available}
 
 
-def audit(assets, display=None, *, support_source=None):
+def _rule_rows(mounted, rules):
+    """Compare the same rule fields while preserving the two text representations."""
+    results = {}
+    for name, fields in (("ProduceCard", ("id", "upgradeCount")), ("ProduceCardCustomize", ("id", "customizeCount")),
+                         ("ProduceCardGrowEffect", ("id",)), ("ProduceItem", ("id",))):
+        def index(rows):
+            by_key = {tuple(row[field] for field in fields): row for row in rows}
+            if len(rows) != len(by_key):
+                raise ValueError(f"Duplicate rule identity in {name}")
+            return by_key
+
+        here, there = index(mounted[name]), index(rules[name])
+        changes = []
+        separate = []
+        common = here.keys() & there.keys()
+        for key in sorted(here.keys() ^ there.keys()):
+            side, row = ("mounted", here[key]) if key in here else ("rules", there[key])
+            if name == "ProduceItem" and row.get("isExamEffect") is False:
+                separate.append({"only_in": side, "id": row["id"], "asset": row.get("assetId"),
+                                 "support": row.get("originSupportCardId")})
+            else:
+                changes.append({"key": key, "only_in": side})
+        for key in sorted(common):
+            a, b = here[key], there[key]
+            different = []
+            for field in sorted(a.keys() | b.keys()):
+                # The engine projection omits the original paragraphs. The
+                # separate text audit renders them from the mounted master.
+                if field == "produceDescriptions" and field not in b:
+                    continue
+                x, y = a.get(field), b.get(field)
+                if field == "rarity" and isinstance(x, str) and isinstance(y, str):
+                    x, y = x.upper(), y.upper()
+                if field not in a or field not in b or type(x) is not type(y) or x != y:
+                    different.append(field)
+            if different:
+                changes.append({"key": key, "fields": different})
+        results[name] = {"common": len(common), "conflicts": changes, "non_exam_only": separate}
+    return results
+
+
+def _paired_skills(assets, candidate, node, original):
+    from tempfile import TemporaryDirectory
+
+    from tools.sync_skill_card_catalog import sync
+
+    catalog = candidate / "assets/arena-winrate/node_modules/gakumas-data/json"
+    data = assets / "data"
+    node = node or candidate / "assets/arena-gka/data/runtime/node"
+    with TemporaryDirectory() as work:
+        csv, options = Path(work) / "skill_cards.csv", Path(work) / "customizations.json"
+        rules, current = sync(data, catalog, csv, node=node, options_output=options)
+        stale = [p.name for p in (csv, options) if p.read_text("utf-8-sig") != (data / p.name).read_text("utf-8-sig")]
+        option_count = len(json.loads(options.read_bytes()))
+    forms = json.loads((candidate / "data/skill_card_classification.json").read_bytes())["cards"]
+    local = json.loads((data / "skill_card_classification.json").read_bytes())["cards"]
+    expected = {str(row["business_id"]) for row in current}
+    indexed = {str(row["business_id"]): row for row in forms}
+    if len(indexed) != len(forms):
+        raise ValueError("Duplicate skill classification")
+    fields = ("business_id", "internal_id", "asset_id", "upgraded", "name", "plan")
+    changed = {key for key, row in indexed.items() if row.get("internal_id") or row.get("asset_id")} ^ expected
+    changed.update(indexed.keys() ^ {str(row["business_id"]) for row in local})
+    for row in local:
+        cid = str(row["business_id"])
+        other = indexed.get(cid, {})
+        if any(type(row.get(k)) is not type(other.get(k)) or row.get(k) != other.get(k) for k in fields):
+            changed.add(cid)
+    views = {}
+    for key, relative in GALLERIES.items():
+        incoming = enabled_ids(candidate / "resource/base/model" / relative, forms, masked=key == "masked")
+        active = {cid for ids in original[key]["by_family"].values() for cid in ids}
+        views[key] = {"incoming_difference": sorted(expected ^ incoming),
+                      "mounted_difference": sorted(expected ^ active), "unbound": original[key]["unbound"]}
+    result = {"enabled": len(expected), "disabled": len(local) - len(expected),
+              "customizations": option_count, "stale_files": stale,
+              "changed_ids": sorted(changed), "views": views}
+    return rules["tables"], result
+
+
+def _formation_items(assets, rows):
+    """The formation slot reader can use additional artwork absent from the HUD."""
+    from agent.live_decision import idol_road_formation as formation
+    from agent.live_decision.high_score.contracts import PlanType
+
+    directory = assets / "data/hif_item_icons"
+    library, _, _ = formation._formation_memory_icon_library(directory, 44)
+    loaded = set(library.keys)
+    extra, images = formation._arena_memory_items(directory)
+    aliases = {plan.value.lower(): formation._arena_memory_aliases(directory, plan)[1] for plan in PlanType}
+    master = {row["id"]: row for row in rows}
+    unbound = []
+    for row in extra:
+        key, wire, art = str(row["business_id"]), row["official_id"], row["asset_name"]
+        targets = aliases.values() if row["plan"] == "free" else (aliases.get(row["plan"], {}),)
+        official = master.get(wire, {})
+        if (art not in loaded or art not in images or official.get("assetId") != art
+                or official.get("isUpgraded") is not row["upgraded"]
+                or any(mapping.get(key) != wire for mapping in targets)):
+            unbound.append(key)
+    return {**icon_coverage(rows, loaded), "loaded": len(loaded), "shared_art": sorted(images.keys() & loaded),
+            "shared_forms": len(extra), "unbound": sorted(unbound)}
+
+
+def _paired(assets, candidate, node, original):
+    from tools.audit_p_item_text import audit_p_item_text
+    from tools.task275_item_coverage import build_recognition_asset_report
+    from tools.audit_cultivation_p_items import audit as cultivation_items
+
+    tables, skills = _paired_skills(assets, candidate, node, original)
+    data = read_master_tables("ProduceCard", "ProduceCardCustomize", "ProduceCardGrowEffect", "ProduceItem",
+                              "ProduceDescriptionLabel", "ProduceDescriptionSwap", "IdolCard", "SupportCard")
+    rules = _rule_rows(data, tables)
+    text = audit_p_item_text(candidate, assets, native_tables=data)
+    items = build_recognition_asset_report(p_items_path=assets / "data/p_items.csv",
+                                           asset_root=candidate / "resource/base/model/embedding/p_item_reference")
+    # Paths differ between inline and compact inventories even for identical data.
+    legacy = {key: value for key, value in items.items() if key not in ("manifest", "gallery")}
+    return {"skills": skills, "rules": rules, "item_text": text, "legacy_items": legacy,
+            "formation_items": _formation_items(assets.resolve(), data["ProduceItem"]),
+            "cultivation_items": cultivation_items(assets.resolve())}
+
+
+def _paired_conflicts(paired):
+    skills = paired["skills"]
+    failures = ["paired.rules." + table for table, result in paired["rules"].items() if result["conflicts"]]
+    failures.extend("paired." + path for path in skills["stale_files"])
+    if skills["changed_ids"]:
+        failures.append("paired.skill_identity")
+    for key, views in skills["views"].items():
+        if any(views.values()):
+            failures.append("paired.gallery." + key)
+    if paired["item_text"]["status"] != "PASS":
+        failures.append("paired.item_text")
+    if paired["formation_items"]["unbound"]:
+        failures.append("paired.formation_items.unbound")
+    # Body-text exceptions in the frozen CSV remain visible in the
+    # cultivation report. Only the reader's actual errors fail this check.
+    for reason in ("unresolved", "text_identity_conflicts"):
+        if paired["cultivation_items"]["counts"].get(reason):
+            failures.append("paired.cultivation_items." + reason)
+    return failures
+
+
+def audit(assets, display=None, *, support_source=None, candidate=None, rules_node=None):
     from agent.production.vision import card_icon_render
     from agent.route.chinai77_policy import IDOL
 
@@ -383,6 +573,8 @@ def audit(assets, display=None, *, support_source=None):
     for group, folder in (("hiro_items", packs / "icons/pitem"), ("gkh_items", assets / "data/hif_item_icons")):
         keys, sources = item_templates(folder, hud=group == "gkh_items")
         output[group] = {**icon_coverage(data["ProduceItem"], keys), "sources": sources}
+    if candidate is not None:
+        output["paired"] = _paired(assets, candidate, rules_node, output["gkh"])
     output["inconsistencies"] = inconsistencies(output)
     return output
 
@@ -393,8 +585,16 @@ if __name__ == "__main__":
     parser.add_argument("--display", type=Path, help="Optional complete 72px formation display gallery")
     parser.add_argument("--support-source", type=Path, help="Original support PNG directory, compared in memory only")
     parser.add_argument("--check", action="store_true", help="Exit nonzero on unusable readers or inconsistent references")
+    parser.add_argument("--paired-candidate", type=Path, help="Matching staged GKH recognition inventory")
+    parser.add_argument("--rules-node", type=Path, help="Optional separate GKArenaTool data/runtime/node directory")
+    parser.add_argument("--previous", type=Path, help="Compare IDs with a previous JSON report from this tool")
     args = parser.parse_args()
-    report = audit(args.assets, args.display, support_source=args.support_source)
+    if args.rules_node and not args.paired_candidate:
+        parser.error("--rules-node requires --paired-candidate")
+    report = audit(args.assets, args.display, support_source=args.support_source,
+                   candidate=args.paired_candidate, rules_node=args.rules_node)
+    if args.previous:
+        report["coverage_changes"] = coverage_changes(json.loads(args.previous.read_bytes()), report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if args.check and report["inconsistencies"]:
         raise SystemExit(1)

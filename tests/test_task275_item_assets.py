@@ -35,13 +35,13 @@ class Task275ItemAssetAuditTests(unittest.TestCase):
         )
         self.assertFalse(asset["runtime_ready"])
         self.assertFalse(asset["non_produce_domain_exact_match"])
-        self.assertEqual(asset["gallery_business_id_count"], 466)
+        self.assertEqual(asset["gallery_business_id_count"], 470)
         self.assertEqual(asset["non_produce_business_id_count"], 422)
         self.assertEqual(asset["missing_non_produce_item_ids"], [])
-        self.assertEqual(len(asset["unknown_gallery_item_ids"]), 44)
+        self.assertEqual(len(asset["unknown_gallery_item_ids"]), 48)
         self.assertEqual(
-            asset["unknown_gallery_item_ids"][-10:],
-            ["520", "521", "522", "523", "526", "527", "528", "529", "530", "531"],
+            asset["unknown_gallery_item_ids"][-14:],
+            ["520", "521", "522", "523", "526", "527", "528", "529", "530", "531", "534", "535", "536", "537"],
         )
         self.assertIn("reference_and_semantic_business_id_sets_disagree", asset["runtime_blockers"])
         self.assertEqual(asset["stage_business_id_count"], 370)

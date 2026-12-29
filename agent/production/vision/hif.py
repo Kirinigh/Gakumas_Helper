@@ -199,7 +199,7 @@ def _card_from_name(text, art_top):
 
 
 def _match_shifted(img, x1, y1, x2, y2):
-    from .card_art import match_card_art
+    from .card_art import supported, match_card_art
 
     def read(offset):
         dx, dy = offset
@@ -207,11 +207,24 @@ def _match_shifted(img, x1, y1, x2, y2):
 
     # Keep the measured offset on ties and avoid computing it twice.
     anchor = (-3, -8)
+    best_offset = anchor
     best = read(anchor)
-    if best[0][1] < ART_SURE:
+    # A moderately strong neighbour can win at the nominal offset. Only a
+    # near-exact displaced crop may override an already accepted reading.
+    floor = best[0][1]
+    if floor < .85:
         for offset in ART_SHIFTS:
-            if offset != anchor and (ranking := read(offset))[0][1] > best[0][1]:
+            if offset == anchor:
+                continue
+            ranking = read(offset)
+            if ranking[0][1] > best[0][1] and (floor < ART_SURE or ranking[0][1] >= .95):
                 best = ranking
+                best_offset = offset
+    # Verify the winning crop itself, without advancing to a weaker name.
+    if best[0][1] >= ART_SURE:
+        dx, dy = best_offset
+        if not supported(best[0][0], img[y1 + dy:y2 + dy, x1 + dx:x2 + dx]):
+            return [('', 0.)]
     return best
 
 

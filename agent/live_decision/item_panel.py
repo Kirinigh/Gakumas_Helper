@@ -9,7 +9,7 @@ import math
 import time
 from types import SimpleNamespace
 from itertools import count
-from dataclasses import asdict, dataclass
+from dataclasses import field, asdict, replace, dataclass
 
 import cv2
 import numpy as np
@@ -31,6 +31,7 @@ class ItemDescriptionRow:
     remaining: 'ItemRemainingCounter | None'
     use_limit: int | None
     confidence: float
+    observed_body: str | None = field(default=None, kw_only=True)
 
     @property
     def content_key(self):
@@ -122,6 +123,8 @@ def join_item_description_pages(pages, *, complete=True):
                 raise ValueError('complete item row is outside the header sequence')
             if key in resolved and resolved[key].content_key != row.content_key:
                 raise ValueError('item description complete readings disagree')
+            if key in resolved and resolved[key].observed_body != row.observed_body:
+                row = replace(row, observed_body=None)
             resolved[key] = row
     if complete and any(key not in resolved for key in keys):
         raise ValueError('item description has headers without complete readings')
@@ -131,9 +134,9 @@ def join_item_description_pages(pages, *, complete=True):
 def resolve_item_descriptions(pages, metadata, compiled_catalog, *, plan):
     """Resolve observed complete names and counts against the fixed catalog.
 
-    Same-name upgrade variants remain ambiguous; no nearest-name or artwork
-    fallback supplies an identity. Multiple schedules need a separate count
-    interpretation and are rejected by this first adapter.
+    A missing or ambiguous local title needs the complete, independently
+    bound official title and body. Multiple schedules still require a
+    separate count interpretation.
     """
     if plan not in ('sense','logic','anomaly'):
         raise ValueError('item description plan is unknown')
@@ -143,6 +146,10 @@ def resolve_item_descriptions(pages, metadata, compiled_catalog, *, plan):
     result = []
     for row in rows:
         matched = [item for item in candidates if _normalize_status_text(item['name'])==row.name]
+        if row.observed_body and not isinstance(row, OpeningOnlyItemDescriptionRow):
+            from .item_catalog import resolve_detail_alias
+
+            matched = resolve_detail_alias(row, candidates, compiled_catalog, plan, matched)
         if len(matched)!=1:
             raise ValueError('item description catalog identity is missing or ambiguous: '+row.name)
         item = matched[0]
@@ -164,12 +171,25 @@ def resolve_item_descriptions(pages, metadata, compiled_catalog, *, plan):
         if (definition is None or len(definition.persistent_effects)!=1
                 or definition.persistent_effects[0].schedule_limit!=row.use_limit):
             raise ValueError('item description count has no matching compiled schedule: '+row.name)
-        if item.get('upgraded') not in ('TRUE','FALSE') or not 0<=row.remaining.value<=row.use_limit:
+        if (item.get('upgraded') not in ('TRUE','FALSE') or row.remaining is None
+                or type(row.remaining.value) is not int or type(row.use_limit) is not int
+                or not 0 <= row.remaining.value <= row.use_limit):
             raise ValueError('item description upgrade or remaining count is invalid')
         result.append(dict(item_id=item['id'],name=row.name,upgraded=item['upgraded']=='TRUE',
                            remaining_uses=row.remaining.value,use_limit=row.use_limit,
                            confidence=row.confidence,definition_effect_index=0))
     return tuple(result)
+
+
+def _body_lines(body):
+    lines = []
+    for row in sorted(body, key=lambda item: item.box[1]+item.box[3]/2):
+        center = row.box[1]+row.box[3]/2
+        if not lines or abs(center-lines[-1][0]) > 12:
+            lines.append((center, [row]))
+        else:
+            lines[-1][1].append(row)
+    return lines
 
 
 def _read_opening_only_item(context, image, box, name, text):
@@ -199,15 +219,8 @@ def _read_opening_only_item(context, image, box, name, text):
     body = [row for row in text if _inside({'box': tuple(row.box)}, (x+15, y+110, w-42, h-120))]
     if not body or any(not math.isfinite(row.score) or row.score < .95 for row in body):
         raise ValueError('opening-only item full body confidence is insufficient')
-    lines = []
-    for row in sorted(body, key=lambda item: item.box[1]+item.box[3]/2):
-        center = row.box[1]+row.box[3]/2
-        if not lines or abs(center-lines[-1][0]) > 12:
-            lines.append((center, [row]))
-        else:
-            lines[-1][1].append(row)
     description = ''
-    for _, group in lines:
+    for _, group in _body_lines(body):
         for row in sorted(group, key=lambda item: item.box[0]):
             value = _normalize_status_text(row.text)
             left, top, width, height = row.box
@@ -281,8 +294,8 @@ def read_item_description(context, image, *, text_rows=None, allow_unscrolled=Fa
         if len(names) == 1 and _normalize_status_text(names[0].text) == 'H.I.F応援棒(緑)':
             rows.append(_read_opening_only_item(context, image, box, names[0], text))
             continue
-        limits = [r for r in text if _inside({'box': tuple(r.box)}, (x+15,y+110,w-42,h-120))
-                  and ('試験' in r.text or 'ステージ内' in r.text)]
+        body = [r for r in text if _inside({'box': tuple(r.box)}, (x+15,y+110,w-42,h-120))]
+        limits = [r for r in body if '試験' in r.text or 'ステージ内' in r.text]
         if len(names) != 1 or len(limits) != 1:
             raise ValueError('item description name or limit is missing or ambiguous')
         if not math.isfinite(names[0].score) or names[0].score < .95:
@@ -294,8 +307,12 @@ def read_item_description(context, image, *, text_rows=None, allow_unscrolled=Fa
         if semantics is None or semantics[0] != '試験・ステージ内':
             raise ValueError('item description stage-use limit is incomplete')
         counter = read_explicit_item_counter(context, image, (x+60,y+5,45,50), use_limit=semantics[1])
+        literal = None
+        if all(.95 <= r.score <= 1 for r in body):
+            literal = ''.join(_normalize_status_text(r.text) for _, line in _body_lines(body)
+                              for r in sorted(line, key=lambda part: part.box[0]))
         rows.append(ItemDescriptionRow(box, _normalize_status_text(names[0].text), counter,
-                                      semantics[1], min(names[0].score,limit_confidence,counter.confidence)))
+                                      semantics[1], min(names[0].score,limit_confidence,counter.confidence), observed_body=literal))
     # Keep clipped rows only as continuity evidence. Complete field reading
     # above remains mandatory before a final item can be emitted.
     mask = (image[20:738,39:681].min(axis=2)>=250).astype(np.uint8)
@@ -909,7 +926,14 @@ def item_panel_consensus(pages):
                 or any(max(abs(x-y) for x,y in zip(a.box,b.box))>2
                        for a,b in zip(page.rows,pages[0].rows))):
             raise ValueError('item overview geometry has not settled')
-    return pages[len(pages)//2]
+    selected = pages[len(pages)//2]
+    if isinstance(selected, ItemDescriptionPage):
+        # A title and counter can remain useful even if a body glyph was
+        # unclear. Never splice one frame's effect into another frame.
+        rows = tuple(row if all(page.rows[i].observed_body == row.observed_body for page in pages)
+                     else replace(row, observed_body=None) for i, row in enumerate(selected.rows))
+        return replace(selected, rows=rows)
+    return selected
 
 
 def item_panel_stable_geometry(images, *, expected_thumb_height=None):

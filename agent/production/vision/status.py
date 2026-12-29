@@ -142,32 +142,46 @@ def _inner(bgr):
 
 @cache
 def _card_index():
+    from . import memory_icons
     from .assets import card_art_dir
+    from .enchant_art import Sides
 
     folder = card_art_dir()
     if folder is None:
-        from .prebuilt_card_art import gray
+        from .prebuilt_card_art import gray, other_views, colour_views
 
-        return gray('enchant') or ([], np.empty((0, 576), np.float32))
-    vectors = {}
+        packed = gray('enchant')
+        if packed is None:
+            return [], np.empty((0, 576), np.float32), None
+        labels, matrix = packed
+        # Keep the side samples and centre rows in the same cache generation.
+        return labels, matrix, Sides.build(labels, colour_views(other_views(labels)))
+    vectors, colors = {}, []
     for path in sorted(folder.glob('*.png')):
         image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         if image is not None:
             h, w = image.shape[:2]
             side = min(h, w)
             x, y = (w - side) // 2, (h - side) // 2
-            vectors[path.stem] = _norm(_inner(image[y:y + side, x:x + side]))
-    return list(vectors), np.asarray(list(vectors.values()), np.float32)
+            square = image[y:y + side, x:x + side]
+            vectors[path.stem] = _norm(_inner(square))
+            colors.append(memory_icons._art_feat(square, 0))
+    names = list(vectors)
+    sides = Sides.build(names, (names, np.stack(colors))) if names else None
+    return names, np.asarray(list(vectors.values()), np.float32), sides
 
 
-def match_enchant_card(img, k):
-    keys, matrix = _card_index()
+def match_enchant_card(img, k, *, strong_only=False):
+    keys, matrix, sides = _card_index()
     if not keys:
         return 0., ''
     queries = [_norm(_inner(_slot(img, k, half, dy))) for half, dy in product((24, 26, 28), (-3, 0, 3))]
     scores = (matrix @ np.stack(queries, axis=1)).max(axis=1)
     best = scores.argmax()
-    return float(scores[best]), keys[best]
+    if sides is None:
+        return (0., '') if strong_only else (float(scores[best]), keys[best])
+    return sides.match(lambda half, dy: _slot(img, k, half, dy), keys[best], float(scores[best]),
+                       strong_only=strong_only)
 
 
 def _card_from_asset(key):
@@ -259,14 +273,26 @@ def _identify(img, k, faint):
     patch = _slot(img, k)
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
     blue = cv2.inRange(hsv, *BLUE).mean() >= .08 * 255
+    ambiguous = None
     if blue or _red_mask(hsv).mean() >= RED_MIN_RATIO:
         ranked = _split_pair(patch, match_status_icon(patch))
         if row := _status(k, ranked, debuff=not blue):
-            return row
-    score, asset = match_enchant_card(img, k)
+            if row['score'] >= .72 or not row.get('alternatives'):
+                return row
+            ambiguous = row
+    if ambiguous:
+        # A blue illustration can barely match two white glyphs. Keep
+        # the status unless the unbadged artwork identifies a known card.
+        score, asset = match_enchant_card(img, k, strong_only=True)
+        if score < .95 or not asset:
+            return ambiguous
+    else:
+        score, asset = match_enchant_card(img, k)
     if blue and score < .75:
         return dict(slot=k, kind='status', key=None, score=round(ranked[0][0], 3), candidates=[key for _, key in ranked])
     card = _card_from_asset(asset) if asset and (blue or score >= (.7 if faint else .6)) else None
+    if ambiguous and card is None:
+        return ambiguous
     if not blue and card is None:
         if row := _status(k, match_status_icon(patch), inactive=True):
             return row

@@ -3,22 +3,24 @@
 import math
 import time
 import logging
-from functools import lru_cache
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
-if __package__.startswith('agent.'):
-    from agent.p_item_recognition.icons import highpass, icon_templates
-    from agent.p_item_recognition.identity import item_crosswalk
-else:
-    from p_item_recognition.icons import highpass, icon_templates
-    from p_item_recognition.identity import item_crosswalk
+try:
+    from agent.p_item_recognition.icons import highpass
+    from agent.live_decision.item_assets import ItemHudCatalogCoverageError as ItemHudCatalogCoverageError
+    from agent.live_decision.item_assets import load_hud_references
+except ModuleNotFoundError:
+    from p_item_recognition.icons import highpass
+    from live_decision.item_assets import ItemHudCatalogCoverageError as ItemHudCatalogCoverageError
+    from live_decision.item_assets import load_hud_references
 
 from .inventory import _inventory_ocr
 from .item_panel import resolve_item_descriptions, observe_item_description_transaction
 from .status_panel import StatusInspectionError, _normalize_status_text
+from .item_matching import shortlist, recover_badged_icon
 from .hif_capture_adapter import captured_at as frame_captured_at
 
 
@@ -37,14 +39,12 @@ COMPACT = ArchivedLayout(5, 647, 52, 55.8)
 HAJIME_LESSON_LAYOUTS = (ArchivedLayout(4, 634, 66, 69.33, 232), ArchivedLayout(5, 647, 52, 55.8, 232))
 
 
-class ItemHudCatalogCoverageError(ValueError):
-    """The icon index does not cover the requested item catalog."""
-
-
 def rank_icons(image, references, left, top, size):
     pad = 4
     search = highpass(image[top-pad:top+size+pad, left-pad:left+size+pad])
     scores = []
+    if size in (REGULAR.icon_size, COMPACT.icon_size):
+        references = shortlist(search, references, size)
     for asset, template, mask in references:
         values = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED, mask=mask)
         values[~np.isfinite(values)] = -1
@@ -147,10 +147,14 @@ def observe_frame(context, frame, layout, references, crosswalk):
         badge = read_badge(context, frame, gray, layout.top + 2 + shift)
         unbadged = badge["value"] is None and badge.get("edge_support", 99) <= 4 and not badge.get("reads")
         asset = _confirmed_icon(frame, references[layout.icon_size], ranked, unbadged=unbadged)
-        ids = crosswalk.get(asset or first, ())
+        if not asset and 0 < score < .50 and badge["value"] is not None:
+            recovered = recover_badged_icon(frame, references[layout.icon_size], layout.left, layout.top + shift, layout.icon_size)
+            if recovered:
+                asset, box = recovered
+        ids = list(crosswalk.get(asset or first, ()))
         # A colour corroboration may locate the artwork, but the direct
         # inventory path still needs its original margin and counter.
-        artwork_only = asset is not None and score - second < .15
+        artwork_only = asset is not None and (score < .50 or score - second < .15)
         item_id = ids[0] if asset and not artwork_only and len(ids) == 1 else None
         rows.append(dict(slot=ordinal + 1, slot_evidence=asset is not None or badge["value"] is not None,
             icon_box=box, top_assets=ranked, candidates=ids, accepted_asset=asset,
@@ -158,11 +162,18 @@ def observe_frame(context, frame, layout, references, crosswalk):
     return rows
 
 
-def read_bound_item_uses(context, frame, directory, limited, *, layouts=(REGULAR, COMPACT)):
+def read_bound_item_uses(context, frame, directory, limited, *, layouts=(REGULAR, COMPACT), cultivation=False):
     """Read numeric badges only on artwork already bound to the loadout."""
     if not limited or getattr(frame, 'shape', ()) != (1280, 720, 3):
         return {}
-    references, crosswalk = load_hud_references(directory, frozenset())
+    if cultivation:
+        from .item_catalog import check_cultivation_gallery
+
+        check_cultivation_gallery(directory)
+    # A reload may have removed one of two local grades between turns.
+    # Never let the remaining grade inherit the missing one's counter.
+    required = frozenset(key for key in limited if key.isdecimal()) if cultivation else frozenset()
+    references, crosswalk = load_hud_references(directory, required)
     assets = {asset: keys for asset, ids in crosswalk.items() if len(keys := limited.intersection(ids)) == 1}
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     counts = {}
@@ -179,44 +190,24 @@ def read_bound_item_uses(context, frame, directory, limited, *, layouts=(REGULAR
             shift = round(layout.pitch * ordinal)
             ranked = rank_icons(frame, templates, layout.left, layout.top + shift, layout.icon_size)
             asset = _confirmed_icon(frame, gallery, ranked, bound=True)
+            if cultivation and not asset and 0 < ranked[0][0] < .50:
+                recovered = recover_badged_icon(frame, gallery, layout.left, layout.top + shift, layout.icon_size)
+                if recovered:
+                    asset, _ = recovered
             if asset not in assets:
                 continue
             value = read_badge(context, frame, gray, layout.top + 2 + shift)['value']
             if value is not None:
                 item, = assets[asset]
                 counts.setdefault(item, set()).add(value)
-    return {item: values.pop() for item, values in counts.items() if len(values) == 1}
+    result = {item: values.pop() for item, values in counts.items() if len(values) == 1}
+    if cultivation:
+        missing = (limited - required).difference(*crosswalk.values())
+        if missing:
+            from .item_supplements import read_supplemental_uses
 
-
-@lru_cache(maxsize=2)
-def _hud_source(directory):
-    """Share the same pixels across scene-specific catalog coverage checks."""
-    crosswalk = {}
-    mapped_ids = set()
-    for entry in item_crosswalk(directory):
-        item_id, asset = str(entry["business_id"]), entry["asset_name"]
-        mapped_ids.add(item_id)
-        crosswalk.setdefault(asset, []).append(item_id)
-
-    @lru_cache(maxsize=3)
-    def views(sizes):
-        references = icon_templates(directory, sizes)
-        if any(not crosswalk.keys() <= templates.by_asset.keys() for templates in references.values()):
-            raise ValueError("Live item icon source is incomplete")
-        return references, crosswalk
-
-    return mapped_ids, views
-
-
-def load_hud_references(directory, required_ids, sizes=(REGULAR.icon_size, COMPACT.icon_size)):
-    """Read the Live icon source, including produce items and shared art."""
-    mapped_ids, views = _hud_source(directory)
-    if not required_ids <= mapped_ids:
-        raise ItemHudCatalogCoverageError("Live item crosswalk does not cover the current stage catalog")
-    return views(sizes)
-
-
-load_hud_references.cache_clear = _hud_source.cache_clear
+            result.update(read_supplemental_uses(context, frame, directory, missing, layouts, references))
+    return result
 
 
 def observe_default_item_slots(context, frame, *, directory, metadata):
@@ -224,6 +215,10 @@ def observe_default_item_slots(context, frame, *, directory, metadata):
     if getattr(frame, "shape", ()) != (1280, 720, 3) or not (directory / "crosswalk.json").is_file():
         return None
     try:
+        from .item_catalog import check_cultivation_gallery
+
+        metadata = tuple(metadata)
+        check_cultivation_gallery(directory, metadata)
         required_ids = frozenset(row["id"] for row in metadata if row["mode"] == "stage")
         references, crosswalk = load_hud_references(directory, required_ids)
     except (OSError, ValueError, cv2.error) as error:
@@ -261,7 +256,7 @@ def resolve_item_inventory(observed, metadata, compiled_catalog, *, plan, confir
         matches = available.get(item_id, ())
         definition = compiled_catalog.items.get(item_id)
         effects = definition.persistent_effects if definition is not None else ()
-        if (row.get("slot_evidence") is not True or not row.get("accepted_asset")
+        if (row.get("slot_evidence") is not True or not row.get("accepted_asset") or row.get("artwork_only")
                 or list(row.get("candidates", ())) != [item_id]
                 or len(matches) != 1 or type(remaining) is not int
                 or len(effects) != 1 or type(effects[0].schedule_limit) is not int
@@ -298,10 +293,15 @@ def resolve_item_inventory(observed, metadata, compiled_catalog, *, plan, confir
         item_id = hud.get("p_item_id")
         aliases = hud.get("candidates")
         remaining = hud.get("remaining_uses")
+        forms = available.get(detail["item_id"], ())
+        # A complete panel may include an opening-only item outside the
+        # counted catalog when the sidebar supplied no identity evidence.
+        check_form = forms or hud.get("accepted_asset") or detail["remaining_uses"] is not None
         if (item_id is not None and item_id != detail["item_id"]
                 or hud.get("accepted_asset") and aliases and detail["item_id"] not in aliases
                 or remaining is not None and remaining != detail["remaining_uses"]
-                or strong is not None and strong["upgraded"] != detail["upgraded"]):
+                or check_form and (len(forms) != 1 or forms[0].get("upgraded") not in ("TRUE", "FALSE")
+                                   or (forms[0]["upgraded"] == "TRUE") is not detail.get("upgraded"))):
             raise ValueError(f"HUD and item detail disagree at physical slot {hud['slot']}")
     return tuple(strong if strong is not None else detail
                  for strong, detail in zip(direct, confirmed, strict=True)), [

@@ -15,12 +15,7 @@ from dataclasses import asdict, replace, dataclass
 
 import cv2
 
-from agent.p_item_recognition.identity import (
-    stage_item_forms,
-    local_counter_keys,
-    stage_item_aliases,
-    stage_item_compatible,
-)
+from agent.p_item_recognition.identity import local_counter_keys
 
 from .upgrade import compact_ocr_text
 from .exam_hud import valid_stamina, read_lesson_goal, read_exam_ranking, exam_failed_header, lesson_turns_shown
@@ -28,6 +23,7 @@ from .item_hud import COMPACT, REGULAR, HAJIME_LESSON_LAYOUTS, observe_frame, lo
 from .exam_loop import ExamNoProgress
 from .live_core import schedule as exam_schedule
 from .drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
+from .item_catalog import cultivation_item_forms
 from .idol_road_maa import TowerScreen, IdolRoadMaaBattle, _data, read_exam_card_catalog
 from .live_core.hud import note_items, live_ranking, note_ranking, schedule_texts, read_multiplier
 from .hif_upstream_ui import HIF_SKIP_RECOGNITION
@@ -2115,11 +2111,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             return tuple(csv.DictReader(stream))
 
     def _produce_item_forms(self, plan, items_path):
-        official = {row['id']: row for row in read_master_tables('ProduceItem')['ProduceItem']
-                    if stage_item_compatible(row, plan, _PLANS)}
-        local = stage_item_forms(row for row in self._csv(items_path) if row['mode'] == 'stage')
-        _, aliases = stage_item_aliases(_data('hif_item_icons'), local, plan, official.values(), _PLANS)
-        return official, aliases
+        return cultivation_item_forms(plan, items_path, _data('hif_item_icons'), _PLANS)
 
     def _native_item_bindings(self, image, plan, items_path):
         from agent.production.search import loadout as search_loadout
@@ -2153,6 +2145,16 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         # checkpoint keys even if a master ID is drawn under its local number.
         self._counter_keys = {numbers.get(wire, key): key for key, wire in bindings.items()
                               if wire in numbers or aliases.get(key) == wire}
+        missing = set(bindings) - set(self._counter_keys.values())
+        if missing:
+            from .item_supplements import supplemental_keys
+
+            icons = _data('hif_item_icons')
+            added = supplemental_keys(icons, missing)
+            self._counter_keys.update({key: key for key in added})
+            if added and image is not None:
+                layouts = HAJIME_LESSON_LAYOUTS if self._uses_lesson_hud(image) else (REGULAR, COMPACT)
+                self.item_uses.update(read_bound_item_uses(self.context, image, icons, added, layouts=layouts, cultivation=True))
         return bindings
 
     def _items(self, image, metadata, owned=()):
@@ -2212,7 +2214,8 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         # of their counters has a known limit.
         layouts = HAJIME_LESSON_LAYOUTS if self._uses_lesson_hud(image) else (REGULAR, COMPACT)
         try:
-            reads = read_bound_item_uses(self.context, image, _data('hif_item_icons'), set(keys), layouts=layouts)
+            reads = read_bound_item_uses(self.context, image, _data('hif_item_icons'), set(keys),
+                                         layouts=layouts, cultivation=True)
         except (OSError, ValueError, cv2.error):
             return note_items(self, {})
         return note_items(self, {keys[key]: count for key, count in reads.items()
