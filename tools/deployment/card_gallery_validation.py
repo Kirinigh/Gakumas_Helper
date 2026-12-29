@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import json
 import hashlib
 import subprocess
@@ -194,6 +195,49 @@ def _check_catalog(cards, catalog, checked_ids):
         )
 
 
+def _badge_refresh_targets(before, after, names):
+    """A fixed-icon refresh cannot change any classification or activate a placeholder."""
+    _require({k: v for k, v in before.items() if k != "gallery_coverage"}
+             == {k: v for k, v in after.items() if k != "gallery_coverage"}, "badge refresh changed classification")
+    _require(isinstance(names, list) and names and all(isinstance(n, str) for n in names)
+             and names == sorted(set(names)), "invalid refreshed badge names")
+    cards = _cards(after)
+    targets = {}
+    pairs = set()
+    for name in names:
+        match = re.fullmatch(r"([1-9][0-9]*)_([1-9][0-9]*)[.]png", name)
+        _require(match is not None, "invalid refreshed badge variant")
+        bid, suffix = int(match[1]), match[2]
+        row = cards.get(bid)
+        _require(row and "temporary_placeholder" not in row["source"] and row.get("internal_id")
+                 and row.get("asset_id") and type(row["upgraded"]) is bool, "badge refresh requires existing native identities")
+        targets[name] = (bid, row["internal_id"])
+        pairs.add((row["internal_id"], row["asset_id"], suffix, row["upgraded"]))
+    _require(len(pairs) == len(names) and all((i, a, suffix, not grade) in pairs for i, a, suffix, grade in pairs),
+             "badge refresh splits a normal/+ variant")
+    return targets
+
+
+def _verify_refresh_rows(old, new, targets):
+    """Allow only the declared coarse and green features. Keep names, order and the enabled mask exact."""
+    _require(old.keys() == new.keys(), "badge refresh array keys changed")
+    changed = set()
+    for key, left in old.items():
+        right = new[key]
+        _require(left.shape == right.shape and left.dtype == right.dtype, f"badge refresh layout changed: {key}")
+        if targets and key in ("top_coarse", "green_masks"):
+            changed.update(np.flatnonzero((left != right).reshape(len(left), -1).any(axis=1)).tolist())
+        else:
+            _require(left.tobytes() == right.tobytes(), f"badge refresh changed retained {key}")
+    if targets:
+        names = old["reference_names"].tolist()
+        _require(len(names) == len(set(names)) and {names[i] for i in changed} == set(targets),
+                 "badge changes differ from the approved names")
+        for i in changed:
+            _require(old["reference_enabled"][i] and targets[names[i]] == (int(old["business_ids"][i]), str(old["visual_group_ids"][i])),
+                     "badge refresh identity or scope differs")
+
+
 def _expanded(data: Mapping[str, np.ndarray], table: np.ndarray) -> dict[str, np.ndarray]:
     _require("upgrade_markers" not in data and "upgrade_marker_indices" in data, "mixed or missing shared marker representation")
     indices = data["upgrade_marker_indices"]
@@ -279,6 +323,7 @@ class PriorGalleries:
     enabled: set[int]
     activated: set[int]
     appended: tuple[int, ...] = ()
+    refresh: dict[str, tuple[int, str]] | None = None
 
     def compare(self, rel, build, tag, field, stored, expanded, table, checks):
         prior = self.coverage[tag]
@@ -305,6 +350,12 @@ class PriorGalleries:
         else:
             _require(_digest(blob) == prior["gallery_sha256"], f"{tag} prior gallery digest differs")
             prior_raw = old
+        if self.refresh:
+            _require(not self.appended and not self.activated, "badge refresh cannot change gallery scope")
+            if "upgrade_marker_indices" in old and "upgrade_marker_indices" in stored:
+                _verify_refresh_rows(old, stored, {})
+            _verify_refresh_rows(prior_raw, expanded, self.refresh if tag == COMPONENTS[BADGE] else {})
+            return
         if "upgrade_marker_indices" in old and "upgrade_marker_indices" in stored:
             # Retained rows must preserve the indices as well as the pixels.
             _verify_previous_rows(old, stored, self.activated, field, self.appended)
@@ -484,21 +535,33 @@ def validate_retained_galleries(
     previous = None
     activated = set()
     prev_hash = manifests["card_vision"]["build"].get("retained_classification_sha256")
+    refreshing = "refreshed_badge_references" in manifests[BADGE]["build"]
+    _require(not refreshing or prev_hash is not None, "badge refresh requires a verified predecessor")
+    _require(all("refreshed_badge_references" not in manifests[key]["build"] for key in COMPONENTS if key != BADGE),
+             "badge refresh metadata on an embedding component")
     if prev_hash is not None:
         read = _baseline_reader(assets, baseline, prev_hash)
         old_index = json.loads(read(CLASSIFICATION))
         old_cards = _cards(old_index)
         old_disabled = _disabled(old_cards)
-        activated = _check_transition(old_cards, cards, disabled)
+        refreshed = None
+        if refreshing:
+            refreshed = _badge_refresh_targets(old_index, index, manifests[BADGE]["build"]["refreshed_badge_references"])
+        else:
+            activated = _check_transition(old_cards, cards, disabled)
         appended = tuple(bid for bid in cards if bid not in old_cards)
         if appended:
             _require(index["sources"]["temporary_placeholder_catalog"] == old_index["sources"]["temporary_placeholder_catalog"],
                      "retained placeholder source changed")
-        previous = PriorGalleries(read, _coverage(old_index), prev_hash, old_disabled, set(old_cards) - set(old_disabled), activated, appended)
+        previous = PriorGalleries(read, _coverage(old_index), prev_hash, old_disabled, set(old_cards) - set(old_disabled),
+                                   activated, appended, refreshed)
     else:
         _require(disabled == list(range(len(enabled) + 1, len(cards) + 1)), "noncontiguous placeholders need retained proof")
         _require(baseline is None, "unexpected baseline for append-only galleries")
-    _check_catalog(cards, _json(catalog_path), set(disabled) | activated)
+    checked_ids = set(disabled) | activated
+    if previous and previous.refresh:
+        checked_ids.update(bid for bid, _ in previous.refresh.values())
+    _check_catalog(cards, _json(catalog_path), checked_ids)
     _check_p_item_exclusions(_json(_file(assets, "data/p_item_classification.json")), _json(_file(catalog_path.parent, "p_items.json")))
     table = None
     # A source checkout may omit the shared table. The source manifests still
@@ -606,6 +669,23 @@ def validate_retained_galleries(
                 f"{key} activated identity or upgrade differs: {bid}",
             )
         parent = _check_parent(root, manifest, record, values, count, badge, checks)
+        if refreshing:
+            prior = json.loads(previous.read(paths[key]))
+            _require(build["current_catalog_source"] == prior["build"]["current_catalog_source"]
+                     and manifest["runtime"] == prior["runtime"]
+                     and declaration == prior["source"]["temporary_placeholders"], f"{key} badge refresh changed catalog, mask or runtime")
+            if badge:
+                source = manifest["source"]
+                inner = _json(_file(root, "inherited/manifest.json"))["source"]
+                _require(source["live_reference_updates"] == prior["source"]["live_reference_updates"]
+                         and source["extension_dataset_manifest_sha256"] != prior["source"]["extension_dataset_manifest_sha256"]
+                         and all(source.get(k) and source[k] == parent["source"].get(k) == inner.get(k) for k in
+                                 ("extension_dataset_manifest_sha256", "extension_dataset_id", "live_reference_updates",
+                                  "repository", "revision", "license", "reference_set_sha256")),
+                         "badge refresh provenance or live evaluation lineage differs")
+            else:
+                _require(build["base_manifest_sha256"] == prior["build"]["base_manifest_sha256"],
+                         f"{key} badge refresh changed embedding parent")
         if checks:
             _verify_archives(checks)
         parents[key] = (root, parent)

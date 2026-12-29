@@ -179,8 +179,8 @@ class CustomizationBadgeTests(unittest.TestCase):
         self.assertEqual(
             report["components"]["base"],
             {
-                "gallery_sha256": "6626E22EC0BA44DD1C4B6AA4AEF607C6D747F7FC1414AFB90B0D0BBB918742CF",
-                "manifest_sha256": "61B516A3675176A69249A1551C118700D6FED67428D391D6BC4EE41E0DFB8354",
+                "gallery_sha256": "C116D161E05AB0F1592076FEEA37D10ED99E37423B10DA95B27930AC5A736853",
+                "manifest_sha256": "48DB15F47759C85E1E4BFF8B37852B2B68862D84B54E4E68060FAA8FDA33BBC0",
                 "reference_row_count": 3629,
             },
         )
@@ -190,7 +190,7 @@ class CustomizationBadgeTests(unittest.TestCase):
         )
         self.assertEqual(
             report["components"]["candidate"]["manifest_sha256"],
-            "32294D7FBB2F81B75C8DD8728D7FF45A7D7D4911A0D5ED7CA9911E33ED6AD078",
+            "3D58A3A55953124CC3C025ED16479A414FDC1497091EAD0AA5C19FEDA479E0DF",
         )
         self.assertEqual(
             report["gates"]["append_only_five_array_prefix"],

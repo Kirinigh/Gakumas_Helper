@@ -426,6 +426,49 @@ def test_offline_history_matches_classification_and_cannot_fetch(tmp_path, monke
         gallery._baseline_reader(tmp_path / "assets", None, _digest(b"unavailable"))
 
 
+def test_refresh_declaration_requires_the_same_catalog_and_paired_role():
+    _, rows = _classification()
+    for bid in (2, 3):
+        rows[bid].update(asset_id="art", internal_id="card", upgraded=bid == 3)
+    index = {"cards": list(rows.values()), "sources": {"preserved": 1}}
+    names = ["2_7.png", "3_7.png"]
+    assert gallery._badge_refresh_targets(index, index, names) == {"2_7.png": (2, "card"), "3_7.png": (3, "card")}
+    for bad in ([], names[::-1], names[:1], names * 2, ["2_7.png", "3_8.png"], ["2.png", "3.png"], ["4_7.png", "5_7.png"]):
+        with pytest.raises(gallery.GalleryValidationError):
+            gallery._badge_refresh_targets(index, index, bad)
+    with pytest.raises(gallery.GalleryValidationError, match="classification"):
+        gallery._badge_refresh_targets(index, dict(index, sources={}), names)
+    rows[3]["upgraded"] = False
+    with pytest.raises(gallery.GalleryValidationError, match="normal/"):
+        gallery._badge_refresh_targets(index, index, names)
+    with pytest.raises(gallery.GalleryValidationError, match="activation set"):
+        gallery._check_transition(rows, rows, [4, 5])
+
+
+def test_refresh_cannot_hide_changes_to_a_mask_embedding_or_neighbor():
+    before = dict(business_ids=np.array([2, 3, 2, 4]), reference_enabled=np.array([True, True, True, False]),
+                  visual_group_ids=np.array(["card"] * 3 + ["held"]), reference_names=np.array(["2_7.png", "3_7.png", "2.png", "T0004"]),
+                  top_coarse=np.zeros((4, 8, 16, 3), np.uint8), green_masks=np.zeros((4, 96, 96), np.uint8))
+    after = copy.deepcopy(before)
+    after["top_coarse"][:2] = 9
+    after["green_masks"][:2] = 1
+    targets = {"2_7.png": (2, "card"), "3_7.png": (3, "card")}
+    gallery._verify_refresh_rows(before, after, targets)
+    with pytest.raises(gallery.GalleryValidationError, match="identity"):
+        gallery._verify_refresh_rows(before, after, dict(targets, **{"3_7.png": (2, "card")}))
+    with pytest.raises(gallery.GalleryValidationError, match="approved names"):
+        gallery._verify_refresh_rows(before, before, targets)
+    for field, i, value in (("top_coarse", 2, 1), ("green_masks", 3, 1), ("reference_enabled", 3, True),
+                            ("business_ids", 0, 3), ("reference_names", 1, "3_6.png"), ("visual_group_ids", 1, "other")):
+        bad = copy.deepcopy(after)
+        bad[field][i] = value
+        with pytest.raises(gallery.GalleryValidationError):
+            gallery._verify_refresh_rows(before, bad, targets)
+    for field in ("embeddings", "upgrade_markers", "upgrade_marker_indices"):
+        with pytest.raises(gallery.GalleryValidationError, match="retained"):
+            gallery._verify_refresh_rows({field: np.zeros(1)}, {field: np.ones(1)}, {})
+
+
 def test_retained_p_item_pairs_must_be_recognized_as_disabled():
     marker = {"rule_version": "catalog-only-blank-reference-v1", "reference_enabled": False}
     index = {

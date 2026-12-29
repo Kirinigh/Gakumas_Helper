@@ -19,7 +19,7 @@
     },
     "mode": "GALLERY_ONLY_NO_TRAINING",
     "preserved_rows": 8573,
-    "retained_classification_sha256": "23EC4E9E21BE3A3C90ECC535B18C475DD2437D26E74E67812F5ECB53466C24F2",
+    "retained_classification_sha256": "EE268A8CC5FB967184F7776582B675A1D714B7465EE1744D9EB3856B4BEF0EC2",
     "retained_disabled_reference_proof": {
       "disabled_business_ids": [
         942,
@@ -29,7 +29,27 @@
         956,
         957,
         958,
-        959
+        959,
+        960,
+        961,
+        962,
+        963,
+        964,
+        965,
+        966,
+        967,
+        968,
+        969,
+        970,
+        971,
+        972,
+        973,
+        974,
+        975,
+        976,
+        977,
+        978,
+        979
       ],
       "enabled_business_ids": [
         1,
@@ -984,8 +1004,8 @@
         954,
         955
       ],
-      "gallery_sha256": "EBF0CA24C2375FC9DB68F5380F6576E6BA3F4958AFF1A03B599F503B4E38BD80",
-      "manifest_sha256": "4CCAB22CC5FCEE2671F9C7E59F1D48094E9627059CAC52FC2319C462F39411F6",
+      "gallery_sha256": "B8FA48C8C4D730DAA546D9D26AB4AC92569757C925D100407E96D3CD2BB13020",
+      "manifest_sha256": "7302A40212738DF98B12C36BE38182D509FA85CF4C0824B8830BE208ACDE8674",
       "rule_version": "temporary-placeholder-reference-v1"
     },
     "tool_contract": "task095-temporary-placeholder-append-v1"

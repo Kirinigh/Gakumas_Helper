@@ -1,4 +1,4 @@
-"""Append inactive, user-authorized card placeholders without replacing references.
+"""Preserve disabled placeholders during catalog updates or a verified badge refresh.
 
 The generated rows complete catalog coverage but cannot participate in image
 recognition. They are neutral local artwork, never official game UI or master
@@ -61,7 +61,7 @@ def inside(root, value):
     return resolved
 
 
-def catalog_rows(path, *, allow_sparse=False):
+def catalog_rows(path, *, allow_sparse=False, allow_tops=False):
     rows = read(path)
     require(isinstance(rows, list) and rows, "catalog must be a nonempty list")
     ids = [r.get("id") for r in rows]
@@ -72,11 +72,14 @@ def catalog_rows(path, *, allow_sparse=False):
         require(isinstance(row.get("name"), str) and row["name"], "invalid catalog name")
         require(type(row.get("upgraded")) is bool, "invalid catalog upgrade state")
         require(row.get("plan") in PLANS and row.get("rarity") in {*RARITIES, "T"}, "invalid catalog facets")
-        require(row.get("sourceType") in {"default", "produce", "pIdol", "support"}, "invalid catalog source")
+        if allow_tops and row.get("sourceType") == "tops":
+            require(not row.get("pIdolId") and row.get("type") in {"active", "mental"}, "invalid TOPS placeholder")
+        else:
+            require(row.get("sourceType") in {"default", "produce", "pIdol", "support"}, "invalid catalog source")
     return rows
 
 
-def new_families(rows, decoded=None):
+def new_families(rows, decoded=None, *, appended=False):
     require(rows, "placeholder extension must contain normal/+ pairs")
     result = {}
     paired_count = len(rows) - len(rows) % 2
@@ -84,6 +87,10 @@ def new_families(rows, decoded=None):
         require(not normal["upgraded"] and upgraded["upgraded"], "normal/+ pair order mismatch")
         require(normal["name"].rstrip("+＋") == upgraded["name"].rstrip("+＋"), "normal/+ name mismatch")
         require(all(normal[k] == upgraded[k] for k in ("plan", "rarity", "sourceType")), "normal/+ facets mismatch")
+        if appended or normal["sourceType"] == "tops":
+            require(normal["type"] == upgraded["type"] and (normal.get("pIdolId") or None) == (upgraded.get("pIdolId") or None)
+                    and not normal["name"].endswith(("+", "＋")) and upgraded["name"] in (normal["name"] + "+", normal["name"] + "＋"),
+                    "invalid disabled pair")
         result[normal["id"]] = result[upgraded["id"]] = f"provisional:{normal['id']}"
     if paired_count != len(rows):
         card = rows[-1]
@@ -294,7 +301,69 @@ def validate_replacements(replaced, cards, proof, sources):
                         "replacement upgrade state differs from classification")
 
 
-def append_retained_disabled(arrays, proof, rows):
+def verified_badge_refresh(dataset, source, proof, cards):
+    """Recompute named PNG features before allowing a change to any enabled row."""
+    from build_card_badge_gallery import _extension_references
+
+    root, manifest, arrays = source
+    original = proof["manifest"]
+    inherited = read(inside(root, manifest["build"]["inherited_validation"]["manifest_path"]))
+    origin = inherited["source"]
+    require(origin["extension_dataset_manifest_sha256"] == sha(dataset)
+            and origin["live_reference_updates"] == original["source"]["live_reference_updates"]
+            and inherited["runtime"] == {k: v for k, v in original["runtime"].items() if not k.startswith("temporary_")},
+            "badge refresh dataset, live lineage or runtime differs")
+    report = read(inside(root, inherited["evaluation"]["path"]))
+    require(len(report["gates"]) == 9 and all(v["status"] == "PASS" for v in report["gates"].values()),
+            "badge refresh has incomplete evaluation")
+    groups = {bid: card["internal_id"] for bid, card in cards.items()}
+    extension, refs = _extension_references(dataset, group_by_id=groups)
+    fixed = extension["sources"]["fixed_icons"]
+    require(all(fixed.get(k) and fixed[k] == origin.get(field) == manifest["source"].get(field)
+                for k, field in (("repository", "repository"), ("commit", "revision"), ("license", "license")))
+            and origin["extension_dataset_id"] == extension["dataset_id"], "badge refresh source differs")
+    mapping = read(inside(dataset.parent, extension["mapping"]["crosswalk_path"]))
+    for row in mapping:
+        card = cards[row["business_id"]]
+        require(row["internal_id"] == card["internal_id"] and row["asset_id"] == card["asset_id"]
+                and row["catalog_name"] == card["name"] and row["upgrade_count"] == int(card["upgraded"]),
+                "badge refresh native binding differs")
+    return verify_badge_rows(arrays, proof, cards, refs)
+
+
+def verify_badge_rows(arrays, proof, cards, refs):
+    """Require an unchanged order and paired, pre-existing character variants."""
+    before, enabled = proof["arrays"], proof["flags"]
+    for key in REFERENCE_KEYS:
+        retained = before[key][enabled]
+        require(arrays[key].dtype == retained.dtype and arrays[key].shape == retained.shape, "badge refresh layout changed")
+        if key not in ("top_coarse", "green_masks"):
+            require(np.array_equal(arrays[key], retained), "badge refresh identities or order changed")
+    positions = {str(name): i for i, name in enumerate(arrays["reference_names"])}
+    changed = {}
+    pairs = set()
+    for item in refs:
+        name, bid = item.reference_name, item.business_id
+        require(name in positions and name == item.class_name + ".png", "badge refresh name not in parent")
+        i = positions[name]
+        card = cards[bid]
+        require(arrays["business_ids"][i] == bid and arrays["visual_group_ids"][i] == card["internal_id"]
+                and item.visual_group_id == card["internal_id"], "badge refresh owner differs")
+        expected = {"top_coarse": item.top_coarse, "green_masks": item.green_mask}
+        require(all(np.array_equal(arrays[key][i], row) for key, row in expected.items()), "badge features differ from verified PNG")
+        if all(np.array_equal(before[key][i], row) for key, row in expected.items()):
+            continue
+        match = re.fullmatch(r"([1-9][0-9]*)_([1-9][0-9]*)[.]png", name)
+        require(match and int(match[1]) == bid and name not in changed, "invalid badge variant name")
+        pairs.add((card["internal_id"], card["asset_id"], match[2], card["upgraded"]))
+        changed[name] = expected
+    require(changed and len(pairs) == len(changed)
+            and all((native, art, variant, not up) in pairs for native, art, variant, up in pairs),
+            "badge refresh requires complete changed normal/+ variants")
+    return changed
+
+
+def append_retained_disabled(arrays, proof, rows, *, badge_updates=None):
     """Keep old references by identity and reuse the exact disabled row payloads."""
     old = proof["arrays"]
     require(set(old) - {"reference_enabled"} == set(arrays), "retained placeholder array contract differs")
@@ -307,7 +376,12 @@ def append_retained_disabled(arrays, proof, rows):
     positions = [indices[name] for name in old_names]
     require(positions == sorted(positions), "retained active reference order changed")
     for field in arrays:
-        require(np.array_equal(arrays[field][positions], old[field][proof["flags"]]), f"retained active {field} changed")
+        expected = old[field][proof["flags"]]
+        if badge_updates and field in ("top_coarse", "green_masks"):
+            for i, name in enumerate(old_names):
+                if name in badge_updates:
+                    expected[i] = badge_updates[name][field]
+        require(np.array_equal(arrays[field][positions], expected), f"retained active {field} changed")
     keep = ~proof["flags"] & np.isin(proof["ids"], [row["id"] for row in rows])
     require(proof["ids"][keep].tolist() == [row["id"] for row in rows], "retained disabled row order differs")
     result = {}
@@ -320,7 +394,7 @@ def append_retained_disabled(arrays, proof, rows):
     return result
 
 
-def candidate_component(source, output, rows, groups, image, image_sha, catalog_source, *, embedder_factory=OnnxCardEmbedder, peer_arena_root=None, retained_proof=None, preserved_files=()):
+def candidate_component(source, output, rows, groups, image, image_sha, catalog_source, *, embedder_factory=OnnxCardEmbedder, peer_arena_root=None, retained_proof=None, preserved_files=(), badge_updates=None):
     root, original, arrays = source
     manifest = deepcopy(original)
     newline = "\r\n" if b"\r\n" in (root / "manifest.json").read_bytes() else "\n"
@@ -330,12 +404,27 @@ def candidate_component(source, output, rows, groups, image, image_sha, catalog_
     if embedding and retained_proof is not None:
         require(original["model"]["sha256"] == retained_proof["manifest"]["model"]["sha256"], "retained parent fixed encoder differs")
     vector = None
-    if embedding and retained_proof is None:
+    extending = retained_proof is not None and any(row["id"] not in retained_proof["references"] for row in rows)
+    if extending:
+        previous = retained_proof["manifest"]["build"]
+        require(sha(root / "manifest.json") == previous["base_manifest_sha256"]
+                and original["gallery"]["sha256"] == previous["base_gallery_sha256"],
+                "disabled extension changed the validated active parent")
+    if embedding and (retained_proof is None or extending):
         embedder = embedder_factory(inside(root, original["model"]["path"]), expected_model_sha256=original["model"]["sha256"], source_color_order="RGB")
         # Reuse the runtime encoder preprocessing for this neutral rendered image.
         vector = embedder.embed(np.asarray(image), (0, 0, image.width, image.height))
-    extended = (append_retained_disabled(arrays, retained_proof, rows) if retained_proof is not None
-                else append_arrays(arrays, rows, groups, image, vector=vector))
+    if retained_proof is not None and not extending:
+        extended = append_retained_disabled(arrays, retained_proof, rows, badge_updates=badge_updates)
+    else:
+        extended = append_arrays(arrays, rows, groups, image, vector=vector)
+        if extending:
+            previous_arrays = retained_proof["arrays"]
+            require(extended.keys() == previous_arrays.keys(), "disabled extension changed array fields")
+            for field, original_rows in previous_arrays.items():
+                prefix = extended[field][:len(original_rows)]
+                require(prefix.dtype == original_rows.dtype and prefix.shape == original_rows.shape
+                        and prefix.tobytes() == original_rows.tobytes(), f"disabled extension changed prior {field}")
     output.mkdir()
     # Preserve the exact validated parent, including full-UI dataset lineage and
     # historical evaluations. Those conclusions apply only to the enabled rows.
@@ -423,6 +512,8 @@ def candidate_component(source, output, rows, groups, image, image_sha, catalog_
     }
     if retained_proof is not None:
         manifest["build"]["retained_disabled_reference_proof"] = retained_proof["evidence"]
+    if badge_updates:
+        manifest["build"]["refreshed_badge_references"] = sorted(badge_updates)
     if original["schema_version"] == 2:
         manifest["build"]["enabled_parent_validation"] = manifest["build"]["inherited_validation"]
         manifest["build"]["inherited_validation"] = deepcopy(original["build"]["inherited_validation"])
@@ -457,9 +548,9 @@ def classification(old, rows, groups, components, catalog_source, image_sha, *, 
             key = (row["name"].rstrip("+＋"), row["upgradeCount"])
             require(key not in official_by_name, "ambiguous decoded official identity")
             official_by_name[key] = row
+    retained = {row["business_id"]: row for row in retained_index["cards"]} if retained_index is not None else {}
     for card in rows:
-        if retained_index is not None:
-            retained = {row["business_id"]: row for row in retained_index["cards"]}
+        if card["id"] in retained:
             result["cards"].append(deepcopy(retained[card["id"]]))
             continue
         official = official_by_name.get((card["name"].rstrip("+＋"), int(card["upgraded"])))
@@ -505,7 +596,7 @@ def classification(old, rows, groups, components, catalog_source, image_sha, *, 
     return result
 
 
-def build(*, catalog, accepted_catalog, classification_path, base_root, arena_root, badge_root, output, catalog_revision, decoded_master=None, embedder_factory=OnnxCardEmbedder, retained_placeholder_roots=None, retained_classification_path=None, catalog_repository="https://github.com/gakumas-tools/gakumas-tools"):
+def build(*, catalog, accepted_catalog, classification_path, base_root, arena_root, badge_root, output, catalog_revision, decoded_master=None, embedder_factory=OnnxCardEmbedder, retained_placeholder_roots=None, retained_classification_path=None, retained_catalog=None, badge_refresh_manifest=None, catalog_repository="https://github.com/gakumas-tools/gakumas-tools"):
     require(re.fullmatch(r"[0-9a-f]{40}", catalog_revision), "catalog revision must be a frozen commit")
     catalog, accepted_catalog, classification_path = map(Path, (catalog, accepted_catalog, classification_path))
     output = Path(output).resolve()
@@ -517,6 +608,14 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         inputs.extend(map(Path, retained_placeholder_roots))
     if retained_classification_path is not None:
         inputs.append(Path(retained_classification_path))
+    refresh = badge_refresh_manifest is not None
+    if refresh:
+        require(retained_placeholder_roots is not None and retained_catalog is None and decoded_master is None,
+                "badge refresh requires only retained parents and an unchanged catalog")
+        inputs.append(Path(badge_refresh_manifest))
+    if retained_catalog is not None:
+        require(retained_placeholder_roots is not None, "retained catalog requires parent component proofs")
+        inputs.append(Path(retained_catalog))
     require(all(not path.resolve().is_relative_to(output) and not output.is_relative_to(path.resolve()) for path in inputs), "output overlaps an input")
     proofs = None
     replaced = set()
@@ -530,7 +629,10 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
 
         proofs = [load_disabled_reference_proof(root) for root in retained_placeholder_roots]
         require(all(proof["disabled_ids"] == proofs[0]["disabled_ids"] for proof in proofs), "retained parents disagree on disabled IDs")
-    current, accepted = catalog_rows(catalog), catalog_rows(accepted_catalog, allow_sparse=proofs is not None)
+    # TOPS is never a valid active source. It may only occur in the disabled part of a proven catalog.
+    current = catalog_rows(catalog, allow_tops=proofs is not None)
+    accepted = catalog_rows(accepted_catalog, allow_sparse=proofs is not None)
+    appended = set()
     if proofs is None:
         require(current[:len(accepted)] == accepted, "accepted catalog history changed")
         new = current[len(accepted):]
@@ -541,27 +643,47 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
         new = [row for row in current if row["id"] not in accepted_set]
         disabled = set(proofs[0]["disabled_ids"])
         replaced = accepted_set & disabled
-        require({row["id"] for row in new} == disabled - replaced, "retained placeholder delta differs from parent proof")
+        if retained_catalog is not None:
+            # A new disabled suffix and an activation are separate, independently checked transitions.
+            prior = catalog_rows(retained_catalog, allow_tops=True)
+            require(len(current) > len(prior) and current[:len(prior)] == prior, "retained catalog prefix changed or empty extension")
+            require(not replaced and len(prior) == len(accepted_set | disabled), "disabled extension changed prior scope")
+            appended = {row["id"] for row in current[len(prior):]}
+            require(len(appended) % 2 == 0, "disabled extension requires complete pairs")
+            prior_sha = sha(retained_catalog)
+        require({row["id"] for row in new} == (disabled - replaced) | appended, "retained placeholder delta differs from parent proof")
         previous_placeholders = [by_id[bid] for bid in proofs[0]["disabled_ids"]]
         for proof in proofs:
             old_active = set(proof["evidence"]["enabled_business_ids"])
-            require(old_active < accepted_set, "retained parent has no newly accepted identity")
+            if refresh:
+                require(not replaced and old_active == accepted_set and proof["manifest"]["build"]["current_catalog_source"]
+                        == {"repository": catalog_repository, "revision": catalog_revision, "sha256": sha(catalog)},
+                        "badge refresh must retain the entire parent catalog")
+            elif appended:
+                parent = proof["manifest"]
+                source = parent["build"].get("current_catalog_source", parent["source"]["temporary_placeholders"]["catalog"])
+                require(source["sha256"] == prior_sha and set(proof["ids"]) == accepted_set | disabled
+                        and old_active == accepted_set, "disabled extension parent catalog or enabled scope differs")
+            else:
+                require(old_active < accepted_set, "retained parent has no newly accepted identity")
             added = accepted_set - old_active
             if replaced:
                 require(added == replaced, "replacement must preserve the parent's business ID scope")
                 groups = {bid: proof["references"][bid]["visual_group_id"] for bid in disabled}
                 require({groups[bid] for bid in replaced}.isdisjoint(groups[bid] for bid in disabled - replaced),
                         "replacement cannot split a placeholder family")
-            else:
+            elif not appended and not refresh:
                 require(min(added) > max(proof["ids"]), "new accepted identities must follow the retained parent scope")
             for row in previous_placeholders:
                 reference = proof["references"][row["id"]]
                 require((row["name"], row["upgraded"]) == (reference["name"], reference["upgraded"]), "retained placeholder catalog identity changed")
     decoded = read(decoded_master) if decoded_master else None
     require(decoded is None or isinstance(decoded, list), "decoded master must be a frozen row list")
-    groups = new_families(new, decoded)
+    groups = new_families([row for row in new if row["id"] not in appended], decoded)
     if proofs is not None:
         require(all(groups[bid] == proof["references"][bid]["visual_group_id"] for proof in proofs for bid in groups), "retained placeholder family changed")
+    if appended:
+        groups.update(new_families([row for row in new if row["id"] in appended], decoded, appended=True))
     old = read(classification_path)
     retained_index = None
     if proofs is not None:
@@ -581,7 +703,11 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
                 require((row["name"], row["upgraded"]) == (card["name"], card["upgraded"]) and all(row[k] == v for k, v in labels(card).items()), "retained classification identity/facets differ")
                 require(temporary["status"] == STATUS and temporary["rule_version"] == RULE and temporary["reference_enabled"] is False, "retained classification disabled declaration differs")
                 require(temporary["provisional_family_id"] == proof["references"][card["id"]]["visual_group_id"] and temporary["image_sha256"] == sha(proof["image"]), "retained classification placeholder reference differs")
-                require(temporary["catalog"] == proof["manifest"]["source"]["temporary_placeholders"]["catalog"], "retained classification placeholder provenance differs")
+                require(row["source"]["catalog_source_type"] == card["sourceType"] and row["source"]["card_type"] == card["type"]
+                        and row["source"]["catalog_p_idol_id"] == (card.get("pIdolId") or None), "retained classification source differs")
+                default = proof["manifest"]["source"]["temporary_placeholders"]["catalog"]
+                require(temporary["catalog"] == proof["references"][card["id"]].get("catalog", default),
+                        "retained classification placeholder provenance differs")
         require(retained_index["sources"]["temporary_placeholder_catalog"] == proofs[0]["manifest"]["source"]["temporary_placeholders"]["catalog"], "retained classification catalog differs")
     accepted_ids = [row["id"] for row in accepted]
     require([r["business_id"] for r in old["cards"]] == accepted_ids, "accepted classification coverage mismatch")
@@ -594,6 +720,13 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
     if replaced:
         validate_replacements(replaced, current_cards, proofs[0], sources)
     preserved = preserved_badge_files(sources[2], sources[1], accepted_ids)
+    badge_updates = None
+    if refresh:
+        require(preserved, "badge refresh requires an evaluated badge with its active parent")
+        for (root, _, _), proof in zip(sources[:2], proofs[:2], strict=True):
+            require(sha(root / "manifest.json") == proof["manifest"]["build"]["base_manifest_sha256"],
+                    "badge refresh changed an embedding parent")
+        badge_updates = verified_badge_refresh(Path(badge_refresh_manifest), sources[2], proofs[2], current_cards)
     if preserved:
         coverage_rows = old["gallery_coverage"]
         coverage = {row["component"]: row for row in coverage_rows}
@@ -615,6 +748,10 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
     else:
         require(all(sha(proof["image"]) == sha(proofs[0]["image"]) for proof in proofs), "retained parents use different placeholder images")
         shutil.copyfile(proofs[0]["image"], image_path)
+        if appended:
+            with Image.open(image_path) as frozen:
+                require(frozen.mode == image.mode and frozen.size == image.size and frozen.tobytes() == image.tobytes(),
+                        "retained neutral image differs from the project placeholder")
     components = []
     for name, source in zip(("skill-base", "skill-arena", "badge-reference"), sources, strict=True):
         candidate_root = output / name
@@ -627,10 +764,20 @@ def build(*, catalog, accepted_catalog, classification_path, base_root, arena_ro
             peer_arena_root=output / "skill-arena" if name == "badge-reference" else None,
             retained_proof=proofs[len(components)] if proofs is not None else None,
             preserved_files=preserved.get(name, ()),
+            badge_updates=badge_updates if name == "badge-reference" else None,
         )
         if proofs is not None:
             manifest["build"]["retained_classification_sha256"] = sha(retained_classification_path)
             manifest["build"]["current_catalog_source"] = catalog_source
+            for ref in manifest["source"]["temporary_placeholders"]["references"]:
+                bid = ref["business_id"]
+                if bid in appended:
+                    ref["catalog"] = catalog_source
+                else:
+                    previous = proofs[len(components)]["references"][bid]
+                    if "catalog" in previous:
+                        ref["catalog"] = previous["catalog"]
+                    require(ref == previous, "retained placeholder reference changed")
             write(candidate_root / "manifest.json", manifest, newline="\r\n" if b"\r\n" in (candidate_root / "manifest.json").read_bytes() else "\n")
         ids = arrays["card_ids"] if "card_ids" in arrays else arrays["business_ids"]
         components.append({"component": name, "manifest_sha256": sha(candidate_root / "manifest.json"), "gallery_sha256": manifest["gallery"]["sha256"], "row_count": len(ids), "business_id_count": len(current), "enabled_business_id_count": len(accepted), "temporary_placeholder_business_id_count": len(new), "join_key": "business_id"})
@@ -647,6 +794,8 @@ def main():
     parser.add_argument("--decoded-master", type=Path)
     parser.add_argument("--retained-placeholder-roots", action="append", type=Path)
     parser.add_argument("--retained-classification-path", type=Path)
+    parser.add_argument("--retained-catalog", type=Path, help="Bound full parent catalog for disabled-only suffixes")
+    parser.add_argument("--badge-refresh-manifest", type=Path, help="Verified fixed PNG dataset for paired, existing badge variants only")
     parser.add_argument("--catalog-repository", default="https://github.com/gakumas-tools/gakumas-tools")
     args = parser.parse_args()
     result = build(**vars(args))

@@ -1,4 +1,4 @@
-"""Inactive placeholder coverage never rewrites accepted card references."""
+"""Keep disabled placeholders and unrelated active references intact across updates."""
 
 from __future__ import annotations
 
@@ -79,6 +79,94 @@ def test_retained_disabled_proof_allows_real_single_legend_above_gap_without_ree
             assert payload["reference_enabled"].tolist() == [True, True, True, False, False]
         manifest = TOOL.read(args["output"] / name / "manifest.json")
         assert manifest["build"]["retained_disabled_reference_proof"]["disabled_business_ids"] == [3, 4]
+
+
+def disabled_suffix_args(tmp_path):
+    args, _, _, catalog = make_inputs(tmp_path)
+    parent = args["output"]
+    TOOL.build(**args)
+    suffix = [
+        dict(row, id=row["id"] + 2, sourceType="tops", name="α" + ("+" if row["upgraded"] else ""))
+        for row in catalog[-2:]
+    ]
+    previous = args["catalog"]
+    args.update(
+        retained_placeholder_roots=[parent / name for name in ("skill-base", "skill-arena", "badge-reference")],
+        retained_classification_path=parent / "skill_card_classification.json",
+        retained_catalog=previous, catalog=tmp_path / "next.json", catalog_revision="b" * 40,
+        output=tmp_path / "extended",
+    )
+    TOOL.write(args["catalog"], catalog + suffix)
+    return args
+
+
+def test_disabled_suffix_preserves_both_disabled_and_active_rows(tmp_path):
+    args = disabled_suffix_args(tmp_path)
+    before = TOOL.read(args["retained_classification_path"])
+    result = TOOL.build(**args)
+    assert result["cards"][:4] == before["cards"]
+    assert result["sources"] == before["sources"]
+    for root in args["retained_placeholder_roots"]:
+        new = args["output"] / root.name
+        manifest = TOOL.read(new / "manifest.json")
+        current = manifest["build"]["current_catalog_source"]
+        assert current["sha256"] == TOOL.sha(args["catalog"]) and current["revision"] == "b" * 40
+        refs = manifest["source"]["temporary_placeholders"]["references"]
+        assert refs[:2] == TOOL.read(root / "manifest.json")["source"]["temporary_placeholders"]["references"]
+        assert all(ref["catalog"] == current for ref in refs[2:])
+        assert all(row["source"]["temporary_placeholder"]["catalog"] == current for row in result["cards"][4:])
+        with np.load(root / "gallery.npz") as old, np.load(new / "gallery.npz") as after:
+            for k in old.files:
+                np.testing.assert_array_equal(after[k][:4], old[k], strict=True)
+            assert after["reference_enabled"].tolist() == [True] * 2 + [False] * 4
+    # A further append must retain the first suffix's own catalog binding.
+    args.update(retained_placeholder_roots=[args["output"] / r.name for r in args["retained_placeholder_roots"]],
+                retained_classification_path=args["output"] / "skill_card_classification.json",
+                retained_catalog=args["catalog"], catalog=tmp_path / "third.json", catalog_revision="c" * 40,
+                output=tmp_path / "third")
+    prior = TOOL.read(args["retained_catalog"])
+    TOOL.write(args["catalog"], prior + [dict(r, id=r["id"] + 2, name="β" + r["name"]) for r in prior[-2:]])
+    assert TOOL.build(**args)["cards"][:6] == result["cards"]
+
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("no_proof", "delta differs"),
+    ("wrong_binding", "parent catalog"),
+    ("changed", "retained catalog prefix"),
+    ("missing_plus", "complete pairs"),
+    ("bad_group", "invalid disabled pair"),
+    ("two_owners", "invalid disabled pair"),
+    ("owner", "invalid TOPS"),
+    ("bad_source", "invalid catalog source"),
+    ("different_parent", "validated active parent"),
+])
+def test_disabled_suffix_rejects_unproven_or_changed_input(tmp_path, case, message):
+    args = disabled_suffix_args(tmp_path)
+    rows = TOOL.read(args["catalog"])
+    if case == "no_proof":
+        args.pop("retained_catalog")
+    elif case == "wrong_binding":
+        with args["retained_catalog"].open("ab") as stream:
+            stream.write(b" ")
+    elif case == "changed":
+        rows[2]["actions"] = "edited"
+    elif case == "missing_plus":
+        rows.pop()
+    elif case == "bad_group":
+        rows[-1]["type"] = "active"
+    elif case == "two_owners":
+        rows[-2].update(sourceType="pIdol", pIdolId=101)
+        rows[-1].update(sourceType="pIdol", pIdolId=102)
+    elif case == "owner":
+        rows[-1]["pIdolId"] = 19
+    elif case == "bad_source":
+        rows[-1]["sourceType"] = "unknown"
+    else:
+        with (args["base_root"] / "manifest.json").open("ab") as stream:
+            stream.write(b" ")
+    TOOL.write(args["catalog"], rows)
+    with pytest.raises(ValueError, match=message):
+        TOOL.build(**args)
 
 
 def partial_pair_inputs(tmp_path, promoted=(5, 6)):
@@ -181,6 +269,54 @@ def test_sparse_accepted_catalog_still_fails_without_retained_proof(tmp_path):
         TOOL.build(**args)
 
 
+def test_badge_refresh_is_separate_from_suffix_or_activation(tmp_path):
+    args = disabled_suffix_args(tmp_path)
+    args["badge_refresh_manifest"] = tmp_path / "unread.json"
+    with pytest.raises(ValueError, match="unchanged catalog"):
+        TOOL.build(**args)
+    args.pop("retained_catalog")
+    with pytest.raises(ValueError, match="placeholder delta"):
+        TOOL.build(**args)
+    assert not args["output"].exists()
+
+
+def test_refresh_reproduces_only_existing_paired_png_features():
+    from types import SimpleNamespace
+
+    cards = {bid: dict(internal_id="card", asset_id="art", upgraded=bid == 2) for bid in (1, 2)}
+    old = dict(business_ids=np.array([1, 2, 1, 3]), visual_group_ids=np.array(["card"] * 3 + ["held"]),
+               reference_names=np.array(["1_6.png", "2_6.png", "1.png", "T0003"]),
+               top_coarse=np.zeros((4, 8, 16, 3), np.uint8), green_masks=np.zeros((4, 96, 96), np.uint8),
+               reference_enabled=np.array([True, True, True, False]))
+    proof = dict(arrays=old, flags=old["reference_enabled"], ids=old["business_ids"])
+    arrays = {key: old[key][:3].copy() for key in TOOL.REFERENCE_KEYS}
+    arrays["top_coarse"][:2] = 7
+    arrays["green_masks"][:2] = 1
+    refs = [SimpleNamespace(reference_name=f"{n}_6.png", class_name=f"{n}_6", business_id=n, visual_group_id="card",
+                            top_coarse=arrays["top_coarse"][n-1].copy(), green_mask=arrays["green_masks"][n-1].copy())
+            for n in (1, 2)]
+    updates = TOOL.verify_badge_rows(arrays, proof, cards, refs)
+    result = TOOL.append_retained_disabled(arrays, proof, [{"id": 3}], badge_updates=updates)
+    assert set(updates) == {"1_6.png", "2_6.png"}
+    for key in old:
+        assert result[key][2:].tobytes() == old[key][2:].tobytes()
+    assert not old["top_coarse"].any()
+    with pytest.raises(ValueError, match="complete changed"):
+        TOOL.verify_badge_rows(arrays, proof, cards, refs[:1])
+    with pytest.raises(ValueError, match="complete changed"):
+        TOOL.verify_badge_rows(arrays, proof, {**cards, 2: dict(cards[2], asset_id="other")}, refs)
+    arrays["green_masks"][0] = 0
+    with pytest.raises(ValueError, match="verified PNG"):
+        TOOL.verify_badge_rows(arrays, proof, cards, refs)
+    arrays["green_masks"][0] = 1
+    arrays["top_coarse"][2] = 9
+    with pytest.raises(ValueError, match="retained active top_coarse"):
+        TOOL.append_retained_disabled(arrays, proof, [{"id": 3}], badge_updates=updates)
+    arrays["reference_names"][:2] = arrays["reference_names"][:2][::-1]
+    with pytest.raises(ValueError, match="identities or order"):
+        TOOL.verify_badge_rows(arrays, proof, cards, refs)
+
+
 def test_retained_proof_rejects_changed_old_active_reference(tmp_path):
     args, _ = retained_gap_inputs(tmp_path)
     root = args["base_root"]
@@ -207,6 +343,36 @@ def test_gap_proof_requires_exact_disabled_ids_and_unchanged_base_arrays(tmp_pat
         validate_gap_proof(args["retained_placeholder_roots"][0], **{**kwargs, "gap_ids": {3}})
     with pytest.raises(ValueError, match="enabled IDs"):
         validate_gap_proof(args["retained_placeholder_roots"][0], **{**kwargs, "base_ids": [1]})
+
+
+def test_interior_restoration_requires_complete_disabled_family_and_original_identity(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(ROOT / "tools/card-embedding"))
+    from disabled_reference_proof import validate_gap_proof
+
+    args, _ = retained_gap_inputs(tmp_path)
+    TOOL.build(**args)
+    root = args["output"] / "skill-base"
+    kwargs = dict(base_ids=[1, 2, 5], gap_ids=set(), base_gallery_manifest_path=args["base_root"] / "manifest.json")
+    normal = SimpleNamespace(name="New 3", upgraded=False)
+    plus = SimpleNamespace(name="New 3+", upgraded=True)
+    pair = {3: normal, 4: plus}
+    evidence = validate_gap_proof(root, replacements=pair, **kwargs)
+    assert evidence["disabled_business_ids"] == [3, 4]
+    assert evidence["enabled_business_ids"] == [1, 2, 5]
+    assert evidence["gallery_sha256"] == json.loads((root / "manifest.json").read_bytes())["gallery"]["sha256"]
+    for invalid, reason in (
+        ({3: normal}, "split"),
+        ({**pair, 5: normal}, "disabled IDs only"),
+        ({**pair, 6: normal}, "disabled IDs only"),
+        ({**pair, 3: SimpleNamespace(name="renamed", upgraded=False)}, "identity"),
+        ({**pair, 4: SimpleNamespace(name=plus.name, upgraded=False)}, "upgrade"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            validate_gap_proof(root, replacements=invalid, **kwargs)
+    with pytest.raises(ValueError, match="unrelated gaps"):
+        validate_gap_proof(root, replacements=pair, **{**kwargs, "gap_ids": {6}})
 
 
 def test_dataset_source_gap_requires_actual_disabled_parent_not_arbitrary_sparse_ids(tmp_path):

@@ -89,9 +89,28 @@ def load_disabled_reference_proof(root):
             "disabled_ids": tuple(ids), "references": reference_by_id, "image": image, "evidence": evidence}
 
 
-def validate_gap_proof(root, *, base_ids, gap_ids, base_gallery_manifest_path):
+def _check_restored_families(proof, base_ids, replacements):
+    """Rows added below the current high-water mark must replace whole disabled families."""
+    disabled = set(proof["disabled_ids"])
+    restored = set(replacements)
+    _require(bool(restored) and restored <= disabled, "replacement must use existing disabled IDs only")
+    scope = set(base_ids) | disabled
+    _require(min(scope) == 1 and len(scope) == max(scope), "disabled proof has an undeclared gap")
+    refs = proof["references"]
+    retained_groups = {refs[bid]["visual_group_id"] for bid in disabled - restored}
+    for bid, card in replacements.items():
+        old = refs[bid]
+        _require(old["visual_group_id"] not in retained_groups, "replacement cannot split a placeholder family")
+        _require(old["name"] == card.name and old["upgraded"] is card.upgraded, "disabled identity or upgrade changed")
+
+
+def validate_gap_proof(root, *, base_ids, gap_ids, base_gallery_manifest_path, replacements=None):
     proof = load_disabled_reference_proof(root)
-    _require(set(proof["disabled_ids"]) == set(gap_ids), "gap IDs must exactly equal the existing disabled IDs")
+    if replacements is not None:
+        _check_restored_families(proof, base_ids, replacements)
+        _require(not set(gap_ids) - set(proof["disabled_ids"]), "replacement has unrelated gaps")
+    else:
+        _require(set(proof["disabled_ids"]) == set(gap_ids), "gap IDs must exactly equal the existing disabled IDs")
     _require(set(proof["evidence"]["enabled_business_ids"]) == set(base_ids), "gap proof enabled IDs differ from accepted base")
     path = Path(base_gallery_manifest_path)
     manifest = json.loads(path.read_text(encoding="utf-8-sig"))

@@ -726,13 +726,14 @@ def build_extension_dataset(
     expected_extension_ids = tuple(range(max(base_ids) + 1, max(catalog_ids) + 1))
     gap_proof = None
     if not extension_ids or extension_ids != expected_extension_ids:
-        if disabled_reference_proof_root is None or not extension_ids or min(extension_ids) <= max(base_ids):
+        if disabled_reference_proof_root is None or not extension_ids:
             raise ExtensionDatasetError(
                 "catalog delta is not a non-empty contiguous append-only extension; "
                 f"actual={list(extension_ids)}, expected={list(expected_extension_ids)}"
             )
         gap_ids = set(expected_extension_ids) - set(extension_ids)
-        if not gap_ids or set(extension_ids) & gap_ids:
+        restoring = min(extension_ids) < max(base_ids)
+        if not restoring and (not gap_ids or set(extension_ids) & gap_ids):
             raise ExtensionDatasetError("disabled proof requires an exact non-empty gap")
         module_root = str(Path(__file__).resolve().parent)
         if module_root not in sys.path:
@@ -745,6 +746,7 @@ def build_extension_dataset(
                 base_ids=base_ids,
                 gap_ids=gap_ids,
                 base_gallery_manifest_path=base_gallery_manifest_path,
+                replacements={card.business_id: card for card in catalog if card.business_id not in base_id_set} if restoring else None,
             )
         except (ValueError, KeyError, OSError) as error:
             raise ExtensionDatasetError(f"disabled reference gap proof: {error}") from error

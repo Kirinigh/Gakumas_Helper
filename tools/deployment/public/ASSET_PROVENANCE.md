@@ -272,3 +272,7 @@ The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF4
 ### 自研培育和考试的独立运行目录（2026-12-28）
 
 沿用上节的精简清单作为构建输入，保留固定主表、塔绑定、识别资源、规则库与原有许可。应用层由本项目的 `agent/production` 和共用考试内核承担。同一份七补丁原生扩展经构建路径重映射后写入独立目录。本地候选的运行清单 SHA-256 为 `b9d5609283c299d4741d4ae435e89f0a667f2bf5461140854836efed2053a4eb`，其中 `src/gakumas_exam_rs.pyd` 的 SHA-256 为 `cb8a0d86ef1b27d724ba73c9fd40eb2069c3c25de8b1db38d673e41aa142c619`。旧输入单独保存供重建与回退。两版沿用相同的上游素材来源和授权范围。
+
+## 技能卡强化标记补充
+
+- 152 和 153「届いて！」按 [gakumas-tools #952](https://github.com/gakumas-tools/gakumas-tools/pull/952) 及 [gk-img #55](https://github.com/gakumas-tools/gk-img/pull/55) 的角色图更新普通、强化各 13 份标记参考。两种等级共用原生技能卡编号。
