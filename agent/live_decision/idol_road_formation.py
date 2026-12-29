@@ -10,7 +10,7 @@ import json
 import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
-from functools import lru_cache
+from functools import wraps, lru_cache
 from collections import defaultdict
 from dataclasses import replace, dataclass
 
@@ -30,6 +30,7 @@ from agent.p_item_recognition.identity import (
 from agent.arena_winrate.badge_reference import BadgeReferenceGallery
 
 from .item_hud import rank_icons, load_hud_references
+from .item_assets import file_version, _gallery_version, focused_item_art, reference_source
 from .hiro_runtime import hiro_route_file
 from .high_score.contracts import PlanType
 
@@ -252,14 +253,36 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
     return tuple(cards)
 
 
-@lru_cache(maxsize=1)
+def _by_item_source(version, capacity=1):
+    """The same directory may be refreshed between formation reads."""
+    def decorate(read):
+        @lru_cache(maxsize=capacity)
+        def cached(revision, directory, *args, **kwargs):
+            return read(directory, *args, **kwargs)
+
+        @wraps(read)
+        def current(directory, *args, **kwargs):
+            return cached(version(directory), directory, *args, **kwargs)
+
+        current.cache_clear = cached.cache_clear
+        current.cache_info = cached.cache_info
+        return current
+    return decorate
+
+
+def _item_art_inputs(directory):
+    return (reference_source(directory), file_version(directory.parent / 'p_item_classification.json'),
+            file_version(directory / 'crosswalk.json'))
+
+
+@_by_item_source(_item_art_inputs)
 def _arena_memory_items(directory):
     """Supply missing memory artwork from the shared arena gallery, never from a saved team."""
-    from agent.p_item_recognition import PItemRenderedReferenceGallery, focus_p_item_art
+    from agent.p_item_recognition import PItemRenderedReferenceGallery
 
     classification = directory.parent / 'p_item_classification.json'
-    root = directory.parent.parent / 'resource/base/model/embedding/p_item_reference'
-    if not classification.is_file() or not (root / 'manifest.json').is_file():
+    source_version = reference_source(directory)
+    if not classification.is_file() or source_version[1] is None:
         return (), {}
     current = item_crosswalk(directory)
     known = {row['asset_name'] for row in current}
@@ -276,18 +299,17 @@ def _arena_memory_items(directory):
                             upgraded=item['upgraded'], plan=item['plan']))
     if not missing:
         return (), {}
-    gallery = PItemRenderedReferenceGallery.load(root)
-    images = dict(zip(gallery.p_item_ids, gallery.rendered_bgr, strict=True))
+    requested = frozenset((row['business_id'], row['asset_name']) for row in missing)
+    images = focused_item_art(source_version, requested, PItemRenderedReferenceGallery.load)
     assets = {}
     for row in missing:
         cid = row['business_id']
-        if row['upgraded'] or cid not in images or cid in gallery.provisional_p_item_ids:
+        if row['upgraded'] or cid not in images:
             continue
         # Both grades use the same artwork. The real badge is read separately.
-        rgb = np.asarray(focus_p_item_art(images[cid][:, :, ::-1]))
-        assets[row['asset_name']] = np.dstack((rgb[:, :, ::-1], np.any(rgb != 255, axis=2).astype(np.uint8) * 255))
-    return tuple(row for row in missing if row['asset_name'] in assets and row['business_id'] in images
-                 and row['business_id'] not in gallery.provisional_p_item_ids), assets
+        bgr = images[cid]
+        assets[row['asset_name']] = np.dstack((bgr, np.any(bgr != 255, axis=2).astype(np.uint8) * 255))
+    return tuple(row for row in missing if row['asset_name'] in assets and row['business_id'] in images), assets
 
 
 def _extra_memory_icons(directory, existing):
@@ -301,7 +323,7 @@ def _extra_memory_icons(directory, existing):
             yield asset, pixels
 
 
-@lru_cache(maxsize=1)
+@_by_item_source(lambda directory: (_item_art_inputs(directory), _gallery_version(directory)))
 def _formation_memory_icon_library(directory, size):
     from agent.production.vision import items
     folder = hiro_route_file(Path('assets/pack/icons/pitem/index.json')).parent
@@ -335,13 +357,27 @@ def _formation_memory_icon_library(directory, size):
     return library, items.MIN_SCORE, items.MIN_MARGIN
 
 
-def _formation_item_asset(image, directory, left, top, size, *, compatible_assets=None):
+def _frame_item_views(directory, size, references=None):
+    """Check the files once for all occupied slots in this frame, never once per crop."""
+    @lru_cache(maxsize=1)
+    def load():
+        try:
+            library = _formation_memory_icon_library(directory, size)
+        except (ImportError, FileNotFoundError):
+            return None
+        hud = references
+        if size == 44 and hud is None:
+            hud, _ = load_hud_references(directory, frozenset(), (size,))
+        return (*library, hud[size] if size == 44 else None)
+    return load
+
+
+def _formation_item_asset(image, directory, left, top, size, *, compatible_assets=None, views=None):
     """Run Hiro's masked icon match at the formation tile size and position."""
-    try:
-        library, min_score, min_margin = _formation_memory_icon_library(directory, size)
-    except (ImportError, FileNotFoundError):
+    loaded = (views or _frame_item_views(directory, size))()
+    if loaded is None:
         return None
-    gallery = load_hud_references(directory, frozenset(), (size,))[0][size] if size == 44 else None
+    library, min_score, min_margin, gallery = loaded
     crops = [image[y:y + size, x:x + size] for y in range(top - 4, top + 5, 2)
              for x in range(left - 4, left + 5, 2)]
     index, ((score, asset), (other, _)) = max(enumerate(library.match_many(crops)), key=lambda row: row[1][0][0])
@@ -384,6 +420,8 @@ def read_formation_fixed_item_assets(image, directory):
     if image.shape != (1280, 720, 3):
         raise ValueError('idol_road_formation_image_not_canonical')
     size = 44
+    views = _frame_item_views(directory, size)
+    fallback = None
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     assets = []
     for slot in range(4):
@@ -403,38 +441,47 @@ def read_formation_fixed_item_assets(image, directory):
             continue
         if ribbon_empty or tile_empty:
             raise ValueError('idol_road_formation_fixed_items_unread')
-        asset = _formation_item_asset(image, directory, *top, size)
-        fixed_asset = _formation_item_asset(image, directory, *fixed, size)
+        asset = _formation_item_asset(image, directory, *top, size, views=views)
+        fixed_asset = _formation_item_asset(image, directory, *fixed, size, views=views)
         if asset is not None and asset == fixed_asset:
             assets.append(asset)
             continue
         if asset is not None and fixed_asset is not None:
             raise ValueError('idol_road_formation_fixed_items_unread')
         # Keep the existing match for artwork that Hiro's icon pack cannot resolve.
-        references, _ = load_hud_references(directory, frozenset(), (size,))
-        (score, local, box), (other, _, _) = rank_icons(image, references[size], *top, size)
-        (fixed_score, local_fixed, fixed_box), (fixed_other, _, _) = rank_icons(image, references[size], *fixed, size)
+        if fallback is None:
+            current = views()
+            fallback = current[3] if current else load_hud_references(directory, frozenset(), (size,))[0][size]
+        (score, local, box), (other, _, _) = rank_icons(image, fallback, *top, size)
+        (fixed_score, local_fixed, fixed_box), (fixed_other, _, _) = rank_icons(image, fallback, *fixed, size)
         if (local != local_fixed or min(score, fixed_score) < .50
                 or score + fixed_score - other - fixed_other < .15
                 or (asset or fixed_asset or local) != local
-                or any(references[size].is_transition(image[y:y+h, x:x+w], local)
+                or any(fallback.is_transition(image[y:y+h, x:x+w], local)
                        for x, y, w, h in (box, fixed_box))):
             raise ValueError('idol_road_formation_fixed_items_unread')
         assets.append(local)
     return tuple(assets)
 
 
-@lru_cache(maxsize=1)
 def formation_item_metadata(path):
+    return _item_metadata(path, file_version(path))
+
+
+@lru_cache(maxsize=1)
+def _item_metadata(path, revision):
     with path.open(encoding='utf-8-sig', newline='') as stream:
         return tuple(row for row in csv.DictReader(stream) if row['mode'] == 'stage')
+
+
+formation_item_metadata.cache_clear = _item_metadata.cache_clear
 
 
 def _formation_item_catalog(directory, metadata, plan):
     return _memory_item_ids(directory, plan, stage_item_forms(metadata))
 
 
-@lru_cache(maxsize=3)
+@_by_item_source(lambda directory: file_version(directory / 'crosswalk.json'), 3)
 def _memory_item_ids(directory, plan, forms):
     from agent.production.bench_bridge import tower as bench_bridge_tower
 
@@ -442,7 +489,7 @@ def _memory_item_ids(directory, plan, forms):
     return stage_item_aliases(directory, forms, plan, master.rows('ProduceItem'), _PLANS)
 
 
-@lru_cache(maxsize=3)
+@_by_item_source(_item_art_inputs, 3)
 def _arena_memory_aliases(directory, plan):
     """Keep the shared HUD catalog intact. Arena-only artwork belongs to formation slots."""
     from agent.production.bench_bridge import tower
@@ -497,6 +544,7 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
     result = [item['id'] for item in fixed_items or ()]
     fixed_ids = frozenset(result)
     references, crosswalk = load_hud_references(directory, frozenset(metadata_by_id.keys() - fixed_ids), (size,))
+    views = _frame_item_views(directory, size, references)
     forms, extra, assets = _arena_memory_aliases(directory, plan)
     metadata_by_id, aliases, crosswalk = metadata_by_id | forms, aliases | extra, crosswalk | assets
     compatible_assets = {asset for asset, keys in crosswalk.items() if not aliases.keys().isdisjoint(keys)}
@@ -511,7 +559,8 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
                 saturation, value = hsv[y + 9:y + 53, x + 9:x + 53, 1:].transpose(2, 0, 1)
                 if saturation.max() <= 10 and 210 <= value.min() <= value.max() <= 235 and np.ptp(value) <= 4:
                     continue
-                asset = _formation_item_asset(image, directory, x + 9, y + 9, size, compatible_assets=compatible_assets)
+                asset = _formation_item_asset(image, directory, x + 9, y + 9, size, compatible_assets=compatible_assets,
+                                              views=views)
             else:
                 cell = hsv[y + 6:y + 57, x + 6:x + 57]
                 if not np.any(cell[:, :, 1] >= 100):

@@ -1,4 +1,4 @@
-"""Local P-item inputs shared by the cultivation sidebar and its catalogue checks."""
+"""Local P-item inputs shared by formation, cultivation and their catalogue checks."""
 
 import os
 import json
@@ -23,6 +23,48 @@ def file_version(path):
     except FileNotFoundError:
         return None
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+@lru_cache(maxsize=2)
+def _archive_path(root, manifest):
+    if manifest is None:
+        return None
+    try:
+        record = json.loads((root / 'manifest.json').read_bytes())
+        return root / record['reference_gallery']['path']
+    except (KeyError, TypeError, ValueError):
+        # Leave format errors to the existing gallery reader.
+        return None
+
+
+def reference_source(directory):
+    root = directory.parent.parent / 'resource/base/model/embedding/p_item_reference'
+    manifest = file_version(root / 'manifest.json')
+    archive = _archive_path(root, manifest)
+    return root, manifest, file_version(archive) if archive else None
+
+
+@lru_cache(maxsize=1)
+def focused_item_art(source, requested, loader):
+    """Retain only the requested, non-provisional crops, never the decoded full gallery."""
+    import numpy as np
+
+    from agent.p_item_recognition import focus_p_item_art
+
+    root, _, _ = source
+    gallery = loader(root)
+    wanted = dict(requested)
+    images, first = {}, {}
+    for key, raw in zip(gallery.p_item_ids, gallery.rendered_bgr, strict=True):
+        if key not in wanted or key in gallery.provisional_p_item_ids:
+            continue
+        art = np.asarray(focus_p_item_art(raw[:, :, ::-1]))[:, :, ::-1].copy()
+        art.flags.writeable = False
+        # Keep conflicting grades separate. Only pixel-identical views may
+        # share storage, and both IDs must be present in the source.
+        prior = first.setdefault(wanted[key], art)
+        images[key] = prior if np.array_equal(prior, art) else art
+    return images
 
 
 def _gallery_version(directory):

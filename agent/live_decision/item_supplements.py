@@ -7,21 +7,20 @@ from collections import defaultdict
 import cv2
 import numpy as np
 
-from agent.p_item_recognition import PItemReferenceError, PItemRenderedReferenceGallery, focus_p_item_art
+from agent.p_item_recognition import PItemReferenceError, PItemRenderedReferenceGallery
 from agent.p_item_recognition.icons import IconTemplates, _colour_grid
 
 from .item_panel import _item_limit_semantics
-from .item_assets import file_version
+from .item_assets import file_version, focused_item_art, reference_source
 from .item_catalog import _artwork, _indexed, _official, _item_rows, _same_form, _classification, _master_version
 from .status_panel import _normalize_status_text
 
 
 def _version(icons):
     data = icons.parent
-    root = data.parent / 'resource/base/model/embedding/p_item_reference'
-    paths = (icons / 'crosswalk.json', data / 'p_item_classification.json', data / 'p_item_detail_text.json',
-             root / 'manifest.json', root / 'p_item_rendered_reference_gallery.npz')
-    return root, _master_version(), *(file_version(path) for path in paths)
+    root, manifest, pixels = reference_source(icons)
+    paths = (icons / 'crosswalk.json', data / 'p_item_classification.json', data / 'p_item_detail_text.json')
+    return root, _master_version(), *(file_version(path) for path in paths), manifest, pixels
 
 
 def counter_rule(item, reference, native):
@@ -80,8 +79,8 @@ def _supplements(icons, version):
             groups[official['assetId']].append(item)
     if not groups:
         return {}, {}
-    gallery = PItemRenderedReferenceGallery.load(root)
-    images = dict(zip(gallery.p_item_ids, gallery.rendered_bgr, strict=True))
+    requested = frozenset((item['business_id'], asset) for asset, group in groups.items() for item in group)
+    images = focused_item_art((root, manifest, pixels), requested, PItemRenderedReferenceGallery.load)
     native = _item_rows(master)
     forms, art = {}, {}
     for asset, pair in groups.items():
@@ -91,12 +90,12 @@ def _supplements(icons, version):
         if (a.get('paired_business_id') != b['business_id'] or b.get('paired_business_id') != a['business_id']
                 or type(a.get('upgraded')) is not bool or type(b.get('upgraded')) is not bool
                 or a['upgraded'] == b['upgraded'] or a.get('plan') != b.get('plan')
-                or any(i['business_id'] not in images or i['business_id'] in gallery.provisional_p_item_ids for i in pair)):
+                or any(i['business_id'] not in images for i in pair)):
             continue
-        left, right = [np.asarray(focus_p_item_art(images[i['business_id']][:, :, ::-1])) for i in pair]
+        left, right = (images[i['business_id']] for i in pair)
         if not np.array_equal(left, right):
             continue
-        art[asset] = left[:, :, ::-1].copy()
+        art[asset] = left
         # A pair absent from the pinned master can compete but cannot supply a badge.
         limits = {wire: counter_rule(i, rows.get(str(i['business_id']), {}), native.get(wire))
                   for i in pair if (wire := _official(i)['id'])}
