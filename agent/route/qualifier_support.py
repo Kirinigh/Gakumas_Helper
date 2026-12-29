@@ -11,6 +11,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from agent.production.vision import support_bank
+
 from .formation_review import formation_changes
 
 ATTRS = {'Vocal': 'Vo', 'Dance': 'Da', 'Visual': 'Vi', 'Assist': 'HP'}
@@ -37,17 +39,10 @@ class SupportGallery:
         folder = Path(directory)
         if not (folder / 'index.json').is_file():
             folder = folder / 'support'
-        index = json.loads((folder / 'index.json').read_bytes())
-        prepared = {}
-        bank = folder / 'support_features.npz'
-        if bank.is_file():
-            with np.load(bank, allow_pickle=False) as data:
-                keys, rows = data['keys'].tolist(), data['qualifier']
-                if (str(data['opencv']) != cv2.__version__ or rows.dtype != np.uint8
-                        or rows.shape != (len(keys), 20, 64) or len(keys) != len(set(keys))):
-                    raise ValueError('invalid support gallery')
-                prepared = dict(zip(keys, rows, strict=True))
-        self.cards, features = [], []
+        bank = support_bank.load(folder)
+        index = bank.index
+        prepared = bank.rows('qualifier')
+        self.cards, features, keys = [], [], []
         for stem, record in index.items():
             if re.fullmatch(r'[\w-]+', stem) is None:
                 continue
@@ -63,10 +58,13 @@ class SupportGallery:
             else:
                 continue
             self.cards.append(dict(id=record['id'], name=record.get('name'), attribute=attr))
+            keys.append(stem)
             features.append(feature)
         if not features:
             raise ValueError('no usable support art in local gallery')
         self.matrix = np.stack(features)
+        self._gallery = (keys, self.matrix, index)
+        self._ids = np.asarray([card['id'] for card in self.cards])
 
     def identify(self, image, x, y, *, width=211, spread=8):
         features = []
@@ -82,9 +80,32 @@ class SupportGallery:
         scores = self.matrix @ np.stack(features, axis=1)
         i, j = np.unravel_index(scores.argmax(), scores.shape)
         score = float(scores[i, j])
-        if score < .7:
+        close = None
+        if score >= support_bank.TILE_MIN:
+            # Several crops of one card may agree. A close different ID
+            # at its own best position cannot confirm the selected slot.
+            rivals = self._ids != self._ids[i]
+            if (width == 211 and score < support_bank.ART_MIN
+                    and not support_bank.confirms_tile(self.matrix[i], features, j)):
+                return None
+            if not rivals.any() or score - float(scores.max(axis=1)[rivals].max()) >= support_bank.TILE_GAP:
+                return dict(self.cards[i], score=round(score, 3))
+            close = self.cards[i]['id']
+        if (width != 211 or spread != 8
+                or not ((x, y) in (*STEP2_TILES, RENTAL_TILE) or (x == 44 and 555 <= y <= 872)
+                        or (x in (33, 255, 476) and 551 <= y <= 942))):
             return None
-        return dict(self.cards[i], score=round(score, 3))
+        # Only the compact, occluded part is examined again. Never switch
+        # from the user's selected gallery to the route's default bank.
+        from .hif_rental_art import visible_art
+
+        recovered = visible_art(image, x, y, self._gallery, rental=(x, y) == RENTAL_TILE)
+        if recovered is None:
+            return None
+        meta, _, confidence, _, attr, _ = recovered
+        if close is not None and meta['id'] != close:
+            return None
+        return dict(id=meta['id'], name=meta.get('name'), attribute=attr, score=confidence)
 
 
 def _tile_stats(ui, frame, x, y):

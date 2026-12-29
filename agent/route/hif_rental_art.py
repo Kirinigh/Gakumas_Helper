@@ -7,12 +7,13 @@ import re
 import cv2
 import numpy as np
 
+from agent.production.vision import support_bank
 from agent.live_decision.hiro_runtime import hiro_module
 
-# The pinned bank is 215 images. Never search just the current model's allowed subset.
+# Smallest supported full bank. Never search just the current model's allowed subset.
 _MIN_BANK = 215
 _WIDTHS = (205, 211, 217)
-_MIN_SCORE, _MIN_MARGIN = .87, .10
+_MIN_SCORE, _MIN_MARGIN = support_bank.ART_MIN, .10
 _CARD = re.compile(r's_card-[123]-[0-9]{4}')
 
 
@@ -72,10 +73,10 @@ def _match(image, x, y, gallery, *, rental=False):
     # position alone overstates the margin when several tiles fit nearby.
     best = scores.max(axis=1)
     i = int(best.argmax())
-    if best[i] < _MIN_SCORE or best[i] - np.partition(best, -2)[-2] < _MIN_MARGIN:
-        return None
     # Refine the centre and width before inferring a level ROI. A one-pixel
     # vertical miss can otherwise favour a wider tile and displace the digits.
+    # The coarse grid only nominates a card. Test score AND margin on the
+    # refined grid, keeping that original identity against every competitor.
     n = len(positions)
     for width in _WIDTHS:
         anchors = [j for j, r in enumerate(positions[:n]) if r[2] == width]
@@ -91,7 +92,7 @@ def _match(image, x, y, gallery, *, rental=False):
     best = scores.max(axis=1)
     score = float(best[i])
     margin = score - float(np.max(np.delete(best, i)))
-    if margin < _MIN_MARGIN:
+    if score < _MIN_SCORE or margin < _MIN_MARGIN:
         return None
     j = int(scores[i].argmax())
     if visible(patches[j][None]).std() < 6.:
@@ -102,6 +103,24 @@ def _match(image, x, y, gallery, *, rental=False):
         if float(a @ b) < .70:
             return None
     return index[keys[i]], positions[j], round(score, 3), round(margin, 3)
+
+
+def visible_art(image, x, y, gallery, *, rental=False):
+    """Recheck a visible 211px support tile against its own full source bank."""
+    if (not isinstance(image, np.ndarray) or image.shape != (1280, 720, 3)
+            or image.dtype != np.uint8):
+        return None
+    match = _match(image, x, y, gallery, rental=rental)
+    if match is None:
+        return None
+    screens = hiro_module('vision.support_screens')
+    meta, rect, score, margin = match
+    attr = screens.TYPE_ATTR.get(meta['type'])
+    left, top, width, _ = rect
+    icon = screens._attr_icon(image, left + round(192*width/211) - 192, top + round(89*width/211) - 89)
+    if not attr or icon not in (None, attr):
+        return None
+    return meta, rect, score, margin, attr, icon
 
 
 def _registered(old, new):
@@ -129,15 +148,11 @@ def recover_tile(image, observed, x, y):
         if ((x, y) not in (*screens.STEP2_TILES, screens.STEP2_RENTAL)
                 and not (x == 44 and 555 <= y <= 872)):
             return None
-        found = _match(image, x, y, hiro_module('vision.support')._library(), rental=(x, y) == screens.STEP2_RENTAL)
+        found = visible_art(image, x, y, hiro_module('vision.support')._library(), rental=(x, y) == screens.STEP2_RENTAL)
         if found is None:
             return None
-        meta, rect, score, margin = found
-        attr = screens.TYPE_ATTR[meta['type']]
+        meta, rect, score, margin, attr, icon = found
         left, top, width, height = rect
-        icon = screens._attr_icon(image, left + round(192*width/211) - 192, top + round(89*width/211) - 89)
-        if icon not in (None, attr):
-            return None
         facts = dict(support_card_id=meta['id'], name=meta['name'], type=meta['type'], attr=attr)
         if (any(previous.get(k) not in (None, v) for k, v in facts.items())
                 or previous.get('attr_icon') not in (None, attr)):

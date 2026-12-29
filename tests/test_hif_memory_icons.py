@@ -115,3 +115,97 @@ def test_exact_margin_applies_across_artwork_variants(runner, valid):
     bank[:, :, 0] = np.array([20., 24., runner])[:, None]
     winner = align._winner(views, ['a', 'a', 'b'], bank, 20., 10.)
     assert winner == (('a', 0) if valid else None)
+
+
+@pytest.fixture
+def pale_icons(monkeypatch):
+    """Two pale tiles with similar mean colours but different pen strokes."""
+    from agent.production.vision.card_icon_render import overlay_mask
+
+    mask = overlay_mask(48)
+
+    def make(dx=-1, *, contrast=40, flip=False):
+        tile = np.full((87, 87, 3), 230, np.uint8)
+        cv2.rectangle(tile, (0, 0), (86, 86), (25, 100, 155), 7)
+        ink = (230 - contrast,) * 3
+        cv2.line(tile, (37, 31), (50, 55), ink, 2)
+        cv2.line(tile, (42, 36), (49, 34), ink, 2)
+        pair = [tile, cv2.flip(tile, 1)]
+        features = np.stack([memory_icons._lab(crop, 48)[mask] for crop in pair])
+        index = ['image-a', 'image-b'], ['first', 'second'], features, mask
+        monkeypatch.setattr(memory_icons, '_render_index', lambda: index)
+        image = np.zeros((1280, 720, 3), np.uint8)
+        x, y, right, bottom = BOX
+        image[y:bottom, x+dx:right+dx] = pair[int(flip)]
+        return image, features, mask
+
+    return make
+
+
+@pytest.mark.parametrize('dx,flip', [(-1, False), (0, False), (1, True), (0, True)])
+def test_distinct_strokes_recheck_either_card_without_changing_the_global_read(pale_icons, dx, flip):
+    image, _, _ = pale_icons(dx, flip=flip)
+    row = memory_icons.read_step3_icons(image)[3]
+    assert not row['known'] and 0 < row['margin'] < 10
+    result = align.realign(image, row, memory_icons)
+    assert result and result['known'] and result['realigned']
+    assert result['card'] == ('second' if flip else 'first')
+    assert (result['dx'], result['dy']) == (dx, 0)
+    assert memory_icons.read_step3_icons(image)[3] == row
+
+
+@pytest.mark.parametrize('fault', ['same_pattern', 'shifted_rival', 'flat', 'weak', 'high_error',
+                                   'different_art', 'different_card', 'warning', 'reread'])
+def test_pattern_recheck_rejects_competing_or_missing_evidence(pale_icons, fault, monkeypatch):
+    image, features, mask = pale_icons(0, contrast=24 if fault == 'weak' else 40)
+    if fault == 'same_pattern':
+        features[1] = features[0] + [6, 0, 0]
+    elif fault == 'shifted_rival':
+        x, y, right, bottom = BOX
+        other = memory_icons._lab(image[y+2:bottom+2, x:right], 48)[mask]
+        features[1] = other + [0, 6, 0]
+    elif fault == 'flat':
+        features[0, :, 0] = features[0, :, 0].mean()
+    row = memory_icons.read_step3_icons(image)[3]
+    assert not row['known']
+    if fault == 'high_error':
+        row.update(score=18.)
+    elif fault == 'different_art':
+        row.update(asset='other')
+    elif fault == 'different_card':
+        row.update(card='second')
+    elif fault == 'warning':
+        monkeypatch.setattr(memory_icons, '_plan_mismatch', lambda *a: True)
+    elif fault == 'reread':
+        monkeypatch.setattr(memory_icons, 'read_icon', lambda crop: dict(row, card='second'))
+    result = align.realign(image, row, memory_icons)
+    assert result is None or result.get('plan_mismatch') and not result.get('known')
+
+
+@pytest.mark.parametrize('case', ['match', 'title', 'asset', 'other', 'ambiguous', 'custom', 'unknown'])
+def test_pale_detail_needs_the_same_art_exact_title_and_no_badge(pale_icons, case, monkeypatch):
+    from agent.route import hif_preselect_memory as reader
+    from agent.production.vision import deck, memory
+
+    image, features, _ = pale_icons(0, flip=case == 'other')
+    if case == 'ambiguous':
+        features[1] = features[0] + [6, 0, 0]
+    x, y, right, bottom = BOX
+    detail = cv2.resize(image[y:bottom, x:right], (148, 148))
+    assert not memory_icons.read_icon(detail)['known']
+    image[222:370, 44:192] = detail
+    card = dict(card_id='first')
+    monkeypatch.setattr(memory_icons, 'card_key', lambda key: key)
+    monkeypatch.setattr(deck, 'card_from_name', lambda text: card if text == 'exact' else None)
+    monkeypatch.setattr(memory, '_customized', lambda img: None if case == 'unknown' else case == 'custom')
+    monkeypatch.setattr(reader, '_read_abilities', lambda *a, **kw: dict(abilities=['verified']))
+    page = NS(boxes=[], img=image)
+    item = dict(card=card, card_text='different' if case == 'title' else 'exact', timing='mid')
+    picker = NS(read_card_page=lambda boxes: item, read_stats=lambda boxes: {})
+    asset = 'image-b' if case == 'asset' else 'image-a'
+    if case == 'match':
+        result = reader._entry(picker, {1: page, 2: page}, 'first', overview_asset=asset)
+        assert result['card'] == card and result['abilities'] == ['verified']
+    else:
+        with pytest.raises(reader.MemoryReadError, match='详情'):
+            reader._entry(picker, {1: page, 2: page}, 'first', overview_asset=asset)

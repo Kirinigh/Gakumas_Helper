@@ -4,9 +4,8 @@
 的区域与判据 (AGPL-3.0-or-later)。索引由 GKH compact_runtime.py 生成。
 """
 
-import json
 from pathlib import Path
-from functools import cache
+from functools import cache, lru_cache
 from itertools import product
 from contextlib import contextmanager
 from collections import Counter
@@ -15,7 +14,7 @@ from contextvars import ContextVar
 import cv2
 import numpy as np
 
-from . import ocr, assets
+from . import ocr, assets, support_bank
 
 STEP_BOX = (120, 25, 280, 75)
 SUPPORT_LABEL_BOX = (40, 535, 170, 590)
@@ -24,7 +23,7 @@ CELLS = tuple((x, y) for y in (579, 677, 776) for x in (64, 235))
 CARD_W = 163
 ART_TOP = .55
 VEC = (64, 20)
-MIN_SCORE = .7
+MIN_SCORE = support_bank.TILE_MIN
 LEVEL_BOX = (1, 60, 40, 84)
 LEVEL_WHITE = 235
 ATTR = {'SupportCardType_Vocal': 'Vo', 'SupportCardType_Dance': 'Da', 'SupportCardType_Visual': 'Vi'}
@@ -70,30 +69,18 @@ def _vec(bgr):
     return _normalize(cv2.cvtColor(preview, cv2.COLOR_BGR2GRAY))
 
 
-def _prepared(path, blank):
-    if not path.is_file():
-        return {}
-    with np.load(path, allow_pickle=False) as bank:
-        if blank is not None and tuple(bank['badge_blank']) != blank:
-            raise ValueError('Unexpected support badge area')
-        names = bank['keys'].tolist()
-        tiles = bank['hiro' if blank is None else 'masked']
-        if (str(bank['opencv']) != cv2.__version__ or tiles.dtype != np.uint8
-                or tiles.shape != (len(names), *VEC[::-1]) or len(set(names)) != len(names)):
-            raise ValueError('Invalid support feature bank')
-        return {key: _normalize(tile) for key, tile in zip(names, tiles, strict=True)}
-
-
 @cache
-def _read_library(folder, blank):
-    if folder is None:
-        folder = assets.support_dir()
+def _default_folder():
+    return assets.support_dir()
+
+
+@lru_cache(maxsize=8)
+def _vectors(folder, bank, blank):
     index, rows = {}, {}
     if folder:
-        metadata = folder / 'index.json'
-        if metadata.is_file():
-            index = json.loads(metadata.read_bytes())
-        rows = _prepared(folder / 'support_features.npz', blank)
+        index = bank.index
+        tiles = bank.rows('hiro' if blank is None else 'masked', blank=blank)
+        rows = {key: _normalize(tile) for key, tile in tiles.items()}
         for path in folder.glob('*.png'):
             pixels = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
             if pixels is not None:
@@ -104,11 +91,23 @@ def _read_library(folder, blank):
     return keys, matrix, index
 
 
+def _read_library(folder, blank):
+    if folder is None:
+        folder = _default_folder()
+    return _vectors(folder, support_bank.load(folder) if folder else None, blank)
+
+
 def _library(blank=None):
     return _read_library(_gallery.get(), blank)
 
 
-_library.cache_clear = _read_library.cache_clear
+def _clear():
+    _default_folder.cache_clear()
+    _vectors.cache_clear()
+    support_bank.clear()
+
+
+_library.cache_clear = _clear
 
 
 def _search(img, x, y, width, *, blank=None, spread=8, delta=6):
@@ -131,6 +130,9 @@ def _search(img, x, y, width, *, blank=None, spread=8, delta=6):
     scores = reference @ np.stack(probes, axis=1)
     row, column = divmod(int(scores.argmax()), len(origins))
     peak = scores[row, column]
+    if (width == 211 and blank is None and MIN_SCORE <= peak < support_bank.ART_MIN
+            and not support_bank.confirms_tile(reference[row], probes, column)):
+        return miss
     second = np.partition(scores[:, column], -2)[-2] if len(names) > 1 else peak
     return float(peak), float(peak - second), names[row], origins[column]
 

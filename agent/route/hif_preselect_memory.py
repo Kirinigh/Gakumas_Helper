@@ -532,7 +532,9 @@ def _custom_icon_matches(icons, memory, crop, read, expected):
     return best <= limit and float(distance[~same].min()) - best >= margin
 
 
-def _entry(picker, pages, expected, *, tracker=None):
+def _entry(picker, pages, expected, *, tracker=None, overview_asset=None):
+    from .hif_memory_icons import detail_pattern
+
     memory = hiro_module('vision.memory')
     icons = hiro_module('vision.memory_icons')
     first, second = pages[1], pages[2]
@@ -547,8 +549,10 @@ def _entry(picker, pages, expected, *, tracker=None):
     crop = first.img[y1:y2, x1:x2]
     icon = icons.read_icon(crop)
     customized = memory._customized(first.img)
-    if icon.get('card') != expected or not (icon.get('known') or
-            customized is True and _custom_icon_matches(icons, memory, crop, icon, expected)):
+    if icon.get('card') != expected or not (
+            icon.get('known')
+            or customized is True and _custom_icon_matches(icons, memory, crop, icon, expected)
+            or customized is False and detail_pattern(icons, crop, icon, overview_asset)):
         raise MemoryReadError('详情大图标与回忆槽位不符')
     if row.get('timing') not in ('start', 'mid'):
         raise MemoryReadError('未确认回忆赠牌发放时机')
@@ -587,7 +591,8 @@ def _inspect(rt, frame, row, set_no, reference, *, tracker=None):
     if _check_illustration(frame.img, slot, second.img, picker) != position:
         raise MemoryReadError('翻页时选中回忆发生变化')
     _icon_view(rt, set_no, row, row, 'detail_page_' + str(other))
-    entry = _entry(picker, {page: first, other: second}, row['card'], tracker=tracker)
+    entry = _entry(picker, {page: first, other: second}, row['card'], tracker=tracker,
+                   overview_asset=row.get('asset'))
     _dispatch_once(rt, cancel, lambda cur: same_page(cur, second, other, cancel), lambda: rt.device.tap(*cancel))
     for _ in range(12):
         rt.sleep(0.35)

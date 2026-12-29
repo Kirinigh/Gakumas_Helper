@@ -163,6 +163,103 @@ def bright(rig):
     return render
 
 
+@pytest.mark.parametrize('text', ['40', '55', '60'])
+def test_weak_binary_full_stop_needs_clear_gray_and_matching_contours(rig, bright, text):
+    image, tile = bright(text, dy=-4)
+    rig.text, rig.uncertain = text, False
+    rig.rows = [[(text, .99)], [(text + '.', .863)]]
+    rig.modules['vision.ocr'].ocr = lambda *args, **kwargs: rig.rows.pop(0)
+    details = {}
+    result = levels.recover_level(image, tile, diagnostics=details)
+    assert details == {'level_check': 'font_ocr'} and not rig.rows
+    assert result['level'] == int(text) and result['breaks'] == 4
+    assert tile['level'] is None
+
+
+@pytest.mark.parametrize('printed,gray,binary', [
+    (None, [('60', .99)], [('60.', .863)]),  # no recognizable contour
+    ('59', [('60', .99)], [('60.', .863)]),  # different contour in the very same crop
+    ('60', [], [('60.', .863)]),
+    ('60', [('60', .89)], [('60.', .863)]),
+    ('60', [('60.', .863)], [('60', .99)]),
+    ('60', [('60', .99)], [('60.', .90)]),
+    ('60', [('60', .99)], [('60.', float('nan'))]),
+    ('60', [('60', .99)], [('59.', .863)]),
+    ('60', [('60', .99)], [('60.0', .863)]),
+    ('60', [('60', .99)], [('6.0', .863)]),
+    ('60', [('60', .99)], [('60..', .863)]),
+    ('60', [('60', .99)], [('60', .99), ('.', .01)]),
+    ('60', [('6', .99), ('0', .99)], [('60.', .863)]),
+])
+def test_binary_punctuation_is_never_a_vote_or_a_digit_repair(rig, bright, printed, gray, binary):
+    image, tile = bright(printed, dy=-4) if printed else sample(light=255)
+    rig.text, rig.uncertain = '60', False
+    rig.rows = [gray, binary]
+    rig.modules['vision.ocr'].ocr = lambda *args, **kwargs: rig.rows.pop(0)
+    details = {}
+    assert levels.recover_level(image, tile, diagnostics=details) is None
+    assert details == {'level_check': 'ocr_conflict', 'conflict': True}
+
+
+@pytest.mark.parametrize('case', [
+    'split', 'weak_fragment', 'other_digit', 'two_values', 'extra', 'same_half', 'separate_lines',
+    'opposite', 'wrong_binary', 'no_binary', 'weak_binary', 'split_binary', 'wrong_contour',
+    'weak_contour', 'split_contour', 'no_contour', 'wrong_number', 'wrong_shape',
+])
+def test_split_own_label_requires_registered_contours_and_complete_ocr(rig, bright, case):
+    image, tile = bright('60', dy=-4)
+    image[713:831, 27:238] = image[847:965, 483:694]
+    tile.update(rect=[27, 713, 211, 118], label_rect=[29, 715, 211, 118])
+    rig.text, rig.uncertain = '60', False
+    left, right = (3, 3, 23, 27), (16, 0, 43, 27)
+    pieces = [('0', .738, right), ('6', .99, left)]  # detection order is not reading order
+    binary = [('60', .99)]
+    if case == 'weak_fragment':
+        pieces = [('C', .15, (25, 6, 35, 23)), ('0', .39, (6, 14, 15, 24))]
+        binary = [('60.', .98)]
+    elif case == 'other_digit':
+        pieces[0] = ('9', .1, right)
+    elif case == 'two_values':
+        pieces = [('60', .99, left), ('59', .1, right)]
+    elif case == 'extra':
+        pieces.append(('6', .1, left))
+    elif case == 'same_half':
+        pieces[0] = ('0', .99, left)
+    elif case == 'separate_lines':
+        pieces[0] = ('0', .99, (17, 0, 40, 3))
+    elif case == 'opposite':
+        pieces[0] = ('0', .99, left)
+        pieces[1] = ('6', .99, right)
+    elif case == 'wrong_binary':
+        binary = [('59', .99)]
+    elif case == 'no_binary':
+        binary = []
+    elif case == 'weak_binary':
+        binary = [('60', .89)]
+    elif case == 'split_binary':
+        binary = [('6', .99), ('0', .99)]
+    elif case == 'wrong_number':
+        rig.modules['vision.digits']._read_glyphs = lambda card, box: (
+            '60' if card[0, 0, 0] == 45 else '59', False, rig.glyphs)
+        image[715, 29] = 0
+    elif case == 'wrong_shape':
+        other, _ = bright('59', dy=-4)
+        image[713:831, 27:238] = other[847:965, 483:694]
+    final = {'weak_contour': [('60', .89)], 'wrong_contour': [('59', .99)],
+             'split_contour': [('6', .99), ('0', .99)], 'no_contour': []}.get(case, [('60', .99)])
+    ocr = rig.modules['vision.ocr']
+    ocr.ocr_boxes = lambda *a, **kw: pieces
+    ocr.ocr = lambda pixels, *, scale, languages: (
+        [(v, s) for v, s, _ in pieces] if pixels.shape[:2] == (27, 43) and scale == 4 else
+        binary if pixels.shape[:2] == (27, 43) else final if scale == 4 else [('60', .99)])
+    details = {}
+    found = levels.recover_level(image, tile, diagnostics=details)
+    if case in ('split', 'weak_fragment'):
+        assert found and found['level'] == 60 and found['breaks'] == 4
+    else:
+        assert not found and details.get('conflict')
+
+
 @pytest.mark.parametrize('text', ['20', '40', '50', '55', '59', '60'])
 @pytest.mark.parametrize('dy', [-4, 0])
 def test_complete_bright_label_needs_a_shape_and_two_full_ocr_views(rig, bright, text, dy):

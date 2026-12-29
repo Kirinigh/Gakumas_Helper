@@ -225,6 +225,16 @@ class TestHifMemoryReplay(unittest.TestCase):
     def test_automatic_rental_keeps_the_observed_sixth_slot(self):
         self._check_saved_roster('auto', TEAM)
 
+    def test_pale_memory_still_requires_both_detail_pages_and_the_issued_card(self):
+        # This variant and its closest rival have pale backgrounds at both sizes.
+        with np.load(self.archive, allow_pickle=False) as data:
+            index = data['names'].tolist().index('img_general_skillcard_men-2_012-kcna')
+            self.icons = self.icons.copy()
+            self.icons[3] = data['imgs'][index]
+        self.gifts = [*self.gifts[:3], 'p_card-00-men-2_012']
+        with patch(__name__ + '.GIFTS', (*GIFTS[:3], 'アイドル宣言+')):
+            self._check_saved_roster('auto', TEAM)
+
     def test_manual_rental_uses_the_new_sixth_slot_without_any_extra_tap(self):
         self._check_saved_roster('manual', (*TEAM[:5], 's_card-3-0055'))
 

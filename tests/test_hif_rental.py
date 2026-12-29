@@ -254,6 +254,81 @@ def test_automatic_receipt_uses_catalogue_name_without_player_data(monkeypatch):
     assert '支援名' in events[0]['message'] and 'private' not in str(events)
 
 
+@pytest.mark.parametrize('case', ['missing_id', 'missing_level', 'complete', 'selected', 'selected_conflict', 'empty',
+                                  'own_level', 'own_selected', 'own_conflict',
+                                  'unsupported', 'different', 'conflict', 'unreadable', 'no_receipt'])
+def test_automatic_reuse_only_repairs_missing_final_slot_evidence(monkeypatch, case):
+    from agent.route import chinai77_roster
+    from agent.production.vision import support_screens
+    from agent.production.produce import rental as picker
+    from agent.production.runtime import opening
+
+    image = object()
+    missing = tile(support_card_id=None, score=.691, name=None)
+    own = case.startswith('own_')
+    loan = {
+        'missing_level': tile(level=None), 'empty': None, 'selected_conflict': tile(),
+        'complete': tile('s_card-3-0077', score=.706),  # already readable by the automatic path
+        'conflict': dict(missing, level=59), 'different': tile(OTHER, level=None),
+    }.get(case, tile() if own else missing)
+    observed = board(loan)
+    if own:
+        observed['slots'][2]['level'] = None
+    before = deepcopy(observed)
+    reads, repairs, sent, confirmed, errors = [], [], [], [], []
+
+    def read(img, *, notify):
+        assert img is image and not notify
+        reads.append(img)
+        return observed
+
+    def refine(img, raw, x, y, cards, *, own=False):
+        assert img is image and cards is CARDS
+        repairs.append(raw)
+        if own:
+            assert raw is observed['slots'][2] and (x, y) == support_screens.STEP2_TILES[2]
+            return tile(OWN[2], level_conflict=case == 'own_conflict')
+        assert raw is loan and (x, y) == support_screens.STEP2_RENTAL
+        if case == 'unsupported':
+            return tile('s_card-3-0077')
+        return tile(level=None, level_conflict=True) if case == 'unreadable' else tile()
+
+    def send(rt, frame, indicator, match, step):
+        sent.append(step)
+        return case != 'no_receipt'
+
+    monkeypatch.setattr(opening, '_tap_next_once', send)
+    monkeypatch.setattr(support_screens, 'read_support_formation', read)
+    monkeypatch.setattr(rental, '_catalog', lambda db, idol, model: CARDS)
+    monkeypatch.setattr(rental, 'refine_tile', refine)
+    monkeypatch.setattr(chinai77_roster, 'issued', lambda tracker, team, *other: team)
+    advisor = NS(package_mode=True, package=NS(menu_model=MODEL), idol=IDOL, formation={},
+                 tracker=NS(db=object(), idol_id=IDOL), policy=NS(confirm_formation=confirmed.append),
+                 save=lambda **kw: None, blocked=lambda area, error: errors.append(str(error)))
+    plan = dict(memory=dict(cards=['gift']))
+    if case == 'own_conflict':
+        plan['support'] = dict(own=[tile(OWN[2])])
+    with chinai77_formation.watch_formation(advisor, plan):
+        if case in ('selected', 'selected_conflict'):
+            picker._observer.get()(dict(card=tile(OTHER)))
+        if case == 'own_selected':
+            picker._observer.get()(dict(card=tile()))
+        opening._advance_formation(None, NS(img=image), object(), 2)
+        advisor.formation['verify']()
+    assert sent == [2] and reads == ([] if case == 'no_receipt' else [image])
+    assert observed == before
+    assert len(repairs) <= 1
+    if case in ('complete', 'selected', 'selected_conflict', 'empty', 'no_receipt'):
+        assert not repairs
+    if case in ('missing_id', 'missing_level', 'complete', 'selected', 'own_level', 'own_selected'):
+        key = {'complete': 's_card-3-0077', 'selected': OTHER}.get(case, TARGET)
+        assert not errors and confirmed[0][-1] == dict(support_card_id=key, level=60, limit_rank=4)
+        assert tuple(row['support_card_id'] for row in confirmed[0][:5]) == OWN
+        assert all(row['level'] == 60 for row in confirmed[0])
+    else:
+        assert errors and not confirmed
+
+
 @pytest.mark.parametrize('refresh', [board(tile(OTHER)), board(tile(level=50)), board(number=14),
                                      board(tile(), own=OWN[::-1])])
 def test_guard_refresh_before_open_cannot_send_a_click_to_a_changed_slot(rt, refresh):

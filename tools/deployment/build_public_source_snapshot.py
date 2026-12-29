@@ -214,6 +214,7 @@ PUBLIC_TEST_ALLOWLIST = (
     "tests/test_live_core_playback_chain.py",
     "tests/test_live_core_recorded_guard.py",
     "tests/test_live_core_recorded_recovery.py",
+    "tests/test_support_bank.py",
     "tests/test_ind_cancel_receipts.py",
     "tests/test_ind_hifcore.py",
     "tests/test_ind_hifdrinks.py",

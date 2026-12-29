@@ -407,6 +407,8 @@ def _team(support, actual, borrowed, *, detailed=False):
         raise ValueError('no observed support slots')
     verified = []
     for i, slot in enumerate([*slots, rental]):
+        if detailed and slot.get('level_conflict'):
+            raise ValueError(f'第 {i + 1} 格支援等级或突破读数冲突')
         key = slot.get('support_card_id')
         level = slot.get('level') or (known.get(key) if i < 5 else None)
         if not key or type(level) is not int:
@@ -604,6 +606,10 @@ def watch_formation(advisor, plan, *, rt=None):
                 final = gate.final if gate is not None else screens.read_support_formation(frame.img, notify=False)
                 if final and final.get('view') == 'step2':
                     if full:
+                        if package and gate is None:
+                            from .hif_rental import refine_automatic_support
+
+                            final = refine_automatic_support(frame.img, final, advisor, kept='rental' not in data)
                         data['support'] = final
                         data['final_support'] = True
                         data['rental_empty'] = (final.get('rental') or {}).get('empty') is True

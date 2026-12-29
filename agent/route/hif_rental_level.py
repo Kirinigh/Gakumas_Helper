@@ -76,24 +76,81 @@ def _number(card, box):
     return text
 
 
-def _font_check(crop, text):
+def _split_pair(rows, text, width):
+    """Two glyph fragments on the same line can veto a read, never supply it."""
+    if len(rows) != 2:
+        return False
+    left, right = sorted(rows, key=lambda row: row[2][0])
+    if max(left[2][1], right[2][1]) >= min(left[2][3], right[2][3]):
+        return False
+    remaining = list(text)
+    for index, (raw, score, (x, _, end, _)) in enumerate((left, right)):
+        value = unicodedata.normalize('NFKC', raw).strip()
+        if len(value) != 1 or not 0 <= score <= 1. or (x + end >= width) != bool(index):
+            return False
+        if value in remaining:
+            if score >= .90 and value != text[index]:
+                return False
+            remaining.remove(value)
+        elif not value.isalpha() or score >= .90:
+            return False
+    return len(remaining) < len(text)
+
+
+def _font_check(card, box, text, *, anchor=None):
     ocr = hiro_module('vision.ocr')
+    x1, y1, x2, y2 = box
+    crop = card[y1:y2, x1:x2]
     # Recheck the same two views used by the normal reader. If either reports
     # conflicting digits we cannot distinguish a bad crop from a different card.
-    accepted = False
+    accepted = split = False
     for binary in (False, True):
         if binary and not (cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) > 235).any():
             continue
         pixels = ocr.digits_image(crop, white_min=235) if binary else crop
-        rows = ocr.ocr(pixels, scale=3 if binary else 4, languages=('en-US',))
+        if not binary and anchor is not None:
+            boxes = ocr.ocr_boxes(pixels, scale=4, languages=('en-US',))
+            if len(boxes) > 1:
+                if not _split_pair(boxes, text, crop.shape[1]):
+                    return 'ocr_conflict'
+                split = True
+                continue
+            rows = [(raw, score) for raw, score, _ in boxes]
+        else:
+            rows = ocr.ocr(pixels, scale=3 if binary else 4, languages=('en-US',))
         if not rows:
             continue
         if len(rows) != 1:
             return 'ocr_conflict'
         raw, score = rows[0]
-        if not 0 <= score <= 1. or unicodedata.normalize('NFKC', raw).strip() != text:
+        value = unicodedata.normalize('NFKC', raw).strip()
+        if split:
+            # The narrow binary crop can only contradict the proposed digits.
+            # Require both whole-label views to read them without punctuation.
+            if not .90 <= score <= 1. or value not in (text, text + '.'):
+                return 'ocr_conflict'
+            native, original = anchor
+            label = _outline(card)
+            if label is None or label[0] != text or _number(native, box) != text:
+                return 'shape_conflict'
+            if _view_check(label):
+                return 'ocr_conflict'
+            if (not all(np.array_equal(a, b) for a, b in zip(label[1:], original[1:], strict=True))
+                    and _view_check(original)):
+                return 'ocr_conflict'
+            return None
+        # Binarization can leave a speck after two complete digits. It gets
+        # no vote. Require the strong original read and a separate contour
+        # match on this card, without deleting punctuation from other text.
+        if binary and accepted and 0 <= score < .90 and value == text + '.':
+            label = _outline(card)
+            if label is not None and label[0] == text:
+                continue
+        if not 0 <= score <= 1. or value != text:
             return 'ocr_conflict'
         accepted |= score >= .90
+    if split:
+        return 'ocr_conflict'
     return None if accepted else 'ocr_uncertain'
 
 
@@ -331,12 +388,14 @@ def recover_level(image, tile, *, diagnostics=None, allow_unread_breaks=False) -
         box = screens.LEVEL_BOX
         text = _number(card, box)
         if text:
+            anchor = None
             if native is not None:
                 original = _outline(native)
                 if original is not None and original[0] != text:
                     return finish('shape_conflict')
-            x1, y1, x2, y2 = box
-            if reason := _font_check(card[y1:y2, x1:x2], text):
+                if original is not None and tuple(rect[:2]) in screens.STEP2_TILES:
+                    anchor = native, original
+            if reason := _font_check(card, box, text, anchor=anchor):
                 return finish(reason)
             return finish('font_ocr', text)
         # The artwork alignment is optimized for the top illustration. A smaller

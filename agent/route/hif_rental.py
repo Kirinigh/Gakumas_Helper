@@ -7,13 +7,11 @@ All decisions remain scoped to this opening, until the existing AP preflight.
 from __future__ import annotations
 
 import re
-import json
 import math
 from pathlib import Path
 from dataclasses import dataclass
 
-import numpy as np
-
+from agent.production.vision import support_bank
 from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
 
 _NODE = 'ProduceHifRentalSettings'
@@ -44,9 +42,8 @@ def _stop(message):
 
 def _artwork():
     folder = hiro_route_file(Path('assets/pack/support/index.json')).parent
-    index = json.loads((folder / 'index.json').read_bytes())
-    with np.load(folder / 'support_features.npz', allow_pickle=False) as bank:
-        return {index[k]['id']: index[k] for k in bank['keys'].tolist() if k in index}
+    keys, _, index = hiro_module('vision.support')._read_library(folder, None)
+    return {index[k]['id']: index[k] for k in keys if k in index}
 
 
 @dataclass(frozen=True)
@@ -75,7 +72,7 @@ def _catalog(master, idol, model):
         if row.get('planType') not in (plan, 'ProducePlanType_Common') or sid not in artwork:
             continue
         caps = limits.get(row.get('supportCardLevelLimitId'), {})
-        if (row.get('type') not in _ATTRS or any(artwork[sid].get(k) != row.get(k) for k in ('name', 'type'))
+        if (row.get('type') not in _ATTRS or any(artwork[sid].get(k) != row.get(k) for k in ('name', 'type', 'rarity'))
                 or len(caps) != 5 or sid in result):
             continue
         result[sid] = Card(row['name'], _ATTRS[row['type']], tuple(caps[n] for n in range(5)))
@@ -92,7 +89,7 @@ def _reliable(tile):
             or not _ID.fullmatch(tile['support_card_id'])):
         return False
     # A near tie in the illustration bank must not become an exact card match.
-    for key, threshold in (('score', .75), ('margin', .06)):
+    for key, threshold in (('score', .75), ('margin', support_bank.TILE_GAP)):
         v = tile.get(key)
         if type(v) not in (float, int) or not math.isfinite(v) or v < threshold:
             return False
@@ -454,6 +451,36 @@ def preview_support(frame, request=None):
     message += '此页只供检查，正式培育可从首页开始。'
     return dict(message=message, evidence=reason or 'observed', support_id=sid, own_levels=levels,
                 next_enabled=enabled, reading=facts)
+
+
+def refine_automatic_support(image, board, advisor, *, kept):
+    """Only complete missing own levels and a retained, occupied sixth slot."""
+    slots = list(board.get('slots') or ())
+    if len(slots) != 5:
+        return board
+    pending = [i for i, row in enumerate(slots) if row.get('support_card_id')
+               and row.get('level') is None and not row.get('level_conflict')]
+    tile = _rental(board) if kept else None
+    repair = (tile and not tile.get('level_conflict')
+              and (tile.get('support_card_id') is None or tile.get('level') is None))
+    if not pending and not repair:
+        return board
+    screens = hiro_module('vision.support_screens')
+    cards = _catalog(advisor.tracker.db, advisor.idol, advisor.package.menu_model)
+
+    def checked(row, point, *, own):
+        result = refine_tile(image, row, *point, cards, own=own)
+        if result.get('level_conflict') or _contradicts(row, result):
+            # A saved own-card level cannot resolve a contradiction on the board.
+            return dict(row, level_conflict=True)
+        return row if _reading_issue(result, cards) else result
+
+    for i in pending:
+        slots[i] = checked(slots[i], screens.STEP2_TILES[i], own=True)
+    result = dict(board, slots=slots)
+    if repair:
+        result['rental'] = dict(board['rental'], tile=checked(tile, screens.STEP2_RENTAL, own=False))
+    return result
 
 
 def note_automatic(board, log):
