@@ -52,7 +52,11 @@ def leave_title(rt):
 def _in_session(rt, frame, rows):
     from agent.production.vision.classify import classify_scene
     from agent.production.vision.card_move import is_card_move
+    from agent.production.vision.memory_result import resembles_result
+    from agent.production.runtime.memory_settlement import current
 
+    if current(rt) and resembles_result(frame.texts):
+        return True
     scene = classify_scene(frame.img)
     if scene.area == 'produce' or scene.name in ('commu', 'LIVE') or is_card_move(frame.img):
         return True
@@ -218,7 +222,10 @@ def _result_target(frame, rows, guarded):
 
 class _Settlement:
     def __init__(self, rt, go_home):
+        from .memory_settlement import current
+
         self.rt, self.go_home = rt, go_home
+        self.target = None if go_home else current(rt)
         self.story, self.memory = {}, {}
         self.photo = photo_pick.Selection()
         self.progress = ''
@@ -259,7 +266,11 @@ class _Settlement:
         from agent.production.runtime.opening import FINALS_START_BUTTON
 
         rt = self.rt
-        if nav.at_home(frame):
+        home = nav.at_home(frame)
+        if self.target and self.target.handle(rt, frame, at_home=home):
+            self.settled = True
+            return None
+        if home:
             logger.info('结算画面已点完，回到首页' if self.settled else '回到首页（没有结算画面要点）')
             return True
         rows = _texts(frame)
@@ -292,7 +303,10 @@ class _Settlement:
 
 
 def finish_produce_end(rt, *, go_home=False, timeout=FINISH_TIMEOUT):
-    return rt.drive(_Settlement(rt, go_home), timeout, '结算收尾回首页')
+    step = _Settlement(rt, go_home)
+    if step.target:
+        return step.target.drive(rt, step, timeout, '结算收尾回首页')
+    return rt.drive(step, timeout, '结算收尾回首页')
 
 
 def on_produce_end(rt, f, hit):

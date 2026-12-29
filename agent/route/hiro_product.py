@@ -452,6 +452,7 @@ def _endpoint_identity(hwnd, verified, *, follow_window):
 
 @cultivation_profile()
 def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_policy=None):
+    from . import memory_settings
     from .bootstrap import _endpoint, _PinnedContext, _product_paths, _maa_client_size, _instance_endpoint
     from .ownership import write_hif_record, locked_hif_record
     from .battle_policy import (
@@ -773,6 +774,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
                     preview_preselection(rt, skin, log=report_event, rental=request)
                 report['status'] = 'preview'
                 return report
+        memory_goals = (None if hif_segment == 'qualify' or cli_resume
+                        else memory_settings.prepare(context, master, idol, hif=campaign))
         scope.enter_context(hiro_live_mode(performance, log=report_event))
         legacy_round = None
         prior = _latest_hiro_cultivation(runtime, game) if resume else None
@@ -856,6 +859,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
             from .cultivation_dispatch import RouteReceipts
 
             device.route_receipts = RouteReceipts(device, report, lambda: write_hif_record(record_file, report))
+            memory_settings.bind(device, memory_goals, report_event)
             opening = HiroOpening(costs=costs, persist=quote_receipt,
                                   refill=device.route_receipts.refill if refill else False)
             opening.starts.update(report['starts'])
@@ -1029,6 +1033,9 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
                     review_hajime_deck=mode == 'hajime' and algorithm != 'recommended',
                     fallback=nia_fallback(context, authorize) if mode == 'nia' else None, trace_root=trace_root)
                 report['status'] = 'settled'
+            if (report['status'] == 'settled' and memory_goals
+                    and device.memory_settlement.phase != 'complete'):
+                raise ResumeBlocked('回忆结算：未核对最终回忆，不继续下一局。')
             if report['status'] == 'settled' and deferred_memory:
                 from agent.live_decision.hiro_maa_device import hiro_maa_route
 
@@ -1051,7 +1058,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
 
 def _latest_hiro_cultivation(runtime, game):
     prefix = f"hiro-{game['pid']}-{game['created_at_100ns']}-"
-    identity = re.compile(re.escape(prefix) + r'[0-9]+(?:-(?:cli|maa)-[0-9]+)?')
+    identity = re.compile(re.escape(prefix) + r'[0-9]+(?:-(?:cli|maa)-[0-9]+(?:-loop-[0-9]+)?)?')
     reports = (p for p in runtime.glob(f'result-{prefix}*.json')
                if identity.fullmatch(p.stem.removeprefix('result-')))
     last = max(reports, key=lambda p: p.stat().st_mtime_ns, default=None)
@@ -1265,12 +1272,13 @@ def _trace_run(runtime, game, report, mode, resume, *, full_hif=False, prior=...
             if unfinished(segment):
                 raise ValueError(f'当前考试仍有 {previous_policy} 的未结算记录，请用该策略续跑。')
             if (not full_hif and not starts and not prior.get('ap_refills') and not prior.get('route_pending')
+                    and not prior.get('memory_settlement')
                     and not (runtime / trace / segment / 'steps.jsonl').is_file()):
                 return run_id
         if starts:
             report['starts'] = dict(starts)
             _paid_main_attr(prior, segment, report)
-        for key in ('ap_refills', 'route_pending'):
+        for key in ('ap_refills', 'route_pending', 'memory_settlement'):
             if prior.get(key):
                 report[key] = dict(prior[key])
         if mode == 'main' and prior.get('inherited_round'):

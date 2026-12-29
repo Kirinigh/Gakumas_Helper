@@ -41,6 +41,8 @@ def _report_cultivation(row, *, show_result=True):
     stage = _cultivation_stage(row.get('label') or row.get('exam') or '')
     if event == 'exam_enter':
         logger.info(f'{stage}开始。')
+    elif event == 'memory_settlement':
+        logger.info(row['message'])
     elif event == 'hiro_cultivation_settled':
         logger.info('自动培育已完成。')
     elif show_result:
@@ -134,6 +136,8 @@ def _capture_stop_reason(detail):
 
 
 def _cultivation_stop_reason(detail):
+    if detail.startswith('回忆结算：'):
+        return detail
     if detail.startswith(MAA_CAPTURE_ERROR_PREFIX):
         return _capture_stop_reason(detail)
     if detail in _EXAM_RECOVERY_MESSAGES:
@@ -190,7 +194,11 @@ class ProduceBindCultivationExam(CustomAction):
         task, settings = _cultivation_option(context, argv)
         try:
             algorithm = cultivation_algorithm(settings.get('algorithm'))
-        except ValueError as error:
+            if task is not None and argv.node_name == 'ProduceLauncher':
+                from agent.route.memory_settings import prepare_classic
+
+                prepare_classic(context)
+        except (ImportError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
             _report_cultivation_stop(context, '培育考试开局读取', error)
             return False
         if task is not None and algorithm != 'recommended':
@@ -233,6 +241,18 @@ class ProduceBindCultivationExam(CustomAction):
                                      action_id=getattr(action, 'action_id', None),
                                      succeeded=getattr(action, 'success', None)))
         return bool(action and action.success)
+
+
+@AgentServer.custom_action("ProduceSettleMemory")
+class ProduceSettleMemory(CustomAction):
+    def run(self, context, argv):
+        from agent.route.memory_settings import after_generation
+
+        try:
+            return after_generation(context, argv, _report_cultivation)
+        except (ImportError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
+            _report_cultivation_stop(context, '回忆结算', error)
+            return False
 
 
 def _ocr_score_pair(context, image, roi):

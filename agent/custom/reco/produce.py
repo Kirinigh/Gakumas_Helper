@@ -134,6 +134,16 @@ class ProduceShowStart(CustomRecognition):
         return CustomRecognition.AnalyzeResult(box=None, detail={"detail": "屏幕未旋转"})
 
 
+@AgentServer.custom_recognition("ProduceMemoryConfigured")
+class ProduceMemoryConfigured(CustomRecognition):
+    def analyze(self, context, argv):
+        from agent.route.memory_settings import options
+        from agent.production.brain.memory_targets import configured
+
+        active = configured(options(context))
+        return CustomRecognition.AnalyzeResult(box=[0, 0, 1, 1] if active else None, detail={})
+
+
 @AgentServer.custom_recognition("ProduceShowEnd")
 class ProduceShowEnd(CustomRecognition):
     """

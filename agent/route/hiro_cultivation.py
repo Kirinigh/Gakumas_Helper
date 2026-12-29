@@ -639,12 +639,20 @@ def _is_next_goal_talk(frame):
 
 def _advance_cultivation(advance, rt, frame, hit):
     from agent.production.runtime import play
+    from agent.production.runtime.memory_settlement import current
 
     if hit.name in ('unknown', 'LOADING', 'DIALOG') and date.pending_title(frame):
         return False
     receipts = getattr(getattr(rt, 'raw_device', None), 'route_receipts', None)
     if receipts and receipts.pending and receipts.pending.get('manual'):
         raise ResumeBlocked('未确认 NIA 试镜手动接管已结束')
+    if hit.name in ('unknown', 'DIALOG') and (target := current(rt)):
+        from agent.production.vision.memory_result import resembles_result
+
+        if target.active or resembles_result(frame.texts):
+            from .cultivation_dispatch import finish_segment
+
+            return finish_segment(rt)
     if (receipts and receipts.pending and receipts.pending['page'] == 'HIF_EXAM_RESULT'
             and hit.name in ('unknown', 'commu')):
         from .hiro_hif_exam import read_qualifier_result
@@ -1809,6 +1817,13 @@ def run_hiro_cultivation(device, read_ocr, *, mode, skin, difficulty=None, main_
                         resume_saved = True
                     started = True
                 if should_resume:
+                    from agent.production.runtime.memory_settlement import current
+
+                    if (target := current(rt)) and target.active:
+                        from .cultivation_dispatch import finish_segment
+
+                        if finish_segment(rt):
+                            return rt.screen.frame
                     position = getattr(trace, 'native_position', None)
                     from_saved = (resume_saved and not resuming_after_title
                                   or bool(resuming_after_title and position is not None and position.is_file()))

@@ -169,7 +169,8 @@
           "label": "$HIF 非战斗推进",
           "option": [
             "HIF 锁种跟踪",
-            "Hiro 培育演出"
+            "Hiro 培育演出",
+            "HIF 回忆结算"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -204,7 +205,8 @@
             "Hiro 培育选卡",
             "Hiro 培育演出",
             "使用体力药",
-            "使用道具"
+            "使用道具",
+            "HIF 回忆结算"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -234,7 +236,8 @@
             "Hiro 培育选卡",
             "Hiro 培育演出",
             "使用体力药",
-            "使用道具"
+            "使用道具",
+            "HIF 回忆结算"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -266,7 +269,8 @@
             "Hiro 培育选卡",
             "Hiro 培育演出",
             "使用体力药",
-            "使用道具"
+            "使用道具",
+            "HIF 回忆结算"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -298,7 +302,8 @@
             "HIF 千奈出牌方式",
             "Hiro 培育演出",
             "使用体力药",
-            "使用道具"
+            "使用道具",
+            "HIF 回忆结算"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -657,6 +662,7 @@
             "启用培育失败重试",
             "跳过准备阶段",
             "跟随老师的建议",
+            "回忆结算",
             "本地画面采集"
           ]
         },
@@ -677,6 +683,7 @@
             "启用培育失败重试",
             "跳过准备阶段",
             "跟随老师的建议",
+            "回忆结算",
             "本地画面采集"
           ]
         },
@@ -749,6 +756,7 @@
             "Hiro 培育演出",
             "使用体力药",
             "使用道具",
+            "HIF 回忆结算",
             "本地画面采集"
           ],
           "pipeline_override": {
@@ -777,6 +785,7 @@
             "使用体力药",
             "使用道具",
             "启用培育失败重试",
+            "回忆结算",
             "本地画面采集"
           ],
           "pipeline_override": {
@@ -6733,6 +6742,375 @@
             "ProduceCultivationBattleSettings": {
               "attach": {
                 "algorithm": "uinet-2.1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "回忆结算": {
+      "type": "select",
+      "label": "$回忆结算",
+      "description": "$回忆结算说明",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "$回忆关闭",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "mode": "off"
+              }
+            },
+            "ProduceGeneratedMemory": {
+              "enabled": false
+            }
+          }
+        },
+        {
+          "name": "all",
+          "label": "$回忆全部",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "mode": "all"
+              }
+            },
+            "ProduceGeneratedMemory": {
+              "enabled": true
+            }
+          },
+          "option": [
+            "回忆继承卡",
+            "回忆普通词条",
+            "回忆舞台卡组",
+            "回忆强化匹配",
+            "回忆词条数值",
+            "回忆舞台数量",
+            "回忆再生成额度",
+            "回忆选留"
+          ]
+        },
+        {
+          "name": "any",
+          "label": "$回忆任一",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "mode": "any"
+              }
+            },
+            "ProduceGeneratedMemory": {
+              "enabled": true
+            }
+          },
+          "option": [
+            "回忆继承卡",
+            "回忆普通词条",
+            "回忆舞台卡组",
+            "回忆强化匹配",
+            "回忆词条数值",
+            "回忆舞台数量",
+            "回忆再生成额度",
+            "回忆选留"
+          ]
+        }
+      ]
+    },
+    "HIF 回忆结算": {
+      "type": "select",
+      "label": "$HIF 回忆结算",
+      "description": "$回忆结算说明",
+      "default_case": "off",
+      "cases": [
+        {
+          "name": "off",
+          "label": "$回忆关闭",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "mode": "off"
+              }
+            }
+          }
+        },
+        {
+          "name": "all",
+          "label": "$回忆全部",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "mode": "all"
+              }
+            }
+          },
+          "option": [
+            "回忆继承卡",
+            "回忆普通词条",
+            "回忆专用能力",
+            "回忆舞台卡组",
+            "回忆强化匹配",
+            "回忆词条数值",
+            "回忆舞台数量",
+            "回忆再生成额度",
+            "回忆选留"
+          ]
+        },
+        {
+          "name": "any",
+          "label": "$回忆任一",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "mode": "any"
+              }
+            }
+          },
+          "option": [
+            "回忆继承卡",
+            "回忆普通词条",
+            "回忆专用能力",
+            "回忆舞台卡组",
+            "回忆强化匹配",
+            "回忆词条数值",
+            "回忆舞台数量",
+            "回忆再生成额度",
+            "回忆选留"
+          ]
+        }
+      ]
+    },
+    "回忆继承卡": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "memory_inherited",
+          "label": "$回忆继承卡",
+          "description": "$回忆继承卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$回忆继承卡说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceMemorySettlementSettings": {
+          "attach": {
+            "inherited": "{memory_inherited}"
+          }
+        }
+      }
+    },
+    "回忆普通词条": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "memory_ordinary",
+          "label": "$回忆普通词条",
+          "description": "$回忆普通词条说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$回忆普通词条说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceMemorySettlementSettings": {
+          "attach": {
+            "ordinary": "{memory_ordinary}"
+          }
+        }
+      }
+    },
+    "回忆专用能力": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "memory_hif",
+          "label": "$回忆专用能力",
+          "description": "$回忆专用能力说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$回忆专用能力说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceMemorySettlementSettings": {
+          "attach": {
+            "hif": "{memory_hif}"
+          }
+        }
+      }
+    },
+    "回忆舞台卡组": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "memory_stage",
+          "label": "$回忆舞台卡组",
+          "description": "$回忆舞台卡组说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$回忆舞台卡组说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceMemorySettlementSettings": {
+          "attach": {
+            "stage": "{memory_stage}"
+          }
+        }
+      }
+    },
+    "回忆强化匹配": {
+      "type": "select",
+      "label": "$回忆强化匹配",
+      "description": "$回忆强化匹配说明",
+      "default_case": "exact",
+      "cases": [
+        {
+          "name": "exact",
+          "label": "$回忆精确",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "grade": "exact"
+              }
+            }
+          }
+        },
+        {
+          "name": "minimum",
+          "label": "$回忆至少",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "grade": "minimum"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "回忆词条数值": {
+      "type": "select",
+      "label": "$回忆词条数值",
+      "description": "$回忆词条数值说明",
+      "default_case": "exact",
+      "cases": [
+        {
+          "name": "exact",
+          "label": "$回忆精确",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "value": "exact"
+              }
+            }
+          }
+        },
+        {
+          "name": "minimum",
+          "label": "$回忆至少",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "value": "minimum"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "回忆舞台数量": {
+      "type": "select",
+      "label": "$回忆舞台数量",
+      "description": "$回忆舞台数量说明",
+      "default_case": "exact",
+      "cases": [
+        {
+          "name": "exact",
+          "label": "$回忆精确",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "quantity": "exact"
+              }
+            }
+          }
+        },
+        {
+          "name": "minimum",
+          "label": "$回忆至少",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "quantity": "minimum"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "回忆再生成额度": {
+      "type": "input",
+      "label": "$回忆再生成额度",
+      "inputs": [
+        {
+          "name": "memory_attempts",
+          "label": "$回忆重抽次数",
+          "description": "$回忆重抽次数说明",
+          "default": "0",
+          "pipeline_type": "string",
+          "verify": "^(?:0|[1-9][0-9]?)$",
+          "pattern_msg": "$回忆重抽次数说明"
+        },
+        {
+          "name": "memory_tickets",
+          "label": "$回忆用券张数",
+          "description": "$回忆用券张数说明",
+          "default": "0",
+          "pipeline_type": "string",
+          "verify": "^(?:0|[1-9][0-9]?)$",
+          "pattern_msg": "$回忆用券张数说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceMemorySettlementSettings": {
+          "attach": {
+            "attempts": "{memory_attempts}",
+            "tickets": "{memory_tickets}"
+          }
+        }
+      }
+    },
+    "回忆选留": {
+      "type": "select",
+      "label": "$回忆选留",
+      "description": "$回忆选留说明",
+      "default_case": "manual",
+      "cases": [
+        {
+          "name": "manual",
+          "label": "$回忆人工",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "keep": "manual"
+              }
+            }
+          }
+        },
+        {
+          "name": "best",
+          "label": "$回忆择优",
+          "pipeline_override": {
+            "ProduceMemorySettlementSettings": {
+              "attach": {
+                "keep": "best"
               }
             }
           }

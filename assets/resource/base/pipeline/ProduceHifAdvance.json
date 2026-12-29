@@ -5,6 +5,22 @@
       "mode": "new"
     }
   },
+  "ProduceMemorySettlementSettings": {
+    "action": "DoNothing",
+    "attach": {
+      "mode": "off",
+      "inherited": "",
+      "ordinary": "",
+      "hif": "",
+      "stage": "",
+      "grade": "exact",
+      "value": "exact",
+      "quantity": "exact",
+      "attempts": "0",
+      "tickets": "0",
+      "keep": "manual"
+    }
+  },
   "ProduceHiroLiveSettings": {
     "enabled": false,
     "attach": {

@@ -121,6 +121,7 @@ class ProduceRunHiroCultivation(CustomAction):
         from agent.production.runtime import hajime as runtime_hajime
         from agent.production.runtime import nia_sample as runtime_nia_sample
         from agent.route.battle_policy import cultivation_algorithm
+        from agent.route.memory_settings import direct_report
         from agent.route.hiro_cultivation import (
             nia_fallback,
             _capture_sink,
@@ -130,7 +131,6 @@ class ProduceRunHiroCultivation(CustomAction):
             selected_hajime_final_rank,
         )
         from agent.live_decision.hiro_runtime import hiro_route_file
-        from agent.live_decision.hiro_maa_device import HiroMaaDevice
 
         from .produce import _cultivation_option, _cultivation_entries
 
@@ -173,14 +173,15 @@ class ProduceRunHiroCultivation(CustomAction):
                     raise ValueError('current Maa Produce input endpoint changed')
 
             logger.info(f'{"初" if mode == "hajime" else "NIA"}自动培育开始。')
-            device = HiroMaaDevice(context, authorize, log=_report_cultivation)
-            run_hiro_cultivation(device, lambda image: _read_ocr(context, image),
-                mode=mode, difficulty=difficulty, skin=entry.idol,
-                play_exam=play_cultivation_exam(context, entry, algorithm, log=_report_cultivation),
-                log=_report_cultivation, fallback=nia_fallback(context, authorize) if mode == 'nia' else None,
-                review_hajime_deck=mode == 'hajime' and algorithm != 'recommended',
-                save_frame=_capture_sink(_report_cultivation), retry=retry, final_rank=final_rank,
-                reward_policy=selected_reward_policy(context))
+            with direct_report(context, argv, authorize, endpoint, entry.produce, entry.idol, algorithm, mode,
+                               _report_cultivation) as device:
+                run_hiro_cultivation(device, lambda image: _read_ocr(context, image),
+                    mode=mode, difficulty=difficulty, skin=entry.idol,
+                    play_exam=play_cultivation_exam(context, entry, algorithm, log=_report_cultivation),
+                    log=_report_cultivation, fallback=nia_fallback(context, authorize) if mode == 'nia' else None,
+                    review_hajime_deck=mode == 'hajime' and algorithm != 'recommended',
+                    save_frame=_capture_sink(_report_cultivation), retry=retry, final_rank=final_rank,
+                    reward_policy=selected_reward_policy(context))
             _report_cultivation(dict(event='hiro_cultivation_settled', produce=entry.produce))
             return False  # StopTask owns both settlement and interrupted routes.
         except (ImportError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:

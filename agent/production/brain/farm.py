@@ -1,7 +1,7 @@
 """培育结算中识别回忆再生成弹窗。只交回是否拦截和当前帧的取消位置。
 
 画面词表、判定条件与 720 × 1280 坐标参考 matto49/hiro-gakumas-hero
-df0d2ae9 brain/farm.py (AGPL-3.0-or-later)。GKH 不代办回忆再生成。
+df0d2ae9 brain/farm.py (AGPL-3.0-or-later)。指定目标的再生成由局末结算单独处理。
 """
 
 import re

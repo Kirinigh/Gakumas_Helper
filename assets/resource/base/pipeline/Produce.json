@@ -1432,6 +1432,7 @@
       "Node.Recognition.Succeeded": "[color:DeepSkyBlue]回忆已生成[/color]"
     },
     "next": [
+      "ProduceGeneratedMemory",
       "ProduceFinished",
       "ProduceHomeFlag",
       "ProduceGeneration",
@@ -1442,6 +1443,26 @@
       "[JumpBack]DecideButton",
       "[JumpBack]ProduceEventResultButton",
       "[JumpBack]Click_1"
+    ]
+  },
+  "ProduceGeneratedMemory": {
+    "enabled": false,
+    "recognition": "Custom",
+    "custom_recognition": "ProduceMemoryConfigured",
+    "action": "Custom",
+    "custom_action": "ProduceSettleMemory",
+    "next": [
+      "ProduceFinished",
+      "ProduceBackHome",
+      "[JumpBack]ProduceFollow",
+      "[JumpBack]ProduceSkipChatFlag",
+      "[JumpBack]ProduceSkip",
+      "[JumpBack]CloseRoundButton",
+      "[JumpBack]ProduceEventResultButton",
+      "[JumpBack]Click_1"
+    ],
+    "on_error": [
+      "ProduceHifAdvanceStop"
     ]
   },
   "ProduceFinished": {
