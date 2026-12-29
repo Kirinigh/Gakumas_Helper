@@ -25,16 +25,6 @@ def _held(image, stock):
     return slots
 
 
-def _stable(previous, current):
-    if not previous or not current:
-        return False
-    if previous[0] is None or current[0] is None:
-        return previous == current
-    (x, y), identity = previous
-    (u, v), target = current
-    return identity == target and max(abs(x-u), abs(y-v)) <= 4
-
-
 def _button(frame, name, reader):
     # With a confirmation over an older details panel, Hiro identifies the
     # foreground sheet by its lowest orange header band with white lettering.
@@ -103,7 +93,6 @@ class _Discard:
     def _observe(self, read, what):
         # Do not let the ordinary interrupt handler automatically close a P-drink
         # sheet. Each read owns a new frame; no repeated tap or last-known point.
-        previous = None
         deadline = self.rt.clock() + 8
         for _ in range(24):
             self.rt.checkpoint()
@@ -115,11 +104,10 @@ class _Discard:
             _check(sequence > self.sequence and frame.img.shape[:2] == (1280, 720), '咨询丢瓶未收到新竖屏画面')
             self.sequence = sequence
             current = read(frame)
-            if _stable(previous, current) and self.rt.clock() < deadline:
+            if current is not None and self.rt.clock() < deadline:
                 return frame, current
-            previous = current
             self.rt.sleep(.2)
-        raise ValueError(f'无法连续核对{what}，未重复点击')
+        raise ValueError(f'无法核对{what}，未重复点击')
 
     def _shelf(self, frame, *, after=False):
         from agent.production.vision import extract as vision_extract
@@ -176,8 +164,7 @@ class _Discard:
             current = self.rt.screen.frame
             if current is not frame:
                 _check(raw.sequence > self.sequence and current.img.shape[:2] == (1280, 720), '安全检查后画面失效')
-                # An unchanged image retains the exact evidence from the second
-                # stable read. Never use this shortcut for a changed pixel.
+                # Only unchanged pixels retain the evidence of the observed target.
                 import numpy as np
 
                 same = (isinstance(current.img, np.ndarray) and not np.shares_memory(current.img, frame.img)
@@ -220,12 +207,24 @@ class _Discard:
 
         self._tap(lambda frame: _button(frame, name, detail_button), '饮料详情与捨てる按钮')
         self._tap(lambda frame: _button(frame, name, confirm_button), '廃棄確認与饮料名称')
-        self._observe(lambda frame: self._shelf(frame, after=True), '丢弃后的库存与货架')
+        try:
+            self._observe(lambda frame: self._shelf(frame, after=True), '丢弃后的库存与货架')
+        except ValueError as error:
+            # A closed dialog returns control to the ordinary shop loop.
+            # Keep all three jobs and exclude another discard until resolved.
+            from agent.production.produce import shop
+
+            self._active()
+            frame = self.rt.screen.frame
+            if frame.has_dialog or self.rt.classify(frame.img).name != 'CONSULT' or not shop.consult_idle(frame.img):
+                raise
+            return contracts.ExecutionResult(action=action, ok=False, taps=self.taps, page_before='CONSULT',
+                                             page_after='CONSULT', seconds=self.rt.clock() - self.started, error=str(error))
         self._active()
         self.receipt['phase'] = 'verified'
         advisor.save(flush=True)
         return contracts.ExecutionResult(action=action, ok=True, taps=self.taps, page_before='CONSULT',
-                                                        page_after='CONSULT', seconds=self.rt.clock() - self.started)
+                                         page_after='CONSULT', seconds=self.rt.clock() - self.started)
 
 
 def wrap_execute(rt, advisor, original):
@@ -236,8 +235,7 @@ def wrap_execute(rt, advisor, original):
         try:
             return _Discard(rt, advisor, action, fields).execute(action)
         except Exception as exc:
-            # Hiro retries ordinary failed shop actions and can force the exit.
-            # An ambiguous inventory operation must instead stop the campaign.
+            # An open confirmation or missing input receipt cannot be retried as an ordinary purchase.
             advisor.blocked('CONSULT', f'主动丢瓶已暂停，请核对持有栏：{exc}')
             raise
     return execute

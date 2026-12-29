@@ -103,7 +103,7 @@ def test_start_restore_and_cleanup(monkeypatch):
     assert resumed.policy.worker is None and resumed.exam_provider is None
 
 
-@pytest.mark.parametrize('mutation', ['revision', 'digest', 'idol', 'new_trace', 'policy', 'account', 'counter', 'engine'])
+@pytest.mark.parametrize('mutation', ['revision', 'digest', 'idol', 'new_trace', 'account', 'counter', 'engine'])
 def test_resume_rejects_incompatible_records(mutation):
     pkg = package()
     previous = report()
@@ -118,8 +118,6 @@ def test_resume_rejects_incompatible_records(mutation):
         previous['idol'] = 'i_card-hski-3-018'
     elif mutation == 'new_trace':
         previous['trace_run'] = 'another-game'
-    elif mutation == 'policy':
-        previous['exam_policies']['main'] = 'uinet-2.1'
     elif mutation == 'account':
         old['state']['account']['potential_rank'] = 2
     elif mutation == 'engine':
@@ -192,17 +190,22 @@ def test_preview_avoids_reopening_cancelled_targets():
     assert guard.allowed(child, choices, [0, 1])[0] == [0]
 
 
-def test_other_resume_routes_cannot_bypass_package_or_discard_guards():
+def test_resume_only_restores_private_state_for_the_chosen_menu():
     pkg = package()
-    previous = dict(report(), chinai77={'package': {'identity': pkg.identity}})
-    for other in (None, NS(package=None), NS(package=NS(identity='new', idol=CARD))):
-        with pytest.raises(ValueError):
-            hif_package_menu.check_resume(previous, other, CARD)
-    hif_package_menu.check_resume(previous, session(pkg), CARD)
-    previous['chinai77']['consult_discard'] = {'phase': 'in_flight'}
-    with pytest.raises(ValueError, match='丢瓶'):
-        hif_package_menu.check_resume(previous, session(pkg), CARD)
-    hif_package_menu.check_resume(report(), None, CARD)
+    previous = report()
+    with session(pkg).bind(previous, None, lambda: None):
+        pass
+    saved = previous['chinai77']
+    saved['consult_discard'] = dict(phase='in_flight', jobs=[12])
+    previous['exam_policies']['main'] = 'uinet-2.1'
+    original = deepcopy(previous)
+    with session(pkg).bind(dict(report(), start_mode='resume'), previous, lambda: None) as resumed:
+        assert resumed.details['consult_discard'] == saved['consult_discard']
+        assert resumed.details['package'] == saved['package']
+    builtin = chinai77.Campaign(NS(), Tracker(), {})
+    with builtin.bind(dict(report(), start_mode='resume'), previous, lambda: None):
+        assert 'package' not in builtin.details and 'consult_discard' not in builtin.details
+    assert previous == original
 
 
 def test_legacy_empty_tool_report_does_not_require_a_trace():
@@ -222,30 +225,31 @@ def test_even_nested_hidden_state_never_reaches_menu_worker(field):
 
 def test_completion_checks_all_five_receipts_and_both_segments():
     advisor = session(package())
-    advisor.details = {}
+    advisor.details = {'issues': {}}
     results = {label: {} for label in ('qualify-1', 'qualify-2', 'qualify-3', 'r1', 'r2')}
     advisor.tracker.export_state = lambda: {'exams': results}
     advisor.policy.data = {'stages': {'selection': 1, 'main': 1, 'interval': 1}}
 
-    def stop(*args):
-        raise ValueError('incomplete')
+    def incomplete():
+        advisor.verify_completion()
+        assert advisor.details.pop('verified_outcomes') is False and advisor.details['issues']
 
-    advisor.blocked = stop
     for label in list(results):
         del results[label]
-        with pytest.raises(ValueError, match='incomplete'):
-            advisor.verify_completion()
+        incomplete()
         results[label] = {}
-    advisor.details['consult_discard'] = {'phase': 'in_flight'}
-    with pytest.raises(ValueError, match='incomplete'):
-        advisor.verify_completion()
-    del advisor.details['consult_discard']
+    for key in ('consult_discard', 'last_consult_discard'):
+        advisor.details[key] = {'phase': 'in_flight', 'jobs': [8]}
+        incomplete()
+        assert advisor.details.pop(key)['jobs'] == [8]
     advisor.policy.data['stages'].pop('interval')
-    with pytest.raises(ValueError, match='incomplete'):
-        advisor.verify_completion()
+    incomplete()
     advisor.policy.data['stages']['interval'] = 1
     advisor.verify_completion()
     assert advisor.details['verified_outcomes'] is True
+    advisor.details.update(verified_outcomes=False, last_consult_discard={'phase': 'verified'})
+    advisor.verify_completion()
+    assert advisor.details['verified_outcomes'] is False
 
 
 def test_between_exams_only_the_active_worker_stays_open(monkeypatch):

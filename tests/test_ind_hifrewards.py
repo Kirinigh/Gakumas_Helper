@@ -418,7 +418,8 @@ def test_bound_offer_reader_and_host_submit_once_even_when_lit_button_lingers(mo
         assert sim.last.ok and sim.deciders.farm_picked == {"b": 1}
         assert core.s.verify.call_count == 1 and core.s.verify.call_args.kwargs["retries"] == 0
     else:
-        assert not sim.last.ok and not sim.deciders.farm_picked and not hasattr(core, "_last_pick")
+        assert not sim.last.ok and not sim.deciders.farm_picked
+        assert core._last_pick[0] == ("a", "b", "c")
         core.s.verify.assert_called_once()
 
 

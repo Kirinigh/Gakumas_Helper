@@ -189,12 +189,14 @@ def test_exchange_late_confirmation_observes_two_new_frames_and_real_upgrade(dev
     assert card_ops.LAST_MISSING is None and next(timeline, None) is None
 
 
-def test_conflicting_lesson_selection_cancels_without_receipt(dev, monkeypatch):
+@pytest.mark.parametrize('event', [True, False])
+def test_detail_identifies_the_target_despite_conflicting_grid(dev, monkeypatch, event):
     card_ops.LAST_CHANGED = {'card_id': 'stale'}
-    _exchange(dev, monkeypatch, [_cell('a')], lambda: dict(agree=False, detail=_cell('a')))
-    assert not card_ops.change_stage2(None, card_id='a')
-    assert dev.taps == [(140, 740), card_ops.CHANGE_CANCEL_TAP]
-    assert card_ops.LAST_CHANGED is None
+    _exchange(dev, monkeypatch, [_cell('a')], lambda: dict(agree=False, detail=_cell('a')), event=event)
+    dev.read = lambda: 'grid' if len(dev.taps) < 2 else 'gone'
+    assert card_ops.change_stage2(None, card_id='a')
+    assert dev.taps == [(140, 740), (360 if event else 520, 1161)]
+    assert card_ops.LAST_CHANGED == dict(card_id='a', upgrade=0)
 
 
 @pytest.mark.parametrize('alternative', ['confirmed', 'conflict', 'wrong'])
@@ -216,30 +218,31 @@ def test_lesson_wrong_detail_rechecks_the_twin_before_cancelling(dev, monkeypatc
 
     _exchange(dev, monkeypatch, cells, read)
     dev.read = lambda: 'grid' if len(dev.taps) < 3 else 'gone'
-    accepted = alternative == 'confirmed'
+    accepted = alternative != 'wrong'
     assert card_ops.change_stage2(None, card_id='a', remove_upgrade=1) is accepted
     assert dev.taps == [(140, 740), (287, 740), (520, 1161) if accepted else card_ops.CHANGE_CANCEL_TAP]
     assert card_ops.LAST_CHANGED == (dict(card_id='a', upgrade=1) if accepted else None)
-    assert not card_ops._STAGE2_CANCELS and card_ops.LAST_MISSING is None
+    assert card_ops._STAGE2_CANCELS == ({} if accepted else {('a', 1): 1})
+    assert card_ops.LAST_MISSING == (None if accepted else 'a')
 
 
-def test_conflicting_alternative_does_not_hide_later_readable_cell(dev, monkeypatch):
+def test_matching_detail_does_not_require_an_extra_cell(dev, monkeypatch):
     cells = [_cell('a'), _cell('b', 0, 1), _cell(None, None, 2)]
     reads = iter([dict(selected=0, agree=False, detail=_cell('b')),
                   dict(selected=1, agree=False, detail=_cell('a')),
                   dict(selected=2, selected_card=_cell('a'))])
     _exchange(dev, monkeypatch, cells, lambda: next(reads))
-    dev.read = lambda: 'grid' if len(dev.taps) < 4 else 'gone'
+    dev.read = lambda: 'grid' if len(dev.taps) < 3 else 'gone'
     assert card_ops.change_stage2(None, card_id='a')
-    assert dev.taps == [(140, 740), (287, 740), (434, 740), (520, 1161)]
+    assert dev.taps == [(140, 740), (287, 740), (520, 1161)]
+    assert next(reads)['selected'] == 2
     assert card_ops.LAST_CHANGED == dict(card_id='a', upgrade=0)
 
 
 @pytest.mark.parametrize('locating', [True, False])
 def test_unresolved_preview_never_counts_as_a_missing_copy(dev, monkeypatch, locating):
     cells = [_cell(None, None)] if locating else [_cell('a'), _cell(None, None, 1)]
-    reads = iter(([dict(selected_card=_cell('b'))] if not locating else [])
-                 + [dict(agree=False, detail=_cell('a'))])
+    reads = iter([dict(agree=False, detail={}), dict(agree=False, detail=None)])
     _exchange(dev, monkeypatch, cells, lambda: next(reads))
     assert not card_ops.change_stage2(None, card_id='a')
     assert dev.taps[-1] == card_ops.CHANGE_CANCEL_TAP

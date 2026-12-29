@@ -246,16 +246,24 @@ def test_unknown_selection_mode_cannot_enter_the_game(host, mode):
 
 
 @pytest.mark.parametrize('starts', [{}, {'qualify': {}}, {'qualify': {'sdk_success': None}}, {'qualify': {'sdk_success': 1}}])
-def test_preselection_stop_is_not_a_paid_save(host, starts):
+def test_resume_follows_the_save_without_inventing_a_qualifier_charge(host, starts, monkeypatch):
     host.nodes.update(ProduceHifDisplaySettings=dict(attach=dict(mode='manual')),
                       ProduceHiroStartSettings=dict(attach=dict(mode='resume')))
     run_id = 'hiro-10-20-29-maa-24'
     (host.app / ('result-' + run_id + '.json')).write_text(json.dumps(
         dict(run_id=run_id, trace_run=run_id, idol='i_card-kcna-3-014', status='stopped',
              produce='produce-007', starts=starts, exam_policies={'qualify': 'chinai-77', 'main': 'chinai-77'})))
-    with pytest.raises(ValueError, match='选拔开局回执'):
-        host.run()
-    assert host.calls == ['db']
+    host.advisor.bind = lambda *a: nullcontext()
+    monkeypatch.setattr(ownership, 'write_hif_record', lambda *a, **kw: None)
+
+    def resume(device, ocr, *, resume_qualifier, opening_submitted, **kwargs):
+        assert resume_qualifier and not opening_submitted('main')
+        assert opening_submitted('qualify') == ('qualify' in starts)
+        return 3
+
+    monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', resume)
+    result = host.run()
+    assert result['starts'] == starts and not result['inputs']
 
 
 def test_package_formation_uses_neither_selector_and_pins_saved_memory_number(host, monkeypatch):
@@ -360,9 +368,9 @@ def test_campaign_switch_checks_finals_idol_without_opening_manual_memory_picker
         return NS(texts=[ocr.Text(title, ocr.Box(454, 102, 702, 136)),
                          ocr.Text(name, ocr.Box(474, 139, 702, 193))])
 
-    def start(self, rt, mode, *, verify_idol, select_memory, before_start, package_mode, memory, **kwargs):
-        assert package_mode and mode == 'main' and memory == ('1331', '2171', '1646')
-        assert select_memory is None and before_start is not None
+    def start(self, rt, mode, *, verify_idol, select_memory, formation_ready, memory, **kwargs):
+        assert mode == 'main' and memory == ('1331', '2171', '1646')
+        assert select_memory is None and formation_ready is None
         calls.append(verify_idol(rt.screen.frame))
         with pytest.raises(ValueError, match='所选偶像不一致'):
             verify_idol(frame('【Fighting My Way】', '花海 咲季'))
@@ -380,19 +388,18 @@ def test_campaign_switch_checks_finals_idol_without_opening_manual_memory_picker
 
 
 @pytest.mark.parametrize('kind', ['qualify', 'main', 'direct'])
-def test_boost_check_is_on_the_charged_frame_and_never_guesses(kind):
+def test_boost_read_uses_the_same_use_row_as_hiro(kind):
     note, points = 'Produce.Step4.CheckboxNoteBoost', 'Produce.Step4.CheckboxPtBoost'
-    layout = (['Produce.ButtonHifFinalsStart'] if kind == 'direct'
-              else ['Produce.TextStepIndicator4Or2', 'Produce.Step4.ButtonProduceStart'])
-    segment = 'qualify' if kind == 'qualify' else 'main'
-    frame = hiro_module('runtime.frame').Frame(panel(*layout, note, points), 1.)
-    frame.texts = []
-    desired = dict(note_boost=False, pt_boost=False)
+    layout = ['Produce.TextStepIndicator4Or2', 'Produce.ButtonHifFinalsStart' if kind == 'direct'
+              else 'Produce.Step4.ButtonProduceStart']
+    opening = hiro_module('runtime.opening')
     with hiro_ui_templates() as ui:
-        hif_preselect.verify_start_items(frame, segment, desired)
-        with pytest.raises(ValueError, match='不符'):
-            hif_preselect.verify_start_items(frame, segment, desired | dict(note_boost=True))
-        x, y, w, h = ui.tpl(note).slice_rect
-        frame.img[y:y + h, x:x + w] = 120
-        with pytest.raises(ValueError, match='提交 AP 前'):
-            hif_preselect.verify_start_items(frame, segment, desired)
+        frame = hiro_module('runtime.frame').Frame(panel(*layout, note, points), 1.)
+        frame.texts = []
+        for key in (note, points):
+            button = ui.tpl(key).find(frame.img)
+            assert not opening._on_use_row(frame, button)
+            x, y = button.rect.center
+            frame.texts.append(NS(text='使う', rect=NS(center=NS(x=x + 30, y=y))))
+            assert opening._on_use_row(frame, button)
+            assert not ui.checkbox_checked(frame.img, button)

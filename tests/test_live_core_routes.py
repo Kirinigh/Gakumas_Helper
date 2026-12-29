@@ -424,7 +424,8 @@ def test_shop_waits_for_actual_exchange_across_reentry_and_does_not_post_twice(t
     assert not receipts.awaiting(core.s, rt.screen.frame, _page('PDRINK_MAX'))
     monkeypatch.setattr(shop, 'consult_idle', lambda _: True)
     monkeypatch.setattr(shop, 'ocr_purchased', lambda frame, center: frame == 'delivered' and center == item['center'])
-    assert receipts.awaiting(core.s, rt.screen.frame, _page(page))
+    assert not receipts.awaiting(core.s, rt.screen.frame, _page(page))
+    assert receipts.pending['job_id'] == 2
     with pytest.raises(hiro_module('runtime.loop').ResumeBlocked):
         operation.tap(shop.CONFIRM_TAP)
     assert not receipts.awaiting(core.s, Obj(img='delivered'), _page(page))
@@ -461,8 +462,7 @@ def test_interval_late_purchase_requires_matching_item_and_idle_shop(tmp_path, m
         result = run(action, fields)
         assert result.ok and result.page_after == 'HIF_ROUND_INTERVAL'
     else:
-        with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='尚未核实到账'):
-            run(action, fields)
+        assert not run(action, fields).ok
     assert calls == [action]
 
 
@@ -890,9 +890,9 @@ def test_only_effective_shelf_receipt_adds_one_card_and_one_price(tmp_path, paid
     assert core.s.state.produce['deck'] == []
     result = operation.result(paid)
     if not paid:
-        with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='等待核实到账'):
-            core.s.record(obs, decision=decision, execution=result)
-        assert core.s.state.produce['deck'] == [] and rt.device.route_receipts.pending
+        core.s.record(obs, decision=decision, execution=result)
+        assert core.s.state.produce['deck'] == [] and not rt.device.route_receipts.pending
+        assert 'produce.deck' in core.s.state.pending_review and core.s.state.produce['produce_point'] == 100
         assert not any(e.kind == 'SHOP_BUY' for e in core.s.state.ledger)
         return
     core.s.record(obs, decision=decision, execution=result)
@@ -1080,3 +1080,15 @@ def test_card_move_uses_the_unfinished_exam_of_this_run(tmp_path, monkeypatch, m
         assert rt.handlers[hit.name](rt, rt.screen.frame, hit).kind == 'done'
         assert played == [label]
     assert not rt.device.taps
+
+
+@pytest.mark.parametrize('page', ['CONSULT', 'HIF_ROUND_INTERVAL'])
+def test_unconfirmed_store_item_does_not_block_a_later_scene_or_mint_a_purchase(tmp_path, page):
+    pending = dict(page=page, segment='main', item=dict(index=3, card_id='unknown'), sdk_success=True, job_id=900)
+    rt, core, _, _ = _runtime(tmp_path, 'main', pytest.fail, report=dict(route_pending=pending))
+    receipt = rt.device.route_receipts
+    assert not receipt.awaiting(core.s, rt.screen.frame, _page('PDRINK_MAX'))
+    assert receipt.pending is pending
+    assert not receipt.awaiting(core.s, rt.screen.frame, _page('HIF_EXAM_BRIEFING'))
+    assert receipt.pending is None and 'produce.deck' in core.s.state.pending_review
+    assert not core.s.state.ledger and not rt.device.taps

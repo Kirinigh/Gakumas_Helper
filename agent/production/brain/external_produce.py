@@ -117,7 +117,8 @@ def _shop(host, page, state, action):
             return Action(action.kind)
         index = _index(args.get('index'), None)
         item = find_item(fields, index)
-        if not any(row.get('index') == index for row in _stock(shelf)):
+        # Only the built-in route may address an unlabelled grid slot.
+        if _one(_stock(shelf), index) is None:
             return None
     else:
         ps = host.produce_state(state)

@@ -293,7 +293,7 @@ class _Page:
 
             # Append after the twelve original slots. Never repurpose a store
             # purchase or a reward overflow as a voluntary inventory operation.
-            if not can_discard(s):
+            if self.kw.get('chinai_discard_pending') or not can_discard(s):
                 masked.update(range(len(opts), len(opts) + len(s['drinks'])))
             opts.extend(dict(drop_drink=True, i=i, id=key) for i, key in enumerate(s['drinks']))
         op = self.choose(task, opts, masked=masked)

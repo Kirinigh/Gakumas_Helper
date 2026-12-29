@@ -229,17 +229,27 @@ def test_recovered_position_keeps_limit_and_multipliers(monkeypatch):
     assert bound == [9] and host.multiplier_sources == ('checkpoint',) * 3
 
 
-@pytest.mark.parametrize('end,expected', [('retry', 0), ('eliminated', 3), ('memory-unread', 3)])
-def test_campaign_reaches_second_round_only_from_confirmed_memory(monkeypatch, end, expected):
+@pytest.mark.parametrize('end,expected', [('retry', 0), ('eliminated', 3), ('memory-unread', 0), ('home', 0)])
+def test_campaign_chains_only_from_the_finals_page(monkeypatch, end, expected):
     calls, events = [], []
     selected = (2222, 837, 1591)
     # The campaign no longer loads the standalone tool. Forbid any external process here.
     monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: pytest.fail('standalone CLI took over'))
-    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(Obj()))
+    from agent.production.vision.ocr import Box
 
-    def read_memory(*_):
-        calls.append('new-memory')
-        return None if end == 'memory-unread' else selected
+    waits, frames = [], []
+    rows = [Obj(text=str(n), rect=Box(x-18, 482, x+18, 502)) for n, x in zip(selected, (400, 525, 640))]
+    page = Obj(img=None, texts=rows[:-1] if end == 'memory-unread' else rows)
+
+    def shot():
+        frames.append(1)
+        return page if end != 'home' and waits else None
+
+    runtime = Obj(screen=Obj(shot=shot), clock=lambda: sum(waits), sleep=waits.append)
+    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(runtime))
+    monkeypatch.setattr(hiro_hif, '_read_hiro_memory', lambda *_: pytest.fail('multi-frame probe'))
+    monkeypatch.setattr(opening, 'on_finals_page', lambda frame: frame is page)
+    monkeypatch.setattr(opening, 'on_finals_step1', lambda _: False)
 
     def run(*_, mode, enter, play_exam, log, **kwargs):
         enter(None)
@@ -256,7 +266,6 @@ def test_campaign_reaches_second_round_only_from_confirmed_memory(monkeypatch, e
             if label == 'r1':
                 calls.append('interval')
 
-    monkeypatch.setattr(hiro_hif, '_read_hiro_memory', read_memory)
     monkeypatch.setattr(hiro_hif, 'run_hiro_cultivation', run)
     monkeypatch.setattr(hiro_hif_exam, 'play_cultivation_exam',
                         lambda context, entry, policy, **kw: lambda rt, label, *args: calls.append((label, policy)))
@@ -266,9 +275,16 @@ def test_campaign_reaches_second_round_only_from_confirmed_memory(monkeypatch, e
     assert result == expected
     stages = [('qualify', ()), *((f'qualify-{i}', 'recommended') for i in range(1, 4))]
     if end != 'eliminated':
-        stages += [('qualify-3', 'recommended'), 'new-memory']
-    if expected == 0:
-        stages += [('main', tuple(map(str, selected))), ('r1', 'uinet-2.1'), 'interval', ('r2', 'uinet-2.1')]
+        stages.append(('qualify-3', 'recommended'))
+    if end in ('retry', 'memory-unread'):
+        stats = selected if end == 'retry' else None
+        assert [e['memory'] for e in events if e['event'] == 'hiro_hif_selected_qualifier_memory'] == [stats]
+        stages += [('main', ()), ('r1', 'uinet-2.1'), 'interval', ('r2', 'uinet-2.1')]
+        assert waits == [.5] and len(frames) == 2
+    elif end == 'home':
+        assert waits == [.5] * 12 and events[-1] == dict(event='hiro_hif_finals_skipped', reason='not_on_finals_page')
+    else:
+        assert not frames
     assert calls == stages
 
 
@@ -367,15 +383,24 @@ def test_product_selection_preserves_starts_and_budget(monkeypatch, tmp_path, se
     monkeypatch.setattr(bootstrap, '_product_paths', lambda: (tmp_path / 'hif.json', tmp_path, None))
     monkeypatch.setattr(bootstrap, '_endpoint', lambda *_, **kw: endpoint)
     monkeypatch.setattr(bootstrap, '_instance_endpoint', lambda value: value)
-    monkeypatch.setattr(opening, 'on_finals_page', lambda _: True)
-    monkeypatch.setattr(finish, 'finish_produce_end', lambda *args, **kw: None)
-    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(Obj()))
-    monkeypatch.setattr(hiro_hif, '_read_hiro_memory', lambda *_: (2222, 837, 1591))
+    landing = Obj()
+    # The next observation can miss the header. Neither the host nor the
+    # native opening may then turn a chained finals into a trip from home.
+    monkeypatch.setattr(opening, 'on_finals_page', lambda frame: frame is landing)
+    homes = []
+    monkeypatch.setattr(finish, 'finish_produce_end', lambda *args, **kw: homes.append('home'))
+    monkeypatch.setattr(opening, 'enter_produce', lambda *a, **kw: pytest.fail('second opening from home'))
+    rt = Obj(screen=Obj(shot=lambda: landing), clock=lambda: 0.)
+    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(rt))
+    monkeypatch.setattr(opening, 'on_finals_step1', lambda _: False)
+    monkeypatch.setattr(hiro_hif, '_memory_columns', lambda *_: (2222, 837, 1591))
     monkeypatch.setattr(hiro_hif_exam, 'play_cultivation_exam', lambda *args, **kw: None)
     calls = []
 
     def start(self, rt, mode, *, memory, **kwargs):
         calls.append((mode, memory))
+        if segment is None and mode == 'main':
+            assert opening._hif(rt, mode, None, None) is None
         assert not self.refill and set(self.costs) == set(segments)
         self.starts[mode] = dict(cost=self.costs[mode])
         self.persist(self.starts)
@@ -405,7 +430,10 @@ def test_product_selection_preserves_starts_and_budget(monkeypatch, tmp_path, se
     assert report['status'] == 'settled'
     assert list(report['starts']) == segments
     assert [mode for mode, _ in calls] == segments
-    assert calls[-1][1] == (('2222', '837', '1591') if segment is None else ())
+    assert calls[-1][1] == ()
+    if segment is None:
+        assert homes == ['home'] and 'qualifier_memory' not in report
+        assert any(row.get('memory') == (2222, 837, 1591) for row in report['exams'])
     assert report['qualifier_policy'] == ('recommended' if 'qualify' in segments else None)
     assert bool(report['finals_policy_profile']) == ('main' in segments)
 

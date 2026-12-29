@@ -335,3 +335,33 @@ def test_interval_left_page_and_timeout(core, monkeypatch, gone, fallback, stop)
     assert core._stop.call_count == int(stop)
     if stop:
         core._stop.assert_called_once_with(INTERVAL, '轮间 15s 内没结束')
+
+
+@pytest.mark.parametrize('resuming', [False, True])
+def test_uncertain_consult_purchase_excludes_only_its_own_slot(core, resuming):
+    from agent.route.cultivation_dispatch import RouteReceipts
+
+    state = core.s.state
+    state.page_fields['shelf'] = [dict(index=0), dict(index=1)]
+    unchanged = state.page_fields['shelf']
+    pending = dict(page='CONSULT', segment='main', job_id=25, item=dict(index=0, drink_id='x'))
+    report = {'route_pending': pending} if resuming else {}
+    core.route_receipts = RouteReceipts(None, report, lambda: None)
+    actions = []
+
+    def choose(page, state):
+        available = [row['index'] for row in state.page_fields['shelf'] if not row.get('purchased')]
+        return Decision(Action(K.SHOP_BUY, {'index': available[0]}) if available else Action(K.SHOP_END))
+
+    def execute(action, fields, **kw):
+        slot = action.args.get('index')
+        actions.append(slot)
+        state.page_fields = {'shelf': unchanged}
+        return ExecutionResult(action, slot != 0, taps=[list(shop.CONFIRM_TAP)] if slot is not None else [])
+
+    core.deciders.decide = choose
+    shop.execute_shop.side_effect = execute
+    core.on_consult(None)
+    assert actions == ([1, None] if resuming else [0, 1, None])
+    assert core.route_receipts.pending is None and unchanged == [dict(index=0), dict(index=1)]
+    assert state.produce['produce_point'] == 150

@@ -215,13 +215,13 @@ def test_guarded_clicks_no_purchase_and_followup_is_independently_observed(monke
     result = run(action, rt.before)
     assert result.ok and rt.sent == [(233, 1200), (602, 891), (511, 1158)]
     assert result.taps == [list(t) for t in rt.sent]
-    assert rt.raw_device.sequence == 8
+    assert rt.raw_device.sequence == 4
     assert [entry['consult_discard']['jobs'] for entry in rt.logs] == [[], [1], [1, 2], [1, 2, 3], [1, 2, 3]]
     assert advisor.details['consult_discard']['phase'] == 'verified'
     with pytest.raises(Stopped):
         run(action, rt.before)
-    with pytest.raises(ValueError):
-        discard.resume_check(advisor, 'CONSULT', rt.session.state)
+    discard.resume_check(advisor, 'CONSULT', rt.session.state)
+    assert 'consult_discard' in advisor.details and len(rt.sent) == 3
     rt.session.state.page_fields = rt.after
     discard.resume_check(advisor, 'CONSULT', rt.session.state)
     assert 'consult_discard' not in advisor.details and len(rt.sent) == 3
@@ -229,18 +229,37 @@ def test_guarded_clicks_no_purchase_and_followup_is_independently_observed(monke
 
 @pytest.mark.parametrize('update', [
     dict(jobs=[]), dict(jobs=[1, 2, 2]), dict(jobs=[1, 2, None]), dict(jobs=[True, 2, 3]),
-    dict(trace='changed'), dict(step=13), dict(segment='main'), dict(idol='wrong'), dict(day='old'),
-    dict(phase='in_flight'), dict(slot=False), dict(slot=4),
+    dict(trace='changed'), dict(step=13), dict(segment='main'), dict(idol='wrong'),
+    dict(slot=False), dict(slot=4),
 ])
 def test_recovery_needs_same_trace_and_three_distinct_jobs(monkeypatch, update):
     rt, advisor, action, run = _runtime(monkeypatch)
     run(action, rt.before)
     rt.session.state.page_fields = rt.after
     advisor.details['consult_discard'].update(update)
-    with pytest.raises(ValueError):
-        discard.resume_check(advisor, 'CONSULT', rt.session.state)
+    discard.resume_check(advisor, 'CONSULT', rt.session.state)
     assert 'consult_discard' in advisor.details
     assert len(rt.sent) == 3
+
+
+@pytest.mark.parametrize('advanced', [True, False])
+def test_reconcile_only_an_observed_result_or_leave_the_old_step_unknown(monkeypatch, advanced):
+    rt, advisor, action, run = _runtime(monkeypatch)
+    run(action, rt.before)
+    record = advisor.details['consult_discard']
+    record.update(day='old', phase='in_flight')
+    state = rt.session.state
+    discard.resume_check(advisor, 'CONSULT', state)
+    assert advisor.details['consult_discard'] is record and record['phase'] == 'in_flight'
+    if advanced:
+        state.produce['step'] += 1
+    else:
+        state.page_fields = rt.after
+    discard.resume_check(advisor, 'ACTION_SELECT' if advanced else 'CONSULT', state)
+    assert 'consult_discard' not in advisor.details and advisor.details['last_consult_discard'] is record
+    assert record['phase'] == ('in_flight' if advanced else 'verified')
+    assert advisor.details.get('verified_outcomes') is (False if advanced else None)
+    assert len(rt.sent) == 3 and record['jobs'] == [1, 2, 3]
 
 
 def test_first_guard_rejection_and_unknown_first_receipt_are_different(monkeypatch):
@@ -283,10 +302,10 @@ def test_unreadable_first_post_frame_is_not_an_execution_or_a_retry(monkeypatch)
     rt, advisor, action, run = _runtime(monkeypatch)
     delayed = deepcopy(rt.after)
     delayed['shelf'][5]['price'] = None
-    frames = iter((rt.before, rt.before, delayed, rt.after, rt.after))
+    frames = iter((rt.before, delayed, rt.after))
     rt.modules['vision.extract']._consult = lambda _: next(frames)
     assert run(action, rt.before).ok
-    assert rt.raw_device.sequence == 9 and advisor.details['consult_discard']['jobs'] == [1, 2, 3]
+    assert rt.raw_device.sequence == 5 and advisor.details['consult_discard']['jobs'] == [1, 2, 3]
 
 
 @pytest.mark.parametrize('plan', [1, 2, 3])
@@ -346,8 +365,12 @@ def test_lost_evidence_never_retries_or_falls_back(monkeypatch, fault, clicks):
                     rt.sleep(.6)
             submit(x, y, dispatch=rt.raw_device.tap)
         rt.device.tap_with_receipt = tap
-    with pytest.raises(Stopped):
-        run(action, rt.before)
+    if fault in ('stuck', 'paid', 'wrong-drink'):
+        result = run(action, rt.before)
+        assert not result.ok and result.page_after == 'CONSULT' and len(result.taps) == 3
+    else:
+        with pytest.raises(Stopped):
+            run(action, rt.before)
     assert len(rt.sent) == clicks
     if clicks:
         with pytest.raises(Stopped):
@@ -356,7 +379,8 @@ def test_lost_evidence_never_retries_or_falls_back(monkeypatch, fault, clicks):
         assert advisor.details['consult_discard']['phase'] != 'verified'
 
 
-def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(monkeypatch, tmp_path):
+@pytest.mark.parametrize('unresolved', [False, True])
+def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(monkeypatch, tmp_path, unresolved):
     """Real on_consult and plugin boundaries; substitute visible reads and never open a device."""
     from agent.route import chinai77, hiro_cultivation
     from agent.route.chinai77_execution import receipt_events
@@ -385,6 +409,8 @@ def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(mo
     purchased['drinks'].append('d5')
     purchased['shelf'][5]['purchased'] = True
     purchased['produce_point'] -= 50
+    if unresolved:
+        rt.after = rt.before
     seen = iter([rt.before, rt.after, purchased])
     chosen, actions = [], []
 
@@ -395,7 +421,9 @@ def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(mo
         return NS(fields=state.page_fields)
 
     def choose(stage, game, slots):
-        choice = (14, 5, 11)[len(chosen)]
+        if unresolved and chosen:
+            assert not set(range(12, 16)).intersection(slots) and 11 in slots
+        choice = ((14, 11) if unresolved else (14, 5, 11))[len(chosen)]
         assert choice in slots
         chosen.append(choice)
         policy.data['calls'] += 1
@@ -411,7 +439,12 @@ def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(mo
     campaign.details = dict(menus={}, issues={})
 
     def record(obs, *, decision, execution, **kwargs):
-        assert execution.ok and execution.action == decision.action
+        assert execution.action == decision.action
+        if unresolved and not actions:
+            assert not execution.ok and len(execution.taps) == 3
+            actions.append(decision.action.kind)
+            return
+        assert execution.ok
         assert decision.reason.startswith('fixture ')
         actions.append(decision.action.kind)
         if len(actions) == 1:
@@ -434,7 +467,12 @@ def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(mo
             core.on_consult(None)
     finally:
         chinai77._active.reset(token)
-    assert chosen == [14, 5, 11] and len(rt.sent) == 3
-    assert checks == rt.sent
+    assert checks == rt.sent and len(rt.sent) == 3
+    if unresolved:
+        assert chosen == [14, 11] and actions == [ctl.ActionKind.DISCARD_DRINK, ctl.ActionKind.SHOP_END]
+        assert campaign.details['consult_discard']['phase'] == 'in_flight'
+        assert campaign.details['consult_discard']['jobs'] == [1, 2, 3]
+        return
+    assert chosen == [14, 5, 11]
     assert actions == [ctl.ActionKind.DISCARD_DRINK, ctl.ActionKind.SHOP_BUY, ctl.ActionKind.SHOP_END]
     assert 'consult_discard' not in campaign.details and campaign.shelf is None

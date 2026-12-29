@@ -29,20 +29,6 @@ def _visible_only(item):
             _visible_only(value)
 
 
-def check_resume(previous, campaign, idol):
-    """Check before the alternate (non-package) resume route can acquire the controller."""
-    saved = previous.get('chinai77') or {}
-    if 'package' not in saved and 'consult_discard' not in saved:
-        return
-    current = getattr(campaign, 'package', None)
-    _require(current is not None and previous.get('idol') == idol == current.idol
-             and (saved.get('package') or {}).get('identity') == current.identity,
-             '未结束的本机策略包任务只能由原包和原偶像继续')
-    pending = saved.get('consult_discard')
-    if pending is not None:
-        _require(pending.get('phase') == 'verified', '咨询丢瓶尚无回执，请先核对本局')
-
-
 def _stamp(data):
     keys = ('identity', 'trace', 'idol', 'model', 'roster', 'start', 'calls', 'stages', 'prior', 'last')
     blob = json.dumps({k: data.get(k) for k in keys}, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(',', ':'))

@@ -34,8 +34,8 @@ _INDICATORS = {step: f'Produce.TextStepIndicator{suffix}' for step, suffix in en
 class _Handlers:
     charge: Callable | None = None
     hif_entry: Callable | None = None
-    start_item: Callable | None = None
-    checked_start: Callable | None = None
+    chained_finals: bool = False
+    formation_ready: Callable | None = None
     step1: Callable | None = None
     check_main_memory: Callable | None = None
     autofix_support: Callable | None = None
@@ -79,8 +79,13 @@ def _charge(rt, pos):
     return submit(*pos, dispatch=rt.device.tap)
 
 
+def start_button(frame):
+    # The DMM start label can be a few pixels outside its fixed crop.
+    return nav.find(frame, _START) or nav.find(frame, _START, region=(238, 1048, 247, 60))
+
+
 def _shown(frame, name):
-    return nav.find(frame, name) is not None
+    return (start_button(frame) if name == _START else nav.find(frame, name)) is not None
 
 
 def _on_step(frame, step):
@@ -534,7 +539,17 @@ def _on_use_row(frame, match):
                for row in frame.texts)
 
 
-def _set_checkbox(rt, key, want, *, locate=None, submit=None):
+def _use_checkbox(frame, key):
+    target = nav.find(frame, key, threshold=.6)
+    if target is None or _on_use_row(frame, target):
+        return target
+    # A footer icon can outrank the tick. Search the same frame for the labelled row.
+    from agent.production.vision.ui_templates import tpl
+
+    return next((m for m in tpl(key).find_all(frame.img, threshold=.6) if _on_use_row(frame, m)), None)
+
+
+def _set_checkbox(rt, key, want):
     from agent.production.vision.ui_templates import checkbox_checked
 
     if want is None:
@@ -547,28 +562,48 @@ def _set_checkbox(rt, key, want, *, locate=None, submit=None):
             break
     else:
         raise ResumeBlocked('加成栏读不到「使う」，未点开始')
-    target = (locate or nav.find)(frame, key, threshold=.6)
-    if target is None or not _on_use_row(frame, target):
+    target = _use_checkbox(frame, key)
+    if target is None:
         return
     checked = checkbox_checked(frame.img, target)
     if checked is None or checked == want:
         return
+    class Changed(Exception):
+        pass
+
+    refreshed = False
+
+    def current_target(x, y):
+        nonlocal refreshed
+        fresh = rt.screen.frame
+        if fresh is frame:
+            return
+        refreshed = True
+        current = _use_checkbox(fresh, key)
+        if (fresh.has_dialog or current is None or current.rect.center != (x, y)
+                or checkbox_checked(fresh.img, current) != checked):
+            raise Changed
+
+    guard = getattr(rt.device, 'check_plain_taps', None)
     for _ in range(2):
-        if submit is None:
-            nav.tap_match(rt, target)
-        else:
-            submit(*target.rect.center)
+        try:
+            with guard(current_target) if guard else nullcontext():
+                nav.tap_match(rt, target)
+        except Changed:
+            return refreshed
         for _ in range(10):
             rt.sleep(.3)
             frame = rt.screen.shot()
             if _on_step(frame, 4) and checkbox_checked(frame.img, target) == want:
-                return
+                return refreshed
         if not _on_step(frame, 4):
             raise ResumeBlocked(f'切换加成项 {key} 后已离开开始确认页，未点开始')
     raise ResumeBlocked(f'加成项 {key} 两次切换后仍与设置不一致，未点开始')
 
 
 def step4(rt, *, note_boost=False, pt_boost=False):
+    from agent.production.vision.ui_templates import checkbox_checked
+
     _wait_step(rt, 4)
     ready = 0
 
@@ -580,9 +615,19 @@ def step4(rt, *, note_boost=False, pt_boost=False):
         return True if ready >= 2 else None
 
     rt.drive(panel, 8., '等第 4 步加成栏画完')
-    set_item = _handlers.get().start_item or _set_checkbox
-    set_item(rt, 'Produce.Step4.CheckboxNoteBoost', note_boost)
-    set_item(rt, 'Produce.Step4.CheckboxPtBoost', pt_boost)
+    settings = (('Produce.Step4.CheckboxNoteBoost', note_boost), ('Produce.Step4.CheckboxPtBoost', pt_boost))
+    refreshed = False
+    for key, want in settings:
+        refreshed = _set_checkbox(rt, key, want) or refreshed
+    if refreshed:
+        # A guard refresh can expose a newly checked consumable in the other slot.
+        # Reuse its frame. An unread or absent checkbox still needs no action.
+        for key, want in settings:
+            frame = rt.screen.frame
+            if want is False and not frame.has_dialog and _on_step(frame, 4):
+                target = _use_checkbox(frame, key)
+                if target is not None and checkbox_checked(frame.img, target) is True:
+                    _set_checkbox(rt, key, False)
 
 
 def check_main_memory(rt, expect):
@@ -631,19 +676,20 @@ def _confirm_assist_start(rt):
 
 
 def _press_finals_start(rt):
+    submitted = False
+
     def press(frame):
+        nonlocal submitted
         if not _finals_start(frame):
             return True
         if target := _finals_button(frame):
-            _charge(rt, target)
+            if not submitted:
+                _charge(rt, target)
+                submitted = True
             rt.sleep(1.5)
         return None
 
-    checked = _handlers.get().checked_start
-    if checked is None:
-        rt.drive(press, STEP_TIMEOUT, '开始 H.I.F 本战')
-    else:
-        checked(rt, name=FINALS_START_BUTTON)
+    rt.drive(press, STEP_TIMEOUT, '开始 H.I.F 本战')
     _confirm_assist_start(rt)
     return True
 
@@ -679,9 +725,7 @@ def _prepare_main(rt, idol, expect, note, pt):
         return True
     memory_check()(rt, expect)
     if page == 'finals':
-        # A direct package confirmation can verify the two items but cannot
-        # safely toggle them through the separate Step 4 controls.
-        if _handlers.get().checked_start is None and (note is not None or pt is not None):
+        if note is not None or pt is not None:
             step4(rt, note_boost=bool(note), pt_boost=bool(pt))
         return _press_finals_start(rt)
     return False
@@ -705,6 +749,8 @@ def prepare(rt, mode, *, idol, support_set=None, memory_set=None, plan=None, ren
                         step2(rt, set_no=support_set, plan=plan, rental_attr=rental_attr, main_attr=main_attr)
                     if first <= 3:
                         step3(rt, set_no=memory_set, plan=plan)
+                        if (ready := _handlers.get().formation_ready) is not None:
+                            ready()
                 step4(rt, note_boost=bool(note_boost), pt_boost=bool(pt_boost))
                 return False
         except TakeoverInterrupted:
@@ -723,24 +769,20 @@ def prepare(rt, mode, *, idol, support_set=None, memory_set=None, plan=None, ren
 
 
 def start(rt, timeout=STEP_TIMEOUT):
-    """接收报价和开始回执后，等页面离开开局确认，才处理跳过交流。"""
-    submitted = None
+    """离开开始确认页后，处理跳过交流的选项和确认按钮。"""
+    submitted = False
 
     def press(frame):
         nonlocal submitted
-        target = nav.find(frame, _START)
+        target = start_button(frame)
         if target is None:
-            return True if submitted is not None else None
-        if submitted is None or rt.clock() - submitted >= 2.5:
+            return True if submitted else None
+        if not submitted:
             _charge(rt, target.rect.center)
-            submitted = rt.clock()
+            submitted = True
         return None
 
-    checked = _handlers.get().checked_start
-    if checked is None:
-        rt.drive(press, timeout, '开始培育')
-    else:
-        checked(rt, name=_START)
+    rt.drive(press, timeout, '开始培育')
     deadline = rt.clock() + 5
     while rt.clock() < deadline:
         frame, handled = rt.tick()
@@ -748,10 +790,8 @@ def start(rt, timeout=STEP_TIMEOUT):
             radio = nav.find(frame, 'Produce.RadioTextSkipCommu')
             if radio is not None:
                 nav.tap_match(rt, radio)
-            # The package flow owns only the skip prompt, not a later unrelated 決定.
-            if checked is None or radio is not None:
-                if (button := nav.find(frame, 'Common.ButtonConfirmNoIcon')) is not None:
-                    nav.tap_match(rt, button)
+            if (button := nav.find(frame, 'Common.ButtonConfirmNoIcon')) is not None:
+                nav.tap_match(rt, button)
         rt.sleep(.3)
 
 
@@ -769,12 +809,16 @@ def _scenario(rt, mode, difficulty, event):
     nia_sample.choose_difficulty(rt, difficulty, words=words, mode=mode, event=event, set_event=True)
 
 
+def at_finals_entry(rt):
+    """The chained entry has already located the finals page. Prepare still reads current targets."""
+    return _handlers.get().chained_finals or on_finals_page(rt.screen.shot())
+
+
 def _hif(rt, mode, event, extra_ap):
     entry = _handlers.get().hif_entry
     if entry is not None:
         return entry(rt, mode, event=event, extra_ap=extra_ap)
-    frame = rt.screen.shot()
-    if mode == 'main' and on_finals_page(frame):
+    if mode == 'main' and at_finals_entry(rt):
         return None
     if enter_produce(rt, new=True) != 'new':
         raise ResumeBlocked('未进入剧本选择页')

@@ -251,29 +251,30 @@ class RewardPages:
 
         target = _center(choice)
         received = None
-        closed = False
+        sent = False
 
         def submit():
-            nonlocal received, closed
+            nonlocal received, sent
             # 新一组已经开始领取，不能把两组共有的卡当成上一组残影。
             if getattr(self, "_last_pick", None):
                 self._last_pick = None
             received = hif.ops.fast_acquire(target)
             if received is False and self._settings_dialog("SELECT_CARD"):
                 received = hif.ops.fast_acquire(target)
-            closed = received is True
+            sent = received is not False  # None: receive dispatched, close not observed.
             if received is False:
                 selected = card_ops.card_select_commit(choice.rect)
                 confirmed = self._confirm_acquire()
-                received = selected or bool(confirmed)
+                sent = bool(confirmed)
+                received = selected or sent
             return received
 
         result = self._act(submit, Action.activate_effect(index), page_before="SELECT_CARD", taps=[list(target)])
         if result.ok and received is False:
             return replace(result, ok=False, error="「受け取る」一直是灰的，没领到卡")
-        # 快速路径已见按钮关闭时，即使页面名未变也允许消退同组残影。
-        # 仅有点击回执或慢速选中不证明关闭，入账仍用实际转场结果。
-        if result.ok or (closed and result.page_after == "SELECT_CARD"):
+        # The animation can outlast the receive button. Its short-lived marker
+        # never updates the deck or authorises another claim.
+        if result.ok or (sent and result.page_after == "SELECT_CARD"):
             self._last_pick = (ids, hif.time.monotonic())
         if result.ok:
             self._remember_card(getattr(choice.card, "_id", None))

@@ -12,7 +12,7 @@ from agent.production.produce import interval as iv
 from agent.production.produce import interval_exit as leave
 from agent.production.contracts import Action, Decision, ActionKind, ExecutionResult
 from agent.production.vision.ocr import Box
-from agent.production.loop.errors import HandBack, ResumeBlocked, DriveTimeoutError
+from agent.production.loop.errors import HandBack, DriveTimeoutError
 from agent.production.devices.base import DeviceError
 
 BUY, END = ActionKind.INTERVAL_BUY, ActionKind.INTERVAL_END
@@ -87,9 +87,21 @@ def test_actual_grid_and_missing_or_ambiguous_item():
     assert iv.find_item(fields, 2)['center'] == [450, 563]
     fields['interval']['cards'].append(CELL)
     screen = Screen()
-    for data in (fields, {}, dict(interval=dict(changes=[dict(CELL, purchased=True)])), dict(interval=dict(changes=[dict(CELL, card_id=None)]))):
+    for data in (fields, dict(interval=dict(changes=[dict(CELL, purchased=True)]))):
         assert not screen.run(Action(BUY, dict(index=2)), data).ok
     assert not screen.taps
+
+
+@pytest.mark.parametrize('items', [[], [dict(CELL, card_id=None)], [CELL, dict(CELL)]])
+def test_numbered_slot_with_missing_or_repeated_art_uses_original_interval_grid(items):
+    screen = _buy_screen()
+    fields = dict(interval=dict(cards=items))
+    item = iv.find_item(fields, 2)
+    assert item['center'] == CELL['center'] and item['index'] == 2
+    assert item.get('card_id') == (items[0].get('card_id') if items else None)
+    assert iv.find_item(fields, 1000) is None
+    result = screen.run(Action(BUY, dict(index=2)), fields, purchased=lambda *_: False, confirm_reader=None)
+    assert result.ok and screen.taps == [tuple(CELL['center']), shop.EXCHANGE_TAP, shop.CONFIRM_TAP]
 
 
 def _buy_screen():
@@ -227,8 +239,7 @@ def test_late_purchase_remains_one_dispatch_until_matching_acquisition(monkeypat
         result = run(action, fields)
         assert result.ok and result.page_after == iv.PAGE
     else:
-        with pytest.raises(ResumeBlocked, match='尚未核实到账'):
-            run(action, fields)
+        assert not run(action, fields).ok
     assert s.taps == [tuple(CELL['center']), shop.EXCHANGE_TAP, shop.CONFIRM_TAP]
     # 会话 record 收到结果后才可清除，执行器本身不会删掉原交易。
     assert device.route_receipts.pending['job_id'] == 3
@@ -455,3 +466,25 @@ def test_home_only_resumes_on_ongoing_region_and_text():
     assert not handlers._in_ongoing_box(Obj(rect=None), area)
     assert handlers._is_ongoing_text('プロデュース 中 3日目')
     assert not handlers._is_ongoing_text('プロデュース')
+
+
+@pytest.mark.parametrize('resumed', [True, False])
+def test_unknown_exchange_skips_only_that_slot_until_refresh(resumed):
+    fields = dict(interval=dict(cards=[CELL, dict(CELL, index=1)]))
+    buy = Action(BUY, dict(index=2))
+    choices = iter(([buy] if not resumed else []) + [buy, Action(BUY, dict(index=1)), Action(END)])
+    seen, sent = [], []
+
+    def decide(current):
+        seen.append(bool(current['interval']['cards'][0].get('purchased')))
+        return Decision(next(choices))
+
+    def execute(action, fields):
+        sent.append(action.args.get('index'))
+        return ExecutionResult(action, action != buy, taps=[list(shop.CONFIRM_TAP)] if action == buy else [])
+
+    assert iv.interval_loop(lambda: fields, decide, execute=execute, status=lambda: (30, 30, 0),
+                            pending_slot=2 if resumed else None)
+    assert seen == ([True, True, True] if resumed else [False, True, True, True])
+    assert sent == ([1, None] if resumed else [2, 1, None])
+    assert 'purchased' not in CELL

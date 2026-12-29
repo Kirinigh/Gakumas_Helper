@@ -24,7 +24,8 @@ from agent.production.devices.base import DeviceError
 from agent.production.loop.date_change import DataLinkBlocked
 from agent.live_decision.hiro_maa_device import HiroMaaDevice, hiro_maa_route
 
-from .hiro_cultivation import _resume_hiro_hif, _hiro_diagnostics, run_hiro_cultivation
+from .hiro_opening import _memory_columns
+from .hiro_cultivation import _resume_hiro_hif, run_hiro_cultivation
 from .qualifier_result import qualifier_certificate
 
 
@@ -138,15 +139,23 @@ def _resume_entry(finish, frame, hit, qualifier_memory):
     return None
 
 
+def _chained_finals_page(rt):
+    """Hiro --chained waits for the selection result, never starts another trip from home."""
+    start = rt.clock()
+    while True:
+        frame = rt.screen.shot()
+        if opening.on_finals_page(frame):
+            return frame
+        if rt.clock() - start >= 6.:
+            return None
+        rt.sleep(.5)
+
+
 def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
                           main_attr=None, standalone_memory=None, save_frame=None, opening_submitted=None,
                           reward_policy='hiro', resume_qualifier=False, resume_segment=None, trace_root=None,
                           produce_policy=None):
-    """Run the qualifier → confirmed memory → finals sequence in one Maa task.
-
-    enter receives the current runtime, segment and Hiro's verified memory
-    expectation. It owns the native, once-only AP submission for the segment.
-    """
+    """Continue from the actual finals page, using known memory stats when available."""
     entered_save = False
 
     def resume_main(scene):
@@ -161,7 +170,7 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
         log(dict(event='hiro_hif_resume_segment', segment='main', scene=scene))
         return segment('main')
 
-    def segment(mode, memory=()):
+    def segment(mode, memory=(), *, chained=False):
         eliminated = False
 
         def record(data):
@@ -173,8 +182,12 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
             log(data)
 
         def setup(rt):
+            nonlocal chained
+            # Use the observed landing once. A title recovery can then re-enter normally.
+            at_result, chained = chained, False
             try:
-                enter(rt, mode, memory)
+                with opening.bind(chained_finals=at_result):
+                    enter(rt, mode, memory)
             except ResumeBlocked:
                 # An ordinary home screen can reveal an existing save only
                 # after Hiro opens Produce. Continue through its normal resume.
@@ -203,17 +216,16 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
             return 3
         return 0
 
-    def selected_memory():
-        with hiro_maa_route(device, read_ocr), _hiro_diagnostics(log):
-            memory = _read_hiro_memory(device)
+    def selected_memory(frame):
+        # Reuse the confirmation's own observations. The optional stats are
+        # not the multi-frame --expect-memory prerequisite in tools/play_game.
+        memory = _memory_columns(frame, ())
         log(dict(event='hiro_hif_selected_qualifier_memory', memory=memory))
-        if not memory:
-            log(dict(event='hiro_hif_segment_stopped', mode='main', reason='qualifier_memory_unread'))
-        return memory
 
     # A confirmed memory or the visible confirmation page supersedes
     # qualifier entry. Only the existing opening transaction may spend AP.
     qualifier_done = standalone_memory is not None
+    at_finals_start = False
     with hiro_maa_route(device, read_ocr) as rt:
         if resume_qualifier:
             from .hiro_hif_exam import HifRanking
@@ -271,25 +283,7 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
                 resume_segment = 'main'
             if resume_segment == 'main':
                 return resume_main(scene)
-            if at_finals_start and standalone_memory is None:
-                if opening.on_finals_step1(frame):
-                    # Hiro first selects the idol. The three memory attributes
-                    # become readable on the following confirmation page.
-                    check_memory = opening.memory_check()
-
-                    def check_selected(runtime, expected):
-                        nonlocal standalone_memory
-                        if not expected:
-                            if standalone_memory is None:
-                                standalone_memory = selected_memory()
-                            if not standalone_memory:
-                                raise ResumeBlocked('qualifier_memory_unread')
-                            expected = tuple(map(str, standalone_memory))
-                        check_memory(runtime, expected)
-
-                    with opening.bind(check_main_memory=check_selected):
-                        return segment('main')
-                qualifier_done = True
+            qualifier_done = qualifier_done or at_finals_start
         if not qualifier_done:
             try:
                 status = segment('qualify')
@@ -299,13 +293,24 @@ def run_hiro_hif_campaign(device, read_ocr, *, skin, enter, play_exam, log,
             if status != 0:
                 log(dict(event='hiro_hif_campaign_message', message='选拔未完成，保留当前进度。'))
                 return 3
-        memory = standalone_memory if standalone_memory is not None else selected_memory()
-        if not memory:
-            log(dict(event='hiro_hif_campaign_message', message='未读到本战确认页的选拔回忆。'))
-            return 3
-        expected = tuple(str(int(value)) for value in memory)
-        log(dict(event='hiro_hif_campaign_message', message=f'本战核对选拔回忆 {expected}'))
-        return segment('main', expected)
+            frame = _chained_finals_page(rt)
+            if frame is None:
+                log(dict(event='hiro_hif_finals_skipped', reason='not_on_finals_page'))
+                return 0
+            at_finals_start = True
+        if standalone_memory is None:
+            if opening.on_finals_step1(frame):
+                # The first step has no stats yet. Observe them on the actual confirmation.
+                def observe_selected(runtime, _expected):
+                    selected_memory(runtime.screen.frame)
+
+                with opening.bind(check_main_memory=observe_selected):
+                    return segment('main', chained=True)
+            selected_memory(frame)
+        expected = tuple(map(str, standalone_memory or ()))
+        if expected:
+            log(dict(event='hiro_hif_campaign_message', message=f'本战核对选拔回忆 {expected}'))
+        return segment('main', expected, chained=at_finals_start)
 
 
 def finish_hiro_qualifier(ui, frame):

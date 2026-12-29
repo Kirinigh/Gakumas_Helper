@@ -342,7 +342,7 @@ def test_confirmation_binds_the_qualifier_memory_and_once_only_charge(monkeypatc
         start.enter(rt, 'main', skin=SKIN, memory=expected,
                     verify_idol=lambda frame: product.verify_finals_idol(frame, master, IDOL))
 
-    if failure in ('none', 'clipped', 'duplicate'):
+    if failure not in ('idol', 'receipt'):
         run()
         assert persisted == [None, True]
         assert start.starts['main']['confirmed_idol'] == IDOL
@@ -352,7 +352,7 @@ def test_confirmation_binds_the_qualifier_memory_and_once_only_charge(monkeypatc
     else:
         with pytest.raises(blocked):
             run()
-    if wrong or failure == 'idol':
+    if failure == 'idol':
         assert checked == [expected]
         assert inputs == persisted == []
     else:
@@ -360,7 +360,9 @@ def test_confirmation_binds_the_qualifier_memory_and_once_only_charge(monkeypatc
         with pytest.raises(blocked, match='already submitted'):
             run()
         assert inputs == [(351, 1075)]
-        assert start.starts['main']['sdk_success'] is (True if failure == 'none' else None)
+        assert start.starts['main']['sdk_success'] is (None if failure == 'receipt' else True)
+        if wrong:
+            assert checked == [expected]  # Hiro's selector, no second column veto.
 
 
 @pytest.mark.parametrize('extra,expected', [
@@ -408,10 +410,34 @@ def test_finals_picker_only_confirms_a_matching_live_header(monkeypatch, outcome
 
     monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', read)
     monkeypatch.setattr(memory, 'select_memory', miss_or_select)
-    if outcome in ('selected', 'duplicate_ok'):
+    if outcome in ('selected', 'duplicate_ok', 'ambiguous_ok', 'chain_ok'):
         product.select_finals_memory(rt, master, IDOL)
-        assert actions == [(351, 1078)]
+        assert actions == [memory.MEMORY_OK_BTN]
     else:
         with pytest.raises(hiro_module('runtime.loop').ResumeBlocked):
             product.select_finals_memory(rt, master, IDOL)
         assert not actions
+
+
+def test_finals_memory_missing_grid_uses_original_slots_scroll_and_ok(monkeypatch):
+    master = product.load_native_tower()[1].master()
+    memory = hiro_module('produce.memory_select')
+    actions = []
+    original = Obj(texts=[text('[ガラクタロード]', 447, 120), text('雨夜燕', 448, 182)])
+    frame = Obj(img=np.zeros((1280, 720, 3), np.uint8), texts=[])
+    rt = Obj(screen=Obj(frame=original, shot=lambda: frame), sleep=lambda _: None,
+             device=Obj(tap=lambda *p: actions.append(p), swipe=lambda *p, duration: actions.append((*p, duration))))
+    monkeypatch.setattr(hiro_module('runtime.opening'), 'on_start_confirm', lambda _: False)
+    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts',
+                        lambda *_: [text('[ガラクタロード]', 397, 24), text('十王星南', 418, 64)])
+
+    def select(expected, **callbacks):
+        callbacks['click'](*memory.MEMORY_CELLS[1])
+        callbacks['swipe'](360, 900, 360, 620, 1.2)
+        callbacks['click'](*memory.MEMORY_OK_BTN)
+        return True
+
+    monkeypatch.setattr(memory, 'select_memory', select)
+    product.select_finals_memory(rt, master, IDOL)
+    assert actions == [memory.MEMORY_CELLS[1], (360, 900, 360, 620, 1.2), memory.MEMORY_OK_BTN]
+    assert product.verify_finals_idol(Obj(texts=[]), master, IDOL) is None

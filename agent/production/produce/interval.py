@@ -87,15 +87,12 @@ def on_interval(img, ocr):
 
 
 def find_item(page_fields, index):
-    """格号只补已识别商品的位置。缺格或同号冲突不构造可交易的商品。"""
+    """Use Hiro's numbered interval grid even when the slot has no readable card name."""
+    if index not in DEFAULT_CENTERS:
+        return None
     shelf = (page_fields or {}).get('interval') or {}
-    rows = [row for group in _GROUPS for row in shelf.get(group) or () if row.get('index') == index]
-    if len(rows) != 1 or index not in DEFAULT_CENTERS:
-        return None
-    item = rows[0]
-    if not (item.get('card_id') or item.get('drink_id')):
-        return None
-    return item if item.get('center') else dict(item, center=list(DEFAULT_CENTERS[index]))
+    rows = (item for group in _GROUPS for item in shelf.get(group) or ())
+    return shop.shelf_item(rows, index, default=DEFAULT_CENTERS[index])
 
 
 def mark_known(page_fields, bought, blocked):
@@ -294,7 +291,7 @@ def execute_interval(action, page_fields, *, shoot=None, click=None, clock=now, 
     if kind is ActionKind.INTERVAL_BUY and 'index' in args:
         item = find_item(page_fields, int(args['index']))
         if item is None:
-            return r.result(False, f"轮间没有唯一的第 {args['index']} 格")
+            return r.result(False, f"轮间第 {args['index']} 格不存在或读数冲突")
         return shop._buy(r, item, purchased, confirm_reader)
     return r.result(False, f'轮间执行器不支持 {action}')
 
@@ -305,9 +302,12 @@ def _goal(cap, hp_target):
     return min(cap, hp_target(cap))
 
 
-def interval_loop(observe, decide, record=None, *, execute=execute_interval, status=screen_status, max_steps=12, hp_target=None):
+def interval_loop(observe, decide, record=None, *, execute=execute_interval, status=screen_status, max_steps=12, hp_target=None,
+                  pending_slot=None):
     """已到账和失败次数只属于当前货架。刷新成功后下一帧不能复用旧格。"""
     bought, failures = set(), Counter()
+    if pending_slot is not None:
+        failures[pending_slot] = MAX_BUY_FAILS
     cached, streak = None, 0
     for _ in range(max_steps):
         fields = dict(observe() or {})
@@ -349,7 +349,10 @@ def interval_loop(observe, decide, record=None, *, execute=execute_interval, sta
                     # change_interval 在每笔开始时清空此值，仅由本次确认过的实际换出牌填入。
                     if card_ops.LAST_CHANGED:
                         raise DriveTimeoutError('轮间换出已确认，尚未返回货架')
-                failures[slot] += 1
+                if list(shop.CONFIRM_TAP) in result.taps:
+                    failures[slot] = MAX_BUY_FAILS
+                else:
+                    failures[slot] += 1
         if streak >= MAX_FAIL_STREAK:
             break
     return finish_interval(execute, status, record, hp_target)

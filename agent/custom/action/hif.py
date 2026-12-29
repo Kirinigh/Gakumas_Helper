@@ -222,7 +222,9 @@ class ProduceRunHiroCampaign(CustomAction):
             logger.info(f'正在准备{phase}。')
             result = run_hiro_product(context, argv, campaign=bool(settings.get('hif')),
                                       hif_segment=settings.get('hif_segment'), log=report)
-            if result['status'] == 'settled':
+            if result.get('finals_skipped'):
+                logger.info('选拔已结束，未到达本战开始页，未开启本战。')
+            elif result['status'] == 'settled':
                 logger.info(f'{phase}已完成。')
             elif result['status'] == 'preview':
                 logger.info('只读预览已结束，未操作游戏，未开始培育。')

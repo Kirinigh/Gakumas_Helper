@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 from agent.route.hiro_opening import HiroOpening
-from agent.route.hif_preselect import verify_start_items
 from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root, hiro_ui_templates
 
 COST = 20
@@ -104,13 +103,12 @@ class Stage:
                 self.stamp(image, self.marker)
             return image
         self.text(self.header or ('4.開始確認' if self.segment == 'qualify' else '2.開始確認'), 32, 36, 135)
-        if not self.direct:
-            # The native Step 4 waits for the labels of the complete item panel.
-            self.text('衣装', 80, 710)
-            self.text('アイテム', 96, 921)
-            for key in (NOTE, PT):
-                x, y, w, h = self.checkboxes[key]
-                self.text('使う', x + w, y + h // 2 - 11, 40)
+        # The upstream direct finals page has the same step indicator and boost panel.
+        self.text('衣装', 80, 710)
+        self.text('アイテム', 96, 921)
+        for key in (NOTE, PT):
+            x, y, w, h = self.checkboxes[key]
+            self.text('使う', x + w, y + h // 2 - 11, 40)
         if self.show_memory and self.segment == 'main':
             for n, value in enumerate(self.memory):
                 self.text(value, 365 + 117*n, 484)
@@ -118,7 +116,7 @@ class Stage:
             self.text(self.quote, 295, 1102, 124)
         for words in self.extra:
             self.text(*words)
-        for key in ((DIRECT, NOTE, PT) if self.direct else (STEP, NORMAL, NOTE, PT)):
+        for key in (STEP, DIRECT if self.direct else NORMAL, NOTE, PT):
             self.stamp(image, key)
         if self.marker:
             self.stamp(image, self.marker)
@@ -147,7 +145,6 @@ class Stage:
             raise OSError('write failure')
 
     def verify(self):
-        verify_start_items(self.rt.screen.frame, self.segment, self.desired)
         self.preflight.append(self.sequence)
         if self.before:
             self.before(self)
@@ -156,7 +153,7 @@ class Stage:
 
     def launch(self, **checks):
         self.checkout.enter(self.rt, self.segment, skin=SKIN, memory=MEMORY if self.segment == 'main' else (),
-                            before_start=self.verify, formation=self.desired, package_mode=True, **checks)
+                            formation_ready=self.verify, formation=self.desired, **checks)
 
 
 @pytest.fixture
@@ -186,7 +183,7 @@ def test_original_opening_hands_off_once_despite_delayed_or_offset_button(stage,
     stage.hold, stage.shift = hold, shift
     stage.launch()
     assert len(stage.clicks) == 1 and stage.paid is not None and stage.now - stage.paid > hold
-    assert len(stage.preflight) == 1 and len(stage.records) == 2
+    assert len(stage.preflight) == int(stage.segment == "qualify") and len(stage.records) == 2
     before, after = [r[stage.segment] for r in stage.records]
     assert before == dict(quoted_ap=dict(before=100, after=80, cost=20), job_id=None, sdk_success=None)
     assert after == dict(before, job_id=47, sdk_success=True)
@@ -195,22 +192,27 @@ def test_original_opening_hands_off_once_despite_delayed_or_offset_button(stage,
 
 @pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
 @pytest.mark.parametrize('condition', ['missing_note', 'missing_pt', 'no_quote', 'wrong_quote', 'disabled'])
-def test_no_dispatch_on_unverified_charge(stage, condition):
+def test_only_a_known_overcharge_blocks_a_recognised_start(stage, condition):
     if condition.startswith('missing'):
         stage.missing = NOTE if condition == 'missing_note' else PT
     elif condition == 'disabled':
         stage.disabled = True
     else:
         stage.quote = '' if condition == 'no_quote' else '100→70'
-    with pytest.raises(stage.blocked):
-        stage.launch()
-    assert stage.clicks == stage.records == [] and stage.segment not in stage.checkout.starts
+    if condition == 'wrong_quote':
+        with pytest.raises(stage.blocked, match='AP'):
+            stage.launch()
+        assert stage.clicks == stage.records == []
+        return
+    stage.launch()
+    assert len(stage.clicks) == 1 and len(stage.records) == 2
+    assert (stage.records[-1][stage.segment]['quoted_ap'] is None) == (condition == 'no_quote')
 
 
-@pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
-def test_quote_changed_during_preflight_cannot_be_used_for_payment(stage):
+@pytest.mark.parametrize('stage', ['qualify'], indirect=True)
+def test_price_after_formation_is_the_one_observed_at_dispatch(stage):
     stage.before = lambda rig: setattr(rig, 'quote', '100→40')
-    with pytest.raises(stage.blocked):
+    with pytest.raises(stage.blocked, match='AP'):
         stage.launch()
     assert not stage.clicks and not stage.records
 
@@ -222,8 +224,7 @@ def test_disappearing_finals_after_memory_does_not_imply_charged_start(stage):
             rig.missing = DIRECT
 
     stage.fault = vanish
-    with pytest.raises(stage.blocked):
-        stage.launch()
+    stage.launch()
     assert not stage.clicks and not stage.records
 
 
@@ -249,18 +250,18 @@ def test_guarded_tap_rereads_the_price_if_the_device_refreshes(stage, monkeypatc
     monkeypatch.setattr(stage.guard, 'FRESH_S', -1.)
 
     def change(rig):
-        if rig.preflight and rig.sequence > rig.preflight[0] + 1:
+        if rig.sequence >= 4:
             rig.quote = '81→61'
 
     stage.fault = change
-    with pytest.raises(stage.blocked):
-        stage.launch()
-    assert not stage.records and not stage.clicks
+    stage.launch()
+    assert len(stage.clicks) == 1
+    assert stage.records[-1][stage.segment]['quoted_ap'] == dict(before=81, after=61, cost=20)
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)
 @pytest.mark.parametrize('fault', ['slow_write', 'changed_frame', 'cancelled'])
-def test_pending_write_is_not_permission_for_stale_or_cancelled_dispatch(stage, monkeypatch, fault):
+def test_pending_write_honours_cancellation_without_a_second_clock_limit(stage, monkeypatch, fault):
     def cancel():
         raise stage.blocked('cancelled')
 
@@ -273,13 +274,17 @@ def test_pending_write_is_not_permission_for_stale_or_cancelled_dispatch(stage, 
             monkeypatch.setattr(rig.rt, 'checkpoint', cancel)
 
     stage.persisted = after_write
-    with pytest.raises(stage.blocked):
+    if fault == 'cancelled':
+        with pytest.raises(stage.blocked, match='cancelled'):
+            stage.launch()
+        assert not stage.clicks and stage.records[-1][stage.segment]['sdk_success'] is None
+    else:
         stage.launch()
-    assert not stage.clicks and stage.records[-1][stage.segment]['sdk_success'] is None
+        assert len(stage.clicks) == 1 and stage.records[-1][stage.segment]['sdk_success'] is True
 
 
-@pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)
-def test_slow_preflight_is_followed_by_a_new_same_quote_and_guarded_frame(stage):
+@pytest.mark.parametrize('stage', ['qualify'], indirect=True)
+def test_slow_formation_is_completed_once_before_the_start_page(stage):
     stage.before = lambda rig: rig.sleep(12.)
     stage.launch()
     assert stage.paid > 12. and len(stage.clicks) == 1 and len(stage.preflight) == 1
@@ -287,30 +292,30 @@ def test_slow_preflight_is_followed_by_a_new_same_quote_and_guarded_frame(stage)
 
 @pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)
 def test_unchanged_screen_never_causes_a_second_payment(stage, monkeypatch):
+    attempted = []
+    stage.rt.device.on_tap = lambda *p: attempted.append(p)
     monkeypatch.setattr(stage.opening, 'STEP_TIMEOUT', 3.)
     stage.hold = 30.
-    with pytest.raises(stage.blocked, match='未能确认转场'):
+    with pytest.raises(stage.blocked, match='没完成'):
         stage.launch()
-    assert len(stage.clicks) == 1 and stage.records[-1][stage.segment]['sdk_success'] is True
+    assert len(attempted) == len(stage.clicks) == 1 and stage.records[-1][stage.segment]['sdk_success'] is True
     with pytest.raises(stage.blocked):
         stage.launch()
     assert len(stage.clicks) == 1
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
-def test_qualifying_and_main_price_cannot_be_exchanged(stage):
+def test_title_ocr_does_not_override_the_selected_segment(stage):
     stage.header = '２．開始確認' if stage.segment == 'qualify' else '４．開始確認'
-    with pytest.raises(stage.blocked):
-        stage.launch()
-    assert stage.records == stage.clicks == []
+    stage.launch()
+    assert len(stage.clicks) == 1 and stage.records[-1][stage.segment]['job_id'] == 47
 
 
 @pytest.mark.parametrize('stage', ['main', 'direct'], indirect=True)
-def test_memory_order_matters_even_when_hiro_found_all_numbers(stage):
+def test_upstream_memory_match_does_not_require_a_second_column_read(stage):
     stage.memory = tuple(reversed(MEMORY))
-    with pytest.raises(stage.blocked, match='选拔回忆'):
-        stage.launch()
-    assert stage.records == stage.clicks == []
+    stage.launch()
+    assert len(stage.clicks) == 1 and stage.records[-1]['main']['job_id'] == 47
 
 
 @pytest.mark.parametrize('stage', ['qualify'], indirect=True)
@@ -331,7 +336,7 @@ def test_paired_qualifier_and_main_use_two_distinct_confirmed_quotes(stage):
 @pytest.mark.parametrize('job', [0, -1, None, False])
 def test_missing_sdk_job_never_confirms_a_paid_start(stage, job):
     stage.job = job
-    with pytest.raises(stage.blocked, match='有效回执'):
+    with pytest.raises(stage.blocked, match='有效.*回执'):
         stage.launch()
     assert len(stage.records) == len(stage.clicks) == 1 and stage.records[0]['qualify']['sdk_success'] is None
 
@@ -352,38 +357,29 @@ def test_missing_sdk_job_never_confirms_a_paid_start(stage, job):
     ([('100→80', 295, 1102, 124), ('100→80', 297, 1140, 124)], False),
     ([('100→80', 295, 1102, 124), ('75→55', 297, 1101, 124)], False),
     ([('100→80', 295, 1102, 124), ('100→80', 296, 1110, 124), ('100→80', 297, 1118, 124)], False),
-    ([('100→80', 310, 1102, 90, .21)], False),
+    ([('100→80', 310, 1102, 90, .21)], True),
     ([('100→80', 10, 1102, 90)], False),
     ([('100→', 260, 1101, 62), ('80', 334, 1175, 50)], False),
     ([('100', 260, 1101, 62), ('80', 334, 1102, 50)], False),
     ([('100→80', 280, 1101, 80), ('75→55', 395, 1101, 80)], False),
 ])
-def test_ocr_fragments_require_one_exact_price_line(stage, parts, valid):
+def test_ocr_fragments_are_for_accounting_only(stage, parts, valid):
     stage.quote = ''
     stage.extra = parts
-    if valid:
-        stage.launch()
-        assert len(stage.clicks) == 1 and len(stage.records) == 2
-        assert stage.records[-1]['qualify']['quoted_ap'] == {'before': 100, 'after': 80, 'cost': 20}
-    else:
-        with pytest.raises(stage.blocked):
-            stage.launch()
-        assert stage.records == stage.clicks == []
+    stage.launch()
+    assert len(stage.clicks) == 1 and len(stage.records) == 2
+    expected = dict(before=100, after=80, cost=20) if valid else None
+    assert stage.records[-1]['qualify']['quoted_ap'] == expected
 
 
 @pytest.mark.parametrize('stage', ['main', 'direct'], indirect=True)
 @pytest.mark.parametrize('case', ['overlap', 'separate', 'conflict', 'wrong_column'])
-def test_memory_columns_distinguish_duplicate_reads_from_different_values(stage, case):
+def test_extra_memory_digits_do_not_veto_an_upstream_match(stage, case):
     stage.extra = [('1771' if case == 'conflict' else MEMORY[0],
                     480 if case == 'wrong_column' else 367, 506 if case == 'separate' else 485, 75)]
-    if case == 'overlap':
-        stage.launch()
-        assert len(stage.clicks) == 1 and len(stage.records) == 2
-        assert stage.records[-1]['main']['job_id'] == 47
-    else:
-        with pytest.raises(stage.blocked):
-            stage.launch()
-        assert stage.clicks == stage.records == []
+    stage.launch()
+    assert len(stage.clicks) == 1 and len(stage.records) == 2
+    assert stage.records[-1]['main']['job_id'] == 47
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
@@ -403,36 +399,32 @@ def test_unwanted_boosts_unchecked_exactly_once_before_regular_start(stage):
 
 
 @pytest.mark.parametrize('stage', ['direct'], indirect=True)
-def test_direct_page_with_unwanted_boost_is_not_modified_or_paid(stage):
+def test_direct_page_uses_the_same_boost_controls_as_step_four(stage):
     stage.ticked = {NOTE}
-    with pytest.raises(stage.blocked, match='勾选'):
-        stage.launch()
-    assert stage.boost_taps == stage.records == stage.clicks == []
-
-
-@pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)
-def test_just_verified_boost_changed_before_the_ap_call(stage):
-    stage.before = lambda rig: rig.ticked.add(PT)
-    with pytest.raises(stage.blocked, match='勾选'):
-        stage.launch()
-    assert stage.records == stage.clicks == []
+    stage.launch()
+    assert stage.boost_taps == [NOTE] and len(stage.clicks) == 1 and not stage.ticked
 
 
 @pytest.mark.parametrize('stage', ['qualify'], indirect=True)
-@pytest.mark.parametrize('cost', [0, 21, -1, True])
-def test_unknown_or_unapproved_ap_cost_rejected_before_entry(stage, cost):
+@pytest.mark.parametrize('cost', [0, 21, 30])
+def test_uses_actual_tariff_instead_of_hard_coded_twenty(stage, cost):
     stage.checkout.costs['qualify'] = cost
-    with pytest.raises(stage.blocked, match='体力'):
-        stage.launch()
-    assert stage.records == stage.clicks == [] and stage.sequence == 0
+    stage.quote = f'100→{100 - cost}'
+    stage.launch()
+    assert len(stage.clicks) == 1 and stage.records[-1]['qualify']['quoted_ap']['cost'] == cost
 
 
 @pytest.mark.parametrize('stage', ['main', 'direct'], indirect=True)
-def test_unconfirmed_qualification_receipt_never_allows_main_start(stage):
-    stage.checkout.starts['qualify']['sdk_success'] = None
-    with pytest.raises(stage.blocked, match='选拔开局回执'):
-        stage.launch()
-    assert stage.records == stage.clicks == [] and stage.sequence == 0
+@pytest.mark.parametrize('has_prior', [False, True])
+def test_finals_use_actual_save_and_never_resend_qualification(stage, has_prior):
+    if has_prior:
+        stage.checkout.starts['qualify']['sdk_success'] = None
+    else:
+        stage.checkout.starts.clear()
+    before = deepcopy(stage.checkout.starts.get('qualify'))
+    stage.launch()
+    assert len(stage.clicks) == 1 and stage.checkout.starts.get('qualify') == before
+    assert stage.records[-1]['main']['job_id'] == 47
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)
@@ -443,8 +435,11 @@ def test_insufficient_ap_interrupt_before_or_after_dispatch_never_refills(stage,
             rig.marker = 'Produce.TextAPInsufficient'
 
     stage.fault = marker
-    with pytest.raises(stage.blocked, match='体力'):
+    if already_sent:
         stage.launch()
+    else:
+        with pytest.raises(stage.blocked, match='体力'):
+            stage.launch()
     assert len(stage.clicks) == int(already_sent) and not stage.boost_taps
     assert len(stage.records) == 2 * int(already_sent)
 
@@ -459,14 +454,13 @@ def test_temporarily_missing_button_may_settle_before_one_dispatch(stage):
 
     stage.fault = wait
     stage.launch()
-    assert stage.preflight[0] >= 7 and len(stage.clicks) == 1
+    assert stage.sequence >= 7 and len(stage.clicks) == 1
 
 
 @pytest.mark.parametrize('stage', ['direct'], indirect=True)
-def test_skipping_hiro_opening_without_a_charge_cannot_start_the_main_loop(stage, monkeypatch):
+def test_already_started_save_has_no_fabricated_ap_receipt(stage, monkeypatch):
     monkeypatch.setattr(stage.opening, 'new_produce', lambda *a, **kw: None)
-    with pytest.raises(stage.blocked, match='没有成功'):
-        stage.launch()
+    stage.launch()
     assert not stage.clicks and not stage.records
 
 
@@ -484,7 +478,7 @@ def test_plain_next_cannot_land_on_a_visible_ap_button(stage, monkeypatch):
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
-def test_start_follows_the_visible_skip_prompt_without_confirming_a_later_dialog(stage, monkeypatch):
+def test_start_follows_both_standard_skip_controls_independently(stage, monkeypatch):
     find, dispatch = stage.opening.nav.find, stage.tap
     radio, confirm = (215, 815), (360, 933)
     prompt = []
@@ -493,7 +487,7 @@ def test_start_follows_the_visible_skip_prompt_without_confirming_a_later_dialog
         if stage.paid is not None:
             if name == 'Produce.RadioTextSkipCommu':
                 return NS(rect=NS(center=radio)) if len(prompt) < 4 else None
-            if name == 'Common.ButtonConfirmNoIcon':
+            if name == 'Common.ButtonConfirmNoIcon' and len(prompt) < 5:
                 return NS(rect=NS(center=confirm))
         return find(frame, name, **kwargs)
 
@@ -508,22 +502,21 @@ def test_start_follows_the_visible_skip_prompt_without_confirming_a_later_dialog
     monkeypatch.setattr(stage, 'tap', send)
     stage.launch()
     # The first confirmation did not close the prompt. The next dialog has only 決定.
-    assert [point for point, _ in prompt] == [radio, confirm, radio, confirm]
+    assert [point for point, _ in prompt] == [radio, confirm, radio, confirm, confirm]
     assert prompt[0][1] == prompt[1][1] < prompt[2][1] == prompt[3][1]
     assert len(stage.clicks) == 1 and len(stage.records) == 2
     assert stage.records[-1][stage.segment]['job_id'] == 47
 
 
 @pytest.mark.parametrize('stage', ['main', 'direct'], indirect=True)
-def test_verify_actual_finals_idol_after_slow_preflight_before_receipt(stage):
+def test_reject_known_wrong_finals_idol_before_receipt(stage):
     frames = []
 
     def reject(frame):
         frames.append(stage.sequence)
-        assert frame is stage.rt.screen.frame and stage.sequence > stage.preflight[0]
+        assert frame is stage.rt.screen.frame and not stage.preflight
         raise ValueError('different idol')
 
-    stage.before = lambda s: s.sleep(8)
     with pytest.raises(stage.blocked, match='different idol'):
         stage.launch(verify_idol=reject)
     assert len(frames) == 1 and not stage.records and not stage.clicks
@@ -609,24 +602,27 @@ def test_weak_hit_never_replaces_a_missing_or_conflicting_control(stage, monkeyp
             _add_checkbox(stage, monkeypatch, PT, 617, 1011)
     stage.desired['note_boost'] = True
     assert any(.60 <= m.score < .80 for m in stage.ui.tpl(PT).find_all(stage.screenshot(), threshold=.60))
-    with pytest.raises(stage.blocked):
-        stage.launch()
-    assert not stage.boost_taps and not stage.clicks and not stage.records
+    stage.launch()
+    assert stage.boost_taps == [NOTE] and len(stage.clicks) == 1
 
 
 @pytest.mark.parametrize('stage', ['direct'], indirect=True)
 @pytest.mark.parametrize('labels', [False, True])
-def test_direct_finals_only_resolves_weak_noise_with_both_use_labels(stage, monkeypatch, labels):
+def test_direct_finals_uses_each_label_independently(stage, monkeypatch, labels):
     _add_checkbox(stage, monkeypatch, PT, 617, 960, width=8)
-    stage.extra = [('使う', 546, 1015, 40)]
-    if labels:
-        stage.extra.append(('使う', 634, 1015, 40))
-        stage.launch()
-        assert len(stage.clicks) == 1 and not stage.boost_taps
-    else:
-        with pytest.raises(stage.blocked):
-            stage.launch()
-        assert not stage.boost_taps and not stage.clicks and not stage.records
+    stage.desired['pt_boost'] = True
+    screenshot = stage.screenshot
+
+    def read():
+        image = screenshot()
+        if not labels:
+            stage.words = [row for row in stage.words if row.text != '使う' or row.rect.center.x < 620]
+        return image
+
+    monkeypatch.setattr(stage, 'screenshot', read)
+    stage.launch()
+    assert stage.boost_taps == ([PT] if labels else [])
+    assert len(stage.clicks) == 1
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
@@ -664,29 +660,30 @@ def test_footer_only_is_never_an_item_even_if_its_score_is_perfect(stage, monkey
     _add_checkbox(stage, monkeypatch, kind, x, 1080)
     stage.missing = kind
     stage.desired['note_boost' if kind == NOTE else 'pt_boost'] = True
-    with pytest.raises(stage.blocked):
-        stage.launch()
-    assert not stage.boost_taps and not stage.clicks and not stage.records
+    stage.launch()
+    assert not stage.boost_taps and len(stage.clicks) == 1
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
 @pytest.mark.parametrize('top', [957, 1047])
-def test_extra_hit_above_or_straddling_footer_remains_ambiguous(stage, monkeypatch, top):
+def test_off_label_hit_does_not_block_the_other_boost(stage, monkeypatch, top):
     _add_checkbox(stage, monkeypatch, PT, 607, top)
     stage.desired['note_boost'] = True
-    with pytest.raises(stage.blocked):
-        stage.launch()
-    assert not stage.boost_taps and not stage.clicks and not stage.records
+    stage.launch()
+    assert stage.boost_taps == [NOTE] and len(stage.clicks) == 1
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
 @pytest.mark.parametrize('changed', ['vanish', 'move', 'toggle', 'other', 'button', 'dialog'])
-def test_guard_refresh_stops_changes_before_the_first_setting_tap(stage, monkeypatch, changed):
+def test_guard_refresh_only_skips_a_changed_target(stage, monkeypatch, changed):
     stage.desired['pt_boost'] = True
     _add_checkbox(stage, monkeypatch, PT, 664, 1080)
     original = stage.rt.device.tap
 
     def guarded(x, y):
+        if changed == 'other' and stage.boost_taps:
+            assert stage.boost_taps == [PT] and NOTE in stage.ticked
+            return original(x, y)
         assert (x, y) == (620, 1027)
         if changed == 'vanish':
             stage.missing = PT
@@ -704,9 +701,30 @@ def test_guard_refresh_stops_changes_before_the_first_setting_tap(stage, monkeyp
         original(x, y)
 
     monkeypatch.setattr(stage.rt.device, 'tap', guarded)
-    with pytest.raises(stage.blocked):
+    if changed == 'button':
+        with pytest.raises(stage.blocked, match='没完成'):
+            stage.launch()
+        assert stage.boost_taps == [PT] and not stage.clicks and not stage.records
+    else:
         stage.launch()
-    assert not stage.boost_taps and not stage.clicks and not stage.records
+        assert stage.boost_taps == ([PT, NOTE] if changed == 'other' else [])
+        assert NOTE not in stage.ticked and len(stage.clicks) == 1
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)
+def test_boost_uses_own_label_without_pair_geometry(stage):
+    stage.checkboxes[NOTE] = (510, 969, 27, 26)
+    stage.desired.update(note_boost=True, pt_boost=True)
+    stage.launch()
+    assert stage.boost_taps == [NOTE, PT] and len(stage.clicks) == 1
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)
+def test_unknown_box_does_not_toggle_or_gate_start(stage, monkeypatch):
+    stage.desired['note_boost'] = True
+    monkeypatch.setattr(stage.ui, 'checkbox_checked', lambda *args: None)
+    stage.launch()
+    assert stage.boost_taps == [] and len(stage.clicks) == 1
 
 
 def test_boost_ui_labels_address_the_correct_nodes_and_default_off():

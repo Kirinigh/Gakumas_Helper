@@ -121,31 +121,38 @@ def validate_proposal(advisor, action, fields):
     return before, slot
 
 
-def verify_pending(advisor, record):
-    """An interrupted dispatch cannot become a fresh authorization on restart."""
-    _check(enabled(advisor) and isinstance(record, dict) and record.get('day') == game_day(),
-           '咨询丢瓶策略或游戏日期变化，请人工核对')
-    jobs = record.get('jobs')
-    _check(record.get('phase') == 'verified' and isinstance(jobs, list) and len(jobs) == 3
-           and all(type(job) is int and job > 0 for job in jobs) and len(set(jobs)) == 3,
-           '上次咨询丢瓶的结果不明，请人工核对，未再次点击')
-    before = snapshot(record.get('before'))
-    _check(record.get('segment') == advisor.segment == ('qualify' if before['produce_id'] == 'produce-007' else 'main')
-           and record.get('idol') == advisor.idol and record.get('trace') == advisor.run_trace
-           and record.get('step') == before['step'] and _number(record.get('slot')) < len(before['drinks']),
-           '咨询丢瓶所属育成、阶段或偶像变化')
-    return before
-
-
 def resume_check(advisor, page, state):
-    """Consume a confirmed outcome only when the next decision sees the same new stock."""
+    """Reconcile an interrupted discard from normal observations. Never send it again."""
     record = advisor.details['consult_discard']
-    before = verify_pending(advisor, record)
-    _check(page == 'CONSULT' and advisor.shelf == page and state.page.name == page and state.pending_page is None,
-           '上次丢弃后未返回同一咨询货架')
-    produce = state.produce
-    _check(produce.get('idol_card_id') in (None, advisor.idol), '咨询丢瓶所属偶像变化')
-    after = read_snapshot(state.page_fields, produce['mode'], produce['step'], before['drink_limit'])
-    validate_discard_receipt(before, after, record['slot'])
+    produce = state.produce or {}
+    if not isinstance(record, dict):
+        return
+    # No other menu needs to re-open this shelf. Unknown inputs stay in
+    # the receipt and mask just the offered discard during this visit.
+    before = record.get('before')
+    if not isinstance(before, dict):
+        return
+    moved = (produce.get('mode') is not None and before.get('produce_id') not in (None, produce['mode'])
+             or produce.get('step') is not None and before.get('step') not in (None, produce['step']))
+    if moved:
+        if record.get('phase') != 'verified':
+            # A later, successful discard must not turn an earlier unknown into a verified outcome.
+            advisor.details['verified_outcomes'] = False
+    else:
+        if (page != 'CONSULT' or advisor.shelf != page or state.page.name != page or state.pending_page is not None
+                or produce.get('idol_card_id') not in (None, advisor.idol)):
+            return
+        jobs = record.get('jobs')
+        if (record.get('trace') != advisor.run_trace or record.get('idol') != advisor.idol
+                or record.get('segment') != advisor.segment or record.get('step') != produce.get('step')
+                or not isinstance(jobs, list) or len(jobs) != 3
+                or not all(type(job) is int and job > 0 for job in jobs) or len(set(jobs)) != 3):
+            return
+        try:
+            after = read_snapshot(state.page_fields, produce['mode'], produce['step'], before['drink_limit'])
+            validate_discard_receipt(before, after, record['slot'])
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return
+        record['phase'] = 'verified'
     advisor.details['last_consult_discard'] = advisor.details.pop('consult_discard')
     advisor.save(flush=True)

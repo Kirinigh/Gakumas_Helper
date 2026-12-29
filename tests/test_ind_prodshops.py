@@ -78,6 +78,28 @@ class Store:
                                  purchased=lambda im, pos: self.state == 'paid' and tuple(pos) == POS, **options)
 
 
+def test_duplicate_stock_reads_use_the_same_physical_entry(frames):
+    store = Store(frames)
+    store.transitions[POS] = 'idle'
+    result = store.run(fields=dict(shelf=[ITEM, dict(ITEM)]))
+    assert not result.ok and store.taps == [POS]
+    assert '没有被选中' in result.error
+
+
+@pytest.mark.parametrize('shelf', [
+    [ITEM, dict(ITEM, drink_id='other')], [ITEM, dict(ITEM, price=50)],
+    [ITEM, dict(ITEM, drink_id=None, card_id='card')], [dict(ITEM, card_id='card')],
+])
+def test_conflicting_identity_or_price_never_opens_or_posts_an_exchange(frames, shelf):
+    from agent.production.loop.events import events_from_step
+
+    store = Store(frames)
+    fields = dict(shelf=shelf)
+    assert not store.run(fields=fields).ok and not store.taps
+    action = dict(kind='ShopBuy', args=dict(index=6))
+    assert not events_from_step('CONSULT', action, True, fields, {}, seq=7)
+
+
 def test_selection_requires_correct_cell_and_lit_button(frames):
     assert shop.consult_idle(frames['idle'])
     assert shop.selected(frames['selected'], POS)
@@ -130,7 +152,7 @@ def test_unrelated_dialog_still_covers_a_known_shelf(monkeypatch, frames, args):
     assert not store.taps
 
 
-@pytest.mark.parametrize('shelf', [[], [dict(ITEM, center=None)], [dict(ITEM, purchased=True)], [ITEM, ITEM]])
+@pytest.mark.parametrize('shelf', [[], [dict(ITEM, center=None)], [dict(ITEM, purchased=True)], [ITEM, dict(ITEM, center=[42, 77])]])
 def test_invalid_shelf_never_selects(frames, shelf):
     store = Store(frames)
     assert not store.run(fields=dict(shelf=shelf)).ok

@@ -766,7 +766,7 @@ def test_reward_reader_can_resolve_a_new_offer_after_a_partial_classifier_hit(ru
 
 
 @pytest.mark.parametrize('slow', [False, True])
-def test_unverified_new_claim_does_not_inherit_previous_offer_animation(run, slow):
+def test_submitted_new_claim_can_advance_its_own_animation_without_an_extra_award(run, slow):
     with run('qualify') as (day, patch):
         assert day.observe('SELECT_CARD', _offers(day, patch)) == 'done'
         next_offer = _offers(day, patch, ids=(OLD, 'p_card-03-act-2_067', THIRD))
@@ -785,9 +785,10 @@ def test_unverified_new_claim_does_not_inherit_previous_offer_animation(run, slo
         assert day.observe('SELECT_CARD', next_offer, after='SELECT_CARD') == 'done'
         receipt = day.inputs.route_receipts.pending
         assert receipt['job_id'] == 4 and not day.recorded('SELECT_CARD')[-1]['execution']['ok']
-        assert day.observe('SELECT_CARD', _offers(day, patch, ids=(OLD, None, THIRD))) == 'stay'
+        assert day.core._last_pick[0] == (OLD, 'p_card-03-act-2_067', THIRD)
+        assert day.observe('SELECT_CARD', _offers(day, patch, ids=(OLD, None, THIRD))) == 'done'
         assert day.inputs.route_receipts.pending is receipt
-        assert day.inputs.taps == [(310, 935), day.hif.ops.RECEIVE_TAP] * 2
+        assert day.inputs.taps == [(310, 935), day.hif.ops.RECEIVE_TAP] * 2 + [day.core.RESIDUAL_TAP]
         assert day.decisions == ['SELECT_CARD'] * 2
         assert [e.kind for e in day.s.state.ledger].count('CARD_ACQUIRE') == 1
 

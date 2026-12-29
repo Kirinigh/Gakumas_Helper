@@ -49,6 +49,29 @@ def _at(rows, index):
     return None
 
 
+def purchased_item(fields, index, *, interval):
+    """Resolve the same pre-purchase slot for the live ledger and saved steps."""
+    from agent.production.produce.shop import shelf_item
+
+    if isinstance(index, str) and index.isdecimal():
+        index = int(index)
+    if type(index) is not int or index < 0:
+        return {}
+    if interval:
+        shelf = fields.get('interval') or {}
+        rows = [row for group in ('cards', 'drinks') for row in shelf.get(group) or ()]
+    else:
+        rows = fields.get('shelf') or ()
+        # Hiro loop/ledger.py uses shelf order for an unnumbered consultation.
+        # Once any explicit slot exists, never infer a missing number by offset.
+        if rows and not any('index' in (row or {}) for row in rows):
+            rows = [dict(row, index=i) for i, row in enumerate(rows) if row]
+    item = shelf_item(rows, index)
+    if not item or item.get('purchased') or not (item.get('card_id') or item.get('drink_id')):
+        return {}
+    return item
+
+
 def _with_reviews(steps):
     """牌组复核没有独立决策时，会与前后动作写在同一步。按实际观察顺序处理。"""
     for step in steps:
@@ -93,15 +116,10 @@ def _cards(steps, initial, *, picks_only):
         elif picks_only:
             # 刷回忆的删卡名单只来自当局主动领取，不能包含回忆、换入或商店购买的牌。
             continue
-        elif page == 'CONSULT' and kind == 'ShopBuy':
-            if card := _at(menu.get('shelf'), args.get('index')):
+        elif (page, kind) in {('CONSULT', 'ShopBuy'), ('HIF_ROUND_INTERVAL', 'IntervalBuy')}:
+            item = purchased_item(menu, args.get('index'), interval=page == 'HIF_ROUND_INTERVAL')
+            if card := item.get('card_id'):
                 counts[card] += 1
-        elif page == 'HIF_ROUND_INTERVAL' and kind == 'IntervalBuy' and 'index' in args:
-            cards = (menu.get('interval') or {}).get('cards') or ()
-            for item in cards:
-                if item.get('index') == args['index'] and item.get('card_id'):
-                    counts[item['card_id']] += 1
-                    break
         elif page == 'SKILL_CARD_CHANGE_1' and kind == 'ChangeCard':
             incoming = None if args.get('cancel') else _at(menu.get('candidates'), args.get('pick_index'))
         elif page == 'SKILL_CARD_CHANGE_2' and kind == 'ChangeCard':

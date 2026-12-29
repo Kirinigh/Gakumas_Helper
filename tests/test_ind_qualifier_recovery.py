@@ -82,7 +82,7 @@ def test_same_day_receipt_distinguishes_a_new_offer_from_partial_or_residual_car
     assert _handle(rt, _page('SELECT_CARD', **_offer(before))) == 'done'
     changed = 'd' in after
     receipt = rt.device.route_receipts.pending
-    residual = closed and not changed
+    residual = not changed  # One receive dispatch is sufficient for the animation, never for the ledger.
     assert _handle(rt, _page('SELECT_CARD', **_offer(after))) == ('done' if changed or residual else 'stay')
     if not changed:
         assert rt.device.route_receipts.pending is receipt and receipt['job_id'] == 2
@@ -216,12 +216,22 @@ def test_same_retry_sheet_follows_visible_button_at_hiro_cadence_once_per_charge
 
 
 @pytest.mark.parametrize('mode', ['qualify', 'main'])
-@pytest.mark.parametrize('changed', ['所持 4→3', '所持 5→5', 'ジュエル'])
-def test_retry_never_reconfirms_a_changed_charge(tmp_path, monkeypatch, clock, mode, changed):
+@pytest.mark.parametrize('changed', ['所持 4→3', 'ジュエル'])
+def test_retry_never_reconfirms_after_debit_or_jewel(tmp_path, monkeypatch, clock, mode, changed):
     other = [_word(changed, 360, 810), _word('決定', 495)]
     rt, core, trace, hit, label = _retry(tmp_path, monkeypatch, mode, [_CONFIRM, other, other, [], [], []])
     _handle(rt, hit)
     assert rt.device.taps == [(120, 1130), (450, 1130)]
+    assert trace.exam_retries == {label: 1} and core.retries_used == {'ticket': 1}
+
+
+@pytest.mark.parametrize('mode', ['qualify', 'main'])
+@pytest.mark.parametrize('reading', ['所持 5→5', '所持 15→14', '券'])
+def test_retry_continues_at_hiro_cadence_when_ocr_fluctuates(tmp_path, monkeypatch, clock, mode, reading):
+    other = [_word(reading, 360, 810), _word('決定', 495)]
+    rt, core, trace, hit, label = _retry(tmp_path, monkeypatch, mode, [_CONFIRM, other, other, [], [], []])
+    _handle(rt, hit)
+    assert rt.device.taps == [(120, 1130), (450, 1130), (495, 1130)]
     assert trace.exam_retries == {label: 1} and core.retries_used == {'ticket': 1}
 
 

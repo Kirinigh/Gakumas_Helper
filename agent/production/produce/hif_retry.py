@@ -249,17 +249,22 @@ class RetryPages:
                 # 已提交的确认只等关闭，不让后继页面的免费提示替换本次报价。
                 continue
             jewel = any(contains(words, name) for name in self.RETRY_JEWEL)
-            if receipt is not None:
-                # 弹窗淡出时可能只剩按钮。沿用首次报价，明确换价或余额已变时只核实原操作。
-                current = _Quote()
-                current.update(boxes, words)
-                if (jewel or current.kind and current.kind != quote.kind
-                        or current.tickets and quote.tickets and current.tickets != quote.tickets):
-                    break
-            elif jewel:
+            if jewel:
                 _cancel(boxes)
                 self.s.note(f'{label} 再挑戦要消耗ジュエル，已取消')
+                if submitted:
+                    break
                 return None
+            if submitted:
+                # A ticket already debited is not a reason to confirm a new retry.
+                pair = hif.retry_tickets(boxes)
+                if quote.kind == 'ticket' and quote.tickets and pair and pair[0] == quote.tickets[1]:
+                    break
+                current = _Quote()
+                current.update(boxes, words)
+                if current.kind == 'ticket' and (free_only or quote.kind == 'free'):
+                    _cancel(boxes)
+                    break
             else:
                 quote.update(boxes, words)
             if free_only and quote.kind == 'ticket':

@@ -14,6 +14,7 @@ from agent.production.contracts import Check, Event, Expect, Source, Prediction
 from agent.production.state.produce import card_position, reviewed_deck
 from agent.production.state.invariants import provisional, check_invariants
 
+from .ledger import purchased_item
 from .reduce import SECTION, MAX_CONFLICTS, reduce
 
 LEDGER_KEEP = 200
@@ -72,14 +73,9 @@ def _shop(fields, args, prod, interval, emit):
         return
     if 'index' not in args:
         return
-    if interval:
-        shelf = fields.get('interval') or {}
-        row = next((item for group in ('cards', 'drinks') for item in shelf.get(group) or ()
-                    if item.get('index') == int(args['index'])), {})
-        if not (row.get('card_id') or row.get('drink_id')):
-            return
-    else:
-        row = _at(fields.get('shelf'), args['index'])
+    row = purchased_item(fields, args['index'], interval=interval)
+    if not row:
+        return
     emit('SHOP_BUY', kind='card' if row.get('card_id') else 'drink', source='interval' if interval else None,
          **{key: row.get(key) for key in ('card_id', 'upgrade', 'drink_id', 'price')})
 

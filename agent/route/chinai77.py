@@ -24,6 +24,7 @@ def shelf_scope(advisor, page):
         yield
     finally:
         advisor.shelf = previous
+        advisor.store_review = None
 
 
 def _master():
@@ -140,6 +141,7 @@ class Campaign:
         self.interval_custom = True
         self.interval_end = False
         self.shelf = None
+        self.store_review = None
         self.formation = {}
         self._initial_item = None
         self.segment = None
@@ -162,16 +164,19 @@ class Campaign:
         self.run_trace = report.get('trace_run')
         previous = previous or {}
         saved = previous.get('chinai77') or {}
+        # Only the selected menu consumes its private state. Package identity
+        # is checked once by PackageMenu.bind when restoring that worker.
+        if not self.package_mode and 'package' in saved:
+            saved = {}
         continuing = (saved.get('revision') == 1 and report['trace_run'] == previous.get('trace_run')
-                      and previous.get('idol') == self.idol and previous.get('exam_policies') == report['exam_policies'])
-        if self.package_mode or 'package' in saved:
-            same_trace = report.get('trace_run') == previous.get('trace_run')
-            if (not report.get('trace_run') or (same_trace and not continuing)
-                    or (self.package_mode and report.get('start_mode') == 'resume' and not continuing)
-                    or (continuing and ('package' in saved) != self.package_mode)):
-                raise ValueError('无法确认本局本机策略包身份，请使用原包和同局记录。')
-            if self.package_mode and report.get('idol') != self.idol:
+                      and previous.get('idol') == self.idol
+                      and (self.package_mode or previous.get('exam_policies') == report['exam_policies']))
+        if self.package_mode:
+            if report.get('idol') != self.idol:
                 raise ValueError('策略包与当前偶像不一致。')
+            if not self.run_trace or (report.get('start_mode') == 'resume'
+                                      and (not continuing or 'package' not in saved)):
+                raise ValueError('本机策略包缺少本局编成与菜单记录。')
         if (self.hif8 or 'hif8' in saved) and (not report.get('trace_run') or
                 (not continuing and previous.get('trace_run') == report['trace_run'])):
             raise ValueError('HIF8 同局恢复身份或存档版本不符。')
@@ -201,13 +206,9 @@ class Campaign:
             self.details['hif8'] = deepcopy(saved['hif8'])
         if self.package_mode and continuing:
             self.details['package'] = deepcopy(saved['package'])
-            for field in ('consult_discard', 'last_consult_discard'):
+            for field in ('consult_discard', 'last_consult_discard', 'verified_outcomes'):
                 if field in saved:
                     self.details[field] = deepcopy(saved[field])
-            if 'consult_discard' in self.details:
-                from .consult_discard import verify_pending
-
-                verify_pending(self, self.details['consult_discard'])
         if self.segment:
             # Resume the same trace, including counts of fallback decisions.
             for field in ('briefing', 'exam_inputs', 'lineup', 'round_scores'):
@@ -283,14 +284,17 @@ class Campaign:
         self.reconcile_initial_item()
 
     def verify_completion(self):
-        """Do not report a package run as complete solely on Hiro's process exit."""
-        results = self.tracker.export_state()['exams']
-        phases = self.policy.data['stages']
-        if (set(results) != {'qualify-1', 'qualify-2', 'qualify-3', 'r1', 'r2'}
-                or not phases.get('selection') or not phases.get('main') or not phases.get('interval')
-                or self.details.get('consult_discard') is not None):
-            self.blocked('全程结算', '缺少阶段菜单、五场考试或咨询回执，请核对本局')
-        self.details['verified_outcomes'] = True
+        """Keep the completeness of the model log separate from the observed game settlement."""
+        results = self.tracker.export_state().get('exams') or {}
+        phases = self.policy.data.get('stages') or {}
+        discard = self.details.get('consult_discard') or self.details.get('last_consult_discard')
+        complete = (self.details.get('verified_outcomes') is not False
+                    and set(results) == {'qualify-1', 'qualify-2', 'qualify-3', 'r1', 'r2'}
+                    and all(phases.get(stage) for stage in ('selection', 'main', 'interval'))
+                    and (discard is None or isinstance(discard, dict) and discard.get('phase') == 'verified'))
+        self.details['verified_outcomes'] = complete
+        if not complete:
+            self.issue('全程结算', '阶段菜单、考试或咨询回执不完整')
         self.save(flush=True)
 
     def begin_segment(self, segment, *, trace=None):
@@ -415,10 +419,7 @@ class Campaign:
         if self.package_mode and 'consult_discard' in self.details:
             from .consult_discard import resume_check
 
-            try:
-                resume_check(self, page, state)
-            except (KeyError, ValueError, AttributeError, TypeError) as error:
-                self.blocked('CONSULT', error)
+            resume_check(self, page, state)
         if page not in PAGES or mode != 'hif' or idol not in (None, self.idol):
             if self.strict and page in PAGES:
                 self.blocked(page, '模式或偶像与千奈验收不符')
@@ -427,6 +428,18 @@ class Campaign:
         self.interval_end = False
         counts = self.details['menus'].setdefault(page, dict(chinai=0, hiro=0))
         self.planned.pop(page, None)
+        if (self.strict and self.store_review and self.store_review['page'] == self.shelf == page == state.page.name
+                and state.pending_page is None and (state.produce or {}).get('idol_card_id') in (None, self.idol)
+                and state.field_status.get('produce.deck') == 'pending'):
+            # Only this sale prevents the model from reading a current deck.
+            # Leave via the normal one-shot dispatch. No purchase or healing is inferred.
+            from agent.production.contracts import Action, Decision, ActionKind
+
+            self.interval_end = page == 'HIF_ROUND_INTERVAL'
+            action = Action(ActionKind.INTERVAL_END if self.interval_end else ActionKind.SHOP_END)
+            self.planned[page] = deepcopy(action)
+            reason = f"交换派发 {self.store_review.get('job_id')} 后牌组待复核，结束本次商店访问"
+            return Decision(action, reason, 'fallback', decider=page), None
         reasons = []
         calls_before = self.policy.data['calls'] if self.hif8 or self.package_mode else 0
         if self.package_mode:
@@ -448,6 +461,7 @@ class Campaign:
             decision = decide(page, state, n_options=n_options, kw={**kw, 'chinai_customize': customize,
                               'chinai_change_controls': getattr(self, 'change_controls', ()),
                               'chinai_change_previous': self.change,
+                              'chinai_discard_pending': 'consult_discard' in self.details,
                               'chinai_change': change, 'chinai_shelf': self.shelf, 'chinai_strict': self.strict},
                               tracker=self.tracker, policy=self.policy, on_decline=reasons.append)
             if decision is not None:

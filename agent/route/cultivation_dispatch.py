@@ -192,6 +192,30 @@ class RouteReceipts:
             fields, _ = vision_extract.extract('SELECT_CARD', frame.img)
         return _changed_offer(row.get('offer'), _reward_cards(fields or {}))
 
+    @staticmethod
+    def _review_store_card(session, row, *, on_return=False):
+        if (row.get('item') or {}).get('drink_id'):
+            return
+        from .chinai77 import current_campaign
+        from .hiro_cultivation import _mark_deck_pending
+
+        _mark_deck_pending(session.state)
+        advisor = current_campaign()
+        # A resumed sale can already show 交換済 before entering the shop handler.
+        if getattr(advisor, 'strict', False) and (on_return or advisor.shelf == row['page']):
+            advisor.store_review = row
+
+    def release_store(self, session, page):
+        """Give the unconfirmed slot to Hiro's visit-local exclusion list, never to the ledger."""
+        row = self.pending
+        if not row or row['page'] != page or page not in _STORES:
+            return None
+        item = row.get('item') or {}
+        self._review_store_card(session, row)
+        session.note(f"{page} 第 {item.get('index')} 格交换结果未知，保留原派发 {row.get('job_id')}，不重复购买")
+        self.clear()
+        return item.get('index')
+
     def awaiting(self, session, frame, hit):
         """A title, login or transient frame is never proof of a transaction."""
         from agent.production.produce import hif as produce_hif
@@ -217,15 +241,15 @@ class RouteReceipts:
                 return False  # Finish the overflow before checking the shelf.
             item = row.get('item') or {}
             from agent.production.produce import shop
-            if (row['page'] != hit.name or not item.get('center') or not shop.shelf_shown(frame.img)
-                    or not shop.ocr_purchased(frame.img, item['center'])):
-                return True
+            if row['page'] != hit.name:
+                self.release_store(session, row['page'])
+                return False
+            if not shop.shelf_shown(frame.img) or not item.get('center') or not shop.ocr_purchased(frame.img, item['center']):
+                # The next shop visit can still use all other slots.
+                return False
             # Do not post a synthetic SHOP_BUY or debit P again. The trace
             # may already contain the original receipt. Reread the deck.
-            if item.get('card_id'):
-                from .hiro_cultivation import _mark_deck_pending
-
-                _mark_deck_pending(session.state)
+            self._review_store_card(session, row, on_return=True)
         elif hit.name == row['page']:
             if row is getattr(session, '_nia_menu_receipt', None):
                 return False
@@ -322,12 +346,13 @@ def finish_segment(rt):
     if path is not None and path.is_file() and json.loads(path.read_bytes()).get('pending') is not None:
         raise ResumeBlocked('cultivation_exam_pending_receipt_unresolved')
     receipts = getattr(rt.raw_device, 'route_receipts', None)
-    if receipts and receipts.pending and receipts.pending['page'] in _STORES:
-        raise ResumeBlocked('已提交交换确认，等待核实到账')
     if runtime_finish.finish_produce_end(rt) is not True:
         return False
     if receipts:
-        receipts.clear()
+        if receipts.pending and receipts.pending['page'] in _STORES:
+            receipts.release_store(rt.session, receipts.pending['page'])
+        else:
+            receipts.clear()
     rt.finished = True
     trace.log(dict(event='cultivation_segment_returned', segment=trace.mode, sequence=trace.seq))
     return True

@@ -31,7 +31,7 @@ from agent.live_decision.high_score.policy_factory import uses_hif_transaction, 
 
 from .hiro_hif import _read_ocr, run_hiro_hif_campaign
 from .hiro_exam import play_cultivation_exam
-from .hiro_opening import HiroOpening, start_ap_quote, _physical_readings, at_produce_scenario, formation_opening_options
+from .hiro_opening import HiroOpening, start_ap_quote, at_produce_scenario, formation_opening_options
 from .hiro_hif_exam import (
     play_hif_exam,
     read_finals_result,
@@ -275,7 +275,12 @@ def _finals_idol(frame, tables):
 
 
 def verify_finals_idol(frame, master, expected):
-    actual = _finals_idol(frame, {key: master.rows(key) for key in ('Character', 'IdolCard')})
+    try:
+        actual = _finals_idol(frame, {key: master.rows(key) for key in ('Character', 'IdolCard')})
+    except ValueError as error:
+        if str(error) == 'cultivation_exam_launch_idol_unread':
+            return None
+        raise
     if actual != expected:
         raise ValueError('本战确认页的偶像与客户端所选偶像不一致，请检查游戏中的编成。')
     return actual
@@ -287,7 +292,6 @@ def select_finals_memory(rt, master, expected):
     from agent.production.produce import memory_select as memory
 
     from .hiro_formation import finals_memory_cells
-    from .prestart_memory import _match
 
     tables = {key: master.rows(key) for key in ('Character', 'IdolCard')}
     try:
@@ -297,17 +301,21 @@ def select_finals_memory(rt, master, expected):
         return
     if current == expected:
         return
-    observed = None
+    observed = header = None
 
     def selected_card(image):
-        rows = vision_ocr.screen_texts(image, (292, 12, 267, 75))
-        try:
-            return [_idol_from_title_and_name(rows, tables)]
-        except ValueError:
-            return []
+        nonlocal header
+        if header is None:
+            rows = vision_ocr.screen_texts(image, (292, 12, 267, 75))
+            try:
+                header = [_idol_from_title_and_name(rows, tables)]
+            except ValueError:
+                header = []
+        return header
 
     def shoot():
-        nonlocal observed
+        nonlocal observed, header
+        header = None
         observed = rt.screen.shot()
         return observed.img
 
@@ -324,44 +332,27 @@ def select_finals_memory(rt, master, expected):
             frame = list_frame()
         if (x, y) in memory.MEMORY_CELLS:
             cells = finals_memory_cells(frame.img, picker)
-            if not cells:
-                raise ResumeBlocked('选拔回忆列表没有可定位的完整格子。')
+            # A short last row can shift. Prefer a detected centre and otherwise
+            # retain the upstream slot. Re-tapping a selected slot can confirm it.
             index = divmod(memory.MEMORY_CELLS.index((x, y)), len(picker.COL_X))
             cell = cells.get(index)
-            if cell is None or picker.cell_selected(frame.img, cell):
-                return  # A second tap on the selection would confirm it.
-            x, y = cell['center']
-        # The list's OK overlaps the paid start on the underlying confirmation page.
+            if cell is not None:
+                if picker.cell_selected(frame.img, cell):
+                    return
+                x, y = cell['center']
         if (x, y) == memory.MEMORY_OK_BTN:
-            shoot()
-            frame = list_frame()
+            # The selector just read the selected header. Use its OK position
+            # even when the label did not OCR, without a second screenshot.
             if selected_card(frame.img) != [expected]:
-                # Closing an exhausted list with OK would apply a different memory.
                 raise ResumeBlocked('未确认选中的回忆属于指定偶像卡，未派发确认。')
-            roi = (235, 1025, 245, 125)
-            labels = vision_ocr.screen_texts(frame.img, roi)
-            hits = (('OK', row.rect) for row in labels if row.text.strip().upper() == 'OK')
-            targets = [rect.center for _, rect in _physical_readings(hits)]
-            if len(targets) == 1:
-                return rt.device.tap(*targets[0])
-            if targets or (button := _match(frame.img, 'ok_1', roi)) is None:
-                raise ResumeBlocked('当前画面没有选拔回忆列表的 OK 按钮，未派发确认。')
-            left, top, width, height = button
-            x, y = left + width // 2, top + height // 2
         observed = None
         return rt.device.tap(x, y)
 
     def swipe(x1, y1, x2, y2, duration):
         nonlocal observed
-        cells = finals_memory_cells(list_frame().img, picker)
+        list_frame()
         observed = None
-        if not cells:
-            raise ResumeBlocked('回忆列表没有可用于滚动的完整行。')
-        # Leave the last complete row as an overlap anchor, above the floating sort controls.
-        tops = {cell['rect'][1] for cell in cells.values()}
-        distance = max(int(picker.ROW_PITCH), max(tops) - 449) if len(tops) > 1 else int(picker.ROW_PITCH)
-        return rt.device.swipe(x1, 800, x2, 800 - distance,
-                               duration=picker.SWIPE_DURATION, hold=picker.SWIPE_HOLD)
+        return rt.device.swipe(x1, y1, x2, y2, duration=duration)
 
     found = memory.select_memory(
         (expected,), shoot=shoot, click=click, sleep=rt.sleep, swipe=swipe,
@@ -685,14 +676,16 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
         elif data['event'] == 'hiro_hif_resume_segment':
             report['resume_segment'] = data['segment']
             write_hif_record(record_file, report)
+        elif data['event'] == 'hiro_hif_finals_skipped':
+            report['finals_skipped'] = data['reason']
         elif data['event'] == 'hiro_hif_segment_stopped':
             report['reason'] = data['reason']
         elif data['event'] == 'hiro_cultivation_events':
             report['events'].append(data)
         elif data['event'] in ('hiro_maa_input', 'idol_road_maa_input'):
             report['inputs'].append(data)
-        if data['event'] == 'hiro_hif_selected_qualifier_memory' and data.get('memory'):
-            report['qualifier_memory'] = list(data['memory'])
+        if data['event'] == 'hiro_hif_selected_qualifier_memory':
+            # Keep the observation in exams, without manufacturing a future selection target.
             write_hif_record(record_file, report)
         if advisor is not None and data['event'] == 'cultivation_exam_result':
             advisor.note_result(data)
@@ -779,10 +772,6 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
         scope.enter_context(hiro_live_mode(performance, log=report_event))
         legacy_round = None
         prior = _latest_hiro_cultivation(runtime, game) if resume else None
-        if campaign and prior and prior[1]:
-            from .hif_package_menu import check_resume
-
-            check_resume(prior[1], advisor, idol)
         if inherit_policy:
             source, profile, legacy = _inherited_hif_finals(path, runtime, game, idol, master, prior)
             report['inherited_finals_source'] = source
@@ -812,10 +801,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
         # another idol or a settled run starts its own Hiro trace.
         report['trace_run'] = _trace_run(runtime, game, report, mode, resume, full_hif=campaign and hif_segment is None,
                                          prior=prior)
-        if package and resume:
-            paid = report['starts'].get('qualify')
-            if not isinstance(paid, dict) or paid.get('sdk_success') is not True:
-                raise ValueError('HIF 选人：缺少成功的选拔开局回执。请先核对游戏进度，未开局时从首页新开培育。')
+        if prior and (not prior[1] or prior[1].get('trace_run') != report['trace_run']):
+            prior = None
         inherited_starts = frozenset(report['starts'])
         if 'inherited_round' in report:
             legacy_round = report['inherited_round']['round_number']
@@ -881,7 +868,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
                 elif segment in ('hajime', 'nia'):
                     ready = at_produce_scenario(rt.screen.shot())
                 else:
-                    ready = segment == 'main' and opening_steps.on_finals_page(rt.screen.shot())
+                    ready = segment == 'main' and opening_steps.at_finals_entry(rt)
                 if not ready:
                     finish.finish_produce_end(rt, go_home=True)
 
@@ -904,30 +891,22 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
                         from .chinai77_finals import collect_selected
 
                         try:
-                            verify_idol(runtime.screen.shot())
+                            if verify_idol(runtime.screen.shot()) is None:
+                                return
                         except ValueError as error:
                             # The actual charged button still has its own fresh identity check.
                             advisor.issue('selected memory', error)
                             return
                         collect_selected(runtime, advisor, inventory)
 
-                checks = {}
-                if package:
-                    from .hif_preselect import verify_start_items
-
-                    checks['package_mode'] = True
-
-                    def before_charge():
-                        verify_start_items(rt.screen.frame, segment, formation)
-                        if segment == 'qualify':
-                            advisor.verify_formation()
-
-                    checks['before_start'] = before_charge
-                elif segment == 'qualify' and getattr(advisor, 'hif8', False) is True:
-                    checks['before_start'] = advisor.verify_formation
+                ready = None
+                if segment == 'qualify' and (package or getattr(advisor, 'hif8', False) is True):
+                    # The selected model consumes a real roster at the end of Step 3.
+                    ready = getattr(advisor, 'verify_formation', None)
                 opening.enter(rt, segment, skin=skin, difficulty=difficulty, memory=memory, formation=formation,
                               setup=setup, verify_idol=verify_idol if segment == 'main' else None,
-                              select_memory=selected_memory if hif_segment == 'main' else None, **checks)
+                              select_memory=selected_memory if hif_segment == 'main' else None,
+                              formation_ready=ready)
 
             def ocr(image):
                 return _read_ocr(context, image)
@@ -974,7 +953,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_
                         opening_submitted=opening_submitted, reward_policy=reward, resume_qualifier=resume,
                         resume_segment=report.get('resume_segment'), standalone_memory=report.get('qualifier_memory'),
                         trace_root=trace_root)
-                    if code == 0 and getattr(advisor, 'package_mode', False) is True:
+                    if code == 0 and not report.get('finals_skipped') and getattr(advisor, 'package_mode', False) is True:
                         advisor.verify_completion()
                     report['status'] = 'settled' if code == 0 else 'stopped'
                 else:
@@ -1256,25 +1235,32 @@ def _trace_run(runtime, game, report, mode, resume, *, full_hif=False, prior=...
         memory = prior.get('qualifier_memory')
         from live_decision.hif_current_battle_session import unfinished_formal_finals
 
-        def unfinished(segment):
-            return ((runtime / trace / segment / 'native-exam.json').is_file()
-                    or segment == 'main' and unfinished_formal_finals(runtime, trace, game['pid']))
+        def in_flight(segment):
+            # A saved board without an outstanding input is useful context,
+            # not ownership of the next decision.
+            position = runtime / trace / segment / 'native-exam.json'
+            if position.is_file():
+                saved = json.loads(position.read_bytes())
+                if not isinstance(saved, dict) or saved.get('pending') is not None:
+                    return True
+            return segment == 'main' and unfinished_formal_finals(runtime, trace, game['pid'])
 
         if not full_hif and mode in ('qualify', 'main'):
             other = 'main' if mode == 'qualify' else 'qualify'
-            if unfinished(other):
+            if in_flight(other):
                 raise ValueError(f'cultivation_unsettled_hif_segment:{other}')
         resume_main = full_hif and (prior.get('resume_segment') == 'main' or 'main' in starts
-                                    or unfinished('main'))
+                                    or (runtime / trace / 'main/native-exam.json').is_file() or in_flight('main'))
         segment = 'main' if resume_main else mode
         previous_policy = (prior.get('exam_policies') or {}).get(segment)
         if previous_policy != report['exam_policies'][segment]:
-            if unfinished(segment):
+            if in_flight(segment):
                 raise ValueError(f'当前考试仍有 {previous_policy} 的未结算记录，请用该策略续跑。')
             if (not full_hif and not starts and not prior.get('ap_refills') and not prior.get('route_pending')
                     and not prior.get('memory_settlement')
                     and not (runtime / trace / segment / 'steps.jsonl').is_file()):
-                return run_id
+                if not (runtime / trace / segment / 'native-exam.json').is_file():
+                    return run_id
         if starts:
             report['starts'] = dict(starts)
             _paid_main_attr(prior, segment, report)

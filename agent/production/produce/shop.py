@@ -261,6 +261,26 @@ class _Settlement:
         return r.result(False, f'确认交換后 {SETTLE_TIMEOUT:g}s 内没回到相談主画面', page_after=None)
 
 
+def shelf_item(rows, index, *, default=None):
+    """An index identifies a physical slot, even if its artwork is still unknown."""
+    hits = [row for row in rows if row and row.get('index') == index]
+    if not hits:
+        return dict(index=index, center=list(default)) if default else None
+    # Do not turn two observations of a slot into two different goods.
+    first = hits[0]
+    if any(row.get('purchased') for row in hits):
+        return next(row for row in hits if row.get('purchased'))
+    if any(row.get('card_id') for row in hits) and any(row.get('drink_id') for row in hits):
+        return None
+    if len(hits) > 1:
+        for key in ('kind', 'card_id', 'drink_id', 'upgrade', 'price', 'center'):
+            known = [row[key] for row in hits if row.get(key) is not None]
+            if known and any(value != known[0] for value in known[1:]):
+                return None
+        first = {key: value for row in hits for key, value in row.items() if value is not None}
+    return dict(first, center=list(default)) if default and not first.get('center') else first
+
+
 def _buy(r, item, purchased, confirm_reader=_read_dialog):
     center, index = item.get('center'), item['index']
     if not center:
@@ -526,8 +546,8 @@ def execute_shop(action: Action, page_fields: dict, *, shoot=None, click=None, c
     if kind in (ActionKind.SHOP_UPGRADE_CARD, ActionKind.SHOP_BUY) and service in SERVICE_TAP:
         return _service(r, service, page_fields.get('services'), args.get('card_id'), choose_card, deck_size)
     if kind is ActionKind.SHOP_BUY and 'index' in args and not service:
-        matches = [row for row in page_fields.get('shelf') or () if row.get('index') == args['index']]
-        if len(matches) != 1:
-            return r.result(False, f"货架里没有唯一的第 {args['index']} 格")
-        return _buy(r, matches[0], purchased)
+        item = shelf_item(page_fields.get('shelf') or (), args['index'])
+        if item is None:
+            return r.result(False, f"货架第 {args['index']} 格不存在或读数冲突")
+        return _buy(r, item, purchased)
     return r.result(False, f'相談执行器不支持 {action}')

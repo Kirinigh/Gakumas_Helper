@@ -194,18 +194,63 @@ def _hiro_reward_drink_button():
         LAST_ROWS.update(previous)
 
 
-@contextmanager
-def _hiro_memory_indexes():
-    """Forget the preceding segment's open indexes when the local pack changes."""
-    from agent.production.vision import memory_icons
+_raw_card_inputs = None
+
+
+def _sync_card_search():
+    """Grid and SIFT share raw PNGs. Keep the trained index across unchanged segments."""
+    import os
+
+    from agent.production.vision import deck, assets, card_db
+
+    global _raw_card_inputs
+    try:
+        source = assets.source()
+        raw = source.game_data('skill_cards')
+        extra = source.game_data_extra('skill_cards')
+        files = []
+        for folder in dict.fromkeys((raw, extra)):
+            if folder is None:
+                continue
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.name.lower().endswith('.png') and entry.is_file():
+                        stat = entry.stat()
+                        files.append((entry.path, stat.st_size, stat.st_mtime_ns))
+        inputs = source.kaa, raw, extra, sorted(files)
+    except OSError:
+        # Leave optional gallery errors to the reader that actually needs it.
+        inputs = None
+    if inputs is None or inputs != _raw_card_inputs:
+        deck._grid_art_index.cache_clear()
+        card_db._db.cache_clear()
+        card_db._MEMO.clear()
+        _raw_card_inputs = inputs
+
+
+def _clear_card_views():
+    from agent.production import vision
+    from agent.production.vision import deck, card_art, memory_icons
 
     memory_icons._art_index.cache_clear()
     memory_icons._render_index.cache_clear()
+    card_art._index.cache_clear()
+    # The rail loads exam layout on import. A segment may never have opened it.
+    if hasattr(vision, 'status'):
+        vision.status._card_index.cache_clear()
+    if hasattr(deck, '_exam_cell_index'):
+        deck._exam_cell_index.cache_clear()
+
+
+@contextmanager
+def _hiro_memory_indexes():
+    """Bind the local gallery once at the cultivation boundary, never per frame."""
+    _sync_card_search()
+    _clear_card_views()
     try:
         yield
     finally:
-        memory_icons._art_index.cache_clear()
-        memory_icons._render_index.cache_clear()
+        _clear_card_views()
 
 
 class _Trace:
@@ -437,7 +482,7 @@ def _hiro_purchase_runner(rt, runner):
                 return result
             fields = rt.session.state.page_fields
             if self.page == shop.PAGE:
-                item = next((row for row in fields.get('shelf') or () if row.get('index') == index), None)
+                item = shop.shelf_item(fields.get('shelf') or (), index)
             else:
                 from agent.production.produce.interval import find_item
 
@@ -509,15 +554,12 @@ def _hiro_interval_execution(rt, execute, *, runner=None):
                 acquired = acquired or any(item.get(key) and item[key] == fields.get(key)
                                            for key in ('card_id', 'drink_id'))
                 return False
-            return hit.name == interval.PAGE and shop.shelf_shown(frame.img) and (
-                acquired or shop.ocr_purchased(frame.img, item['center']))
+            return hit.name == interval.PAGE and shop.shelf_shown(frame.img)
 
         started = rt.clock()
-        # The entry timeout only covers the shop opening. A committed purchase
-        # can still be settling through the full communication recovery.
-        ok, _ = wait(purchased, rt.idle_stop_s or interval.ENTER_TIMEOUT)
-        if not ok:
-            raise ResumeBlocked(f'轮间第 {item["index"]} 格已提交交换确认，尚未核实到账')
+        ok, frame = wait(purchased, interval.SETTLE_TIMEOUT)
+        if not ok or not (acquired or shop.ocr_purchased(frame.img, item['center'])):
+            return result
         elapsed = rt.clock() - started
         logger.info('轮间：原交换确认由后续画面核实，第 %s 格（%s）', item['index'], result.error)
         return replace(result, ok=True, error=None, page_after=interval.PAGE,
@@ -764,9 +806,10 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
             if (receipts and receipts.pending and execution is not None
                     and execution.page_before == receipts.pending['page']
                     and execution.page_before in ('HIF_ROUND_INTERVAL', 'CONSULT')):
-                if not execution.ok:
-                    raise ResumeBlocked('已提交交换确认，等待核实到账')
-                receipts.clear()
+                if execution.ok:
+                    receipts.clear()
+                else:
+                    receipts.release_store(self, execution.page_before)
             return step
 
     session = RouteSession(trace, clock=rt.clock, sleep=rt.sleep)

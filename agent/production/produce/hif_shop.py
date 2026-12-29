@@ -110,7 +110,7 @@ class ShopPages:
         return shop.execute_shop
 
     def _consult_visit(self, ctx):
-        from . import hif
+        from . import hif, shop
 
         execute = self._shop_executor()
         day = (self.s.state.produce or {}).get('step')
@@ -119,6 +119,9 @@ class ShopPages:
             self._consult_fails = {}
             self._consult_bought = set()
             self._consult_done = set()
+        receipts = getattr(self, 'route_receipts', None)
+        if receipts and (slot := receipts.release_store(self.s, _CONSULT)) is not None:
+            self._consult_fails[slot] = 2
 
         streak = 0
         for step in range(1, self.MAX_SHOP_STEPS + 1):
@@ -160,13 +163,15 @@ class ShopPages:
                 streak = 0
                 if service:
                     self._consult_done.add(service)
-                elif decision.plugin == 'external' and action.kind is ActionKind.SHOP_BUY:
+                elif action.kind is ActionKind.SHOP_BUY and 'index' in action.args:
                     self._consult_bought.add(action.args['index'])
                 if action.kind is ActionKind.REROLL:
                     self._consult_fails.clear()
                     self._consult_bought.clear()
             else:
                 self._consult_failure(action, service, result.error)
+                if not service and 'index' in action.args and list(shop.CONFIRM_TAP) in result.taps:
+                    self._consult_fails[action.args['index']] = 2
                 streak += 1
                 if streak >= 3:
                     break
@@ -275,6 +280,9 @@ class ShopPages:
     def _interval_loop(self, observe, decide, record, **kwargs):
         from . import interval
 
+        receipts = getattr(self, 'route_receipts', None)
+        if receipts and (slot := receipts.release_store(self.s, _INTERVAL)) is not None:
+            kwargs['pending_slot'] = slot
         return interval.interval_loop(observe, decide, record, **kwargs)
 
     def on_hif_round_interval(self, ctx=None):

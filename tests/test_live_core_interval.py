@@ -43,7 +43,7 @@ def _exam_frame(session, label, turns, bottles, slot=None):
         session.record(obs)
 
 
-def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=False, overflow=False):
+def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=False, overflow=False, arrived=True):
     """Exercise the actual mode adapters and 7451f1c7 loop with scripted screen effects."""
     interval, shop, hif, context, contracts = (hiro_module(name) for name in (
         'produce.interval', 'produce.shop', 'produce.hif', 'state.finals_context', 'contracts'))
@@ -110,9 +110,9 @@ def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=
         assert context.CONTEXT['drinks'] == []
         monkeypatch.setattr(shop, 'consult_idle', lambda _: True)
         monkeypatch.setattr(shop, 'ocr_purchased', lambda img, center: img == 'arrived' and center == [597, 754])
-        assert rt.handlers[PAGE](rt, frame, _page(PAGE)) is hiro_module('runtime.loop').STAY
+        assert not rt.device.route_receipts.awaiting(session, frame, _page(PAGE))
         assert not rt.device.taps and rt.device.route_receipts.pending is not None
-        frame.img = 'arrived'
+        frame.img = 'arrived' if arrived else 'unchanged'
 
     index = 0
     core.deciders.interval_target_hp = 43
@@ -151,13 +151,16 @@ def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=
         assert page == PAGE
         if no_funds:
             return core.deciders.interval(state)
+        if restored and not index:
+            item = interval.find_item(state.page_fields, 7)
+            assert item.get('purchased')  # Previously submitted slot excluded from the menu.
         kind, args = frames[index][1:]
         index += 1
         return contracts.Decision(contracts.Action(contracts.ActionKind(kind), args))
 
     def execute(action, fields, **kwargs):
         # The real purchase runner reserves the transaction before the
-        # confirmation and RouteSession clears it only after a positive result.
+        # confirmation. Only a positive result can generate a purchase.
         factory = kwargs.get('runner', interval.Run)
         if action.kind is contracts.ActionKind.INTERVAL_BUY:
             assert factory is not interval.Run and issubclass(factory, interval.Run)
@@ -235,14 +238,106 @@ def test_insufficient_balance_uses_real_interval_decider_and_returns_to_r2(tmp_p
     assert (produce['stamina'], produce['produce_point']) == (23, points)
 
 
-def test_resumed_exchange_waits_for_delivery_without_a_second_debit(tmp_path, monkeypatch):
+@pytest.mark.parametrize('arrived', [True, False])
+def test_resumed_exchange_continues_other_slots_without_a_second_debit(tmp_path, monkeypatch, arrived):
     (tmp_path / 'finals_context.json').write_text('{"drinks":[],"max_hp":43}')
     report = dict(route_pending=dict(page=PAGE, segment='main', item=dict(index=7, drink_id=SODA,
                   price=75, center=[597, 754]), sdk_success=True, job_id=891))
     frames = [(_shelf(290, 43, (7,)), 'IntervalBuy', dict(index=6)), (_shelf(215, 43, (6, 7)), 'IntervalEnd', {})]
-    calls, buys, produce, _ = _through_interval(tmp_path, monkeypatch, frames, restored=report)
+    if not arrived:
+        frames[0] = (_shelf(290, 43), 'IntervalBuy', dict(index=6))
+    calls, buys, produce, _ = _through_interval(tmp_path, monkeypatch, frames, restored=report, arrived=arrived)
     assert calls == [6, 'end'] and len(buys) == 1 and buys[0]['drink_id'] == BURST
     assert produce['produce_point'] == 215
+
+
+@pytest.mark.parametrize('page', ['CONSULT', PAGE])
+def test_repeated_shelf_cells_share_purchase_receipt_live_and_replayed_card(tmp_path, page):
+    from agent.production import contracts
+    from agent.production.produce import shop
+    from agent.production.loop.ledger import owned_cards
+    from agent.route.hiro_cultivation import _hiro_purchase_runner
+
+    rt, core, _, _ = _runtime(tmp_path, 'main', pytest.fail)
+    session = core.s
+    session.state.produce = dict(deck=[], produce_point=200)
+    first, actual = _shelf(200, 30)['interval']['cards']
+    first['price'] = 80
+    rows = [first, dict(first), dict(actual, card_id=None, price=None), actual]
+    fields = dict(interval=dict(cards=rows)) if page == PAGE else dict(shelf=rows)
+    obs = session.observe(scene=page, img=rt.screen.frame.img, fields=fields, ready=True)
+    kind = contracts.ActionKind.INTERVAL_BUY if page == PAGE else contracts.ActionKind.SHOP_BUY
+    buy = contracts.Action(kind, dict(index=1))
+    runner = _hiro_purchase_runner(rt, shop.Run)(buy, page, rt.screen.shot, rt.device.tap, rt.clock, rt.sleep)
+    runner.tap(shop.EXCHANGE_TAP)
+    runner.tap(shop.CONFIRM_TAP)
+    pending = rt.device.route_receipts.pending
+    assert pending['job_id'] == 2 and pending['item']['card_id'] == actual['card_id']
+    assert pending['item']['price'] == 50
+    step = session.record(obs, decision=contracts.Decision(buy), execution=runner.result(True))
+    event, = [e for e in session.state.ledger if e.kind == 'SHOP_BUY']
+    assert event.args['card_id'] == actual['card_id'] and event.args['upgrade'] == 1 and event.args['price'] == 50
+    assert [c['card_id'] for c in session.state.produce['deck']] == [actual['card_id']]
+    assert owned_cards([step.to_dict()]) == {actual['card_id']: 1}
+    assert rt.device.route_receipts.pending is None
+
+
+@pytest.mark.parametrize('page', ['CONSULT', PAGE])
+@pytest.mark.parametrize('arrived', [False, True])
+def test_strict_resumed_card_exchange_leaves_only_this_shop_for_deck_review(tmp_path, monkeypatch, page, arrived):
+    from agent.route import chinai77
+    from agent.production import contracts
+    from agent.production.brain import plugin_gate
+    from agent.production.vision import deck
+    from agent.production.produce import hif, shop, interval
+
+    fields = _shelf(120, 20)
+    if page == 'CONSULT':
+        fields['shelf'] = fields.pop('interval')['cards']
+    item = dict(index=0, card_id='p_card-01-act-3_049', price=50, center=[117, 560])
+    row = dict(page=page, segment='main', item=item, job_id=918, sdk_success=True)
+    rt, core, _, _ = _runtime(tmp_path, 'main', pytest.fail, report=dict(route_pending=row))
+    session = core.s
+    idol = getattr(core.profile, 'idol_id', None) or chinai77.IDOL
+    session.state.produce = dict(mode='produce-008', idol_card_id=idol, deck=[], step=8 if page == PAGE else 3,
+                                 produce_point=120, stamina=20, max_stamina=43)
+    policy = Obj(data={'calls': 0}, begin_page=lambda: None, note_execution=lambda *_: None)
+    tracker = Obj(build=pytest.fail, observe=lambda *a, **kw: None, export_state=dict)
+    advisor = chinai77.Campaign(policy, tracker, {}, package=Obj(idol=idol))
+    advisor.details = dict(menus={}, issues={})
+    advisor.segment = 'main'
+    actions, review_frames = [], []
+
+    def observe(scene, *args, **kwargs):
+        return session.observe(scene=scene, img=rt.screen.frame.img, fields=deepcopy(fields), ready=True)
+
+    def leave(action, fields, **kwargs):
+        actions.append(action.kind)
+        return contracts.ExecutionResult(action, True, page_before=page, taps=[list(shop.END_TAP)])
+
+    monkeypatch.setattr(session, 'observe_complete', observe)
+    # Consultation tries the owned-card list before asking the policy. This
+    # frame has no such button. The interval has no list in its menu header.
+    monkeypatch.setattr(deck, 'find_deck_button', review_frames.append)
+    monkeypatch.setattr(hif, 'device', Obj(screenshot=lambda: rt.screen.frame.img))
+    monkeypatch.setattr(shop, 'shelf_shown', lambda _: True)
+    monkeypatch.setattr(shop, 'ocr_purchased', lambda *_: arrived)
+    monkeypatch.setattr(shop, 'execute_shop', leave)
+    monkeypatch.setattr(interval, 'execute_interval', leave)
+    monkeypatch.setattr(interval, 'screen_status', lambda **kw: (20, 43, 120))
+    token = chinai77._active.set(advisor)
+    try:
+        with plugin_gate.bind(produce_decide=advisor.produce_decide):
+            assert rt.handlers[page](rt, rt.screen.frame, _page(page)).kind == 'done'
+    finally:
+        chinai77._active.reset(token)
+    assert review_frames == ([rt.screen.frame.img] if page == 'CONSULT' else [])
+    assert actions == [contracts.ActionKind.INTERVAL_END if page == PAGE else contracts.ActionKind.SHOP_END]
+    assert not advisor.planned and advisor.store_review is None and not policy.data['calls']
+    assert session.state.field_status['produce.deck'] == 'pending' and 'produce.deck' in session.state.pending_review
+    assert session.state.produce['deck'] == [] and session.state.produce['produce_point'] == 120
+    assert not any(e.kind == 'SHOP_BUY' for e in session.state.ledger)
+    assert not rt.device.taps and not rt.device.route_receipts.pending and row['job_id'] == 918
 
 
 def test_r2_moved_bottle_is_not_a_second_use_of_the_same_slot():
@@ -352,9 +447,8 @@ def test_nested_swap_retains_real_successor_and_never_debits_twice(tmp_path, mon
     outcome = contracts.ExecutionResult(action, ok=case != 'not-confirmed', page_before=PAGE, taps=[list(location)])
     decision = contracts.Decision(action)
     if case == 'not-confirmed':
-        with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='等待核实到账'):
-            session.record(origin, decision=decision, execution=outcome)
-        assert rt.device.route_receipts.pending['job_id'] == 1
+        step = session.record(origin, decision=decision, execution=outcome)
+        assert not step.execution.ok and rt.device.route_receipts.pending is None
     else:
         step = session.record(origin, decision=decision, execution=outcome)
         if case == 'success':
