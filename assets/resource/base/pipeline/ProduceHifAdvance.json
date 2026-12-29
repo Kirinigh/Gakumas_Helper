@@ -73,6 +73,10 @@
   "ProduceHifQualifierBattleSettings": {
     "action": "DoNothing"
   },
+  "ProduceHifTrackerSettings": {
+    "enabled": false,
+    "attach": {}
+  },
   "ProduceHiroHifFinalsSettings": {
     "action": "DoNothing",
     "attach": {

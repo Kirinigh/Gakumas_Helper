@@ -6,6 +6,7 @@ from unicodedata import normalize
 
 from .kernel import CardCostKind, CardDefinition
 from ..hif_gkms_runtime import uinet21_master
+from ..live_core.master import read_master_tables
 
 PLAN_CODES = {'SENSE': 2, 'LOGIC': 3, 'ANOMALY': 4}
 _MASTER_PLANS = {None: 'Common', 'SENSE': 'Plan1', 'LOGIC': 'Plan2', 'ANOMALY': 'Plan3'}
@@ -46,12 +47,8 @@ def _same_rarity(entry, rarity):
 @lru_cache(maxsize=2)
 def _by_name(native=False):
     if native:
-        from ..hiro_runtime import hiro_module
-
-        # The screen reader needs the pinned table rows even when a separate
-        # engine performs the simulation.
-        catalog = hiro_module('bench_bridge.tower').master()
-        master = {name: catalog.rows(name) for name in ('ProduceCard', 'ProduceDrink')}
+        # A screen ID must not depend on the selected simulator or its globals.
+        master = read_master_tables('ProduceCard', 'ProduceDrink')
     else:
         master = uinet21_master()
     cards, drinks = defaultdict(list), defaultdict(list)
@@ -121,7 +118,12 @@ def native_card_metadata(rows, plan, *, include_master_only=False):
         card_plan = None if row['plan'] == 'free' else plan
         plan_key = 'ProducePlanType_' + _MASTER_PLANS[card_plan.value if card_plan else None]
         grade = int(row['upgraded'].upper() == 'TRUE')
-        candidates = [entry for entry in master.get((_card_title(row['name']), plan_key, grade), ())
+        title = _card_title(row['name'])
+        # Like compile_skill_card_catalog, use the CSV grade for rows whose
+        # display name omits the plus (325 and 327). Never infer a screen grade.
+        if grade and not title.endswith('+'):
+            title += '+'
+        candidates = [entry for entry in master.get((title, plan_key, grade), ())
                       if entry['category'] == 'ProduceCardCategory_' + _MASTER_CATEGORIES[row['type']]
                       and _same_rarity(entry, row['rarity'])]
         if len(candidates) != 1:

@@ -149,6 +149,11 @@ class RatingStrategy:
         self._baseline: ArenaDecision | None = None
         self._best_known: int | None = None
 
+    def reset_comparison(self) -> None:
+        """Keep the observed board and loss model, discard estimates from the previous engine."""
+        self.summary = {}
+        self._baseline = self._best_known = None
+
     @staticmethod
     def should_compare_three(decision: ArenaDecision) -> bool:
         # An in-flight read of the third team does not supply a third estimate.

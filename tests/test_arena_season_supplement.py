@@ -125,6 +125,84 @@ def setup(tmp_path, monkeypatch):
     return SimpleNamespace(base=baseline, source=source, fetch=fetch, probe=probe, manager=manager, ui=ui)
 
 
+@pytest.mark.parametrize("outcome", ["updated", "offline", "incompatible"])
+def test_scoring_does_not_wait_for_refresh_or_change_an_inflight_catalog(setup, monkeypatch, outcome):
+    a = setup
+    started, release = Event(), Event()
+    a.source.commit, a.source.latest = REMOTE_COMMIT, 58
+    a.manager.include_packaged_seasons = True
+
+    def slow():
+        started.set()
+        assert release.wait(5)
+        if outcome == "offline":
+            raise OSError("offline")
+        return REMOTE_COMMIT
+
+    monkeypatch.setattr(a.source, "discover_production_commit", slow)
+    if outcome == "incompatible":
+        a.source.materialize_source = Mock(side_effect=component.ArenaPItemCoverageError("new item rules"))
+    resolve = component.resolve_task_component
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            pinned = pool.submit(resolve, a.base, 58).result(timeout=2)
+            assert started.wait(2)
+            assert pinned.commit == BASE_COMMIT and pinned.status == "local_pinned"
+            assert pinned.season.packaged
+            # Even a second task starting during the HTTP request must not join it.
+            pool.submit(component.reset_failed_arena_component_checks).result(timeout=1)
+            assert pool.submit(resolve, a.base, "latest").result(timeout=1) == pinned
+            assert resolve(a.base, 57).bundle_dir == pinned.bundle_dir
+        finally:
+            release.set()
+            a.manager._refresh.join(timeout=5)
+    assert not a.manager._refresh.is_alive()
+    assert resolve(a.base, 58) == pinned
+    component.reset_failed_arena_component_checks()
+    if outcome == "incompatible":
+        with pytest.raises(component.ArenaComponentError):
+            resolve(a.base, 58)
+        assert resolve(a.base, 57).commit == BASE_COMMIT
+    else:
+        result = resolve(a.base, "latest")
+        assert result.season.season == 58
+        assert result.commit == (REMOTE_COMMIT if outcome == "updated" else BASE_COMMIT)
+
+
+def test_explicit_cached_unoeins_selection_does_not_wait_for_production(setup, monkeypatch):
+    a = setup
+    cache = a.manager.cache_root / "unoeins-contest.csv"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_bytes(table())
+    release = Event()
+
+    def slow():
+        assert release.wait(5)
+        return BASE_COMMIT
+
+    monkeypatch.setattr(a.source, "discover_production_commit", slow)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            local = pool.submit(component.resolve_task_component, a.base, 58).result(timeout=2)
+            assert local.season_cached and local.season.preview and local.season.supplemental
+            assert local.season.stage_ids == (221, 222, 223) and local.formal_season is None
+            assert local.remote_commit is None
+        finally:
+            release.set()
+            if a.manager._refresh is not None:
+                a.manager._refresh.join(timeout=5)
+
+
+def test_no_local_season_does_not_silently_use_an_older_one(setup):
+    a = setup
+    a.fetch.return_value = b""
+    with pytest.raises(component.ArenaComponentError):
+        component.resolve_task_component(a.base, 59)
+    assert a.source.discovery_calls == 1
+    assert a.manager._refresh is None
+    assert component.resolve_task_component(a.base, 57).season.season == 57
+
+
 def test_supplement_is_private_and_official_update_reclaims_its_ids_next_task(setup):
     a = setup
     old = a.base / CATALOG_RELATIVE_PATH
@@ -421,7 +499,7 @@ def test_only_fresh_nonpreview_supplement_can_advance_daily(selected, preview, o
     context = Mock()
     context.get_node_data.return_value = {"attach": {"advance_formal_season": True}}
     env = {
-        "Mapping": Mapping, "json": json, "resolve_arena_component": resolve, "user_logger": Mock(),
+        "Mapping": Mapping, "json": json, "resolve_task_component": resolve, "user_logger": Mock(),
         "arena_task_log": SimpleNamespace(current=lambda context: state), "cancellation_for": Mock(),
         "_save_daily_challenge_season": save,
     }
@@ -444,7 +522,7 @@ def issued_actions():
     nodes = [item for item in ast.parse(path.read_bytes()).body if getattr(item, "name", None) in names]
     state = SimpleNamespace(daily_formal_component=None)
     env = {
-        "Mapping": Mapping, "json": json, "resolve_arena_component": component.resolve_arena_component,
+        "Mapping": Mapping, "json": json, "resolve_task_component": component.resolve_arena_component,
         "ContestStageCatalog": ContestStageCatalog, "ArenaComponentError": component.ArenaComponentError,
         "user_logger": Mock(), "arena_task_log": SimpleNamespace(current=lambda context: state),
         "cancellation_for": Mock(), "_save_daily_challenge_season": Mock(),
@@ -803,3 +881,76 @@ def test_unchanged_or_installed_version_does_not_acquire_a_tree_dependency(setup
     assert source.fetch_stage_rows.call_count == int(cached)
     source._request_json.assert_not_called()
     source.materialize_source.assert_not_called()
+
+
+def formal_rows():
+    rows = supplement.released_58_rows()
+    for row in rows:
+        del row["seasonSource"]
+        row["name"] = "production-" + str(row["id"])
+    rows[0]["effects"] = "at:cardUsed { if:cardSourceType==pIdol { concentrationMultiplier+=0.5; ttl:3 }; limit:4 }"
+    rows[2]["effects"] = (
+        "at:stanceChanged { if:isFullPower & fullPowerTimes>=2 { setScoreBuff(0.8,2); "
+        "nullifyGenkiTurns+=1; target:effect(fullPowerCharge) { g.score+=20 }; limit:4 } }"
+    )
+    return primary_rows(57) + rows
+
+
+@pytest.mark.parametrize("lagged_count", [True, False])
+def test_known_live_effects_are_translated_without_replacing_the_formal_release(setup, lagged_count):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    a.probe.return_value = lagged_count
+    path = a.base / CATALOG_RELATIVE_PATH
+    rows = formal_rows()
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    original = path.read_bytes(), (a.base / "manifest.json").read_bytes()
+    result = a.manager.resolve(a.base, "latest")
+    assert result.season.season == result.formal_season == 58 and not result.season.supplemental
+    assert result.commit == BASE_COMMIT and result.bundle_dir != a.base
+    assert result.season_view.score_rules.keys() == {221, 223}
+    first, second, third = result.season.stages
+    assert "setConcentrationBuff(0.5,3)" in first.effects
+    assert "effect(fullPowerCharge) | effect(setFullPowerEffectBuff)" in third.effects
+    assert ("fullPowerTimes>=1" if lagged_count else "fullPowerTimes>=2") in third.effects
+    assert second.effects == rows[-2]["effects"]
+    effective = json.loads((result.bundle_dir / CATALOG_RELATIVE_PATH).read_bytes())
+    for before, after in zip(rows, effective, strict=True):
+        expected = dict(before)
+        if before["id"] in (221, 223):
+            expected.update(effects=result.season_view.score_rules[before["id"]]["effects"], seasonSource="gkh")
+        assert expected == after
+    assert original == (path.read_bytes(), (a.base / "manifest.json").read_bytes())
+    a.manager.begin_task()
+    assert a.manager.resolve_task(a.base, 58).bundle_dir == result.bundle_dir
+    assert a.manager.resolve_task(a.base, 57).season == ContestStageCatalog.from_rows(primary_rows(57)).resolve(57)
+    a.probe.assert_called_once()
+
+
+@pytest.mark.parametrize("change, affected", [
+    ({"effects": "fixed upstream"}, {223}),
+    ({"criteria": "0.25,0.45,0.3"}, set()),
+    ({"id": 301}, set()),
+])
+def test_formal_rules_are_scoped_to_known_effects_and_schedule(setup, change, affected):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    rows = formal_rows()
+    rows[-3].update(change)
+    (a.base / CATALOG_RELATIVE_PATH).write_text(json.dumps(rows), encoding="utf-8")
+    result = a.manager.resolve_local(a.base, 58)
+    assert (set(result.season_view.score_rules) if result.season_view else set()) == affected
+    assert result.season.stages[0].effects == rows[-3]["effects"]
+    assert a.probe.call_count == int(bool(affected))
+
+
+def test_failed_translation_keeps_historical_requests_and_never_scores_known_wrong_rules(setup):
+    a = setup
+    a.manager.include_packaged_seasons = True
+    a.probe.side_effect = ValueError("unexpected full power transitions")
+    (a.base / CATALOG_RELATIVE_PATH).write_text(json.dumps(formal_rows()), encoding="utf-8")
+    assert a.manager.resolve(a.base, 57).season.season == 57
+    for selection in ("latest", 58):
+        with pytest.raises(component.ArenaComponentError, match="validated formal rules"):
+            a.manager.resolve(a.base, selection)
+    a.probe.assert_called_once()

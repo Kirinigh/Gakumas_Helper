@@ -135,7 +135,7 @@ def test_public_worker_consults_real_board_without_advancing_the_host(monkeypatc
 
     assert list(worker.events({"command": "capabilities"}, timeout=10)) == [{"public": True}]
     session, box, hud = make_floor(1, None, layer=27, drinks=((0, "14"), (2, "14"), (3, "22")))
-    from hiro.bench_bridge.tower import layer_exam
+    from agent.production.bench_bridge.tower import layer_exam
 
     stage = layer_exam("tower_001-jsna", 27, "exam_review")
     form = SimpleNamespace(idol=SimpleNamespace(plan=PlanType.LOGIC, idol_card_id="i_card-jsna-3-017"),

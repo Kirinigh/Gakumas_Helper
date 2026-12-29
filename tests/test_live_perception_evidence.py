@@ -1,15 +1,15 @@
 """Offline regressions for hand, P-item and drink observations using synthetic frames."""
 
-from dataclasses import replace
 from types import SimpleNamespace
+from dataclasses import replace
 from unittest.mock import Mock
 
 import cv2
 import numpy as np
 import pytest
 
-from agent.card_selection.types import CandidateBox, CardPrediction
 from agent.live_decision import drink_panel
+from agent.card_selection.types import CandidateBox, CardPrediction
 from agent.live_decision.catalog import SkillCardEntry, SkillCardFeatureCatalog
 from agent.live_decision.hif_visual import hif_select_label_rois, hif_current_title_family, locate_hif_selected_detail_title
 from agent.live_decision.item_panel import read_item_panel, item_counter_consensus, read_explicit_item_counter
@@ -101,6 +101,34 @@ def test_explicit_item_badge_zero_requires_valid_read_and_agreement():
     with pytest.raises(ValueError, match="missing or ambiguous"):
         read_explicit_item_counter(context, np.zeros_like(image), (0, 0, 50, 50), use_limit=3)
     assert context.run_recognition.call_count == 1
+
+
+@pytest.mark.parametrize('text,confidence,expected,reads', [
+    ('回', .423, 0, 1),
+    ('１', .94, 0, 1),
+    ('１', .98, 1, 0),
+    ('４', .99, None, 0),
+])
+def test_counter_reuses_the_same_crop_only_for_a_missing_digit(monkeypatch, text, confidence, expected, reads):
+    from agent.live_decision import simd_ocr
+
+    image = np.zeros((50, 50, 3), np.uint8)
+    cv2.circle(image, (25, 25), 15, (135, 135, 135), -1)
+    cv2.putText(image, '0', (19, 31), cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 255, 255), 2)
+    observed = Mock(return_value=(SimpleNamespace(text=text, score=confidence),))
+    monkeypatch.setattr(simd_ocr, 'read_optional_simd_ocr', observed)
+    context = _ocr_context([SimpleNamespace(text='０', score=.99)])
+    if expected is None:
+        with pytest.raises(ValueError, match='exceeds'):
+            read_explicit_item_counter(context, image, (0, 0, 50, 50), use_limit=3)
+    else:
+        value = read_explicit_item_counter(context, image, (0, 0, 50, 50), use_limit=3)
+        assert value.value == expected
+    observed.assert_called_once()
+    assert context.run_recognition.call_count == reads
+    if reads:
+        assert observed.call_args.args[0] is context.run_recognition.call_args.args[1]
+        assert context.run_recognition.call_args.args[0] == 'LiveItemRemainingCounter'
 
 
 def test_item_overview_retains_missing_counter_and_rejects_duplicate_name():

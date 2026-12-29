@@ -2,13 +2,13 @@
 
 import re
 import unicodedata
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 
+from agent.production.runtime import opening as native_opening
 from agent.live_decision.hiro_runtime import hiro_module
 
 from .hif_portrait import preview_portrait
-from .hiro_cultivation import _replace
 
 _MANUAL_SECONDS = 120
 _INTERVAL = .6
@@ -207,14 +207,13 @@ def set_start_item(rt, segment, name, want, original):
     blocked = hiro_module('runtime.loop').ResumeBlocked
     if name not in _BOOSTS or type(want) is not bool:
         raise blocked('HIF 开局：加成道具设置无效，未操作。')
-    nav = hiro_module('runtime.nav')
-    find, tap = nav.find, rt.device.tap
+    tap = rt.device.tap
     pending = None
 
     def locate(frame, key, **kw):
         nonlocal pending
         if key != name:
-            return find(frame, key, **kw)
+            raise blocked('HIF 开局：加成道具目标发生变化。')
         try:
             pair = _read_start_items(frame, segment, setting=True)
         except ValueError:
@@ -246,8 +245,7 @@ def set_start_item(rt, segment, name, want, original):
 
         _dispatch_once(rt, point, unchanged, lambda: tap(x, y))
 
-    with _replace(nav, 'find', locate), _replace(rt.device, 'tap', checked):
-        return original(rt, name, want)
+    return original(rt, name, want, locate=locate, submit=checked)
 
 
 @dataclass(frozen=True)
@@ -259,10 +257,10 @@ class _Target:
 
 
 def _target(skin):
-    selector = hiro_module('produce.idol_select')
-    names = selector.card_names(skin)
-    if names and all(names):
-        target = _Target(*names, selector.sibling_titles(skin), selector._all_charas())
+    identity = hiro_module('produce.idol_select')._identity(skin)
+    if identity and all(identity[0]):
+        names, siblings, characters = identity
+        target = _Target(*names, frozenset(siblings), frozenset(characters))
         if target.idol in target.characters and target.title not in target.siblings:
             return target
     return None
@@ -380,7 +378,6 @@ def preview_preselection(rt, skin, *, log=None, rental=None):
 
 def _dispatch_once(rt, point, check, send):
     """Hiro's guard can refresh the screen between deciding and dispatching."""
-    dispatch = rt.raw_device.tap
     original, first_sequence = rt.screen.frame, rt.raw_device.sequence
     sent = False
 
@@ -394,10 +391,28 @@ def _dispatch_once(rt, point, check, send):
                 or not 0 <= rt.clock() - current.t <= 3):
             _stop('点击前页面或目标发生变化，已停止。')
         sent = True
-        return dispatch(x, y)
 
-    with _replace(rt.raw_device, 'tap', checked):
-        send()
+    bind = getattr(getattr(rt, 'device', None), 'check_plain_taps', None)
+    if bind is not None:
+        with bind(checked):
+            send()
+    else:
+        # Standalone replay devices have only the raw tap interface.
+        device = rt.raw_device
+        dispatch, previous = device.tap, vars(device).get('tap')
+
+        def verified_tap(x, y):
+            checked(x, y)
+            return dispatch(x, y)
+
+        device.tap = verified_tap
+        try:
+            send()
+        finally:
+            if previous is None:
+                del device.tap
+            else:
+                device.tap = previous
     if not sent:
         _stop('未确认本次点击已发出，已停止，不重试。')
 
@@ -586,28 +601,21 @@ def guard_preselected(opening, rt, skin, *, log=None, preview=False):
     target = _target(skin)
     if target is None:
         _stop('无法从主表唯一核对目标卡与偶像，已停止。')
-    enter_produce, select_hif = opening.enter_produce, opening.select_hif
     entry = None
     chosen = False
 
-    def enter(runtime, *, new, **kwargs):
-        nonlocal entry
-        if runtime is not rt or new is not True or entry is not None:
-            _stop('选拔入口状态发生变化。')
-        entry = _entry(opening, _shot(rt))
-        return enter_produce(rt, new=True, **kwargs) if entry == 'home' else 'new'
-
-    def scenario(runtime, *args, **kwargs):
-        if runtime is not rt or entry is None:
-            _stop('未确认选拔入口。')
-        if entry == 'home':
-            select_hif(rt, *args, **kwargs)
-
-    def qualify(runtime, mode, **kwargs):
-        nonlocal chosen
-        if runtime is not rt or mode != 'qualify' or entry is None or chosen:
+    def enter(runtime, mode, *, event=None, extra_ap=None):
+        nonlocal entry, chosen
+        if runtime is not rt or mode != 'qualify' or entry is not None or chosen:
             _stop('未确认本次普通 H.I.F. 选拔入口。')
+        entry = _entry(opening, _shot(rt))
+        if entry == 'home':
+            if opening.enter_produce(rt, new=True) != 'new':
+                _stop('未进入剧本选择页。')
+            opening.select_hif(rt)
         if entry != 'step1':
+            if event is not None:
+                opening.set_event_mode(rt, event)
             _choose_qualifier(opening, rt)
         chosen = True
         return True
@@ -620,7 +628,5 @@ def guard_preselected(opening, rt, skin, *, log=None, preview=False):
         if not _wait_for_choice(opening, rt, skin, target, entry == 'step1', log):
             _support_step(opening, rt, log)
 
-    with ExitStack() as stack:
-        for name, fn in (('enter_produce', enter), ('select_hif', scenario), ('choose_mode', qualify), ('step1', step1)):
-            stack.enter_context(_replace(opening, name, fn))
+    with native_opening.bind(hif_entry=enter, step1=step1):
         yield

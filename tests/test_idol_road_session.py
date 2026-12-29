@@ -121,10 +121,10 @@ def test_actual_stars_are_recorded_even_when_the_projection_differs(run, actual)
     run.battle.read_hiro_tower_settlement = lambda frame: SimpleNamespace(score=actual, failed=False)
     run.battle.settle_hiro_tower = lambda result, sink: sink.hiro_result(
         None, result, stars=2, receipt=None, series=None)
-    if actual == RECORD.score:
-        run.run("formation", None, lambda: RECORD)
-    else:
-        with pytest.raises(ValueError, match="实机终分"):
-            run.run("formation", None, lambda: RECORD)
-    assert run.store.db.execute("SELECT expected, actual, stars FROM results").fetchall() == [(50, actual, 2)]
+    # L18-05: the model error is diagnostic. Only the observed result completes the route.
+    run.run("formation", None, lambda: RECORD)
+    assert run.store.db.execute("SELECT expected, actual, stars, actual-expected FROM results").fetchall() == [
+        (50, actual, 2, actual - 50)]
+    assert f"分差 {actual - 50:+}" in run.report.call_args.args[0]
+    assert run.battle.events == ["tower-enter-challenge"] + ["play"] * 5
     assert run.store.pending(run.day) is None

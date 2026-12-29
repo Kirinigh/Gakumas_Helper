@@ -1,30 +1,27 @@
-"""Replay title, reward and exchange handlers with the pinned runtime."""
+"""Replay title, reward and exchange handlers with the local Maa runtime."""
 
 from types import SimpleNamespace
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+from agent.production import contracts
+from agent.production.loop import assist, rescue
+from agent.production.loop import date_change as date
+from agent.production.vision import ocr
+from agent.production.vision import deck as vision
+from agent.production.produce import card_ops
+from agent.production.produce import drink_swap as swap
+from agent.production.runtime import nav, loop, finish
+from agent.production.runtime import interrupts as comm
+from agent.production.runtime import nia_sample as nia
+from agent.production.produce.hif import HifCore
 from agent.route.hiro_cultivation import _hiro_card_changes
-from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
 
 
-@pytest.fixture
-def upstream():
-    try:
-        hiro_route_file(Path('assets/pack/ui/templates.json'))
-        # The real exam binds its template helpers on import, before per-test UI overrides.
-        hiro_module('exec.exam')
-    except (FileNotFoundError, ImportError) as error:
-        pytest.skip(str(error))
-    return hiro_module
-
-
-def test_hif_overflow_scrolls_past_two_long_rewards_before_replacing_first_owned_drink(upstream):
+def test_hif_overflow_scrolls_past_two_long_rewards_before_replacing_first_owned_drink():
     from agent.route.hiro_cultivation import _hiro_reward_drink_button
 
-    swap = upstream('produce.drink_swap')
     old_resolve = swap.resolve_overflow
     now, actions = [0.], []
     view = dict(offset=0, held=True, received=False, done=False)
@@ -64,16 +61,14 @@ def test_hif_overflow_scrolls_past_two_long_rewards_before_replacing_first_owned
     assert actions == [('scroll', 250), ('click', 819), ('scroll', -250), ('click', 481), ('click', 1155)]
 
 
-def test_hiro_title_loading_suppresses_only_blind_taps_and_keeps_real_buttons(upstream, monkeypatch):
+def test_hiro_title_loading_suppresses_only_blind_taps_and_keeps_real_buttons(monkeypatch):
     from agent.route.hiro_cultivation import _hiro_title_loading
 
-    date = upstream('loop.date_change')
-    nia = upstream('runtime.nia_sample')
     original = date._safe_step
     monkeypatch.setattr(nia, '_connecting', lambda img: img == 'template')
     monkeypatch.setattr(date, '_event_login_bonus', lambda _: False)
-    monkeypatch.setattr(upstream('loop.assist'), '_default_quick', lambda _: None)
-    monkeypatch.setattr(upstream('loop.rescue'), 'LLM_UNKNOWN', False)
+    monkeypatch.setattr(assist, '_default_quick', lambda _: None)
+    monkeypatch.setattr(rescue, 'LLM_UNKNOWN', False)
     frames = iter(('loading', 'connecting', 'template', 'other', 'button', 'home'))
     footer = (592, 1206, 664, 1221)
     rows = {'loading': [('LOADING', .99, footer)], 'connecting': [('CONNECTING', .95, footer)],
@@ -88,15 +83,14 @@ def test_hiro_title_loading_suppresses_only_blind_taps_and_keeps_real_buttons(up
 
 
 @pytest.mark.parametrize('path', ['resume', 'advance'])
-def test_pending_title_after_retry_uses_hiro_recovery_without_advancing(upstream, monkeypatch, path):
+def test_pending_title_after_retry_uses_hiro_recovery_without_advancing(monkeypatch, path):
     from agent.route.hiro_cultivation import _resume_hiro_hif, _advance_cultivation
 
-    finish, date = upstream('runtime.finish'), upstream('loop.date_change')
-    monkeypatch.setattr(upstream('runtime.opening').nav, 'find', lambda *_: None)
+    monkeypatch.setattr(nav, 'find', lambda *_: None)
     calls = []
     frame = SimpleNamespace(boxes=[], dialog={}, texts=[])
     rt = SimpleNamespace(drive=lambda step: step(frame))
-    monkeypatch.setattr(finish, 'resume_produce', lambda runtime: runtime.drive(lambda _: calls.append('resume')))
+    monkeypatch.setattr(finish, 'resume_produce', lambda runtime, *, drive: drive(lambda _: calls.append('resume')))
 
     def run(page):
         if path == 'resume':
@@ -121,41 +115,41 @@ def test_pending_title_after_retry_uses_hiro_recovery_without_advancing(upstream
     assert calls == [path]
 
 
-def test_resume_download_waits_for_the_save_instead_of_entering_the_comic(upstream, monkeypatch):
+def test_resume_download_waits_for_the_save_instead_of_entering_the_comic(monkeypatch):
     from agent.route.hiro_cultivation import _resume_hiro_hif
 
-    finish = upstream('runtime.finish')
-    monkeypatch.setattr(upstream('runtime.opening').nav, 'find', lambda *_: None)
+    monkeypatch.setattr(nav, 'find', lambda *_: None)
     comic = SimpleNamespace(t=0., texts=[SimpleNamespace(text=t) for t in ('データダウンロード中', '5.06%')])
     saved = SimpleNamespace(texts=[SimpleNamespace(text='プロデュース再開')])
     frames = iter((comic, saved))
     seen = []
 
     def wait(pred, timeout):
-        assert timeout == upstream('loop.date_change').MAX_RECOVER_S
+        assert timeout == date.MAX_RECOVER_S
         assert not pred(comic)
         assert rt._comm_retry == (0, 0, 3)
-        comic.t += upstream('runtime.loop').LOADING_DL_RECHECK_S
+        comic.t += loop.LOADING_DL_RECHECK_S
         comic.texts[-1].text = '5.73%'
         assert not pred(comic)
         assert rt._comm_retry is None
         return pred(saved), saved
 
-    def resume(rt):
-        return rt.drive(lambda frame: seen.append(frame) or ('resumed' if frame is saved else 'already'))
+    def resume(runtime, *, drive):
+        assert runtime is rt and runtime.drive is original
+        return drive(lambda frame: seen.append(frame) or ('resumed' if frame is saved else 'already'))
 
     monkeypatch.setattr(finish, 'resume_produce', resume)
-    rt = upstream('runtime.loop').Runtime(SimpleNamespace(name='offline'), lambda _: None)
+    rt = loop.Runtime(SimpleNamespace(name='offline'), lambda _: None)
     rt.drive, rt.wait_until = lambda step: step(next(frames)), wait
+    original = rt.drive
     rt._comm_retry = (0, 0, 3)
     assert _resume_hiro_hif(rt) == 'resumed'
     assert seen == [saved]
 
 
-def test_title_download_keeps_hiro_retry_count_until_progress(upstream):
+def test_title_download_keeps_hiro_retry_count_until_progress():
     from agent.route.hiro_cultivation import _hiro_title_loading
 
-    date, loop = upstream('loop.date_change'), upstream('runtime.loop')
     rt = loop.Runtime(SimpleNamespace(name='offline'), lambda _: None)
     rt._comm_retry = (0, 0, 6)
     retry = rt._comm_retry
@@ -175,18 +169,16 @@ def test_title_download_keeps_hiro_retry_count_until_progress(upstream):
     def ocr(_):
         return [(row.text, .99, (45, 1203, 382, 1225)) for row in rt.screen.frame.texts]
 
-    with _hiro_title_loading(date, upstream('runtime.nia_sample'), rt):
+    with _hiro_title_loading(date, nia, rt):
         assert date.recover_to_home(shot, lambda *_: pytest.fail('download tap'), ocr,
                                     lambda img: img is None, sleep=lambda _: None)
     assert counts == [retry] * 5 + [None]
     assert rt._download_pct == 27.06
 
 
-def test_pending_title_rechecks_communication_with_the_same_runtime(upstream, monkeypatch):
+def test_pending_title_rechecks_communication_with_the_same_runtime(monkeypatch):
     from agent.route.hiro_cultivation import _hiro_title_loading
 
-    date = upstream('loop.date_change')
-    comm = upstream('runtime.interrupts')
     messages = [('通信エラー', .99, (66, 900, 256, 930)),
                 ('通信環境の良い場所でリトライしてください', .98, (57, 1052, 540, 1080)),
                 ('タイトルヘ', .99, (163, 1140, 313, 1176)), ('リトライ', .99, (466, 1140, 578, 1176))]
@@ -205,7 +197,7 @@ def test_pending_title_rechecks_communication_with_the_same_runtime(upstream, mo
         return date.recover_to_home(lambda: next(frames), rt.device.tap, lambda f: f.boxes,
                                     lambda img: img is None, sleep=rt.sleep, home_button=lambda _: (131, 1160))
 
-    with _hiro_title_loading(date, upstream('runtime.nia_sample'), rt):
+    with _hiro_title_loading(date, nia, rt):
         assert recover(first)
         assert taps == []
         rt.screen.shot = lambda: first
@@ -217,8 +209,7 @@ def test_pending_title_rechecks_communication_with_the_same_runtime(upstream, mo
     assert date.recover_to_home is original
 
 
-def test_hiro_change_recovers_letter_hidden_by_effect_icons(upstream):
-    vision = upstream('vision.deck')
+def test_hiro_change_recovers_letter_hidden_by_effect_icons():
     row = [(144, 947), (283, 947), (422, 947), (560, 946)]
     noise = [(92, 934), (107, 934)]
     original = vision._change1_row
@@ -230,10 +221,9 @@ def test_hiro_change_recovers_letter_hidden_by_effect_icons(upstream):
 
 
 @pytest.mark.parametrize('xs', [(213, 352, 491), (144, 283, 421, 560)])
-def test_hiro_change_uses_observed_card_row_including_event_column(upstream, xs):
-    core = upstream('produce.hif').HifCore
-    cards = upstream('produce.card_ops')
-    previous = core._stage1_column, cards._stage1_mark
+def test_hiro_change_uses_observed_card_row_including_event_column(xs):
+    core, cards = HifCore, card_ops
+    previous = core._stage1_x, cards._stage1_mark
     fields = dict(candidates=[dict(index=k, center=(x + 9, 898)) for k, x in enumerate(xs)])
     host = SimpleNamespace(s=SimpleNamespace(state=SimpleNamespace(page_fields=fields)))
     marks = [SimpleNamespace(rect=SimpleNamespace(x1=x, y1=946)) for x in xs]
@@ -241,10 +231,93 @@ def test_hiro_change_uses_observed_card_row_including_event_column(upstream, xs)
     extra = SimpleNamespace(rect=SimpleNamespace(x1=582, y1=890))
     with _hiro_card_changes():
         for k, target in enumerate(marks):
-            index = core._stage1_column(host, k, SimpleNamespace(warnings=[]))
-            assert cards._stage1_mark([extra, *reversed(marks)], index) is target
-            assert cards._stage1_mark([extra, *(m for m in marks if m is not target)], index) is None
+            center = core._stage1_x(host, k)
+            assert center == xs[k] + 9
+            assert cards._stage1_mark([extra, *reversed(marks)], k, center) is target
+            assert cards._stage1_mark([extra, *(m for m in marks if m is not target)], k, center) is None
         fields['candidates'] = []
-        assert core._stage1_column(host, 0, SimpleNamespace(warnings=[])) == 0
+        assert core._stage1_x(host, 0) is None
         assert cards._stage1_mark(marks, 0) is previous[1](marks, 0)
-    assert previous == (core._stage1_column, cards._stage1_mark)
+    assert previous == (core._stage1_x, cards._stage1_mark)
+
+
+def test_change_candidates_anchor_on_action_letters_not_the_left_status_icons(monkeypatch):
+    ops = card_ops
+    image = np.zeros((1280, 720, 3), np.uint8)
+    # DMM 12/26, step 211. All three green effect icons also matched T.
+    letters = [(214, 947), (352, 946), (491, 947)]
+    icons = [(169, 943), (308, 943), (446, 943)]
+    marks = [SimpleNamespace(rect=SimpleNamespace(x1=x, y1=y)) for x, y in letters]
+    monkeypatch.setattr(vision, '_marks', lambda *_: sorted(letters + icons))
+    monkeypatch.setattr(ops, 'find_card_marks', lambda *_: marks)
+    monkeypatch.setattr(ocr, 'ocr_boxes', lambda *_: [])
+    monkeypatch.setattr(vision, 'match_grid_card', lambda _: None)
+    with _hiro_card_changes():
+        fields = vision.read_change_candidates(image)
+        assert [row['center'] for row in fields['candidates']] == [[223, 899], [361, 898], [500, 899]]
+        assert ops._stage1_mark(marks, 1, fields['candidates'][1]['center'][0]) is marks[1]
+        assert vision._marks(image, vision.LIST_VIEW) == sorted(letters + icons)
+    assert vision._marks(image, vision.CHANGE1_MARKS) == sorted(letters + icons)
+
+
+@pytest.mark.parametrize("action", ["pick", "reroll", "wait"])
+def test_chinai_change_uses_the_last_accepted_offer_at_dispatch(monkeypatch, action):
+    from agent.route import chinai77_execution as execution
+    from agent.production.produce import hif
+
+    page = "SKILL_CARD_CHANGE_1"
+
+    class Core(execution.ChinaiPages, HifCore):
+        def _exchange_grid(self, start):
+            assert action == 'pick'
+            return None, True  # Stop after the offer. Stage two has its own receipt test.
+
+    calls = []
+    draws = []
+
+    def block(_page, reason):
+        assert _page == page
+        raise ValueError(reason)
+
+    advisor = SimpleNamespace(strict=True, planned={}, blocked=block, change_controls=())
+    campaign = object.__new__(Core)
+    campaign._rerolls_this_page = 0
+    def observe(*, scene):
+        assert scene == page
+        row = (dict(index=2, card_id='new', center=[500, 899]) if draws
+               else dict(index=0, card_id='old', center=[220, 899]))
+        draws.append(row)
+        campaign.s.state.page_fields = dict(candidates=[row])
+        return SimpleNamespace(fields=campaign.s.state.page_fields)
+
+    campaign.s = SimpleNamespace(state=SimpleNamespace(page_fields={}), observe=observe,
+                                 verify=lambda selected, **kw: contracts.ExecutionResult(selected, True),
+                                 record=lambda *a, **kw: None)
+    picks = iter([0, 2])
+
+    def decide(scene, state):
+        assert scene == page and state is campaign.s.state
+        if action == "wait":
+            return contracts.Decision(contracts.Action(contracts.ActionKind.WAIT, {}))
+        args = {"pick_index": next(picks)}
+        if action == "reroll":
+            args["change_control"] = action
+        advisor.planned[scene] = contracts.Action(contracts.ActionKind.CHANGE_CARD, args)
+        return contracts.Decision(advisor.planned[scene], plugin=execution.PROFILE)
+
+    campaign.deciders = SimpleNamespace(decide=decide)
+    monkeypatch.setattr(hif, 'sleep', lambda _: None)
+    monkeypatch.setattr(card_ops, 'change_stage1', lambda _, pick, *, x: calls.append(x))
+    monkeypatch.setattr(execution, "current_campaign", lambda: advisor)
+    monkeypatch.setattr(execution, "_dispatch_change_control", lambda _, d: calls.append(d.action.args["change_control"]))
+    if action == "wait":
+        with pytest.raises(ValueError, match="当前换牌指令已变化"):
+            campaign.on_skill_card_change(stage=1)
+        assert not calls
+    else:
+        campaign.on_skill_card_change(stage=1)
+        assert [row['index'] for row in draws] == [0, 2, 2]
+        assert calls == (["reroll"] if action == "reroll" else [500])
+    assert advisor.change_controls == ()
+    assert campaign.deciders.decide is decide
+    assert not advisor.planned

@@ -1,7 +1,8 @@
 """HIF briefing and schedule. Only reuse frames already classified by Hiro."""
 from __future__ import annotations
 
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.production.vision import ocr
+from agent.production.contracts import Source
 
 from .chinai77_policy import IDOL
 
@@ -10,11 +11,13 @@ _STAGES = {'qualify-1': 'sel1', 'qualify-2': 'sel2', 'qualify-3': 'sel3', 'r1': 
 
 
 def read_briefing(image, fields):
+    from agent.production.vision.pages import BRIEF_ROWS
+
     # The animated right-hand percentages change even while the raw values
     # on the left are already final. Read the latter as a single column.
     values = dict(fields.get('params') or {}, star=fields.get('star'))
-    rows = hiro_module('vision.ocr').screen_texts(image, (111, 820, 118, 320), scale=2.0)
-    for name, cy in {'star': 852, **hiro_module('vision.pages').BRIEF_ROWS}.items():
+    rows = ocr.screen_texts(image, (111, 820, 118, 320), scale=2.0)
+    for name, cy in {'star': 852, **BRIEF_ROWS}.items():
         numbers = {int(row.text) for row in rows
                    if row.text.isdecimal() and len(row.text) <= 4 and abs(row.rect.center.y - cy) <= 30}
         if len(numbers) == 1:
@@ -35,7 +38,7 @@ def observe_briefing(classify, advisor):
         fields = hit.fields or {}
         if hit.name == 'commu':
             try:
-                texts = hiro_module('vision.ocr').screen_texts(image, (0, 0, 720, 260))
+                texts = ocr.screen_texts(image, (0, 0, 720, 260))
                 if advisor.tracker.observe_support(fields, titles=[row.text for row in texts]):
                     advisor.save(flush=True)
             except (RuntimeError, ValueError, KeyError, TypeError) as exc:
@@ -100,13 +103,15 @@ def opening_inputs(host, advisor):
             stats['star'] = brief['star']
         state.produce = {**(state.produce or {}), **stats}
         for name in stats:
-            state.sources['produce.' + name] = hiro_module('contracts').Source('screen', state.seq)
+            state.sources['produce.' + name] = Source('screen', state.seq)
         effect = advisor.tracker.audition_effect
         provider = getattr(advisor, 'exam_provider', None)
         if ('star' in stats and effect is not None
                 and (provider is not None or getattr(advisor, 'engine', None) == 'v3' or not all(read.get(k) for k in _ATTRS))):
             try:
-                worker = provider if provider is not None else _Worker(advisor.policy.solver_root, None)
+                worker = provider
+                if worker is None:
+                    worker = (getattr(advisor, 'worker_factory', None) or _Worker)(advisor.policy.solver_root, None)
                 try:
                     idol = provider.idol if provider is not None else IDOL
                     computed = worker.exam_bonuses(dict(idol=idol, stage=_STAGES[label], parameters=brief['parameters'],

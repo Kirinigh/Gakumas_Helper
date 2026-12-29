@@ -595,6 +595,21 @@ def _direct_prestage_target_this_increment(
     return int(match.group(1)) if match is not None else None
 
 
+def _arena_index(rows: Sequence[Mapping[str, Any]], kind: str) -> tuple[dict[int, dict], frozenset[int]]:
+    """Keep the full ID inventory, but never index TOPS event rows for ordinary contests."""
+    candidates = {}
+    event_ids = set()
+    for row in rows:
+        number = row.get("id")
+        if type(number) is not int or number < 1 or number in candidates or number in event_ids:
+            raise ArenaCatalogError(f"bundled {kind} IDs must be unique positive integers")
+        if row.get("sourceType") == "tops":
+            event_ids.add(number)
+        else:
+            candidates[number] = dict(row)
+    return candidates, frozenset(event_ids)
+
+
 class ArenaEntityCatalog:
     """A strict lookup view over bundled ``gakumas-data`` JSON files."""
 
@@ -618,14 +633,16 @@ class ArenaEntityCatalog:
         *,
         p_item_text_reference: Mapping[str, Any] | None = None,
     ) -> None:
-        self._cards = tuple(dict(row) for row in skill_cards)
+        self._cards_by_id, self._event_cards = _arena_index(skill_cards, "skill-card")
+        self._cards = tuple(self._cards_by_id.values())
         self._arena_skill_card_eligibility: ArenaSkillCardEligibility | None = None
         self._added_numeric_effect_domain_cache: dict[
             int, tuple[dict[str, tuple[int, ...]], dict[str, str]]
         ] = {}
         self._effective_detail_matchers: dict[tuple[int, int], Any] = {}
         self._repeated_additions: dict[int, tuple[_RepeatedAddition, ...]] = {}
-        self._p_items = tuple(dict(row) for row in p_items)
+        self._p_items_by_id, self._event_items = _arena_index(p_items, "P-item")
+        self._p_items = tuple(self._p_items_by_id.values())
         self._p_item_text_reference = p_item_text_reference
         self._arena_p_item_eligibility: ArenaPItemEligibility | None = None
         self._p_item_detail_text_index: PItemDetailTextIndex | None = None
@@ -635,13 +652,6 @@ class ArenaEntityCatalog:
         self._customizations = {int(row["id"]): dict(row) for row in customizations}
         if len(self._customizations) != len(customizations):
             raise ArenaCatalogError("bundled customization IDs must be unique positive integers")
-        self._cards_by_id = {
-            int(row["id"]): row
-            for row in self._cards
-            if isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
-        }
-        if len(self._cards_by_id) != len(self._cards) or any(card_id < 1 for card_id in self._cards_by_id):
-            raise ArenaCatalogError("bundled skill-card IDs must be unique positive integers")
         by_display_title: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
         for card in self._cards:
             by_display_title[self._skill_card_display_title(card)].append(card)
@@ -659,15 +669,6 @@ class ArenaEntityCatalog:
             and "".join(note.groups()) in self._skill_card_title_aliases[card_id][1:]
         }
         self._skill_card_title_recovery_index: SkillCardTitleRecoveryIndex | None = None
-        self._p_items_by_id = {
-            int(row["id"]): row
-            for row in self._p_items
-            if isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
-        }
-        if len(self._p_items_by_id) != len(self._p_items) or any(
-            p_item_id < 1 for p_item_id in self._p_items_by_id
-        ):
-            raise ArenaCatalogError("bundled P-item IDs must be unique positive integers")
         by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for card in self._cards:
             by_name[_normalise_skill_card_title_text(card.get("name"))].append(card)
@@ -1263,7 +1264,16 @@ class ArenaEntityCatalog:
     def p_item_business_ids(self) -> tuple[int, ...]:
         """Return every P-item business ID declared by the active engine data."""
 
-        return tuple(sorted(self._p_items_by_id))
+        return tuple(sorted(self._p_items_by_id.keys() | self._event_items))
+
+    def validate_arena_sources(self, loadout: Mapping[str, Any]) -> None:
+        """Check saved lineups too, including uncustomized cards and non-first item slots."""
+        if self._event_cards and any(
+            not self._event_cards.isdisjoint(group) for group in loadout["skillCardIdGroups"]
+        ):
+            raise ArenaCatalogError("TOPS skill cards cannot enter an arena lineup")
+        if self._event_items and not self._event_items.isdisjoint(loadout["pItemIds"]):
+            raise ArenaCatalogError("TOPS P-items cannot enter an arena lineup")
 
     def validate_p_idol_binding(
         self, p_item_id: int, skill_card_id: int,
@@ -1863,7 +1873,7 @@ class ArenaEntityCatalog:
     def skill_card_business_ids(self) -> tuple[int, ...]:
         """Return every skill-card business ID declared by the active catalog."""
 
-        return tuple(sorted(self._cards_by_id))
+        return tuple(sorted(self._cards_by_id.keys() | self._event_cards))
 
     def arena_skill_card_reference_required_ids(self) -> tuple[int, ...]:
         """Require arena references for cards outside the explicit L/N/T domain."""

@@ -6,9 +6,6 @@ import json
 from datetime import datetime
 from collections import OrderedDict
 
-import requests
-from bs4 import BeautifulSoup
-
 # 推荐效果翻译映射
 EFFECT_TRANSLATIONS = {
     "ｷロジックやる気": "理性·干劲",
@@ -22,6 +19,7 @@ EFFECT_TRANSLATIONS = {
     "ｻアノマリー強気": "非凡·强气",
     "ｼアノマリー強気": "非凡·强气",
     "ｼアノマリー全力": "非凡·全力",
+    "ｶアノマリー全力": "非凡·全力",
     "ｽアノマリー温存": "非凡·温存",
 }
 
@@ -100,6 +98,9 @@ def scrape_cards_from_url(url, proxies=None):
     """
     从URL采集网站中的SSR、SR和R卡片信息
     """
+    import requests
+    from bs4 import BeautifulSoup
+
     try:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         response = requests.get(url, headers=headers, timeout=30, proxies=proxies)
@@ -437,6 +438,8 @@ def merge_with_old_data(sorted_data, old_data):
                 # 如果旧卡片有歌曲中文，则保留（不应当修改为空）
                 if old_card.get("歌曲中文"):
                     card["歌曲中文"] = old_card["歌曲中文"]
+                if old_card.get("歌曲中文别名"):
+                    card["歌曲中文别名"] = old_card["歌曲中文别名"]
 
     return sorted_data
 
@@ -543,7 +546,13 @@ def save_to_json(data):
         # 按指定顺序排列每个卡片的字段顺序
         FIELD_ORDER = ["卡片名称", "偶像名称", "歌曲名称", "偶像中文", "歌曲中文", "推荐效果", "Vo", "Da", "Vi", "体力", "奖励加成", "登场日期"]
         for rarity in ["SSR", "SR", "R"]:
-            sorted_data[rarity] = [OrderedDict((field, card.get(field, "")) for field in FIELD_ORDER) for card in sorted_data[rarity]]
+            ordered = []
+            for card in sorted_data[rarity]:
+                row = OrderedDict((field, card.get(field, "")) for field in FIELD_ORDER)
+                if card.get("歌曲中文别名"):
+                    row["歌曲中文别名"] = card["歌曲中文别名"]
+                ordered.append(row)
+            sorted_data[rarity] = ordered
 
         # 确保目录存在（相对于项目根目录）
         output_dir = os.path.join(os.path.dirname(__file__), "..", "assets", "data")

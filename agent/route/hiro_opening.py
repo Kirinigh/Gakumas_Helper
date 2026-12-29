@@ -1,20 +1,14 @@
-"""Attach Maa's actual AP dispatch receipt to Hiro's original mode opening."""
+"""Bind each cultivation opening to its Maa task and actual AP receipt."""
 
 import re
 import unicodedata
 from contextlib import ExitStack
 
-from agent.live_decision.hiro_runtime import hiro_module
-
-from .hiro_cultivation import _replace
-
-
-def at_produce_scenario(frame):
-    opening = hiro_module('runtime.opening')
-    find = opening.nav.find
-    return (any(find(frame, logo) is not None for logo in opening.LOGOS)
-            and find(frame, 'Produce.BreakProduceDialog.Title') is None
-            and find(frame, 'Produce.ButtonResume') is None)
+from agent.production.vision import ocr
+from agent.production.vision import ui_templates as ui
+from agent.production.runtime import opening
+from agent.production.loop.errors import ResumeBlocked
+from agent.production.runtime.opening import at_produce_scenario as at_produce_scenario
 
 
 def _ap_prices(rows):
@@ -32,7 +26,7 @@ def start_ap_quote(frame, cost):
     prices = _ap_prices(frame.texts)
     if not prices:
         # Whole-frame OCR can join the AP icon to the price. Re-read the same pixels.
-        prices = _ap_prices(hiro_module('vision.ocr').screen_texts(frame.img, (0, 1035, frame.img.shape[1], 155)))
+        prices = _ap_prices(ocr.screen_texts(frame.img, (0, 1035, frame.img.shape[1], 155)))
     if len(prices) != 1:
         raise ValueError('Hiro opening AP quote is unreadable')
     before, after = prices.pop()
@@ -45,21 +39,45 @@ def formation_opening_options(formation, plan):
     options = dict(formation, plan=plan)
     if plan is not None:
         for kind in ('support', 'memory'):
-            if (number := (plan.get(kind) or {}).get('set')) is not None:
-                options[f'{kind}_set'] = number
+            if kind not in plan:
+                continue
+            number = plan[kind].get('set')
+            if type(number) is not int or not 1 <= number <= 20:
+                raise ValueError(f'{kind} 自动编成未提供可用的套组编号。')
+            options[f'{kind}_set'] = number
         if (attribute := plan.get('main_attr')) is not None:
             options.update(main_attr=attribute, rental_attr=attribute)
     return options
 
 
+def _memory_columns(frame, expected, context=None):
+    """Read the selected memory in attribute order, on the same frame as the confirmation."""
+    from .prestart_memory import read_confirm_memory
+
+    rows = [dict(text=row.text, box=row.rect.xywh) for row in frame.texts if hasattr(row.rect, 'xywh')]
+    stats = read_confirm_memory(None, frame.img, rows)
+    if context is not None and stats != tuple(map(int, expected)):
+        # The rightmost number can lose its last digit in whole-screen OCR (1591 → 159).
+        stats = read_confirm_memory(context, frame.img, rows)
+    return stats
+
+
+def _check_memory_columns(frame, expected, context=None):
+    from .prestart_memory import memory_stats_match
+
+    stats = _memory_columns(frame, expected, context)
+    # The memory selector handles joined or missing columns with its own OCR.
+    if stats and not memory_stats_match(expected, stats, confirm=True):
+        raise ValueError('本战确认页的选拔回忆属性与本局选拔结果不一致。')
+
+
 _NORMAL = 'Produce.Step4.ButtonProduceStart'
-_FINALS = 'Produce.ButtonHifFinalsStart'
+_FINALS = opening.FINALS_START_BUTTON
 _INDICATOR = 'Produce.TextStepIndicator4Or2'
 _START_REGION = (238, 1048, 247, 60)  # ±12 px about the 223x36 DMM label, never change the pack threshold.
 
 
 def _unique_start(frame, name):
-    ui = hiro_module('vision.ui_templates')
     hits = ui.tpl(name).find_all(frame.img, region=_START_REGION if name == _NORMAL else None)
     return hits[0] if len(hits) == 1 else None
 
@@ -93,7 +111,7 @@ def _package_price(frame, cost):
     full = _ap_prices(frame.texts)
     prices = _price_on_button(frame.texts)
     if not prices:
-        prices = _price_on_button(hiro_module('vision.ocr').screen_texts(frame.img, (150, 1035, 420, 155)))
+        prices = _price_on_button(ocr.screen_texts(frame.img, (150, 1035, 420, 155)))
     if len(prices) != 1 or full - set(prices):
         raise ValueError('HIF 开局：无法核实唯一的 AP 报价，未提交 AP。')
     before, after = prices[0]
@@ -113,7 +131,7 @@ def _matches_memory(frame, memory):
 
         values = read(frame.texts)
         if not values:
-            values = read(hiro_module('vision.ocr').screen_texts(frame.img, (left, 475, right - left, 35), scale=3.))
+            values = read(ocr.screen_texts(frame.img, (left, 475, right - left, 35), scale=3.))
         if values != [int(value)]:
             return False
     return True
@@ -123,8 +141,6 @@ def _package_evidence(frame, mode, name, formation, cost, memory):
     """Validate the actual visible charge screen. Return no button while the page is arriving."""
     from .hif_preselect import verify_start_items
 
-    opening = hiro_module('runtime.opening')
-    ui = hiro_module('vision.ui_templates')
     if (frame.img.shape != (1280, 720, 3) or frame.has_dialog
             or opening.nav.find(frame, 'Produce.TextAPInsufficient') is not None):
         raise ValueError('HIF 开局：画面、弹窗或体力状态异常，未提交 AP。')
@@ -153,14 +169,12 @@ def _package_start(rt, mode, name, formation, cost, memory, preflight, verify_id
     """One guarded submission. Observe solver warm-up and slow UI changes without another dispatch."""
     from .hif_preselect import _shot
 
-    opening = hiro_module('runtime.opening')
-    blocked = hiro_module('runtime.loop').ResumeBlocked
 
     def evidence(frame):
         try:
             return _package_evidence(frame, mode, name, formation, cost, memory)
         except ValueError as error:
-            raise blocked(str(error)) from error
+            raise ResumeBlocked(str(error)) from error
 
     limit = rt.clock() + opening.STEP_TIMEOUT
     while rt.clock() < limit:
@@ -169,41 +183,41 @@ def _package_start(rt, mode, name, formation, cost, memory, preflight, verify_id
             break
         rt.sleep(.4)
     else:
-        raise blocked('HIF 开局：未找到可用的开始按钮，未提交 AP。')
+        raise ResumeBlocked('HIF 开局：未找到可用的开始按钮，未提交 AP。')
     try:
         preflight()
     except ValueError as error:
-        raise blocked(str(error)) from error
+        raise ResumeBlocked(str(error)) from error
     # Preflight can run model checks for several seconds. Never pay from the old frame.
     fresh = _shot(rt)
     sequence = rt.raw_device.sequence
     if evidence(fresh) != observed:
-        raise blocked('HIF 开局：核对后画面发生变化，未提交 AP。')
+        raise ResumeBlocked('HIF 开局：核对后画面发生变化，未提交 AP。')
     point, price = observed
     sent = False
 
-    def dispatch(x, y):
+    def submit(x, y, *, dispatch):
         nonlocal sent
         frame = rt.screen.frame
         if (sent or (x, y) != point or frame is None
                 or frame is fresh and rt.raw_device.sequence != sequence
                 or frame is not fresh and (frame.t <= fresh.t or rt.raw_device.sequence <= sequence or evidence(frame) != observed)
                 or rt.screen.frame is not frame or not 0 <= rt.clock() - frame.t <= 3):
-            raise blocked('HIF 开局：点击前画面失效，未提交 AP。')
+            raise ResumeBlocked('HIF 开局：点击前画面失效，未提交 AP。')
         try:
             confirmed_idol = verify_idol(frame) if verify_idol is not None else None
         except ValueError as error:
-            raise blocked(str(error)) from error
+            raise ResumeBlocked(str(error)) from error
         rt.checkpoint()
         if rt.screen.frame is not frame or not 0 <= rt.clock() - frame.t <= 3:
-            raise blocked('HIF 开局：复核后画面失效，未提交 AP。')
+            raise ResumeBlocked('HIF 开局：复核后画面失效，未提交 AP。')
         sent = True
-        return commit(x, y, price, confirmed_idol)
+        return commit(x, y, price, confirmed_idol, dispatch)
 
-    with _replace(rt.raw_device, 'tap', dispatch):
-        rt.device.tap(*point)
+    with opening.bind(charge=submit):
+        opening._charge(rt, point)
     if not sent:
-        raise blocked('HIF 开局：未获得开局回执，已停止。')
+        raise ResumeBlocked('HIF 开局：未获得开局回执，已停止。')
 
     # Hiro normally retaps after a short delay. That is never safe after a paid SDK call.
     clear = 0
@@ -212,33 +226,14 @@ def _package_start(rt, mode, name, formation, cost, memory, preflight, verify_id
         rt.sleep(.4)
         frame = _shot(rt)
         if opening.nav.find(frame, 'Produce.TextAPInsufficient') is not None or opening.nav.at_home(frame):
-            raise blocked('HIF 开局：已发送一次开始请求，出现体力提示或首页，未重复提交。')
+            raise ResumeBlocked('HIF 开局：已发送一次开始请求，出现体力提示或首页，未重复提交。')
         pending = (not frame.has_dialog and
                    (_unique_start(frame, name) is not None or opening.nav.find(frame, _INDICATOR) is not None))
         clear = 0 if pending else clear + 1
         if clear == 2:
             break
     else:
-        raise blocked('HIF 开局：已发送一次开始请求，未能确认转场，不再补点。请核对实际 AP 和存档。')
-    if name == _FINALS:
-        return True
-    # Keep Hiro's settings handling. Scope the extra skip taps to its own visible prompt,
-    # never an unrelated confirmation appearing during the transition.
-    skip = 'Produce.RadioTextSkipCommu'
-    chosen = False
-    deadline = rt.clock() + opening.START_SKIP_S
-    while rt.clock() < deadline:
-        frame, handled = rt.tick()
-        if handled is None and _unique_start(frame, _NORMAL) is None:
-            radio = opening.nav.find(frame, skip)
-            if radio is not None:
-                if not chosen:
-                    opening.nav.tap_match(rt, radio)
-                    chosen = True
-                elif (confirm := opening.nav.find(frame, 'Common.ButtonConfirmNoIcon')) is not None:
-                    opening.nav.tap_match(rt, confirm)
-                    break
-        rt.sleep(.3)
+        raise ResumeBlocked('HIF 开局：已发送一次开始请求，未能确认转场，不再补点。请核对实际 AP 和存档。')
 
 
 class HiroOpening:
@@ -249,74 +244,48 @@ class HiroOpening:
         self.starts = {}
 
     def enter(self, rt, mode, *, skin, difficulty=None, memory=(), formation=None, setup=None,
-              verify_idol=None, select_memory=None, before_start=None, package_mode=False):
-        opening = hiro_module('runtime.opening')
-        nav = hiro_module('runtime.nav')
-        blocked = hiro_module('runtime.loop').ResumeBlocked
-        point = rt.raw_device.tap
-        find, finals_button = nav.find, opening._finals_button
-        enter_produce = opening.enter_produce
-        charge_target = None
+               verify_idol=None, select_memory=None, before_start=None, package_mode=False):
+        context = getattr(rt.raw_device, 'context', None)
+
         if package_mode:
             if mode not in ('qualify', 'main') or not callable(before_start):
-                raise blocked('HIF 开局：缺少开局核验。')
+                raise ResumeBlocked('HIF 开局：缺少开局核验。')
             if mode in self.starts:
-                raise blocked('HIF 开局：本段已有开局请求，不会重复提交。')
+                raise ResumeBlocked('HIF 开局：本段已有开局请求，不会重复提交。')
             if mode == 'main' and (not isinstance(memory, (tuple, list)) or len(memory) != 3
                                    or not all(re.fullmatch('[0-9]{3,4}', str(value)) for value in memory)
                                    or (self.starts.get('qualify') or {}).get('sdk_success') is not True):
-                raise blocked('HIF 开局：缺少选拔开局回执或选拔回忆，未提交本战 AP。')
+                raise ResumeBlocked('HIF 开局：缺少选拔开局回执或选拔回忆，未提交本战 AP。')
             if type(self.costs.get(mode)) is not int or not 0 < self.costs[mode] <= 20:
-                raise blocked('HIF 开局：本段体力价格超出范围。')
+                raise ResumeBlocked('HIF 开局：本段体力价格超出范围。')
 
-        def enter_from_current(runtime, *, new, **kwargs):
-            if new and at_produce_scenario(runtime.screen.shot()):
-                return 'new'
-            return enter_produce(runtime, new=new, **kwargs)
-
-        def find_button(frame, name, **kwargs):
-            nonlocal charge_target
-            match = _unique_start(frame, name) if package_mode and name == _NORMAL else find(frame, name, **kwargs)
-            if match is not None and name == 'Produce.Step4.ButtonProduceStart':
-                charge_target = tuple(match.rect.center)
-            return match
-
-        def find_finals_button(frame):
-            nonlocal charge_target
-            charge_target = finals_button(frame)
-            return charge_target
-
-        def tap(x, y):
-            nonlocal charge_target
-            if package_mode and 230 <= x <= 490 and 1030 <= y <= 1140:
-                frame = rt.screen.frame
-                if frame is not None and any(_unique_start(frame, key) for key in (_NORMAL, _FINALS)):
-                    raise blocked('HIF 开局：未授权的开局页面点击，已停止。')
-            if (x, y) != charge_target:
-                return point(x, y)
+        def charge(x, y, *, dispatch):
             if package_mode:
-                raise blocked('HIF 开局：未核验的开始请求，已停止。')
+                raise ResumeBlocked('HIF 开局：未核验的开始请求，已停止。')
+            # The guarded device may have refreshed a stale frame. Recheck the
+            # actual button, price and selected identity on that same frame.
             current = rt.screen.frame
             finals = mode == 'main' and opening._finals_start(current)
-            match = None if finals else find(current, 'Produce.Step4.ButtonProduceStart')
-            target = finals_button(current) if finals else (tuple(match.rect.center) if match else None)
+            match = None if finals else opening.nav.find(current, 'Produce.Step4.ButtonProduceStart')
+            target = opening._finals_button(current) if finals else (tuple(match.rect.center) if match else None)
             if (x, y) != target:
-                raise blocked('The AP start button changed before dispatch')
+                raise ResumeBlocked('The AP start button changed before dispatch')
             if mode in self.starts:
-                raise blocked('The charged start was already submitted')
+                raise ResumeBlocked('The charged start was already submitted')
             try:
                 confirmed_idol = verify_idol(current) if verify_idol is not None else None
+                if mode == 'main' and memory:
+                    _check_memory_columns(current, memory, context)
                 quote = start_ap_quote(current, self.costs[mode])
                 if before_start is not None:
                     before_start()
             except ValueError as error:
-                raise blocked(str(error)) from error
-            return commit(x, y, quote, confirmed_idol)
+                raise ResumeBlocked(str(error)) from error
+            return commit(x, y, quote, confirmed_idol, dispatch)
 
-        def commit(x, y, quote, confirmed_idol):
-            nonlocal charge_target
+        def commit(x, y, quote, confirmed_idol, dispatch):
             if mode in self.starts:
-                raise blocked('The charged start was already submitted')
+                raise ResumeBlocked('The charged start was already submitted')
             frame = rt.screen.frame
             receipt = dict(quoted_ap=quote, sdk_success=None, job_id=None)
             if confirmed_idol is not None:
@@ -325,74 +294,71 @@ class HiroOpening:
             self.persist(self.starts)
             if package_mode:
                 rt.checkpoint()
-            if package_mode and (rt.screen.frame is not frame or not 0 <= rt.clock() - frame.t <= 3):
-                raise blocked('HIF 开局：保存记录后画面失效，未提交 AP。')
-            job = point(x, y)
-            if package_mode and (type(job) is not int or job <= 0):
-                raise blocked('HIF 开局：开始请求未获得有效回执，请核对实际进度。')
-            receipt.update(job_id=job, sdk_success=True)
+                if rt.screen.frame is not frame or not 0 <= rt.clock() - frame.t <= 3:
+                    raise ResumeBlocked('HIF 开局：保存记录后画面失效，未提交 AP。')
+            job_id = dispatch(x, y)
+            if type(job_id) is not int or job_id <= 0:
+                if package_mode:
+                    raise ResumeBlocked('HIF 开局：开始请求未获得有效回执，请核对实际进度。')
+                raise ResumeBlocked('培育开始动作已提交，未收到有效的 Maa 回执。')
+            receipt.update(job_id=job_id, sdk_success=True)
             self.persist(self.starts)
-            charge_target = None
-            return receipt['job_id']
-
-        def stop_refill(*args, **kwargs):
-            raise blocked('AP drink is disabled in the Produce task')
+            return job_id
 
         prepare = dict(formation or {}, idol=skin)
-        with ExitStack() as scope:
-            scope.enter_context(_replace(rt.raw_device, 'tap', tap))
-            scope.enter_context(_replace(nav, 'find', find_button))
-            scope.enter_context(_replace(opening, '_finals_button', find_finals_button))
+        refill = self.refill(mode) if callable(self.refill) else None
+        with opening.bind(charge=charge, refill=refill), ExitStack() as scope:
             if package_mode:
                 from .hif_preselect import set_start_item
 
-                original_checkbox = opening._set_checkbox
+                def check_plain_tap(x, y):
+                    # A fading Next button can expose Start at the same position.
+                    # Only _charge uses tap_with_receipt, after checking the quote.
+                    if 230 <= x <= 490 and 1030 <= y <= 1140:
+                        frame = rt.screen.frame
+                        if frame is not None and any(_unique_start(frame, key) for key in (_NORMAL, _FINALS)):
+                            raise ResumeBlocked('HIF 开局：未授权的开局页面点击，已停止。')
 
                 def checkbox(runtime, name, want):
                     if runtime is not rt:
-                        raise blocked('HIF 开局：本次任务发生变化。')
-                    return set_start_item(rt, mode, name, want, original_checkbox)
+                        raise ResumeBlocked('HIF 开局：本次任务发生变化。')
+                    return set_start_item(rt, mode, name, want, opening._set_checkbox)
 
-                def start_once(runtime, *, name=_NORMAL):
+                def start_once(runtime, *, name):
                     if runtime is not rt:
-                        raise blocked('HIF 开局：本次任务发生变化。')
-                    return _package_start(rt, mode, name, formation or {}, self.costs[mode], memory, before_start, verify_idol, commit)
+                        raise ResumeBlocked('HIF 开局：本次任务发生变化。')
+                    _package_start(rt, mode, name, formation or {}, self.costs[mode], memory,
+                                   before_start, verify_idol, commit)
 
-                scope.enter_context(_replace(opening, '_set_checkbox', checkbox))
-                scope.enter_context(_replace(opening, 'start', start_once))
-                scope.enter_context(_replace(opening, '_press_finals_start', lambda runtime: start_once(runtime, name=_FINALS)))
-            if mode in ('hajime', 'nia'):
-                scope.enter_context(_replace(opening, 'enter_produce', enter_from_current))
-            if mode == 'qualify' and 'main' not in self.costs:
-                choose_mode = opening.choose_mode
-
-                def choose_qualifier(runtime, segment, **kwargs):
-                    return choose_mode(runtime, segment, **dict(kwargs, extra_ap=0))
-
-                scope.enter_context(_replace(opening, 'choose_mode', choose_qualifier))
-            if not self.refill:
-                scope.enter_context(_replace(hiro_module('loop.ap_refill'), 'refill', stop_refill))
+                scope.enter_context(rt.device.check_plain_taps(check_plain_tap))
+                scope.enter_context(opening.bind(start_item=checkbox, checked_start=start_once))
             if setup is not None:
                 plan = scope.enter_context(setup(rt))
                 if plan is not None:
                     prepare = (dict(prepare, plan=plan) if mode == 'main'
                                else formation_opening_options(prepare, plan))
             if mode == 'main':
-                if select_memory is not None:
-                    check_main_memory = opening.check_main_memory
+                if select_memory is not None or (memory and context is not None):
+                    check_main_memory = opening.memory_check()
 
                     def choose_memory(runtime, expected):
-                        check_main_memory(runtime, expected)
-                        select_memory(runtime)
+                        # A complete column match already identifies the expected memory.
+                        # Do not open the selector just because whole-screen OCR clipped it.
+                        if (not expected or context is None or
+                                _memory_columns(runtime.screen.frame, expected, context) != tuple(map(int, expected))):
+                            check_main_memory(runtime, expected)
+                        if select_memory is not None:
+                            select_memory(runtime)
 
-                    scope.enter_context(_replace(opening, 'check_main_memory', choose_memory))
-                opening.new_produce(rt, mode, expect_memory=memory, **prepare)
-                if verify_idol is not None and mode not in self.starts:
-                    raise blocked('已有本战在培育中，请使用「继续存档」。')
+                    scope.enter_context(opening.bind(check_main_memory=choose_memory))
+                prepare['expect_memory'] = memory
             elif mode == 'qualify':
-                opening.new_produce(rt, mode, **prepare)
+                if 'main' not in self.costs:
+                    prepare['extra_ap'] = 0
             else:
-                hiro_module('runtime.' + ('hajime' if mode == 'hajime' else 'nia_sample')).new_produce(
-                    rt, difficulty, **prepare)
+                prepare['difficulty'] = difficulty
+            opening.new_produce(rt, mode, **prepare)
             if package_mode and (self.starts.get(mode) or {}).get('sdk_success') is not True:
-                raise blocked('HIF 开局：没有成功的开始回执，不进入育成操作。')
+                raise ResumeBlocked('HIF 开局：没有成功的开始回执，不进入育成操作。')
+            if mode == 'main' and verify_idol is not None and mode not in self.starts:
+                raise ResumeBlocked('已有本战在培育中，请使用「继续存档」。')

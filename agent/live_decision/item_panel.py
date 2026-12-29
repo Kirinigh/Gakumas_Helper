@@ -863,7 +863,17 @@ def read_explicit_item_counter(context,image,search_box, *, use_limit):
     if len(candidates)!=1:
         raise ValueError('explicit remaining-use badge is missing or ambiguous')
     box,digit=candidates[0]
-    rows=_inventory_ocr(context,digit,'LiveItemRemainingCounter',only_rec=True)
+    # A zero surrounded by the badge is sometimes read as 回. Give the
+    # original Maa reader the same crop when the first reader has no digit.
+    # Conflicting rows and out-of-range numbers still reach validation.
+    def counter_read(rows):
+        if len(rows) != 1:
+            return True
+        value = rows[0]
+        return (math.isfinite(value.score) and value.score >= .95
+                and re.fullmatch(r'0|[1-9][0-9]?', _normalize_status_text(value.text)) is not None)
+
+    rows=_inventory_ocr(context,digit,'LiveItemRemainingCounter',only_rec=True,accept=counter_read)
     if len(rows)!=1 or not math.isfinite(rows[0].score) or rows[0].score<.95:
         raise ValueError('item remaining-use digit is unresolved')
     text=_normalize_status_text(rows[0].text)

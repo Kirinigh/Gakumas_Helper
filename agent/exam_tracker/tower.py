@@ -1,7 +1,11 @@
 """Snapshot the Tower formation before shuffling, without consulting a device."""
 
+import sys
+import json
+import subprocess
 from copy import deepcopy
 from types import SimpleNamespace
+from pathlib import Path
 from collections import Counter
 
 _GIMMICK = "produce_exam_gimmick_effect_group_id"
@@ -130,7 +134,7 @@ def capture(host, native_session, request, observation, stage) -> dict:
 
 
 def prepare(document) -> dict | None:
-    """Resolve GE in the worker. Without its optional sources Replay stays public."""
+    """Resolve GE on the thread that owns the pinned Hiro catalogue."""
     from .evidence import tower_loadout
 
     try:
@@ -140,3 +144,32 @@ def prepare(document) -> dict | None:
     except ImportError:
         return None
     return tower_loadout(SimpleNamespace(setup=setup, document=document))
+
+
+def prepare_isolated(document, *, runner=None):
+    """Run the original checked_setup once per attempt, away from Maa's cached SQLite handle."""
+    script = Path(__file__).resolve()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    try:
+        result = (runner or subprocess.run)(
+            [sys.executable, "-I", "-B", "-X", "utf8", str(script)],
+            cwd=script.parents[2],
+            input=json.dumps(document, ensure_ascii=False, allow_nan=False).encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+            check=True,
+        )
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Drop the optional setup for this attempt. Retain the public replay
+        # without relaunching a failed catalogue lookup on every observation.
+        return None
+
+
+if __name__ == "__main__":
+    root = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(root), str(root / "agent")]
+    from agent.exam_tracker.tower import prepare as prepare_opening
+
+    json.dump(prepare_opening(json.load(sys.stdin)), sys.stdout, allow_nan=False)

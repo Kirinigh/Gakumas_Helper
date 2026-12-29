@@ -228,6 +228,17 @@
     },
     "attach": {}
   },
+  "ChallengeEngineConfig": {
+    "recognition": {
+      "type": "DirectHit",
+      "param": {}
+    },
+    "action": {
+      "type": "DoNothing",
+      "param": {}
+    },
+    "attach": {}
+  },
   "ChallengeSeasonConfig": {
     "recognition": {
       "type": "DirectHit",

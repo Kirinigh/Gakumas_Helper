@@ -1,0 +1,924 @@
+"""Adapt one observed exam at a time. Every UI operation goes back through its Maa owner."""
+
+import time
+from types import SimpleNamespace
+from collections import Counter
+from dataclasses import field, asdict, dataclass
+
+from agent.live_decision.live_core.session import TargetChanged
+
+from . import timing
+from .loop import Effect, ReturnToRoute
+from .events import emit
+from .memory import ExamJournal
+from .actions import ExamActions, selected_target, selection_changed
+from .dialogs import resolve_overlay, visible_drink_use, read_native_choice
+from .receipts import tap_intent, checked_job, drink_consumed, acknowledge_tap
+from ..exam_hud import battle_dialog_header, battle_choice_buttons
+from ..exam_hand import hiro_hand_click_box
+from ..exam_loop import ExamNoProgress
+from ..hif_upstream_ui import HIF_SKIP_RECOGNITION, upstream_drink_actions
+from ..high_score.contracts import ActionKind
+
+_ACTIONS = {'play': ActionKind.PLAY_CARD, 'drink': ActionKind.USE_DRINK, 'skip': ActionKind.END_TURN}
+
+
+def token_for(action):
+    if action.kind is ActionKind.END_TURN:
+        return 'skip'
+    if action.kind is ActionKind.PLAY_CARD:
+        return f'play:{action.source_slot}'
+    if action.kind is ActionKind.USE_DRINK:
+        return f'drink:{action.source_slot}'
+    return None
+
+
+def _center(box):
+    x, y, w, h = box
+    return int(x + w // 2), int(y + h // 2)
+
+
+@dataclass
+class TurnMemory:
+    """Only observations needed across turns; Rust and the policy own their states."""
+
+    exam: str
+    turn: int = 0
+    last_remaining: int | None = None
+    max_hp: int | None = None
+    max_hp_source: str | None = None
+    attr_permil: dict = field(default_factory=dict)
+    blocked: list = field(default_factory=list)
+
+    def observe_turn(self, remaining):
+        if remaining is None:
+            return
+        if self.last_remaining is None or remaining < self.last_remaining:
+            self.turn += 1
+            self.blocked.clear()
+        self.last_remaining = remaining
+
+    def block(self, token):
+        if token not in self.blocked:
+            self.blocked.append(token)
+
+    def set_max_hp(self, value, source):
+        if type(value) is int and value > 0:
+            self.max_hp, self.max_hp_source = value, source
+            return True
+        return False
+
+    def to_dict(self):
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**{k: data[k] for k in cls.__dataclass_fields__ if k in data})
+
+
+@dataclass
+class Attempt:
+    token: str
+    start: float
+    frame: object | None = None
+    observation: object | None = None
+    card_point: tuple | None = None
+    taps: list = field(default_factory=list)
+    phases: set = field(default_factory=set)
+    unavailable: bool = False
+    reason: str | None = None
+    receipts: list = field(default_factory=list)
+    sending: dict | None = None
+    layout: tuple | None = None
+    restored: bool = False
+    physical_slot: int | None = None
+    advised: bool = False
+
+    @property
+    def kind(self):
+        return _ACTIONS[self.token.split(':')[0]]
+
+    @property
+    def slot(self):
+        if self.physical_slot is not None:
+            return self.physical_slot
+        return int(self.token.split(':')[1])
+
+    @property
+    def confirmed(self):
+        return bool(self.phases & {'primary', 'drink-use', 'card-confirm', 'dialog-confirm'})
+
+
+class ExamPort:
+    """The stateful policy and screen recommendation use the same scheduler and inputs."""
+
+    def __init__(self, host, label, classify, session, initial, *, clock=time.monotonic, sleep=time.sleep):
+        self.host, self.label, self.classify = host, label, classify
+        self.clock, self.sleep = clock, sleep
+        self.actions = ExamActions(self, clock=clock, sleep=sleep)
+        self.session = session
+        self.journal = ExamJournal(session, label, host.log)
+        self.memory = self.journal.open(initial)
+        self.initial = initial
+        self.journal.panel(self.memory, getattr(host, 'opening_panel', None))
+        self.attempt = None
+        self.last_image = None
+        self.last_state = None
+        self.last_animation = float('-inf')
+        self.missed_token = None
+        self.same_misses = 0
+        self.first_frame = True
+        self._recovery_mark = None
+        self._recovery_count = 0
+        self._last_recovery = None
+        self._dismissed = None
+
+    def progress(self):
+        self.journal.progress()
+        self.missed_token = None
+        self.same_misses = 0
+
+    def log_record(self, event, **data):
+        self.host.log(dict(event=event, exam=self.label, **data))
+
+    @property
+    def pending(self):
+        return self.attempt is not None
+
+    def capture(self):
+        if self.host.context.tasker.stopping:
+            raise ExamNoProgress('maa_exam_stopped')
+        self.last_image = self._capture()
+        return self.last_image
+
+    def dialog_top(self, image):
+        header = battle_dialog_header(image)
+        return header[0] if header else (100 if battle_choice_buttons(image) is not None else None)
+
+    def drink_detail(self, image):
+        return visible_drink_use(self.host, image, upstream_drink_actions)
+
+    def _same_auxiliary(self, image, point):
+        kind = self.attempt.kind if self.attempt is not None else None
+        hit = resolve_overlay(self.host, image, kind=kind, slow=True)
+        if self._dismissed is not None:
+            return hit is not None and (hit.phase, hit.point, hit.reason) == self._dismissed
+        if point == timing.STAGE_POINT:
+            # A stale selection must not be confirmed or cancelled on a replacement hand.
+            return (hit is None and bool(self.selects(image)) and
+                    (not self.attempt or not self._selection_has_changed(image)))
+        return hit is not None and hit.point == point
+
+    def overlay(self, image, *, slow=False, hit=None):
+        attempt = self.attempt
+        if hit is None:
+            hit = resolve_overlay(self.host, image, kind=attempt.kind if attempt else None,
+                                  slow=slow, restoring=self.restoring)
+        if hit is None:
+            self._dismissed = None
+        else:
+            if hit.phase == 'communication':
+                if not self.communication(image):
+                    raise ReturnToRoute('comm_error', category='dialog')
+                return True
+            if hit.phase == 'date-change':
+                raise ReturnToRoute('date_change', category='date_change')
+            if hit.phase in ('auxiliary', 'detail-close', 'drink-cancel'):
+                if hit.phase == 'drink-cancel':
+                    if (not attempt or 'drink-open' not in attempt.phases or attempt.confirmed
+                            or not attempt.unavailable and self.clock() - attempt.start < timing.EFFECT_WAIT):
+                        return True
+                    attempt.unavailable = True
+                dismissal = hit.phase, hit.point, hit.reason
+                if hit.point and self._dismissed != dismissal:
+                    self._dismissed = dismissal
+                    if self.tap(*hit.point, phase='auxiliary') is None:
+                        # The guard may have changed the frame without sending an input.
+                        self._dismissed = None
+                return True
+            if hit.phase in ('dialog-confirm', 'drink-use'):
+                if attempt and hit.point and hit.phase not in attempt.phases:
+                    self.tap(*hit.point, phase=hit.phase)
+                return True
+            if hit.phase == 'covered' and hit.reason == 'resume':
+                raise ReturnToRoute('exam_left', page='resume', category='page_misjudged')
+        if ((hit is None and (slow or self.restoring)) or (
+                hit is not None and hit.phase == 'choice')) and self.choice(image, hit):
+            return True
+        if hit is not None:
+            # A covered battle is never animation. A result can itself be a dialog.
+            if hit.phase == 'covered':
+                self.ended(image)
+            return True
+        return False
+
+    def _check_selection(self, image):
+        """Only an unconfirmed first tap may be completed by a lingering SELECT."""
+        active = self.attempt
+        if (active is None or active.kind is not ActionKind.PLAY_CARD or active.card_point is None
+                or self.clock() - active.start < timing.SELECT_GRACE):
+            return False
+        marks = self.selects(image)
+        if not marks:
+            return False
+        if active.confirmed or not selected_target(marks, marks[0][0]):
+            # A previous confirmation can leave a marker behind during the animation.
+            return True
+        if self._selection_has_changed(image):
+            return False
+        x, y = marks[0]
+        self.sleep(timing.RECHECK_SELECTION)
+        current = self.capture()
+        if current is None or self.dialog_top(current) is not None:
+            return True
+        markers = self.selects(current)
+        if not selected_target(markers, x) or not any(abs(x - sx) <= 30 and abs(y - sy) <= 30
+                                                      for sx, sy in markers):
+            return True
+        if self._selection_has_changed(current):
+            return True
+        now = self.clock()
+        same = (self._recovery_mark is not None and abs(self._recovery_mark[0] - x) <= 30
+                and abs(self._recovery_mark[1] - y) <= 30 and now - self._last_recovery <= 30)
+        self._recovery_count = self._recovery_count + 1 if same else 1
+        self._last_recovery, self._recovery_mark = now, (x, y)
+        if abs(x - active.card_point[0]) <= timing.SELECT_DISTANCE and self._recovery_count <= 2:
+            self.tap(x, y - 110, phase='card-confirm')
+        else:
+            self.tap(*timing.STAGE_POINT, phase='auxiliary')
+            if self._recovery_count > 2:
+                active.unavailable = True
+                self._recovery_count = 0
+        return True
+
+    def _selection_has_changed(self, image):
+        if self.attempt.layout is not None:
+            return selection_changed(self.attempt.layout, self.signature(image), self.attempt.card_point)
+        return False
+
+    def _cancel_idle_selection(self, image):
+        """A covered hand without a pending action cannot authorize a play."""
+        marks = self.selects(image)
+        if not marks:
+            return False
+        self.sleep(timing.RECHECK_SELECTION)
+        current = self.capture()
+        if current is None or self.dialog_top(current) is not None:
+            return True
+        if any(abs(x - a) <= 30 and abs(y - b) <= 30
+               for a, b in self.selects(current) for x, y in marks):
+            self.tap(*timing.STAGE_POINT, phase='auxiliary')
+        return True
+
+    def animation(self, image):
+        if self._check_selection(image):
+            return
+        if (self.clock() - self.last_animation < timing.ANIMATION_GAP
+                or self.dialog_top(image) is not None or self.selects(image)):
+            return
+        if self._animate(image):
+            self.last_animation = self.clock()
+
+    def _new_turn(self, frame):
+        if self.first_frame:
+            self.first_frame = False
+            if (self.journal.restored and not self.pending and self.memory.last_remaining is not None
+                    and frame.remaining is not None and frame.remaining > self.memory.last_remaining):
+                self.memory = self.journal.restart(self.initial)
+                self.journal.panel(self.memory, getattr(self.host, 'opening_panel', None))
+
+    def _execute(self, frame, point):
+        attempt = self.attempt
+        assert attempt is not None
+        if attempt.kind is ActionKind.PLAY_CARD:
+            attempt.card_point = point
+            attempt.layout = self.signature(frame.img)
+            outcome = self.actions.play(frame.img, point)
+        elif attempt.kind is ActionKind.USE_DRINK:
+            outcome = self.actions.drink(frame.img, point)
+        else:
+            outcome = self.actions.skip(frame.img, point)
+        attempt.unavailable = outcome.unavailable
+        attempt.reason = outcome.reason
+        if not attempt.phases:
+            self._discard()
+            self.attempt = None
+            return False
+        return True
+
+    def _complete(self, outcome):
+        attempt = self.attempt
+        if attempt is None:
+            return outcome
+        if outcome is Effect.MISSED:
+            self.same_misses = self.same_misses + 1 if self.missed_token == attempt.token else 1
+            self.missed_token = attempt.token
+            if attempt.unavailable or self.same_misses >= 3:
+                if attempt.token == 'skip':
+                    raise ExamNoProgress('idol_road_repeated_skip_no_effect')
+                self.memory.block(attempt.token)
+        self.journal.record(attempt.observation, attempt.token, taps=attempt.taps,
+                            success=outcome is Effect.APPLIED, elapsed=self.clock() - attempt.start,
+                            reason=attempt.reason if outcome is not Effect.APPLIED else None,
+                            source='plugin' if attempt.advised else getattr(self, 'source', 'gkh'))
+        self.attempt = None
+        self.journal.save(self.memory, screen_pending=None)
+        return outcome
+
+    def finish(self):
+        if self.result is not None:
+            from .finals import note_exam
+            note_exam(self.host, self.label, self.last_state, self.memory, self.result)
+        self.journal.save(self.memory, finished=self.result is not None)
+
+
+class NativePort(ExamPort):
+    """Use the original DecisionBox, including a pending proposal restored by the route."""
+
+    def __init__(self, bridge, label, classify, session, *, max_stamina=None, **kwargs):
+        self.bridge, self.box = bridge, bridge.box
+        initial = TurnMemory(label)
+        initial.set_max_hp(max_stamina, 'tower_formation')
+        super().__init__(bridge.host, label, classify, session, initial, **kwargs)
+        if self.journal.screen_pending is not None:
+            # Only the screen reader owns this previous attempt and its receipts.
+            raise ExamNoProgress('screen_exam_resume_pending')
+        bridge.session = session
+        if self.box.pending_action is not None:
+            if not bridge.action_taps:
+                raise ExamNoProgress('maa_exam_restored_receipt_missing')
+            pending = bridge.resumed_panel
+            self.attempt = Attempt(token_for(self.box.pending_action), self.clock(),
+                                   phases={t['phase'] for t in pending['taps']})
+            if bridge.card_target is not None:
+                self.attempt.card_point = _center(bridge.card_target)
+            if not self.attempt.confirmed and self.attempt.kind is ActionKind.USE_DRINK:
+                bridge.no_effect = True
+
+    @property
+    def restoring(self):
+        return self.bridge.resumed_panel is not None
+
+    @property
+    def result(self):
+        return self.bridge.settlement
+
+    def _capture(self):
+        return self.host.capture()
+
+    def recognize(self, image):
+        return self.bridge.recognize(image)
+
+    def usable(self, frame):
+        return frame.screen is not None
+
+    def signature(self, image):
+        return self.bridge.signature(image)
+
+    def selects(self, image):
+        return self.bridge.selects(image)
+
+    def communication(self, image):
+        return self.bridge.communication(image)
+
+    def choice(self, image, hit):
+        if (self.attempt is None or self.bridge.feedback is None or
+                (self.attempt.kind is ActionKind.USE_DRINK and 'drink-use' not in self.attempt.phases)):
+            return False
+        # The effect owns any further selections. It journals its own sub-jobs.
+        return read_native_choice(self, image, hit)
+
+    def _animate(self, image):
+        if self.attempt is not None:
+            # A ranked finish banner is an observed departure from the hand.
+            # An unread hand or a still-pending job alone cannot prove this.
+            if (self.box.request.state.turns_remaining in (0, 1)
+                    and self.attempt.confirmed and self.host.finished_rank_banner(image)):
+                return self.host.advance_exam_animation(image, ranking=True)
+            return False
+        if self.bridge.card_rejected or self.bridge.reconciling:
+            return False
+        return self.host.advance_exam_animation(image)
+
+    def _selection_has_changed(self, image):
+        screen = self.recognize(image).screen
+        if screen is not None:
+            observed = screen.observation
+            target = getattr(self.attempt.frame, 'screen', None)
+            before = (target or self.host.live_screen).observation
+            if observed.turns != before.turns or (
+                    len(observed.hand) == len(before.hand) and observed.hand != before.hand):
+                return True
+        return super()._selection_has_changed(image)
+
+    def tap(self, x, y, *, phase):
+        bridge = self.bridge
+        active = self.attempt
+        if phase == 'auxiliary':
+            return bridge.tap(x, y, phase=phase, revalidate=lambda img: self._same_auxiliary(img, (x, y)))
+        if active is None:
+            return None
+        if phase in ('card-confirm', 'drink-use', 'dialog-confirm', 'primary') and phase in active.phases:
+            return None
+        if phase == 'card-open' and self.last_image is not active.frame.img:
+            box = self.host.retry_selection_target(self.last_image, active.frame.screen, active.slot)
+            if box is None:
+                return None
+            current = _center(hiro_hand_click_box(self.last_image, box))
+            if current != active.card_point:
+                # The host will bind the new slot on its next observation.
+                return None
+            x, y = current
+        point = bridge.submit_tap((x, y), phase,
+                                  same_hand=(lambda img: not self._selection_has_changed(img))
+                                  if phase == 'card-confirm' else None)
+        if point is None:
+            return None
+        checked_job(bridge.last_job)
+        active.phases.add(phase)
+        active.taps.append(point)
+        if phase == 'card-confirm':
+            bridge.confirm(bridge.card_target)
+        return bridge.last_job
+
+    def _discard(self):
+        self.bridge.not_executed(self.attempt.token, self.attempt.reason or 'target unavailable')
+
+    def dispatch(self, frame, *, force_skip):
+        bridge = self.bridge
+        if getattr(getattr(self.host, 'native_session', None), 'from_checkpoint', False):
+            self.first_frame = False
+        self._new_turn(frame)
+        turn = getattr(self.box.request.state, 'turn', None)
+        if turn is not None:
+            if turn != self.memory.turn:
+                self.memory.blocked.clear()
+            self.memory.turn, self.memory.last_remaining = turn, frame.remaining
+        else:
+            self.memory.observe_turn(frame.remaining)
+        state, _ = bridge.read(frame, self.memory)
+        if state is None:
+            return False
+        self.last_state = state
+        request = self.box.request
+        legal = tuple(state.candidates.values())
+        pick = None
+        if force_skip and 'skip' in state.candidates:
+            from agent.route.chinai77 import current_campaign
+
+            if getattr(advisor := current_campaign(), 'strict', False):
+                advisor.blocked('exam', '连续无进展，未替 ChinAI 强制跳过')
+            action = state.candidates['skip']
+            self.box.bind_host_action(request, action, legal)
+        else:
+            advisor = getattr(self.box, 'advisor', None)
+            if advisor is not None:
+                from .advisor_view import native_view
+
+                keys = tuple(state.candidates)
+                exam = getattr(getattr(self.host, 'native_session', None), 'exam', None) or {}
+                pick = advisor.decide(self.label, keys, lambda: native_view(
+                    frame.screen, self.host.native_rules, keys), produce=exam.get('produce'))
+            if pick is None:
+                action = self.box.choose(request, legal)
+            else:
+                action = legal[pick]
+                self.box.bind_host_action(request, action, legal)
+        key = token_for(action)
+        emit(bridge, 'decision', request, action)
+        self.attempt = Attempt(key, self.clock(), frame, bridge.last_observation, advised=pick is not None)
+        bridge.last_job = None
+        # Rebind while the original owner still holds this action. Detect layout
+        # changes before dispatch rather than trusting the model's slot number.
+        image = self.capture()
+        point = None
+        if image is not None and self.dialog_top(image) is None:
+            if action.kind is ActionKind.PLAY_CARD:
+                target = self.host.current_card_target(image, self.host.live_screen, action.source_slot)
+                if target is not None:
+                    fresh, slot, box = target
+                    frame = bridge.recognized_frame(image, fresh)
+                    bridge.frame = self.attempt.frame = frame
+                    self.attempt.physical_slot = slot
+                    bridge.card_target = tuple(box)
+                    point = _center(hiro_hand_click_box(image, box))
+                    emit(bridge, 'target', action, slot, fresh)
+            elif action.kind is ActionKind.USE_DRINK:
+                point = self.host.current_drink_target(image, action, request.state.turns_remaining)
+            else:
+                target = self.host.current_skip(image, request.state.turns_remaining)
+                if target is not None:
+                    point = _center(target)
+        if point is None:
+            self._discard()
+            self.attempt = None
+            return False
+        bridge.executing = True
+        try:
+            sent = self._execute(frame if action.kind is ActionKind.PLAY_CARD else self.recognize(image), point)
+        finally:
+            bridge.executing = False
+        if sent:
+            bridge.waiting_since = self.clock()
+            bridge.no_effect = self.attempt.unavailable
+            if bridge.feedback is None:
+                bridge.feedback = self.host.action_feedback(request, action, hiro_ui=True)
+            self.attempt.start = self.clock()
+        return sent
+
+    def reconcile(self, frame):
+        bridge = self.bridge
+        action = self.box.pending_action
+        active = self.attempt
+        elapsed = self.clock() - active.start
+        request = self.box.request
+        waiting = elapsed >= timing.EFFECT_WAIT
+        if (active.kind is ActionKind.PLAY_CARD and not active.confirmed
+                and self._check_selection(frame.img)):
+            return Effect.WAIT
+        if (getattr(frame, 'screen', None) is not None and
+                frame.screen.observation.frame_id == request.snapshot_id):
+            return Effect.WAIT
+        if bridge.reconcile(frame, allow_miss=waiting or active.unavailable):
+            if bridge.action_applied or bridge.settlement is not None:
+                self._save_current()
+                return self._complete(Effect.APPLIED)
+            emit(bridge, 'reread', request)
+            self._save_current()
+            return self._complete(Effect.MISSED)
+        if (waiting and action.kind is ActionKind.END_TURN and not bridge.dialog_confirmation_sent
+                and self.host.same_live(frame.screen, self.host.live_screen)
+                and frame.screen.observation.frame_id != request.snapshot_id
+                and self.host.current_skip(frame.img, request.state.turns_remaining) is not None):
+            # A positive input job and an unchanged, playable turn are different facts.
+            # Only a real new observation can release the attempt. No direct SKIP retry.
+            rebound = self.host.reobserve_no_effect(request, action, frame.screen)
+            if rebound is not None:
+                self.box.reobserve_unsubmitted(request, action, rebound.request)
+                emit(bridge, 'reread', request)
+                bridge.reset_after_feedback()
+                self._save_current()
+                return self._complete(Effect.MISSED)
+        return Effect.WAIT
+
+    def _save_current(self):
+        if self.result is None and self.box.pending_action is None:
+            save = getattr(self.host, 'save_committed_exam', None)
+            if save is not None:
+                save(self.box.request, self.host.live_screen.observation)
+
+    def ended(self, image):
+        if not self.bridge.ended(image):
+            return False
+        if self.attempt is not None:
+            self._complete(Effect.APPLIED if self.box.final_score is not None else Effect.REREAD)
+        return True
+
+    def finish(self):
+        if self.result is None or self.result.score is None:
+            self.box.close()
+        super().finish()
+
+
+class ScreenPort(ExamPort):
+    """A screen-only exam uses the same actions and the same dispatch lifecycle."""
+
+    def __init__(self, host, label, classify, session, reader, device, read_result, *,
+                 guard, communication, source, retry=False, **kwargs):
+        from .visible_moves import VisibleMoves
+        from ..high_score.policy_factory import exam_advisor_for
+
+        self.reader, self.device, self.read_result = reader, device, read_result
+        self.advisor = exam_advisor_for(source, 'screen')
+        self.guard, self.communication_handler = guard, communication
+        self.source = source
+        self.result = None
+        self.waiting_for_retry = retry
+        self.restoring = False
+        self._current = None
+        reader.session = session
+        super().__init__(host, label, classify, session, reader.new_memory(label), **kwargs)
+        self.moves = VisibleMoves(self, self.tap)
+        self._restore_attempt()
+
+    def _restore_attempt(self):
+        saved = self.journal.screen_pending
+        if self.attempt is not None or not saved or self.moves.independent:
+            return
+        if saved.get('sending') is not None or (saved.get('moves') or {}).get('sending') is not None:
+            raise ExamNoProgress('screen_exam_unconfirmed_dispatch')
+        if saved['token'] is None:
+            self.moves.restore(saved['moves'])
+            self.restoring = True
+            return
+        signature = saved['signature']
+        self.attempt = Attempt(saved['token'], self.clock(),
+                               SimpleNamespace(signature=signature, remaining=signature[0]),
+                               phases=set(saved['phases']), receipts=saved['receipts'], taps=saved['taps'],
+                               reason=saved['reason'], unavailable=saved['unavailable'], layout=saved.get('layout'),
+                               card_point=saved['card_point'], restored=True)
+        if saved.get('moves') is not None:
+            self.moves.restore(saved['moves'])
+        self.waiting_for_retry = False
+        self.restoring = True
+        self.first_frame = False
+
+    def save_screen_pending(self):
+        if self.journal.path is None:
+            return
+        from .screen_receipt import snapshot
+
+        self.journal.save(self.memory, screen_pending=snapshot(self.attempt, moves=self.moves.snapshot()))
+
+    @property
+    def frame_id(self):
+        return f'screen-{self.device.sequence}'
+
+    @property
+    def position_owner(self):
+        return getattr(self.host, 'position_owner', None) or self.journal.run
+
+    def log(self, event):
+        self.host.log(event)
+
+    def ocr(self, *args, **kw):
+        return self.host.ocr(*args, **kw)
+
+    @property
+    def context(self):
+        return self.host.context
+
+    def _capture(self):
+        self._restore_attempt()
+        image = self.device.screenshot()
+        self.host.check_tower_date(image)
+        return image
+
+    def recognize(self, image):
+        if self._current is None or self._current.img is not image:
+            self._current = self.reader.frame(image)
+        return self._current
+
+    def signature(self, image):
+        return self.reader.signature(image)
+
+    def selects(self, image):
+        return self.reader.selects(image)
+
+    def usable(self, frame):
+        usable = self.reader.usable(frame)
+        if usable:
+            self.waiting_for_retry = False
+            self._leave_independent_choice()
+        return usable
+
+    def _leave_independent_choice(self):
+        # A transient cover or an unread frame is not proof the panel closed.
+        if self.attempt is None and self.moves.independent:
+            self.moves.finish()
+            self.journal.save(self.memory, screen_pending=None)
+            self.restoring = False
+
+    def communication(self, image):
+        return self.communication_handler(self, image)
+
+    def choice(self, image, hit):
+        active = self.attempt
+        triggered = active is not None and (
+            active.kind is ActionKind.USE_DRINK and 'drink-use' in active.phases
+            or active.kind is ActionKind.PLAY_CARD and active.confirmed)
+        return self.moves.handle(image, from_action=triggered)
+
+    def click(self, point, *, purpose):
+        return self.tap(*point, phase='auxiliary')
+
+    def tap(self, x, y, *, phase):
+        attempt = self.attempt
+        if phase in ('card-confirm', 'drink-use', 'dialog-confirm', 'primary') and (
+                attempt is None or phase in attempt.phases):
+            return None
+        if phase == 'drink-open':
+            target = self.reader.drink_point(self.recognize(self.last_image), attempt.slot)
+            if target is None:
+                return None
+            x, y = target
+        if phase == 'card-open' and self.last_image is not attempt.frame.img:
+            target = self._point(self.recognize(self.last_image), attempt.token, initial=attempt.frame)
+            if target != attempt.card_point:
+                return None
+        guarded = self.guard(self.last_image, (x, y))
+        if guarded is not None and guarded is not self.last_image:
+            self.last_image = guarded
+            valid = self._same_target(guarded, (x, y), phase)
+            if phase in ('preview-move-choice', 'select-move-choice', 'confirm-move-choice', 'confirm-move-limit'):
+                if not valid:
+                    raise TargetChanged(phase)
+                self.moves.before_dispatch(self.frame_id)
+            if not valid:
+                return None
+        primary = attempt is not None and phase in (
+            'card-open', 'card-confirm', 'drink-open', 'drink-use', 'primary', 'dialog-confirm')
+        if primary:
+            if attempt.sending is not None:
+                raise ExamNoProgress('screen_exam_unconfirmed_dispatch')
+            attempt.sending = tap_intent(phase=phase, frame=self.frame_id, point=(x, y), purpose=attempt.token,
+                                         run=self.position_owner)
+            self.save_screen_pending()
+        prior = self.device.last_dispatch
+        self.device.tap(x, y)
+        receipt = self.device.last_dispatch
+        if receipt is None or receipt is prior or receipt.status != 'succeeded':
+            raise ExamNoProgress('maa_exam_receipt_missing')
+        job = checked_job(receipt.receipt_id)
+        if primary:
+            attempt.receipts.append(acknowledge_tap(attempt.sending, job, attempt.receipts))
+            attempt.sending = None
+            attempt.taps.append((x, y))
+            attempt.phases.add(phase)
+            self.save_screen_pending()
+        return job
+
+    def _same_target(self, image, point, phase):
+        if phase == 'auxiliary':
+            return self._same_auxiliary(image, point)
+        kind = self.attempt.kind if self.attempt else None
+        hit = resolve_overlay(self.host, image, kind=kind, restoring=phase in ('drink-use', 'dialog-confirm'))
+        if phase == 'animation':
+            return hit is None and not self.selects(image) and self._is_animation(image)
+        if phase in ('card-open', 'drink-open', 'primary', 'card-confirm') and hit is not None:
+            return False
+        if phase in ('card-open', 'drink-open', 'primary'):
+            return self._point(self.recognize(image), self.attempt.token, initial=self.attempt.frame) == point
+        if phase == 'card-confirm':
+            return not self._selection_has_changed(image) and selected_target(self.selects(image), point[0])
+        if phase in ('drink-use', 'dialog-confirm'):
+            return bool(hit and hit.phase == phase and hit.point == point)
+        # The movement code owns its physical grid. A refreshed frame must
+        # still show the same uncommitted movement context.
+        if phase == 'confirm-move-limit' and (hit is None or (hit.phase, hit.reason) == ('covered', 'dialog')):
+            return self.moves.same_target(image, point, phase)
+        return bool(hit and hit.phase == 'choice' and self.moves.same_target(image, point, phase))
+
+    def _is_animation(self, image):
+        if self.waiting_for_retry or self.pending:
+            return False
+        node = self.host.context.run_recognition
+        health = node('ProduceRecognitionHealthFlag', image)
+        if not getattr(health, 'hit', False):
+            return False
+        name = 'ProduceRecognitionSkipRound'
+        if getattr(node(name, image, pipeline_override={name: HIF_SKIP_RECOGNITION}), 'hit', False):
+            return False
+        return True
+
+    def _animate(self, image):
+        return self._is_animation(image) and self.tap(*timing.STAGE_POINT, phase='animation') is not None
+
+    def _point(self, frame, token, *, initial):
+        if frame.remaining is None or initial.remaining != frame.remaining:
+            return None
+        if token == 'skip':
+            name = 'ProduceRecognitionSkipRound'
+            hit = self.host.context.run_recognition(name, frame.img, pipeline_override={name: HIF_SKIP_RECOGNITION})
+            return _center(hit.best_result.box) if getattr(hit, 'hit', False) else None
+        slot = self.reader.physical_slot(frame, token)
+        if slot is None:
+            return None
+        if token.startswith('drink:'):
+            return self.reader.drink_point(frame, slot)
+        if (len(frame.cards) != len(initial.cards) or not frame.cards[slot]
+                or initial.signature[3][slot][0] != frame.signature[3][slot][0]):
+            return None
+        return tuple(map(int, frame.cards[slot].rect.center))
+
+    def _discard(self):
+        # The next read discards the unsubmitted screen proposal.
+        self.host.log(dict(event='exam_target_changed', exam=self.label, token=self.attempt.token))
+        if self.advisor is not None:
+            self.advisor.resolve(False)
+        self.moves.finish()
+
+    def dispatch(self, frame, *, force_skip):
+        self._new_turn(frame)
+        prior = getattr(self.session, 'last', None)
+        advisor = self.advisor if not force_skip else None
+        token = (self.reader.decide(frame, self.memory) if advisor is None
+                 else self.reader.decide(frame, self.memory, advisor=advisor))
+        if token is None:
+            if advisor is not None:
+                advisor.resolve(False)
+            if self.reader.last_state is None and frame.raw.get('hand_layout') in ('partial', 'shifted'):
+                self._cancel_idle_selection(frame.img)
+            return False
+        self.last_state = self.reader.last_state
+        observed = getattr(self.session, 'last', None)
+        image = self.capture()
+        if image is None or self.dialog_top(image) is not None:
+            if advisor is not None:
+                advisor.resolve(False)
+            return False
+        current = self.recognize(image)
+        if force_skip:
+            token = 'skip'
+        point = self._point(current, token, initial=frame)
+        if point is None:
+            if advisor is not None:
+                advisor.resolve(False)
+            return False
+        self.attempt = Attempt(token, self.clock(), current, observed if observed is not prior else None,
+                               advised=advisor is not None and advisor.pending is not None)
+        self.moves.remember(self.last_state, token)
+        if not self._execute(current, point):
+            return False
+        self.attempt.start = self.clock()
+        self.save_screen_pending()
+        return True
+
+    def _complete(self, outcome):
+        # The existing no-progress path may stop on the third verified miss.
+        # Resolve that negative result once before it raises. Keep APPLIED
+        # behind the host's successful journal write.
+        if outcome is Effect.MISSED and self.advisor is not None:
+            self.advisor.resolve(False)
+        result = super()._complete(outcome)
+        if self.advisor is not None and outcome is not Effect.MISSED:
+            self.advisor.resolve(True if outcome is Effect.APPLIED else None)
+        self.restoring = False
+        self.moves.finish()
+        return result
+
+    def finish(self):
+        if self.advisor is not None:
+            self.advisor.finish(getattr(self.result, 'score', None))
+        super().finish()
+
+    def _selection_has_changed(self, image):
+        before = self.attempt.frame.signature
+        current = self.recognize(image).signature
+        if current[0] is not None and current[0] != before[0]:
+            return True
+        slot = self.attempt.slot
+        if slot < len(current[3]) == len(before[3]):
+            a, b = before[3][slot][0], current[3][slot][0]
+            if a and b and a != b:
+                return True
+        return super()._selection_has_changed(image)
+
+    def _accept(self):
+        action = self.attempt
+        if action.restored:
+            # No policy proposal survives a process restart. Only the verified
+            # physical action can be settled; the next frame reconstructs the hand.
+            self.log_record('exam_recovered_action', token=action.token)
+        elif action.token == 'skip':
+            self.memory.record_skip()
+        else:
+            self.reader.commit(self.memory, action.token)
+        return self._complete(Effect.APPLIED)
+
+    def reconcile(self, frame):
+        attempt = self.attempt
+        before = attempt.frame
+        prior, actual = before.signature, frame.signature
+        changed_turn = before.remaining != frame.remaining
+        if attempt.kind is ActionKind.USE_DRINK:
+            effect = 'drink-use' in attempt.phases and drink_consumed(prior[4], actual[4], attempt.slot)
+        elif attempt.kind is ActionKind.PLAY_CARD:
+            # A hand change alone on an automatic turn end cannot prove that
+            # an unconfirmed first tap played the card.
+            source = prior[3][attempt.slot][0]
+            removed = False
+            if source and all(name for name, _ in (*prior[3], *actual[3])):
+                missing = Counter(name for name, _ in prior[3]) - Counter(name for name, _ in actual[3])
+                removed = missing == {source: 1}
+            elif source is None and attempt.confirmed and len(actual[3]) + 1 == len(prior[3]):
+                # Game recommendation does not require a card catalog. Keep
+                # the ordered survivors when the selected title is unavailable.
+                removed = actual[3] == prior[3][:attempt.slot] + prior[3][attempt.slot + 1:]
+            effect = (changed_turn and attempt.confirmed) or (not changed_turn and removed)
+        else:
+            effect = changed_turn
+        if effect:
+            return self._accept()
+        if changed_turn:
+            return self._complete(Effect.REREAD)
+        if not attempt.confirmed and self._check_selection(frame.img):
+            return Effect.WAIT
+        if (attempt.unavailable or self.clock() - attempt.start >= timing.EFFECT_WAIT) and prior == actual:
+            if not attempt.confirmed or (attempt.kind is ActionKind.END_TURN and 'dialog-confirm' not in attempt.phases):
+                return self._complete(Effect.MISSED)
+        return Effect.WAIT
+
+    def ended(self, image):
+        if self.waiting_for_retry:
+            return False
+        if self.result is None:
+            self.result = self.read_result(image)
+            if self.result is not None:
+                self._leave_independent_choice()
+            if self.result is not None and self.attempt is not None:
+                if self.attempt.confirmed:
+                    self._accept()
+                else:
+                    self._complete(Effect.REREAD)
+        return self.result is not None

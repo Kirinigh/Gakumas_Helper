@@ -95,6 +95,10 @@ class ExamProvider91:
         _check(observation['legal'] and all(map(_action, observation['legal'])), 'unbound_legal_action')
         # The native host projected all zones into UIObs before this call.
         position = {k: observation[k] for k in _FIELDS if k in observation}
+        if 'played' in observation:
+            # Only the public faces from this turn, never actor IDs or the native log.
+            position['played'] = [{k: card[k] for k in ('id', 'u', 'c', 'g') if k in card}
+                                  for card in observation['played']]
         return _search_result(self._rpc('search', position), position)
 
     def select_cards(self, menu):

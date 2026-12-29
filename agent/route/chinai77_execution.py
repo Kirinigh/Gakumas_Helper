@@ -1,12 +1,16 @@
-"""Bind menu proposals to Hiro's existing HIF actuators and actual receipts."""
+"""Bind ChinAI proposals to a single GKH production visit and its actual receipts."""
 from __future__ import annotations
 
 import re
-from contextlib import ExitStack, contextmanager
-from dataclasses import replace
+from contextlib import contextmanager
+from dataclasses import replace, dataclass
 
+from agent.production import contracts
+from agent.route.chinai77 import shelf_scope, current_campaign
+from agent.production.vision import digits
+from agent.production.devices import active
 from agent.route.chinai77_policy import PROFILE
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.live_decision.live_core.chinai import menu_action, guidance_offer
 
 _INTERVAL_EXEC = (501, 1160)  # miyu HIF customization dialog, not the on-campus page
 
@@ -21,7 +25,7 @@ def receipt_events(page, action, produce, observed, *, seq):
     events = list(observed)
 
     def add(name, **facts):
-        events.append(hiro_module('loop.events').Event(
+        events.append(contracts.Event(
             seq=seq, kind=name, origin='action', basis='observe_only', ref={'decision_seq': seq},
             args={k: v for k, v in facts.items() if v is not None}))
 
@@ -46,7 +50,9 @@ def receipt_events(page, action, produce, observed, *, seq):
         # This cell replaces one card. It must never also add a SHOP_BUY
         # card, even if an upstream reader includes changes in its shelf.
         events = [e for e in events if e.kind not in ('SHOP_BUY', 'CARD_CHANGE', 'ROUND_INTERVAL_BUY')]
-        actual = hiro_module('produce.card_ops').LAST_CHANGED or {}
+        from agent.production.produce import card_ops
+
+        actual = card_ops.LAST_CHANGED or {}
         if actual.get('card_id') != args['remove_card_id'] or type(actual.get('upgrade')) is not int:
             add('UNMODELED_CHANGE', field='produce.deck')
             return events
@@ -93,23 +99,27 @@ def record_actual(session, obs, decision, execution):
     """Account for the real shop exit and confirmed partial guidance without replaying any tap."""
     if not decision or decision.plugin != PROFILE or not execution:
         return decision
-    kinds = hiro_module('contracts').ActionKind
+    kinds = contracts.ActionKind
     action = decision.action
     if execution.action.kind is kinds.SHOP_END and action.kind is not kinds.SHOP_END:
         # Hiro can force a shop exit on its last iteration.
         return replace(decision, action=execution.action, reason='Hiro 结束本次商店访问')
     if action.kind is kinds.INTERVAL_BUY and action.args.get('service') == 'change' and not execution.ok:
-        if (hiro_module('produce.card_ops').LAST_CHANGED
-                or list(hiro_module('produce.shop').CONFIRM_TAP) in execution.taps):
-            session.emit(hiro_module('loop.events').Event(
+        from agent.production.produce import shop, card_ops
+
+        if card_ops.LAST_CHANGED or list(shop.CONFIRM_TAP) in execution.taps:
+            session.emit(contracts.Event(
                 seq=obs.seq, kind='UNMODELED_CHANGE', origin='action', args={'field': 'produce.deck'},
                 note='轮间交换确认已派发，等待实际牌组'))
         return decision
-    if (action.kind is kinds.INTERVAL_BUY and action.args.get('service') == 'customize'
-            and not execution.ok and _customization_submitted(hiro_module('produce.special_guidance'), execution.taps)):
+    if action.kind is kinds.INTERVAL_BUY and action.args.get('service') == 'customize' and not execution.ok:
+        from agent.production.produce import special_guidance
+
+        if not _customization_submitted(special_guidance, execution.taps):
+            return decision
         # Let Hiro record every tap and reread the shelf. The game may have
         # already billed this purchase even when the counter was unreadable.
-        session.emit(hiro_module('loop.events').Event(
+        session.emit(contracts.Event(
             seq=obs.seq, kind='UNMODELED_CHANGE', origin='action', args={'field': 'produce.deck'},
             note='轮间定制已派发，剩余次数未核实'))
         return decision
@@ -128,110 +138,191 @@ def record_actual(session, obs, decision, execution):
     return decision
 
 
-@contextmanager
-def full_bar_choices(core, advisor):
-    """Use the same SELECT_DRINK observation before and after the limit badge appears."""
-    from agent.route.hiro_cultivation import _replace
+@dataclass
+class _PendingSwap:
+    action: contracts.Action
+    held: list
+    result: contracts.ExecutionResult | None = None
 
-    drinks = hiro_module('brain.drinks')
-    choose, decide = drinks.best_incoming, core.deciders.decide
-    strict = getattr(advisor, 'strict', False)
-    proposal = decline = swap_result = None
 
-    def offer(state, n, can_skip):
-        if strict and getattr(core.s, 'img', None) is not None:
-            # Both full-rack paths call the policy directly, before the ordinary
-            # decider could reconcile the current menu with the previous reward.
-            from .chinai77_menu_review import review_menu
+def _drink_offer(core, advisor, state, count, can_skip):
+    from agent.production.brain.deciders import _invalid_decision
 
-            state = review_menu(core, advisor, 'SELECT_DRINK', state)
-        return advisor.produce_decide(
-            'SELECT_DRINK', state, n, {'chinai_full_bar': True, 'can_skip': can_skip},
-            context=None, invalid=hiro_module('brain.deciders')._invalid_decision,
-            mode='hif', idol=getattr(core.profile, 'idol_id', None))
+    if advisor.strict and getattr(core.s, 'img', None) is not None:
+        # Both full-rack paths call the policy directly, before the ordinary
+        # decider could reconcile the current menu with the previous reward.
+        from .chinai77_menu_review import review_menu
 
-    def overflow(state, decision):
-        # Keep Hiro's one-use 報酬スキップ confirmation bookkeeping.
-        with _replace(core.deciders, '_drink_overflow', lambda _: decision):
-            return core.deciders.drink_overflow(state)
+        state = review_menu(core, advisor, 'SELECT_DRINK', state)
+    return advisor.produce_decide(
+        'SELECT_DRINK', state, count, {'chinai_full_bar': True, 'can_skip': can_skip},
+        context=None, invalid=_invalid_decision, mode='hif', idol=getattr(core.profile, 'idol_id', None))
 
-    def incoming(candidates, held, stage, capacity, **kw):
-        nonlocal proposal, decline
-        proposal = decline = None
-        state = core.s.state
+
+class ChinaiPages:
+    """Campaign-specific hooks. The ordinary HIF flow owns observation and each receipt."""
+
+    _pending_drink = None
+
+    def _incoming(self, state):
+        advisor = current_campaign()
+        if advisor is None:
+            return super()._incoming(state)
         fields = state.page_fields
-        if (candidates and candidates == fields.get('candidates') and fields.get('full')
-                and held and len(held) == capacity and held == fields.get('held')):
-            proposal, decline = offer(state, len(candidates), True)
+        offers = [row for row in fields.get('candidates') or () if row.get('drink_id')]
+        held = fields.get('held')
+        capacity = (state.produce or {}).get('drink_capacity') or max(3, len(held or ()))
+        decline = None
+        if offers and offers == fields.get('candidates') and fields.get('full') and held and len(held) == capacity:
+            proposal, decline = _drink_offer(self, advisor, state, len(offers), True)
             if proposal is not None:
                 index = proposal.action.args.get('pick_index')
-                return candidates[index] if index is not None else None
-        if strict:
+                best = offers[index] if index is not None else None
+                view = replace(state, page_fields=dict(incoming=best, held=held)) if best else state
+                return self.deciders.drink_overflow(view, decision=proposal), best, offers
+        if advisor.strict:
             return advisor.blocked('SELECT_DRINK', decline or '满栏换瓶的候选或持有槽未读全')
-        return choose(candidates, held, stage, capacity, **kw)
+        if state.page.name != 'SELECT_DRINK':
+            return super()._incoming(state)
+        from agent.production.brain import plugin_gate
 
-    def discard(page, state, **kw):
-        if strict and page == 'SELECT_DRINK':
-            # Before a candidate is selected, a full rack can show the ordinary
-            # 受け取る button without the red 所持上限 label. Use the actual
-            # capacity and the current slots instead of tapping the grey button.
-            held = state.page_fields.get('held')
-            if held and len(held) == (state.produce or {}).get('drink_capacity'):
-                choice, why = offer(state, kw.get('n_options'), kw.get('can_skip'))
-                if choice is None:
-                    return advisor.blocked(page, why or '满栏换瓶缺少 ChinAI 决策')
-                choice = overflow(state, choice)
-                if choice.action.args['receive']:
-                    # Dispatch only at Hiro's _act boundary. The ordinary
-                    # handler still owns the observation and single receipt.
-                    def swap(commit, action, **options):
-                        nonlocal swap_result
-                        if action != choice.action or swap_result is not None:
-                            return advisor.blocked(page, '满栏换瓶动作不符或已经派发')
-                        core._skip_incoming_drink = False
-                        swap_result = hiro_module('produce.drink_swap').discard_then_receive(
-                            action.args['discard'][0], action.args['pick_index'], held=held, action=action)
-                        return swap_result
+        # The parent asks for a synthetic overflow on the same menu. Do not
+        # count it as a second observed dialog or request the policy twice.
+        with plugin_gate.bind(produce_decide=lambda *a, **k: (None, decline)):
+            return super()._incoming(state)
 
-                    scope.enter_context(_replace(core, '_act', swap))
-                return choice
-        if page == 'PDRINK_MAX' and proposal is not None:
-            return overflow(state, proposal)
-        if page == 'PDRINK_MAX' and state.page.name == 'SELECT_DRINK':
-            if strict:
-                return advisor.blocked('SELECT_DRINK', decline or '满栏换瓶缺少同页的 ChinAI 决策')
-            # Hiro asks for a synthetic discard decision on the same menu.
-            # Keep its validation and the first decline, without treating the
-            # synthetic fields as a second observed overflow dialog.
-            gate = hiro_module('brain.plugin_gate')
-            with _replace(gate, 'produce_decide', lambda *a, **k: (None, decline)):
-                return decide(page, state, **kw)
-        return decide(page, state, **kw)
+    def _full_menu_decision(self, obs, decision, auto):
+        if current_campaign() is not None and decision.source == 'plugin':
+            return decision
+        return super()._full_menu_decision(obs, decision, auto)
 
-    with (ExitStack() as scope, _replace(drinks, 'best_incoming', incoming), _replace(core.deciders, 'decide', discard),
-          _replace(core, 'DRINK_FULL_SOURCES', (*core.DRINK_FULL_SOURCES, 'plugin'))):
-        yield
-    if swap_result is not None and not swap_result.ok:
-        advisor.blocked('SELECT_DRINK', swap_result.error or '满栏换瓶未完成')
+    def on_select_drink(self, ctx=None):
+        advisor = current_campaign()
+        if not getattr(advisor, 'strict', False):
+            return super().on_select_drink(ctx)
+        previous, self._pending_drink = self._pending_drink, None
+        try:
+            outcome = super().on_select_drink(ctx)
+            swap = self._pending_drink
+            if swap and swap.result is not None and not swap.result.ok:
+                # The parent has already persisted the failed attempt.
+                advisor.blocked('SELECT_DRINK', swap.result.error or '满栏换瓶未完成')
+            return outcome
+        finally:
+            self._pending_drink = previous
+
+    def _drink_choice(self, state, can_skip, n_options):
+        advisor = current_campaign()
+        held = state.page_fields.get('held')
+        if not getattr(advisor, 'strict', False) or not held or len(held) != (state.produce or {}).get('drink_capacity'):
+            return super()._drink_choice(state, can_skip, n_options)
+        # A full rack may lack the red 所持上限 label before selecting a candidate.
+        choice, why = _drink_offer(self, advisor, state, n_options, can_skip)
+        if choice is None:
+            return advisor.blocked('SELECT_DRINK', why or '满栏换瓶缺少 ChinAI 决策')
+        choice = self.deciders.drink_overflow(state, decision=choice)
+        if choice.action.args['receive']:
+            self._pending_drink = _PendingSwap(choice.action, held)
+        return choice
+
+    def _commit_drink(self, commit, action):
+        swap = self._pending_drink
+        if swap is None:
+            return super()._commit_drink(commit, action)
+        if action != swap.action or swap.result is not None:
+            return current_campaign().blocked('SELECT_DRINK', '满栏换瓶动作不符或已经派发')
+        from agent.production.produce import drink_swap
+
+        self._skip_incoming_drink = False
+        swap.result = drink_swap.discard_then_receive(
+            action.args['discard'][0], action.args['pick_index'], held=swap.held, action=action)
+        return swap.result
+
+    def on_skill_card_change(self, ctx=None, *, stage=None):
+        advisor = current_campaign()
+        if advisor is None or (stage if stage is not None else ctx.stage) != 1:
+            return super().on_skill_card_change(ctx, stage=stage)
+        previous = getattr(advisor, 'change_controls', ())
+        controls = set()
+        if self._rerolls_this_page < self.MAX_REROLLS_PER_PAGE:
+            controls.add('reroll')
+        if type(self).exclude_failures < 2:
+            controls.add('exclude')
+        advisor.change_controls = controls
+        try:
+            return super().on_skill_card_change(ctx, stage=1)
+        finally:
+            advisor.change_controls = previous
+
+    def _change_control(self, decision, pick):
+        advisor = current_campaign()
+        if advisor is None:
+            return super()._change_control(decision, pick)
+        expected = decision.action if decision.action.kind is contracts.ActionKind.CHANGE_CARD else None
+        if advisor.strict:
+            menu_action(advisor, _CHANGE_PAGE, expected, mismatch='当前换牌指令已变化')
+            if not expected.args.get('change_control') and expected.args.get('pick_index') != pick:
+                advisor.blocked(_CHANGE_PAGE, '未取得 ChinAI 换入选择，未点击候选')
+        if expected and (op := expected.args.get('change_control')):
+            if decision.plugin != PROFILE or op not in advisor.change_controls:
+                advisor.blocked(_CHANGE_PAGE, '本次换牌操作不可用')
+            _dispatch_change_control(self, decision)
+            return True
+        self._rerolls_this_page = 0
+        return False
+
+    def _exchange_target(self, obs, decision, decline):
+        advisor = current_campaign()
+        if getattr(advisor, 'strict', False) and decision.plugin == PROFILE:
+            action = decision.action
+            menu_action(advisor, 'SKILL_CARD_CHANGE_2', action, mismatch='当前换出指令已变化')
+            if (not decline and action.kind is contracts.ActionKind.CHANGE_CARD
+                    and action.args.get('stage') == 2 and not action.args.get('cancel')):
+                # change_finish matched the prior offer, fresh complete grid and grade.
+                # A miss on an earlier visit cannot authorize removing a different card.
+                return super()._exchange_target(obs, decision, decline, allow_substitution=False)
+        return super()._exchange_target(obs, decision, decline)
+
+    def _special_guidance(self, obs, *, entered=False):
+        advisor = current_campaign()
+        if advisor is None:
+            return super()._special_guidance(obs, entered=entered)
+        from agent.production.produce import special_guidance as sg
+
+        def execute(card_index, item_index, **kwargs):
+            proposal = guidance_offer(
+                advisor, card_index, item_index, levels=kwargs.get('levels', 1), cards=kwargs.get('cards'),
+                customize_kind=contracts.ActionKind.CUSTOMIZE_CARD if advisor.strict else None)
+            if proposal is None:
+                return sg.customize(card_index, item_index, **kwargs)
+            return _priced(sg, proposal, card_index, item_index, **kwargs)
+
+        def finish():
+            expected = advisor.planned.pop('SPECIAL_GUIDANCE', None)
+            if expected is None or expected.kind is not contracts.ActionKind.CUSTOMIZE_END:
+                return advisor.blocked('SPECIAL_GUIDANCE', 'ChinAI 未决定结束特别指导')
+            return sg.leave()
+
+        # A loop limit or a partially executed customization does not mean
+        # the policy decided to leave. An interval purchase owns its own action.
+        if advisor.strict:
+            advisor.planned.pop('SPECIAL_GUIDANCE', None)
+        return super()._special_guidance(obs, entered=entered, customize=execute, leave=finish if advisor.strict else None)
 
 
-def _priced(sg, customize, proposal, *args, **kw):
-    """Use Hiro's own menu OCR for each level, including multi-level guidance."""
-    from agent.route.hiro_cultivation import _replace
-
-    original = sg.menu_items
+def _priced(sg, proposal, card_index, item_index, *, layout=None, **kwargs):
+    """Validate every displayed price, including later levels of the same branch."""
+    layout = layout or sg.SpecialGuidanceLayout()
     quotes = iter(proposal['prices'])
-    index = args[1]
 
     def read(boxes):
-        items = original(boxes)
+        items = layout.menu_items(boxes)
         price = next(quotes, None)
-        if index >= len(items) or price is None or items[index].get('price') != price:
+        if item_index >= len(items) or price is None or items[item_index].get('price') != price:
             return []
         return items
 
-    with _replace(sg, 'menu_items', read):
-        return customize(*args, **kw)
+    return sg.customize(card_index, item_index, layout=replace(layout, menu_items=read), **kwargs)
 
 
 def _white_digits(image, box, background):
@@ -243,14 +334,15 @@ def _white_digits(image, box, background):
     gray = image[y1:y2, x1:x2].min(axis=2).astype(np.float32)
     gray = np.clip((gray - background) * (255 / (255 - background)), 0, 255).astype(np.uint8)
     patch = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-    return hiro_module('vision.digits').read_int(patch, (0, 0, x2 - x1, y2 - y1), align=True)
+    return digits.read_int(patch, (0, 0, x2 - x1, y2 - y1), align=True)
 
 
 def _wappen_left(image, *, qualifier=False, observed_items=None):
     """The day HUD uses smaller icons than the exam. The badge can move down a slot."""
     import cv2
 
-    items = hiro_module('vision.items')
+    from agent.production.vision import items
+
     size = items.PITEM_SIZE
     library = items._library('pitem', size)
     centers = (283, 345, 406, 467, 528, 590)
@@ -264,7 +356,7 @@ def _wappen_left(image, *, qualifier=False, observed_items=None):
             if left is None and qualifier:
                 # The white foreground filter can erase the top of a small
                 # glyph. Retry the same two-digit area in the original image.
-                left = hiro_module('vision.digits').read_int(image, (671, y - 34, 693, y - 14), align=True)
+                left = digits.read_int(image, (671, y - 34, 693, y - 14), align=True)
             if left is None:
                 # The pale stage wall can join the digits to the outside of
                 # the round counter. Stay inside the same badge for this read.
@@ -275,7 +367,7 @@ def _wappen_left(image, *, qualifier=False, observed_items=None):
         elif observed_items is not None:
             # The two crops must agree. An absent digit is never a zero.
             left = _white_digits(image, (668, y - 34, 696, y - 14), 40)
-            if left is not None and left != hiro_module('vision.digits').read_int(image, (671, y - 34, 693, y - 14), align=True):
+            if left is not None and left != digits.read_int(image, (671, y - 34, 693, y - 14), align=True):
                 left = None
             observed_items.append((asset, left))
     return result
@@ -285,9 +377,10 @@ def _guidance_points(image, fields):
     """Keep Hiro's two-reader vote when only the unaligned font pass failed."""
     if fields.get('produce_point') is not None or fields.get('view') != 'select':
         return fields
-    action = hiro_module('vision.action')
+    from agent.production.vision import action
+
     x1, y1, x2, y2 = action.POINTS_BOX
-    points = hiro_module('vision.digits').read_int(image, action.POINTS_BOX, align=True)
+    points = digits.read_int(image, action.POINTS_BOX, align=True)
     if points is not None:
         text = action.ocr_line(image[y1:y2, x1:x2], scale=4, languages=('en-US',)).strip()
         if text == str(points):
@@ -299,9 +392,10 @@ def _action_parameters(image, state):
     """Recover missing fields on the same picture, keeping Hiro's completeness check."""
     if state.exam_next:
         return state
-    action = hiro_module('vision.action')
+    from agent.production.vision import action
+    from agent.production.state.context import LESSON_HP
+
     params = dict(state.params)
-    digits = hiro_module('vision.digits')
     if None in params.values():
         for attr, box in action.stat_boxes(image).items():
             if params.get(attr) is None:
@@ -315,7 +409,7 @@ def _action_parameters(image, state):
         if re.fullmatch(r'\d+', text):
             star = int(text)
     options = list(state.options)
-    costs = hiro_module('state.context').LESSON_HP
+    costs = LESSON_HP
     for i, option in enumerate(options):
         if option.kind == 'open_lesson' and option.hp_cost not in costs:
             # A spurious single digit can fit under max_stamina. Use Hiro's
@@ -335,189 +429,102 @@ _CHANGE_PAGE = 'SKILL_CARD_CHANGE_1'
 
 
 def _dispatch_change_control(core, decision):
-    """Reuse Hiro's two offer actuators and record their real action kinds."""
+    """Return the actual reroll/exclusion receipt without entering the replacement grid."""
     import time
 
-    from agent.route.hiro_cultivation import _replace
-
-    hif = hiro_module('produce.hif')
     obs = core.s.last
     args = decision.action.args
     exclusion = args['change_control'] == 'exclude'
-    action = (hif.Action.exclude_card(args['pick_index']) if exclusion else hif.Action(hif.ActionKind.REROLL))
+    action = (contracts.Action.exclude_card(args['pick_index']) if exclusion
+              else contracts.Action(contracts.ActionKind.REROLL))
     if args.get('preview'):
         action.args.update({k: args[k] for k in ('preview', 'step', 'produce_id')})
     decision = replace(decision, action=action,
                        candidates=[replace(row, action=action) for row in decision.candidates])
     started = time.monotonic()
     if exclusion:
+        from agent.production.produce import card_exclude
+
         index = args['pick_index']
         rows = obs.fields.get('candidates') or []
         if (not 0 <= index < len(rows) or rows[index].get('card_id') != args['excluded_card']
                 or not rows[index].get('center')):
-            return  # Hiro will observe the changed offer on the next iteration.
-        exclude = hiro_module('produce.card_exclude')
-        centers = [row.get('center') for row in rows]
-        with (_replace(exclude, 'PAGE', _CHANGE_PAGE),
-              _replace(exclude, 'SELECT_PROMPT', ('チェンジで獲得する', '獲得するスキルカード'))):
-            result = exclude.exclude_card(index, candidates=centers, action=action)
+            return  # Re-observe the changed offer on the next iteration.
+        result = card_exclude.exclude_card(
+            index, candidates=[row.get('center') for row in rows], action=action,
+            page=_CHANGE_PAGE, select_prompt=('チェンジで獲得する', '獲得するスキルカード'))
         type(core).exclude_failures = 0 if result.ok else type(core).exclude_failures + 1
     else:
-        # _reroll includes the cost/cancel check and writes its own receipt.
-        # Preserve its input data, but do not label this grid SELECT_CARD.
-        record, click = core.s.record, hif.device.click
+        # The regular reroll owns its cost/cancel check and success receipt.
         taps = []
-
-        def tap(x, y):
-            receipt = click(x, y)
-            taps.append([int(x), int(y)])
-            return receipt
-
-        def save(observation, *, execution, **kw):
-            return record(observation, execution=replace(execution, taps=taps, page_before=_CHANGE_PAGE,
-                                                        page_after=_CHANGE_PAGE), **kw)
-
-        with _replace(core.s, 'record', save), _replace(hif.device, 'click', tap):
-            if core._reroll(obs, decision, started):
+        with active.record_click(lambda x, y: taps.append([x, y])):
+            if core._reroll(obs, decision, started, page=_CHANGE_PAGE, taps=taps):
                 return
-        result = hif.ExecutionResult(action=action, ok=False, taps=taps, page_before=_CHANGE_PAGE,
-                                     error='换牌候选未刷新或已取消')
+        result = contracts.ExecutionResult(action=action, ok=False, taps=taps, page_before=_CHANGE_PAGE,
+                                           error='换牌候选未刷新或已取消')
     core.s.record(obs, decision=decision, execution=result, timings_ms={'total': (time.monotonic() - started) * 1000})
 
 
 @contextmanager
-def change_controls(advisor):
-    """Run the upstream change handler through its normal final column selection.
-
-    Intercept only a requested offer operation. It returns to the main loop
-    without picking a replacement, launching stage 2 or forging a change.
-    """
-    from agent.route.hiro_cultivation import _replace
-
-    class Control(Exception):
-        pass
-
-    core_type = hiro_module('produce.hif').HifCore
-    original = core_type.on_skill_card_change
-
-    def handle(core, ctx=None, *, stage=None):
-        if (stage if stage is not None else ctx.stage) != 1:
-            return original(core, ctx, stage=stage)
-        column = core._stage1_column
-        controls = set()
-        if core._rerolls_this_page < core.MAX_REROLLS_PER_PAGE:
-            controls.add('reroll')
-        if type(core).exclude_failures < 2:
-            controls.add('exclude')
-
-        def dispatch(pick, decision):
-            if op := decision.action.args.get('change_control'):
-                if decision.plugin != PROFILE or op not in controls:
-                    advisor.blocked(_CHANGE_PAGE, '本次换牌操作不可用')
-                if advisor.strict and advisor.planned.pop(_CHANGE_PAGE, None) != decision.action:
-                    advisor.blocked(_CHANGE_PAGE, '当前换牌指令已变化')
-                raise Control(decision)
-            core._rerolls_this_page = 0
-            return column(pick, decision)
-
-        with (_replace(advisor, 'change_controls', controls), _replace(core, '_stage1_column', dispatch)):
-            try:
-                return original(core, ctx, stage=1)
-            except Control as control:
-                _dispatch_change_control(core, control.args[0])
-
-    with _replace(core_type, 'on_skill_card_change', handle):
-        yield
-
-
-@contextmanager
 def card_dialogs(advisor):
-    """Complete Hiro's reward, change and deck recognition for this campaign."""
+    """Limit the reward, exchange and shop readers to the current campaign."""
+    from functools import partial
+
+    from agent.production.vision import deck, shop, extract, card_select, pitem_custom, pitem_select
     from agent.route.hiro_exam_deck import exam_deck_card_reader
-    from agent.route.hiro_cultivation import _replace
+    from agent.production.vision.ui_templates import tpl
 
-    custom = hiro_module('vision.pitem_custom')
-    present = custom.candidates_present
+    reader = exam_deck_card_reader(deck.match_grid_card, advisor.tracker.idol['planType'])
+    top, _, left, right = deck.PLUS_BOX
 
-    def candidates_present(image):
-        visible = present(image)
-        if all(visible) or not custom.is_decoration_stage(image):
+    def candidates_present(image, visible):
+        if all(visible) or not pitem_custom.is_decoration_stage(image):
             return visible
-        # The doll and decoration can cover the white bag border. The same
-        # frame still has Hiro's coloured bag outline and decoration mark.
-        picker = hiro_module('vision.pitem_select')
-        rows = picker.read_pitem_select(image, button_disabled=True)['options']
-        marks = custom.decoration_kinds(image)
+        # A decoration can cover the bag border. Use the visible outline
+        # and decoration mark from the same frame.
+        rows = pitem_select.read_pitem_select(image, button_disabled=True)['options']
+        marks = pitem_custom.decoration_kinds(image)
         return [seen or bool(row.get('rect') and mark)
                 for seen, row, mark in zip(visible, rows, marks, strict=True)]
 
-    deck = hiro_module('vision.deck')
-    select = hiro_module('vision.card_select')
-    extract = hiro_module('vision.extract')
-    shop = hiro_module('vision.shop')
-    shop_card = shop._card
-    reader = exam_deck_card_reader(deck.match_grid_card, advisor.tracker.idol['planType'])
-    original = extract.dialog_card_upgraded
-    change = deck.read_change_candidates
-    # The red arm sits slightly higher in the full-size grid. The last
-    # two rows at mid-height can already belong to the artwork there.
-    top, _, left, right = deck.PLUS_BOX
-    plus = deck._plus
-
     def read_plus(cell):
+        # The last two rows can already belong to the full-size grid artwork.
         bottom = .48 if cell.shape[0] == deck.GEOMETRY['list']['cell'] else .5
-        with _replace(deck, 'PLUS_BOX', (top, bottom, left, right)):
-            return plus(cell)
+        return deck._plus(cell, box=(top, bottom, left, right))
 
     def upgraded(image, letter):
-        previous, red = original(image, letter)
+        previous, red = extract.dialog_card_upgraded(image, letter)
         side = deck.CHANGE1_CELL
         x, y = letter.center.x - side // 2, letter.y1 - 108
         if x < 0 or y < 0 or y + side > image.shape[0] or x + side > image.shape[1]:
             return previous, red
-        mark = deck._plus(image[y:y+side, x:x+side])
+        mark = read_plus(image[y:y+side, x:x+side])
         return (previous if mark is None else bool(mark)), red
 
-    def candidates(image):
-        with _replace(deck, 'match_grid_card', reader):
-            return change(image)
-
     def shelf_card(image, x, y=shop.CARD_Y):
-        # Both shop layouts use the same square cells. A clear A/M marker
-        # can contradict a high-vote match on a low-texture illustration.
-        from functools import partial
-
-        tpl = hiro_module('vision.ui_templates').tpl
+        # A clear A/M marker can contradict an otherwise high-vote match.
         side = shop.CELL
         region = (x + side // 3, y + side * 3 // 4, side // 3, side // 4 + 1)
         types = [kind for letter, kind in (('A', 'Active'), ('M', 'Mental'))
                  if tpl('InProduce.' + letter).find_all(image, region=region)]
         category = f'ProduceCardCategory_{types[0]}Skill' if len(types) == 1 else None
-        with _replace(deck, 'match_grid_card', partial(reader, category=category)):
-            return shop_card(image, x, y)
+        return shop._card(image, x, y, match=partial(reader, category=category))
 
-    with (change_controls(advisor), _replace(custom, 'candidates_present', candidates_present),
-          _replace(shop, '_card', shelf_card),
-          _replace(deck, '_plus', read_plus), _replace(select, '_dialog_card', reader),
-          _replace(extract, 'dialog_card_upgraded', upgraded),
-          _replace(deck, 'read_change_candidates', candidates)):
+    with (pitem_custom.readers(adjust=candidates_present),
+          shop.readers(card_reader=shelf_card),
+          deck.readers(plus=read_plus, change_match=reader),
+          card_select.readers(dialog_card=reader),
+          extract.readers(dialog_card_upgraded=upgraded)):
         yield
 
 
 @contextmanager
 def guidance(advisor):
-    from agent.route.hiro_cultivation import _replace
-
-    sg = hiro_module('produce.special_guidance')
-    original = sg.customize
-    strict = getattr(advisor, 'strict', False)
-    extract = hiro_module('vision.extract')
-    action_select = extract.read_action_select
-    customize = hiro_module('vision.customize')
-    read_grid = customize.read_special_guidance
+    """Supplement this observation only. Execution belongs to ChinaiPages."""
+    from agent.production.vision import extract, customize
 
     def read(image):
-        state = _action_parameters(image, action_select(image))
+        state = _action_parameters(image, extract.read_action_select(image))
         advisor.wappen_left = None
         counts = [] if getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True else None
         if counts is not None:
@@ -527,71 +534,29 @@ def guidance(advisor):
                                                observed_items=counts)
         return state
 
-    def execute(card_index, item_index, **kwargs):
-        proposal, advisor.guidance = advisor.guidance, None
-        if strict:
-            expected = advisor.planned.pop('SPECIAL_GUIDANCE', None)
-            if (not proposal or expected is None or expected.kind is not kinds.CUSTOMIZE_CARD or expected.args != proposal
-                    or (proposal['card_index'], proposal['item_index'], proposal['levels'])
-                    != (card_index, item_index, kwargs.get('levels', 1))):
-                return advisor.blocked('SPECIAL_GUIDANCE', '定制目标或等级与 ChinAI 指令不符')
-            rows = [row for row in kwargs.get('cards') or () if row.get('index') == card_index]
-            if (len(rows) != 1 or rows[0].get('card_id') != proposal['card_id']
-                    or rows[0].get('upgrade') != proposal['upgrade']
-                    or [o.get('id') for o in rows[0].get('customizations', ()) if o.get('item_index') == item_index]
-                    != [proposal['customize_id']]):
-                return advisor.blocked('SPECIAL_GUIDANCE', '定制牌或分支与 ChinAI 指令不符')
-        elif not proposal or (proposal['card_index'], proposal['item_index']) != (card_index, item_index):
-            return original(card_index, item_index, **kwargs)
-        return _priced(sg, original, proposal, card_index, item_index, **kwargs)
-
-    def grid(image, *args, **kwargs):
-        fields = read_grid(image, *args, **kwargs)
+    def grid(image, fields):
         return _guidance_points(image, fields) if getattr(advisor, 'segment', None) == 'qualify' else fields
 
-    with (ExitStack() as stack, _replace(extract, 'read_action_select', read),
-          _replace(customize, 'read_special_guidance', grid)):
-        if strict:
-            # Hiro also calls leave() after a partially executed customization
-            # or a loop limit. Neither represents the policy choosing to leave.
-            kinds = hiro_module('contracts').ActionKind
-            core = hiro_module('produce.hif').HifCore
-            run, leave = core._special_guidance, sg.leave
-
-            def finish():
-                expected = advisor.planned.pop('SPECIAL_GUIDANCE', None)
-                if expected is None or expected.kind is not kinds.CUSTOMIZE_END:
-                    return advisor.blocked('SPECIAL_GUIDANCE', 'ChinAI 未决定结束特别指导')
-                return leave()
-
-            def guarded(self, obs, *, entered=False):
-                # Interval purchases reuse sg.customize under their own action.
-                advisor.planned.pop('SPECIAL_GUIDANCE', None)
-                with _replace(sg, 'customize', execute), _replace(sg, 'leave', finish):
-                    return run(self, obs, entered=entered)
-
-            stack.enter_context(_replace(core, '_special_guidance', guarded))
-        else:
-            stack.enter_context(_replace(sg, 'customize', execute))
+    with extract.readers(read_action_select=read), customize.readers(adjust=grid):
         yield
 
 
-def change_interval(rt, execute, action, fields):
-    """Let Hiro open the actual shelf cell, then route its deck dialog to change_stage2."""
-    from agent.route.hiro_cultivation import _replace
+def change_interval(rt, execute, action, fields, *, runner=None):
+    """Use the actual shelf transaction, then route its deck dialog to change_stage2."""
+    from agent.production.vision import deck
+    from agent.production.produce import shop, card_ops, interval
+    from agent.production.runtime.frame import Frame
+    from agent.production.vision.ui_templates import tpl
 
-    interval = hiro_module('produce.interval')
-    shop = hiro_module('produce.shop')
-    ops = hiro_module('produce.card_ops')
-    grid = hiro_module('vision.ui_templates').tpl('InProduce.DialogCardChange2.Title')
-    deck = hiro_module('vision.deck')
+    grid = tpl('InProduce.DialogCardChange2.Title')
     args = action.args
-    ops.LAST_CHANGED = None
+    card_ops.LAST_CHANGED = None
+    purchase = runner or interval.Run
 
     class ChangeGrid(Exception):
         pass
 
-    class Exchange(interval.Run):
+    class Exchange(purchase):
         def until(self, check, timeout, *, tick=None, min_checks=1):
             # The same lower-right button means different things on the
             # exchange confirmation and on the deck. Do not skip a card grid.
@@ -603,44 +568,44 @@ def change_interval(rt, execute, action, fields):
             def inspect(img):
                 if grid.exists(img):
                     raise ChangeGrid(self)
-                return check(img) and (settling or deck.confirm_kind(img) == 'exchange')
+                return check(img) and (settling or deck.confirm_kind(img, by_title=True) == 'exchange')
 
-            return super().until(inspect, timeout, min_checks=min_checks)
+            def on_confirmation(img):
+                # Hiro's purchase tick also taps the middle of a supposed
+                # acquisition animation. Here that point can be a card on
+                # the exchange grid. Keep the verified confirmation retry.
+                if shop.confirm_shown(img):
+                    tick(img)
+
+            return super().until(inspect, timeout, tick=on_confirmation if tick else None, min_checks=min_checks)
 
     cell = next((c for c in fields['interval']['changes'] if c['index'] == args['index']), None)
     if not cell or not cell.get('center') or cell.get('card_id') != args['card_id'] or cell.get('price') != args['price']:
         return interval.Run(action, interval.PAGE, None, None, rt.clock, rt.sleep).result(False, '轮间换入格已变化')
     try:
-        with _replace(interval, 'Run', Exchange):
-            result = execute(action, fields)
+        result = execute(action, fields, runner=Exchange)
     except ChangeGrid as dialog:
-        runner, = dialog.args
+        transaction, = dialog.args
     else:
         if result.ok or list(shop.CONFIRM_TAP) in result.taps:
             # A confirmed transaction cannot be retried as an ordinary buy.
             return replace(result, ok=False, error='轮间交换已确认，未观察到换出牌')
         return result
 
-    click = ops.device.click
-
-    def tap(x, y):
-        click(x, y)
-        runner.taps.append([int(x), int(y)])
-
-    with _replace(ops.device, 'click', tap):
-        changed = ops.change_stage2(None, card_id=args['remove_card_id'], remove_upgrade=args['remove_upgrade'])
+    with active.record_click(lambda x, y: transaction.taps.append([x, y])):
+        changed = card_ops.change_stage2(None, card_id=args['remove_card_id'], remove_upgrade=args['remove_upgrade'])
     if not changed:
-        return runner.result(False, '轮间换出未确认')
+        return transaction.result(False, '轮间换出未确认')
 
     def back(img):
         hit = rt.classify(img)
         if hit.name == 'ACQUIRE':
-            rt.advance(rt, hiro_module('runtime.frame').Frame(img, rt.clock()), hit)
+            rt.advance(rt, Frame(img, rt.clock()), hit)
             return False
-        return hit.name == interval.PAGE and shop.consult_idle(img)
+        return hit.name == interval.PAGE and shop.shelf_shown(img)
 
-    ok, _ = interval.Run.until(runner, back, interval.SETTLE_TIMEOUT)
-    return runner.result(ok, None if ok else '轮间换出已确认，尚未返回货架', page_after=interval.PAGE if ok else None)
+    ok, _ = purchase.until(transaction, back, interval.SETTLE_TIMEOUT)
+    return transaction.result(ok, None if ok else '轮间换出已确认，尚未返回货架', page_after=interval.PAGE if ok else None)
 
 
 def _interval_grid(img, boxes, sg, vision):
@@ -648,7 +613,8 @@ def _interval_grid(img, boxes, sg, vision):
     enter = sg.find_text(boxes, ('カスタマイズ',), region=sg.BOTTOM_RIGHT)
     if not enter:
         return vision.read_special_guidance(img), None
-    deck = hiro_module('vision.deck')
+    from agent.production.vision import deck
+
     rows = deck.read_card_grid(img, (0, 540, 720, 1040), 'dialog')
     cards = [dict(row, available=not row['dimmed']) for row in rows]
     for row in cards:
@@ -678,20 +644,19 @@ def _interval_target_rows(cards, args):
         # to Hiro for the free menu check, retaining the price check.
         active = [row for row in cards if row.get('in_progress')]
         if len(active) == 1 and active[0].get('card_id') in (None, args['card_id']):
-            card = hiro_module('vision.cards').card_version(args['card_id'], args['upgrade'])
+            from agent.production.vision.cards import card_version
+
+            card = card_version(args['card_id'], args['upgrade'])
             if card and card.name:
                 active[0]['name'] = card.name
                 visible = active
     return visible
 
 
-@contextmanager
 def _interval_layout(sg, enter):
-    """Keep Hiro's complete guidance sequence, binding controls to the dialog."""
+    """One immutable layout for this dialog, leaving concurrent guidance unchanged."""
     if not enter:
-        yield
-        return
-    from agent.route.hiro_cultivation import _replace
+        return sg.SpecialGuidanceLayout()
 
     x, y = enter
     original, items, name_in, confirm = sg.on_menu, sg.menu_items, sg._name_in, sg._exec_confirm
@@ -732,12 +697,11 @@ def _interval_layout(sg, enter):
         ok, _, boxes = sg._wait(runner, lambda b, _: sg.has_toast(b) or sg.find_text(b, ('実行確認',)))
         return ok and (sg.has_toast(boxes) or confirm(runner, level))
 
-    with (_replace(sg, 'CUSTOMIZE_TAP', enter), _replace(sg, 'CUSTOMIZE_BTN_ROI', (x-85, y-25, 170, 50)),
-          _replace(sg, 'on_menu', menu), _replace(sg, '_name_in', name), _replace(sg, 'menu_items', menu_items),
-          _replace(sg, 'BACK_TAP', (230, 1160)), _replace(sg, 'TOAST_TAP', (360, 640)),
-          _replace(sg, 'EXEC_TAP', _INTERVAL_EXEC), _replace(sg, 'EXEC_BTN_ROI', (416, 1135, 170, 50)),
-          _replace(sg, '_exec_confirm', accepted)):
-        yield
+    return sg.SpecialGuidanceLayout(
+        customize_tap=enter, customize_btn_roi=(x-85, y-25, 170, 50),
+        on_menu=menu, name_in=name, menu_items=menu_items,
+        back_tap=(230, 1160), toast_tap=(360, 640),
+        exec_tap=_INTERVAL_EXEC, exec_btn_roi=(416, 1135, 170, 50), exec_confirm=accepted)
 
 
 def _billed_customization(fields, args, after):
@@ -754,14 +718,17 @@ def _billed_customization(fields, args, after):
 
 def _observe_interval_charge(rt, advisor, step, img):
     """Reconcile a previously submitted purchase without replaying its decision or input."""
+    from agent.production.vision import pages
+    from agent.production.produce import ops, interval
+
     receipt = step.execution
     page = step.observation.page.name
     if receipt.taps.count(list(_INTERVAL_EXEC)) != 1 or not any(
             e.kind == 'UNMODELED_CHANGE' and e.args.get('field') == 'produce.deck' for e in step.events):
         return False
-    if not hiro_module('produce.interval').on_interval(img, hiro_module('produce.ops').ocr_boxes):
+    if not interval.on_interval(img, ops.ocr_boxes):
         return False
-    after = hiro_module('vision.pages').read_interval(img)
+    after = pages.read_interval(img)
     args = receipt.action.args
     if not _billed_customization(step.state.page_fields, args, after):
         return False
@@ -786,11 +753,9 @@ def resume_interval_customization(rt, advisor):
     """Observe a submitted purchase, or finish a still unbilled opening tap."""
     from collections import deque
 
-    from agent.route.hiro_cultivation import _replace
-
     if advisor.interval_custom or not advisor.trace or not (advisor.trace.dir / 'steps.jsonl').is_file():
         return False
-    tail = deque(hiro_module('contracts.trace').read_steps(advisor.trace.dir), maxlen=1)
+    tail = deque(contracts.read_steps(advisor.trace.dir), maxlen=1)
     if not tail:
         return False
     step = tail[0]
@@ -800,12 +765,15 @@ def resume_interval_customization(rt, advisor):
             or decision.action.kind.value != 'IntervalBuy' or decision.action.args.get('service') != 'customize'
             or not receipt or receipt.ok or receipt.action != decision.action):
         return False
-    sg = hiro_module('produce.special_guidance')
+    from agent.production.vision import customize
+    from agent.production.produce import ops, interval
+    from agent.production.produce import special_guidance as sg
+
     if _customization_submitted(sg, receipt.taps):
         return _observe_interval_charge(rt, advisor, step, rt.screen.shot().img)
     img = rt.screen.shot().img
-    ocr = hiro_module('produce.ops').ocr_boxes
-    if receipt.page_after == page and hiro_module('produce.interval').on_interval(img, ocr):
+    ocr = ops.ocr_boxes
+    if receipt.page_after == page and interval.on_interval(img, ocr):
         # Closed before executing. Let the normal shelf loop read fresh
         # stock, P and remaining services and request a new decision.
         advisor.interval_custom = True
@@ -818,11 +786,11 @@ def resume_interval_customization(rt, advisor):
         return _return_from_interval_menu(rt, advisor, boxes)
     if len(receipt.taps) != 1 or not sg.on_grid(boxes) or sg.on_menu(boxes) or not _interval_back(sg, boxes):
         return False
-    grid, enter = _interval_grid(img, boxes, sg, hiro_module('vision.customize'))
+    grid, enter = _interval_grid(img, boxes, sg, customize)
     fields = step.state.page_fields
     if not enter or grid.get('cards_left') != fields['interval']['customize']['left']:
         return False
-    with _replace(advisor, 'shelf', page):
+    with shelf_scope(advisor, page):
         obs = rt.session.observe(scene=page, img=img, fields=False)
         result = customize_interval(rt, decision.action, fields, opened=(grid, enter))
         advisor.interval_custom = result.ok
@@ -833,15 +801,15 @@ def resume_interval_customization(rt, advisor):
 
 
 def _return_from_interval_menu(rt, advisor, boxes):
-    sg = hiro_module('produce.special_guidance')
-    interval = hiro_module('produce.interval')
-    ops = hiro_module('produce.ops')
+    from agent.production.produce import ops, interval
+    from agent.production.produce import special_guidance as sg
+
     back = sg.find_text(boxes, ('一覧に戻る', '一覧にもどる'), region=(0, 1110, 360, 1220))
     if not back or sg.has_toast(boxes) or sg.find_text(boxes, ('実行確認',)):
         return False
-    ct = hiro_module('contracts')
-    runner = interval.Run(ct.Action(ct.ActionKind.CONTINUE), interval.PAGE, interval.device.screenshot, interval.device.click,
-                          rt.clock, rt.sleep, label='轮间定制返回', ocr=ops.ocr_boxes)
+    runner = interval.Run(contracts.Action(contracts.ActionKind.CONTINUE), interval.PAGE,
+                          interval.device.screenshot, interval.device.click, rt.clock, rt.sleep,
+                          label='轮间定制返回', ocr=ops.ocr_boxes)
     runner.tap(back)
     ready, img = runner.until(lambda im: sg.on_grid(runner.ocr(im)), interval.ENTER_TIMEOUT)
     to_shelf = _interval_back(sg, runner.ocr(img)) if ready else None
@@ -856,10 +824,11 @@ def _return_from_interval_menu(rt, advisor, boxes):
 
 def customize_interval(rt, action, fields, *, opened=None):
     """Enter from the shelf, then use the same named card, menu and confirmation as guidance."""
-    interval = hiro_module('produce.interval')
-    sg = hiro_module('produce.special_guidance')
-    vision = hiro_module('vision.customize')
-    shop = hiro_module('vision.shop')
+    from agent.production.vision import shop, pages
+    from agent.production.vision import customize as vision
+    from agent.production.produce import interval
+    from agent.production.produce import special_guidance as sg
+
     args = action.args
     runner = interval.Run(action, interval.PAGE, interval.device.screenshot, interval.device.click,
                           rt.clock, rt.sleep, label='轮间定制', ocr=None, calib=True)
@@ -883,9 +852,8 @@ def customize_interval(rt, action, fields, *, opened=None):
     branches = [o['item_index'] for o in offers if o['id'] == args['customize_id']]
     result = None
     if len(visible) == len(branches) == 1:
-        with _interval_layout(sg, enter):
-            result = _priced(sg, sg.customize, args, visible[0]['index'], branches[0],
-                             cards=grid['cards'], levels=args['levels'], clock=rt.clock, sleep=rt.sleep)
+        result = _priced(sg, args, visible[0]['index'], branches[0], layout=_interval_layout(sg, enter),
+                         cards=grid['cards'], levels=args['levels'], clock=rt.clock, sleep=rt.sleep)
         runner.taps.extend(result.taps)
         runner.waited += result.waited_s
     # Leave the customization grid, never the shelf's own 「終了」 button.
@@ -915,7 +883,7 @@ def customize_interval(rt, action, fields, *, opened=None):
             if result.ok and spent:
                 return runner.result(True)
             if (spent or args.get('continuing')) and _billed_customization(
-                    fields, args, {**after, **hiro_module('vision.pages').read_hud_resources(img)}):
+                    fields, args, {**after, **pages.read_hud_resources(img)}):
                 return runner.result(True)
         return runner.result(False, '轮间定制已经提交，尚未核实实际次数，交回 Hiro 重新观察',
                              page_after=interval.PAGE if returned or after else None)

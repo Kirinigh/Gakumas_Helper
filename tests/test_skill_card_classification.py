@@ -59,7 +59,7 @@ def test_conflicting_source_rejected():
 def test_complete_artifact_and_partitions():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     cards = {c["business_id"]: c for c in index["cards"]}
-    assert list(cards) == list(range(1, 960))
+    assert list(cards) == list(range(1, 980))
     for normal, family, owner, native_owner in (
         (936, 295, 169, "i_card-ttmr-3-019"),
         (938, 296, 170, "i_card-hrnm-3-019"),
@@ -164,6 +164,10 @@ def test_complete_artifact_and_partitions():
         (917, "anomaly", 162, "03-ido-3_219", "kcna-3-019"),
         (919, "logic", 163, "02-ido-3_208", "hmsz-3-018"),
         (921, "logic", 163, "02-ido-3_221", "hmsz-3-018"),
+        (946, "sense", 173, "01-ido-3_207", "hume-3-020"),
+        (948, "sense", 173, "01-ido-3_220", "hume-3-020"),
+        (952, "logic", 174, "02-ido-3_199", "fktn-3-018"),
+        (954, "logic", 174, "02-ido-3_212", "fktn-3-018"),
     )
     for normal_id, plan, owner, family, native_owner in released_idol_families:
         assert cards[normal_id]["name"].rstrip("+＋") == cards[normal_id + 1]["name"].rstrip("+＋")
@@ -207,16 +211,30 @@ def test_complete_artifact_and_partitions():
         assert card["source"]["originIdolCardId"] == ""
         assert card["source"]["kind_basis"] == "catalog_pIdol_source"
         assert "temporary_placeholder" not in card["source"]
-    disabled_ids = [*range(942, 950), *range(952, 960)]
+    for normal, title in (
+        (946, "叶えた夢は、いまも"),
+        (948, "皆さんを夢中に"),
+        (952, "夢みたいな現実"),
+        (954, "伝われ～～～っ！"),
+    ):
+        assert cards[normal]["name"] == title
+        assert cards[normal + 1]["name"] == title + "+"
+    disabled_ids = [*range(942, 946), *range(956, 980)]
+    event_titles = ("表現力α", "判断力α", "応用力α", "適応力α", "完成度α", "習熟度α", "洗練度α", "主体性α", "柔軟性α", "積極性α")
+    for bid in range(960, 980):
+        card = cards[bid]
+        assert card["name"] == event_titles[(bid - 960) // 2] + ("+" if bid % 2 else "")
+        assert card["upgraded"] is bool(bid % 2) and card["source"]["catalog_source_type"] == "tops"
+        assert card["internal_id"] is None and card["asset_id"] is None and card["kind"] == "other"
+        marker = card["source"]["temporary_placeholder"]
+        assert marker["reference_enabled"] is False and marker["provisional_family_id"] == f"provisional:{bid - bid % 2}"
+        assert marker["catalog"]["revision"] == "39426117ac1d472f1b712c0632a47d3736c4200f"
+        assert marker["catalog"] != index["sources"]["temporary_placeholder_catalog"]
     assert [bid for bid, card in cards.items() if "temporary_placeholder" in card["source"]] == disabled_ids
     assert index["status"] == "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
     for normal, name, owner in (
         (942, "未来に向かうために", 172),
         (944, "楽しさをみんなにも！", 172),
-        (946, "叶えた夢は、いまも", 173),
-        (948, "皆さんを夢中に", 173),
-        (952, "夢みたいな現実", 174),
-        (954, "伝われ～～～っ！", 174),
         (956, "ぜんぶを掴み取って", 175),
         (958, "走り続ける姿", 175),
     ):
@@ -226,7 +244,7 @@ def test_complete_artifact_and_partitions():
             assert card["upgraded"] is (bid != normal)
             assert card["internal_id"] is None and card["asset_id"] is None
             assert card["source"]["catalog_p_idol_id"] == owner
-            if owner in (174, 175):
+            if owner == 175:
                 assert (card["plan"], card["kind"], card["rarity"]) == ("logic", "p_idol", "SSR")
             placeholder = card["source"]["temporary_placeholder"]
             assert placeholder["reference_enabled"] is False
@@ -261,7 +279,7 @@ def test_filters_union_intersection_and_invalid_values():
     index = BUILDER.read(ROOT / "assets/data/skill_card_classification.json")
     expected = [c["business_id"] for c in index["cards"] if c["plan"] in {"free", "sense"} and c["rarity"] == "L"]
     assert BUILDER.select_ids(index, plan=["free", "sense"], rarity="L") == expected
-    assert BUILDER.select_ids(index) == list(range(1, 960))
+    assert BUILDER.select_ids(index) == list(range(1, 980))
     assert BUILDER.select_ids(index, plan=[]) == []
     for filters in [dict(plan="unknown"), dict(unknown="sense")]:
         with pytest.raises(ValueError):

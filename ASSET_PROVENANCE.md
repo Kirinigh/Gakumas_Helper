@@ -2,9 +2,19 @@
 
 本表用于区分可公开构建输入、最终运行制品和禁止进入公开包的本机材料。它记录技术来源和项目发布边界，不构成对第三方知识产权的额外授权或法律保证。
 
+### 竞技场本地算分
+
+[GKArenaTool v1.0.52](https://github.com/BriAutumn/GKArenaTool/releases/tag/v1.0.52) 的 Windows x64 用户包提供独立计算器、规则和配套数据。来源文件 `GKArenaTool-1.0.52-user-Windows-x64.zip` 的 SHA-256 为 `257abcd0eafe9d778e7066f1d33349eafc51a0092c91bfa72801ee88795bb6ee`。构建工具 `tools/deployment/gka_build_input.py` 只提取算分所需文件及原包的 `THIRD_PARTY.md` 和 `licenses/GKTools.txt`。工作台、游戏插件和窗口操作组件均不参与运行。
+
+正式构建通过 `--gka-archive` 指定上述离线包，也可设置 `GKH_GKA_ARCHIVE` 或将原文件放在 RIS 构建输入目录旁。打包时校验计算器与数据版本，并用内置 Python 完成一组本地算分。RIS 的独立更新仍只管理自己的资源。
+
 ### 偶像之路编成卡图
 
 `GKH-formation-thumbnails-72-v1` 是项目确认随软件提供的编成预览图库。实际供图的 12 批《学园偶像大师》技能卡素材均来自 v1.0.5 技能卡分类表已记录的来源。`tools/card-embedding/build_formation_card_art.py` 按编成主表和角色后缀生成 1,885 张 72×72 透明缩略图，另用 289 个单层别名复用相同图像。`data/idol_road/card-art/` 只用于编成预览，图形权利归原权利人。构建记录中的 `formation_art.sources` 列出实际供图清单的 SHA-256。
+
+`GKH-formation-thumbnails-72-v2` 对应 [0ba551c6 主表](https://github.com/vertesan/gakumasu-diff/tree/0ba551c6c3f80abbc17ff046393c5a7461cf4167)。14 名偶像共有 2,328 个图名，复用 2,039 张 72×72 透明缩略图和 289 个单层别名。相较上一版新增 154 张缩略图，原有文件与别名未变。15 份分类资料中有 14 份为本版提供 2,177 个图名，其中新增的三个公用图名为 `ido-3_295`、`ido-3_296` 和 `ido-3_297`。
+
+另有 151 张仅用于编成展示的缩略图，取自 [KAA 同版技能卡资料](https://github.com/kotonebot/kaa-game-data/releases/tag/data-0ba551c6c3f80abbc17ff046393c5a7461cf4167)，包括 141 个 `-hkne` 角色变体和 10 张隐藏精炼图。来源清单 SHA-256 为 `21aec019ac0a8518c37baf8d4fcbca41c125ca9d2c8cc554d9dfe62f9e34da53`，`skill_cards.zip` 为 `b6a4d9d8cae0916e20904c8626864f39e1c3f757a602e6412af1f40271a045d3`。项目只收录摘要为 `041fce017123d012a5285dcb5672668e127349ed2318cffac36d7b8303a3619f` 的缩略图与别名集合。展示补图不参加识别，不取自 Hiro 的识别图库。游戏素材权利归原权利人，KAA 的代码许可不作为游戏图像的授权依据。原始图片、来源压缩包及个人资料均不随包分发。
 
 原始训练集的本地用途标记保留。此项确认仅涵盖指定版本的缩略图及别名，不包含原始数据集、个人图库、路径设置、截图或用户档案，也不更改原素材的许可。
 
@@ -246,3 +256,19 @@ The MFAAvalonia patch `12A06B292E142AB6514956C7D5E831F753E7D69C7A393A16FF924AFF4
 - 技能卡 950、951 的身份和界面素材来自已核对的正式目录与 PC 清单 `705100:0112`。本版只追加手牌、竞技场和徽标的数值参考、两个强化标记与七组 HIF 遮挡视图的索引。旧卡特征保留，未附训练原图。固定塔主表及其编成缩略图范围保持不变。
 - P 道具 534 至 537 的正文取自同版公开详情，按道具、角色和强化关系核对。正文 v16 保留既有 389 项，增加 4 项。编号 532、533、538、539 暂无已核对的正文。图像、文字和主数据的权利归各自权利人。
 - 高分搜索在同一上游版本上使用本版 `tower.patch` 和搜索适配代码。主表与锁种程序保持原版本。界面使用已固定的 MFAAvalonia 2.15.2、原始发行补丁和本版的偶像之路控件重建。该组件对应的输入和构建记录见源码附件。
+
+### Hiro 与考试主表更新（2026-12-26）
+
+客户端固定 [Hiro 7451f1c7](https://github.com/matto49/hiro-gakumas-hero/tree/7451f1c74f23562e1ea4796bd17c2a0318a6eb90) 和 [游戏主表 0ba551c6](https://github.com/vertesan/gakumasu-diff/tree/0ba551c6c3f80abbc17ff046393c5a7461cf4167)。主表同时提供培育日程依赖、原生考试数据、塔及 H.I.F. 后台复演数据。五补丁版原始运行清单的 SHA-256 为 `c83304fdf96a0d7dc29c8a09f1240fa3ff8fce534e8989b87fba40ca671f086c`，精简后的清单为 `38a4348bac3eca97b9d51d36ba9ee5b02d76e94ef782dc67d5eeb9fa158e9014`。
+
+技能卡与库存读取分别使用 `card-readers.patch` 和 `portable-stock.patch`。原生考试引擎在原五份补丁后依次应用 `hiro-tower-pool-cost.patch` 和 `hiro-tower-move-shortage.patch`，共七份补丁。重新构建的引擎区分免费和付费出牌，按手牌缺额补牌时只移动不足的张数。相对上述精简版，运行目录只替换 `src/gakumas_exam_rs.pyd` 和 `runtime-manifest.json`，新清单的 SHA-256 为 `3399c2a8f7938136a24f7e45b4e8cf67fb100c60bca69be391ac54a6e264dee2`。识别索引沿用已有游戏图像来源，游戏资料的权利归原权利人。软件来源与许可见 `THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md`。
+
+### Hiro 随机卡池与培育流程（2026-12-27）
+
+本版采用 [Hiro df0d2ae9](https://github.com/matto49/hiro-gakumas-hero/tree/df0d2ae9d50f2898c8ef196311a0a6a3b349ae19)，继续使用[主表 0ba551c6](https://github.com/vertesan/gakumasu-diff/tree/0ba551c6c3f80abbc17ff046393c5a7461cf4167)。原生主表按该版导出器重新生成，文件名带 `-c7a32ed6` 后缀，新增 `ProduceCardPool`。技能卡与库存读取沿用上批两份补丁。七份原生补丁按原次序应用，第七份改用上游已有的目标数量字段计算手牌缺额。
+
+完整运行清单的 SHA-256 为 `85238aaaf4316e542a845442c7f51ef4b3ced30593a0b563b00ef19e42480807`。沿用原有识别素材，按 `df0d2ae9` 重建 `assets/pack/card-index-v1/features.npz`，将 2,290 张牌面归为 2,014 组。配套精简运行清单的 SHA-256 为 `89e92029039ef815102508c4dbac04d040b629a853b918d62843462e4af9d4eb`。引擎源码、构建产物及许可见 `THIRD_PARTY_NOTICES/HIRO-RUST-OCR.md`。
+
+### 自研培育和考试的独立运行目录（2026-12-28）
+
+沿用上节的精简清单作为构建输入，保留固定主表、塔绑定、识别资源、规则库与原有许可。应用层由本项目的 `agent/production` 和共用考试内核承担。同一份七补丁原生扩展经构建路径重映射后写入独立目录。本地候选的运行清单 SHA-256 为 `660279bab908ac3fb79f7ab1ec76ffe208982e4a67ce495d63b591c1240568f1`，其中 `src/gakumas_exam_rs.pyd` 的 SHA-256 为 `cb8a0d86ef1b27d724ba73c9fd40eb2069c3c25de8b1db38d673e41aa142c619`。旧输入单独保存供重建与回退。两版沿用相同的上游素材来源和授权范围。

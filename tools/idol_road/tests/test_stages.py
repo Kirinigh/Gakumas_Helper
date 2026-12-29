@@ -1,6 +1,8 @@
 """Integration tests for the pinned master and locally built Tower worker."""
 
+import os
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 
 import pytest
 
@@ -111,22 +113,53 @@ def verify_search(document, seed):
         raise ValueError("完整路线复演结果不符")
 
 
+def _stage_results(check, cases):
+    """All cases stay in the test. Parallelism only changes the host scheduling."""
+    # Each synthetic search already uses two threads. Do not change its budget.
+    default = min(6, max(1, (os.cpu_count() or 1) // 2))
+    workers = int(os.environ.get("GKH_STAGE_TEST_PROCESSES", str(default)))
+    if not 1 <= workers <= 8:
+        raise ValueError("GKH_STAGE_TEST_PROCESSES must be between 1 and 8")
+    if workers == 1:
+        return Counter(map(check, cases))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        return Counter(pool.map(check, cases))
+
+
+def _verify_schedule(case):
+    index, document = case
+    engine = TowerEngine(document)
+    seed = 8765432
+    state = engine.open(seed)
+    moves = []
+    while not state.ended and len(moves) < 50:
+        skip = Move(("end",))
+        state, _ = engine.advance(state, skip)
+        moves.append(skip)
+    engine.verify(seed, engine.finish(state, moves))
+    verify_search(document, seed + index * 271)
+    return document["mechanic"]
+
+
 def test_skip_and_search_each_schedule():
     """Exercise each distinct effect schedule with a synthetic deck and full SKIP replay."""
-    results = Counter()
-    for index, document in enumerate(synthetic_formations()):
-        engine = TowerEngine(document)
-        seed = 8765432
-        state = engine.open(seed)
-        moves = []
-        while not state.ended and len(moves) < 50:
-            skip = Move(("end",))
-            state, _ = engine.advance(state, skip)
-            moves.append(skip)
-        engine.verify(seed, engine.finish(state, moves))
-        verify_search(document, seed + index * 271)
-        results[document["mechanic"]] += 1
+    cases = list(enumerate(synthetic_formations()))
+    results = _stage_results(_verify_schedule, cases)
+    assert sum(results.values()) == len(cases)
     assert set(results) == {mechanic for mechanic, _ in EFFECTS.values()}
+
+
+def _verify_turn_count(case):
+    config, doc, first_for_duration = case
+    engine = TowerEngine(doc)
+    state = engine.open(459021)
+    if state.remain_turn != config["turn"]:
+        raise ValueError(f"Wrong opening turn count for {config['id']}")
+    while not state.ended:
+        state, _ = engine.advance(state, Move(("end",)))
+    if first_for_duration:
+        verify_search(doc, 12345)
+    return config["turn"]
 
 
 def test_turn_counts():
@@ -134,21 +167,16 @@ def test_turn_counts():
     source = catalog()
     # Only an unbound synthetic floor can legitimately exercise arbitrary schedules.
     base = next(doc for doc in synthetic_formations() if not source.validate(doc).config_bound)
-    durations = Counter()
+    seen = set()
+    cases = []
     for config in source.configs:
         params = (1500, 2300, 2800)
         bonus = source.tables.score_bonus_permils(config["id"], params)
         doc = dict(base, exam=dict(base["exam"], produce_exam_battle_config_id=config["id"]),
                    score_bonus_permils=dict(zip(("1", "2", "3"), bonus, strict=True)))
-        engine = TowerEngine(doc)
-        state = engine.open(459021)
-        if state.remain_turn != config["turn"]:
-            raise ValueError(f"Wrong opening turn count for {config['id']}")
-        while not state.ended:
-            state, _ = engine.advance(state, Move(("end",)))
-        if durations[config["turn"]] == 0:
-            verify_search(doc, 12345)
-        durations[config["turn"]] += 1
+        cases.append((config, doc, config["turn"] not in seen))
+        seen.add(config["turn"])
+    durations = _stage_results(_verify_turn_count, cases)
     assert durations == Counter(config["turn"] for config in source.configs)
 
 

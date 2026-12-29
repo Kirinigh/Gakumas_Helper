@@ -8,12 +8,17 @@ import pytest
 
 from agent.route import hif_hdr, chinai77, bootstrap, hiro_product, hiro_hif_exam, hiro_exam_deck, chinai77_review
 from agent.live_decision import hiro_maa_exam, cultivation_maa_exam
+from agent.production.contracts import GameState
 from agent.route.chinai77_policy import IDOL, PROFILE
-from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root
+from agent.production.search.exam_env import audition_row
+from agent.live_decision.live_core.ports import Attempt, NativePort, token_for
 from agent.live_decision.idol_road_native import TowerCardCatalog
+from agent.live_decision.live_core.finals import HIF_STAGES
+from agent.live_decision.live_core.timing import schedule_scope, schedule_probed
 from agent.live_decision.idol_road_runtime import TowerFrame
 from agent.live_decision.high_score.contracts import PlanType, ActionKind, GameAction
 from agent.live_decision.high_score.tower_gnrpa import load_native_tower
+from agent.live_decision.high_score.policy_factory import use_exam_advisor
 from agent.live_decision.high_score.chinai91_battle import ExamProvider91
 
 RATES = (1400, 1800, 1290)
@@ -24,12 +29,16 @@ def forbidden(*args, **kwargs):
     pytest.fail('no live controller, image recognition, solver worker or hidden input')
 
 
+@pytest.fixture(autouse=True)
+def fresh_schedule():
+    with schedule_scope():
+        yield
+
+
 def make_host(label, tmp_path, monkeypatch):
-    if not (hiro_runtime_root() / 'src/hiro/exec/exam.py').is_file():
-        pytest.skip('optional fixed Hiro runtime unavailable')
     _, tables = load_native_tower()
-    produce, phase = hiro_hif_exam._HIF_STAGES[label]
-    row = hiro_module('search.exam_env').audition_row(IDOL, produce, phase, None)
+    produce, phase = HIF_STAGES[label]
+    row = audition_row(IDOL, produce, phase, None)
     turns = tables.master().battle_config(row['produceExamBattleConfigId'])['turn']
     local = cultivation_maa_exam._cultivation_card_catalog(PlanType.SENSE, produce)
     table = TowerCardCatalog(NS(cards=local))
@@ -37,10 +46,11 @@ def make_host(label, tmp_path, monkeypatch):
     hand = ('1', '7', '13')
     all_cards = hand + ('5', '3', '7', '1', '13')
     cards = [dict(card_id=native_forms[cid][0], upgrade=native_forms[cid][1], customized=False) for cid in all_cards]
-    state = NS(produce=dict(deck=cards, deck_size=len(cards), max_stamina=50), pending_review=[],
-               field_status={'produce.deck': 'verified', 'produce.deck_size': 'verified'}, sources={}, seq=5)
+    state = GameState(produce=dict(deck=cards, deck_size=len(cards), max_stamina=50),
+                      field_status={'produce.deck': 'verified', 'produce.deck_size': 'verified'}, seq=5)
     events = []
-    session = NS(state=state, trace=NS(dir=tmp_path, next_seq=lambda: 1), emit=events.append)
+    session = NS(state=state, trace=NS(dir=tmp_path, next_seq=lambda: 1), emit=events.append,
+                 observe=lambda **kw: events.append(kw))
     tracker = NS(_run={'deck_known': False}, start_enchants=None, confirmed_deck=lambda rows, **kw: list(rows),
                  _supports=lambda *args: (ROSTER, {}), exam_resources=lambda *args: {},
                  export_state=lambda: {})
@@ -48,6 +58,10 @@ def make_host(label, tmp_path, monkeypatch):
 
     def ask(message):
         requests.append(message)
+        if battle.position_path is not None:
+            prior = json.loads(battle.position_path.read_bytes())
+            assert prior['unknown_deck'] == 0 and prior['frame_id'] == battle.live_screen.observation.frame_id
+            assert prior['label'] == label and not prior.get('pending')
         assert message['rules'] == 91 and message['op'] == 'search'
         data = message['data']
         assert data['support_cards'] == [dict(support_card_id=r['id'], permil=r['permil']) for r in ROSTER]
@@ -64,7 +78,7 @@ def make_host(label, tmp_path, monkeypatch):
     battle = hiro_hif_exam.HifMaaExam(context, forbidden, log=events.append, label=label, session=session,
                                      entry=cultivation_maa_exam.CultivationEntry(produce, IDOL, 50),
                                      algorithm=PROFILE, client_size=(720, 1280), score_reader=forbidden)
-    monkeypatch.setattr(hiro_module('exec.exam'), 'SCHEDULE_PROBED', {label})
+    schedule_probed().add(label)
     monkeypatch.setattr(cultivation_maa_exam, 'load_default_drink_icons', lambda *args: None)
     battle.opening_panel = dict(current_turn=1, permil=dict(zip(('Vo', 'Da', 'Vi'), RATES)))
     battle.remaining_turns = lambda img: turns
@@ -87,32 +101,49 @@ def make_host(label, tmp_path, monkeypatch):
         return panel
 
     monkeypatch.setattr(hiro_product, '_review_hif_deck', inspect_panel)
-    battle.live_screen = NS(observation=TowerFrame('first', turns, 'vocal', 0, 50, 0, hand, (), (0, 1, 2)))
+    battle.live_screen = NS(observation=TowerFrame('first', turns, 'vocal', 0, 50, 0, hand, (), (0, 1, 2)),
+                            boxes=[(x, 910, 120, 160) for x in (80, 250, 420)])
 
-    def request(host, box, legal, **kwargs):
-        assert host is battle and kwargs['label'] == label
-        actions = legal(box.request)
-        candidates = {hiro_maa_exam._key(a): a for a in actions}
-        contracts = [NS(legal_key=lambda key=k: key) for k in candidates]
-        source = hiro_maa_exam.MaaExam(hiro_module('exec.exam'), host, box, legal)
-        decision = source.decide(NS(candidates=candidates), None, None, contracts)
-        assert decision.action.legal_key() == hiro_maa_exam._key(box.pending_action)
-        return box
+    def request(port):
+        assert isinstance(port, NativePort) and port.host is battle and port.label == label
+        # Stop exactly when the real provider has chosen a physical action and
+        # Live Core would refresh its target. No Maa request can escape this fixture.
+        class VerifyTarget(Exception):
+            pass
 
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_exam', request)
+        def before_tap():
+            raise VerifyTarget
+
+        frame = port.bridge.recognized_frame(None, battle.live_screen)
+        monkeypatch.setattr(port, 'capture', before_tap)
+        with pytest.raises(VerifyTarget):
+            port.dispatch(frame, force_skip=False)
+        assert port.attempt.token == token_for(port.box.pending_action)
+        assert port.last_state.candidates[port.attempt.token] == port.box.pending_action
+        return port.box
+
+    monkeypatch.setattr(hiro_maa_exam, '_drive_exam', request)
     return battle, panel, advisor, requests
 
 
 @pytest.mark.parametrize('label', ['qualify-1', 'qualify-2', 'qualify-3', 'r1', 'r2'])
 def test_package_verified_produce_deck_reaches_first_search(label, tmp_path, monkeypatch):
     battle, panel, advisor, requests = make_host(label, tmp_path, monkeypatch)
+    battle.position_path, battle.position_owner = tmp_path / 'native-exam.json', 'offline'
     exam = battle.bind_opening(None)
-    box = battle.run_live_exam(exam=exam, hiro_label=label, hiro_session=battle.session)
+    with use_exam_advisor(NS(call=forbidden, notify=forbidden), modes={'hif'}):
+        box = battle.run_live_exam(exam=exam, hiro_label=label, hiro_session=battle.session)
+    assert box.advisor is None
     assert len(requests) == 1
     assert box._policy.last_report['source'] == 'gkms91'
     assert battle.native_session.unread_formation_cards == 0
     assert (Counter(r['id'] for r in requests[0]['data']['hand'] + requests[0]['data']['deck']) ==
             Counter(c['card_id'] for c in panel['deck']))
+    saved = json.loads(battle.position_path.read_bytes())
+    assert saved['unknown_deck'] == 0 and saved['label'] == label and saved['frame_id'] == 'first'
+    assert saved['card_slots'] == [list(pair) for pair in box.request.card_slots]
+    assert len(saved['binding']['deck']) == len(panel['deck'])
+    assert not saved.get('pending') and json.loads(saved['native'])['exam_card_play_count'] == 0
     with pytest.raises(ValueError, match='previous_step_not_confirmed'):
         box.choose(box.request, ())
     assert len(requests) == 1
@@ -163,17 +194,52 @@ def test_no_search_or_unknown_to_known_shortcut_on_incomplete_opening(fault, tmp
     advisor.exam_provider.close()
 
 
+def replay_panels(monkeypatch, pages):
+    """Drive the host page reader and scroll merge with synthetic OCR/grid results."""
+    from agent.production.vision import deck
+    from agent.production.produce import deck_review as review
+
+    def headings(image, view):
+        return [(400 + i * 180, 420 + i * 180, name, group['count'])
+                for i, (name, group) in enumerate(image['zones'].items())]
+
+    def grid(image, region, geometry):
+        return list(image['zones'].values())[(region[1] - 420) // 180]['cards']
+
+    def inspect(**kwargs):
+        assert kwargs['save_dir'] is None
+        problems = []
+        # Use the real early exit. Returning a complete deck after a first
+        # unread badge would skip the second view even if the merge is sound.
+        result = review._scan(iter(pages).__next__, lambda *_: None, lambda _: None, lambda: 0., problems,
+                              read_page=kwargs['read_page'], merge_pages=kwargs['merge_pages'],
+                              max_screens=len(pages), save_dir=None)
+        return dict(opened=True, closed=True, problems=problems, **result)
+
+    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', headings)
+    monkeypatch.setattr(deck, 'read_card_grid', grid)
+    monkeypatch.setattr(deck, 'read_deck_size', lambda image: image['total_cards'])
+    monkeypatch.setattr(review, '_still', lambda shoot, *_: shoot())
+    monkeypatch.setattr(review, '_view_diff', lambda *_: review.SAME_SCREEN_DIFF + 1)
+    monkeypatch.setattr(review, 'review_deck', inspect)
+
+
+@pytest.mark.parametrize('label', ['qualify-1', 'qualify-2', 'qualify-3', 'r1', 'r2'])
 @pytest.mark.parametrize(('fault', 'accepted'), [
     ('same', True), ('first_unread', True), ('last_unread', True), ('unread', False),
     ('total', False), ('zone', False), ('badge', False), ('reverse', False),
     ('full_badge', False), ('full_unknown', True), ('missing_total', True),
     ('last_row_grade', False), ('last_row_id', False), ('last_row_unread', True),
+    ('all_visible_unknown', True), ('partial_count', False), ('partial_grade', False),
+    ('full_id', False), ('full_grade', False), ('last_row_badge', False), ('last_row_equal', True),
+    ('first_missing_total', True), ('first_missing_id', True),
 ])
-def test_package_opening_cross_checks_the_same_cells_across_pages(tmp_path, monkeypatch, fault, accepted):
+def test_package_opening_cross_checks_same_cells(tmp_path, monkeypatch, label, fault, accepted):
     from agent.route.chinai77_strict import ChinaiAcceptanceError
 
     review = hiro_product._review_hif_deck
-    battle, panel, advisor, requests = make_host('qualify-1', tmp_path, monkeypatch)
+    battle, panel, advisor, requests = make_host(label, tmp_path, monkeypatch)
+    monkeypatch.setattr(hiro_product, '_review_hif_deck', review)
     hand, pile = panel['deck'][:3], panel['deck'][3:]
     pile = pile * 2 + pile[:2]
     battle.session.state.produce.update(deck=hand + pile, deck_size=15)
@@ -181,47 +247,49 @@ def test_package_opening_cross_checks_the_same_cells_across_pages(tmp_path, monk
     def zone(cards, count):
         return dict(count=count, cards=[dict(c, row=i // 4, col=i % 4) for i, c in enumerate(cards)])
 
-    # The second page repeats the middle row. The first page lacks the grave heading.
     tail = fault.startswith('last_row_')
-    first = zone(pile if tail or fault in ('zone', 'full_badge', 'full_unknown') else pile[:8], 12)
-    last = zone(pile[8:] if tail else pile[4:], 13 if fault == 'zone' else 12)
-    if fault == 'last_row_grade':
+    full = tail or fault.startswith('full_') or fault in ('zone', 'all_visible_unknown')
+    first = zone(pile if full else pile[:8], 12)
+    last = zone(pile[8:] if tail else pile[4:], 13 if fault in ('zone', 'partial_count') else 12)
+    if fault in ('last_row_grade', 'partial_grade', 'full_grade'):
         last['cards'][0]['upgrade'] += 1
-    if fault == 'last_row_id':
+    if fault in ('last_row_id', 'full_id'):
         last['cards'][0]['card_id'] = last['cards'][1]['card_id']
+    if fault == 'first_missing_id':
+        first['cards'][4].update(card_id=None, upgrade=None, customized=None)
     if fault == 'last_row_unread':
         for card in last['cards']:
             card.update(card_id=None, upgrade=None, customized=None)
-    if fault in ('first_unread', 'full_unknown', 'unread'):
+    if fault in ('first_unread', 'full_unknown', 'unread', 'all_visible_unknown'):
         first['cards'][4]['customized'] = None
     if fault in ('last_unread', 'unread'):
         last['cards'][0]['customized'] = None
-    if fault in ('badge', 'full_badge'):
+    if fault in ('badge', 'full_badge', 'last_row_badge'):
         last['cards'][0]['customized'] = True
     if fault == 'reverse':
         first['cards'][4]['customized'] = True
-    pages = [dict(total_cards=15, zones=dict(hand=zone(hand, 3), deck=first)),
+    first_zones = dict(hand=zone(hand, 3), deck=first)
+    if fault == 'all_visible_unknown':
+        first_zones['grave'] = zone([], 0)
+    pages = [dict(total_cards=None if fault == 'first_missing_total' else 15, zones=first_zones),
              dict(total_cards={'total': 16, 'missing_total': None}.get(fault, 15),
                   zones=dict(deck=last, grave=zone([], 0)))]
-
-    def inspect(**kwargs):
-        reads = [hiro_exam_deck.finish_exam_deck([page]) for page in pages]
-        page = hiro_module('vision.deck').merge_deck_list(reads)
-        return dict(opened=True, closed=True, deck=page['deck'], page=page, problems=page['problems'])
-
-    monkeypatch.setattr(hiro_product, '_review_hif_deck', review)
-    monkeypatch.setattr(hiro_module('produce.deck_review'), 'review_deck', inspect)
+    replay_panels(monkeypatch, pages)
 
     def start():
         exam = battle.bind_opening(None)
-        battle.run_live_exam(exam=exam, hiro_label=battle.label, hiro_session=battle.session)
+        return battle.run_live_exam(exam=exam, hiro_label=battle.label, hiro_session=battle.session)
 
     try:
         if accepted:
-            start()
-            assert len(requests) == 1
+            box = start()
+            assert len(requests) == 1 and box._policy.last_report['source'] == 'gkms91'
+            data = requests[0]['data']
+            assert len(data['hand']) == 3 and len(data['deck']) == 12
+            assert [c['id'] for c in data['hand']] == [c['card_id'] for c in hand]
+            assert Counter(c['id'] for c in data['deck']) == Counter(c['card_id'] for c in pile)
         else:
-            with pytest.raises((ValueError, ChinaiAcceptanceError), match='unknown_deck'):
+            with pytest.raises(ChinaiAcceptanceError, match='unknown_deck'):
                 start()
             assert not requests
     finally:
@@ -238,6 +306,105 @@ def test_legacy_verified_deck_and_recovered_checkpoint_do_not_open_panel(tmp_pat
     advisor.package_mode = False
     assert chinai77_review.opening_review(battle) is None
     advisor.exam_provider.close()
+
+
+def test_legacy_review_uses_its_original_capture_and_merge_contract(tmp_path, monkeypatch):
+    from agent.production.produce import deck_review
+
+    review = hiro_product._review_hif_deck
+    battle, panel, advisor, requests = make_host('qualify-1', tmp_path, monkeypatch)
+    monkeypatch.setattr(hiro_product, '_review_hif_deck', review)
+    advisor.package_mode = False
+    battle.session.state.pending_review = ['produce.deck']
+    pages = [panel['page'], dict(total_cards=9, zones={})]
+
+    def inspect(**kwargs):
+        assert kwargs['save_dir'] == tmp_path / 'exam-deck'
+        assert kwargs['merge_pages'](pages) == hiro_exam_deck.finish_exam_deck(pages)
+        return panel
+
+    monkeypatch.setattr(deck_review, 'review_deck', inspect)
+    battle.bind_opening(None)
+    assert battle._opening_review is not None and not requests
+    advisor.exam_provider.close()
+
+
+@pytest.mark.parametrize('conflict', [False, True])
+def test_cross_page_conflicts_precede_unique_grade_repair(tmp_path, monkeypatch, conflict):
+    from agent.route.chinai77_strict import ChinaiAcceptanceError
+
+    battle, panel, advisor, requests = make_host('qualify-1', tmp_path, monkeypatch)
+    old = battle.session.state.produce['deck']
+    advisor.tracker._run.update(deck_known=True, deck=[
+        dict(id=card['card_id'], up=card['upgrade'], cz=[]) for card in old])
+    page = panel['page']
+    panel['deck'] = page['deck'] = None
+    page['zones']['deck']['cards'][0]['upgrade'] = None
+    if conflict:
+        page['merged']['conflicts'] = [dict(zone='deck', row=0, column=1, field='customized')]
+        monkeypatch.setattr(chinai77_review, '_resolve_zone_upgrades', forbidden)
+    try:
+        exam = battle.bind_opening(None)
+        if conflict:
+            with pytest.raises(ChinaiAcceptanceError, match='unknown_deck'):
+                battle.run_live_exam(exam=exam, hiro_label=battle.label, hiro_session=battle.session)
+            assert not requests
+        else:
+            assert battle._opening_review.resolved[0]['upgrade'] == old[3]['upgrade']
+            battle.run_live_exam(exam=exam, hiro_label=battle.label, hiro_session=battle.session)
+            assert len(requests) == 1
+    finally:
+        advisor.close_battle()
+        advisor.exam_provider.close()
+
+
+@pytest.mark.parametrize('owner', ['pending', 'gkms91', 'gkms77', 'host', 'opening_v2', 'opening_v3', 'turn2'])
+def test_recovery_does_not_reopen_the_panel_after_a_decision(monkeypatch, owner):
+    stats = dict(last=dict(reason='unknown_deck'))
+    if owner not in ('pending', 'turn2'):
+        stats[owner] = 1
+    key = 'produce-007/AUDITION_MID1'
+    campaign = NS(strict=True, details={'battle': {key: stats}})
+    original = NS(pending_action=object() if owner == 'pending' else None,
+                  request=NS(state=NS(turn=2 if owner == 'turn2' else 1)))
+    native = NS(exam=dict(produce='produce-007', step='AUDITION_MID1'))
+    battle = NS(_restored_exam_box=original, native_session=native)
+    monkeypatch.setattr(chinai77, 'current_campaign', lambda: campaign)
+    monkeypatch.setattr(chinai77_review, 'opening_review', forbidden)
+    chinai77_review.review_unplayed_opening(battle)
+    assert battle._restored_exam_box is original and battle.native_session is native
+
+
+def test_first_unplayed_incomplete_deck_recovers_with_new_zone_evidence(tmp_path, monkeypatch):
+    from agent.route.chinai77_strict import ChinaiAcceptanceError
+
+    first, panel, actor, initial_requests = make_host('qualify-1', tmp_path, monkeypatch)
+    first.position_path, first.position_owner = tmp_path / 'exam.json', 'before'
+    panel['deck'] = None
+    with pytest.raises(ChinaiAcceptanceError, match='unknown_deck'):
+        exam = first.bind_opening(None)
+        first.run_live_exam(exam=exam, hiro_label=first.label, hiro_session=first.session)
+    before = json.loads(first.position_path.read_bytes())
+    assert before['unknown_deck'] is None and not before.get('pending') and not initial_requests
+    actor.close_battle()
+    actor.exam_provider.close()
+
+    second, _, adviser, requests = make_host('qualify-1', tmp_path, monkeypatch)
+    adviser.details = actor.details
+    second.position_path, second.position_owner = first.position_path, 'after'
+    frames = iter(['restored', 'after-panel'])
+    screen = second.live_screen
+    second.capture = frames.__next__
+    second.observe_live = lambda name: NS(observation=replace(screen.observation, frame_id=name), boxes=screen.boxes)
+    monkeypatch.setattr(hiro_maa_exam, 'recover_communication', lambda *_: False)
+    assert second.restore_committed_exam(second.label)
+    box = second.run_cultivation(hiro_session=second.session)
+    saved = json.loads(second.position_path.read_bytes())
+    assert box.request.snapshot_id == saved['frame_id'] == 'after-panel'
+    assert saved['unknown_deck'] == 0 and saved['run'] == 'after' and not saved.get('pending')
+    assert len(requests) == 1 and box._policy.last_report['source'] == 'gkms91'
+    adviser.close_battle()
+    adviser.exam_provider.close()
 
 
 @pytest.mark.parametrize('evidence', ['explicit', 'estimated', 'missing'])
@@ -292,16 +459,17 @@ def test_proposal_is_not_progress_until_native_receipt_commits(tmp_path, monkeyp
     advisor.exam_provider.close()
 
 
-@pytest.mark.parametrize('fault', [None, 'game_reused', 'maa_reused', 'window', 'stop', 'sdk_failure', 'write_error'])
+@pytest.mark.parametrize('fault', [None, 'game_reused', 'maa_reused', 'window', 'stop', 'sdk_failure', 'write_error',
+                                   'changed_slot', 'changed_frame'])
 def test_exam_tap_persists_intent_then_checks_pinned_owner_and_job(tmp_path, monkeypatch, fault):
-    if not (hiro_runtime_root() / 'src/hiro/exec/exam.py').is_file():
-        pytest.skip('optional fixed Hiro runtime absent')
     import numpy as np
 
     from agent.route import ownership
 
     file = tmp_path / 'native-exam.json'
-    file.write_text(json.dumps(dict(run='offline', pending=None)))
+    file.write_text(json.dumps(dict(run='offline', pending=None, frame_id='fresh',
+                                    card_slots=[['formation:0', 0], ['formation:1', 1]])))
+    before = file.read_bytes()
     points, log = [], []
     info = dict(type='win32', hwnd=7)
     times = {11: 21, 12: 22}
@@ -355,9 +523,14 @@ def test_exam_tap_persists_intent_then_checks_pinned_owner_and_job(tmp_path, mon
         host.position_path, host.position_owner = file, 'offline'
         host._saved_exam_frame = 'fresh'
         action = GameAction(ActionKind.PLAY_CARD, 'formation:1', source_slot=1)
-        bridge = hiro_maa_exam.MaaExam(hiro_module('exec.exam'), host, NS(pending_action=action), None)
+        host.live_screen = NS(observation=NS())
+        bridge = hiro_maa_exam.MaaExam(None, host, NS(pending_action=None, request=NS(drink_slots=())), None)
         bridge.executing = True
         bridge.card_target = (250, 910, 120, 160)
+        port = NativePort(bridge, host.label, forbidden, None)
+        port.box.pending_action = action
+        port.last_image = object()
+        port.attempt = Attempt(token_for(action), port.clock(), frame=NS(img=port.last_image))
         if fault == 'game_reused':
             times[11] += 1
         elif fault == 'maa_reused':
@@ -366,6 +539,10 @@ def test_exam_tap_persists_intent_then_checks_pinned_owner_and_job(tmp_path, mon
             info['hwnd'] += 1
         elif fault == 'stop':
             controller_owner.stopping = True
+        elif fault == 'changed_frame':
+            host._saved_exam_frame = 'stale'
+        elif fault == 'changed_slot':
+            port.box.pending_action = replace(action, card_instance_id='formation:0')
         elif fault == 'write_error':
             def refuse(*a, **kw):
                 raise OSError('simulated disk failure')
@@ -373,17 +550,19 @@ def test_exam_tap_persists_intent_then_checks_pinned_owner_and_job(tmp_path, mon
             monkeypatch.setattr(ownership, 'write_hif_record', refuse)
         if fault:
             with pytest.raises((ValueError, RuntimeError)):
-                bridge.tap(310, 970)
+                port.tap(310, 970, phase='card-open')
             assert points == ([(310, 970)] if fault == 'sdk_failure' else [])
             pending = json.loads(file.read_bytes())['pending']
-            if fault == 'write_error':
-                assert pending is None
+            if fault in ('write_error', 'stop', 'changed_frame', 'changed_slot'):
+                # Live Core checks stop, frame and slot before preparing an input.
+                assert pending is None and file.read_bytes() == before
             else:
                 assert pending['sending'] == 'card-open' and not pending['taps'] and pending['job'] is None
         else:
-            bridge.tap(310, 970)
-            bridge.select_centers = (310,)
-            bridge.tap(310, 880)
+            assert port.tap(310, 970, phase='card-open') == 101
+            assert port.tap(310, 880, phase='card-confirm') == 102
+            assert port.tap(310, 880, phase='card-confirm') is None
+            assert points == [(310, 970), (310, 880)]
             pending = json.loads(file.read_bytes())['pending']
             assert 'sending' not in pending and pending['confirmed'] == 102 and pending['job'] == 101
             assert [(t['phase'], t['job']) for t in pending['taps']] == [('card-open', 101), ('card-confirm', 102)]

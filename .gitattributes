@@ -2,6 +2,7 @@
 assets/resource/base/model/classify/card_embedding/*.onnx -text
 assets/resource/base/model/classify/card_embedding/*.npz -text
 assets/resource/base/model/classify/card_embedding/*.json -text whitespace=cr-at-eol
+assets/resource/base/model/classify/card_embedding/hif/*.json -text whitespace=cr-at-eol
 assets/resource/base/model/embedding/arena_card/*.onnx -text
 assets/resource/base/model/embedding/arena_card/*.npz -text
 assets/resource/base/model/embedding/arena_card/*.json -text whitespace=cr-at-eol
@@ -29,4 +30,6 @@ assets/data/p_item_detail_text.json -text whitespace=cr-at-eol
 
 # These patches are applied to LF-only source archives, including on Windows.
 tools/deployment/mfa/IdolRoad/integration.patch text eol=lf
+tools/deployment/hiro/*.patch text eol=lf
+tools/task275/hiro-tower-*.patch text eol=lf
 tools/idol_road/engine/tower.patch text eol=lf

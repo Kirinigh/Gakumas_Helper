@@ -15,10 +15,11 @@ import cv2
 import numpy as np
 from PIL import Image
 
-HIRO = Path("data/idol_road/rust_gnrpa/204f5d8859d88cd3ad31ed817155c517cf32de16")
-MASTER = "928da0de728506cac1e90deeffd4e0f9aa56fa27"
+HIRO = Path("data/idol_road/rust_gnrpa/df0d2ae9d50f2898c8ef196311a0a6a3b349ae19")
+MASTER = "0ba551c6c3f80abbc17ff046393c5a7461cf4167"
 IDOLS = HIRO / "resources/game_data/idol_cards"
 SUPPORT = HIRO / "assets/pack/support"
+BADGE_BLANK = (0.55, 0.4)  # hiro.vision.support_screens, 編成中 on the top-right corner.
 ITEMS = HIRO / "assets/pack/icons/pitem"
 HUD = Path("data/hif_item_icons")
 DRINKS = Path("data/hif_drink_icons")
@@ -44,7 +45,7 @@ def stock(source):
         return files
 
     idols = paths(IDOLS, 551)
-    support = paths(SUPPORT, 215)
+    support = paths(SUPPORT, 218)
     items = paths(ITEMS, 532)
     common = {p.stem for p in items}
     hud = [p for p in paths(HUD / "official-art", 540, "*.webp") if p.stem in common]
@@ -79,17 +80,24 @@ def idol_features(files, destination):
 
 
 def support_features(files, destination):
-    hiro, qualifier = [], []
+    hiro, masked, qualifier = [], [], []
     for path in files:
         raw = path.read_bytes()
         image = decode(raw)
         height = int(image.shape[0] * .55)
         # The two readers deliberately convert to greyscale in different orders.
-        scaled = cv2.resize(image[:height, :, :3], (64, 20), interpolation=cv2.INTER_AREA)
+        art = image[:height, :, :3]
+        scaled = cv2.resize(art, (64, 20), interpolation=cv2.INTER_AREA)
         hiro.append(cv2.cvtColor(scaled, cv2.COLOR_BGR2GRAY))
+        # Follow Hiro's blank_corner before resampling so border pixels match.
+        covered = art.copy()
+        covered[:int(height * BADGE_BLANK[1]), int(art.shape[1] * BADGE_BLANK[0]):] = 128
+        scaled = cv2.resize(covered, (64, 20), interpolation=cv2.INTER_AREA)
+        masked.append(cv2.cvtColor(scaled, cv2.COLOR_BGR2GRAY))
         grey = cv2.cvtColor(decode(raw, cv2.IMREAD_COLOR)[:height], cv2.COLOR_BGR2GRAY)
         qualifier.append(cv2.resize(grey, (64, 20), interpolation=cv2.INTER_AREA))
-    np.savez_compressed(destination, keys=[p.stem for p in files], hiro=hiro, qualifier=qualifier, opencv=cv2.__version__)
+    np.savez_compressed(destination, keys=[p.stem for p in files], hiro=hiro, masked=masked,
+                        badge_blank=BADGE_BLANK, qualifier=qualifier, opencv=cv2.__version__)
 
 
 def put(archive, key, data, compression=zipfile.ZIP_STORED):

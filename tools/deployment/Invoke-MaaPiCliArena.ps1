@@ -26,6 +26,11 @@ param(
 
     [Parameter(ParameterSetName = 'Launch')]
     [Parameter(ParameterSetName = 'Prepare')]
+    [ValidateSet('gka', 'ris')]
+    [string]$Engine,
+
+    [Parameter(ParameterSetName = 'Launch')]
+    [Parameter(ParameterSetName = 'Prepare')]
     [ValidateRange(1, 2147483647)]
     [int]$SimulationTimeoutSeconds = 180,
 
@@ -51,6 +56,7 @@ $script:OwnScoreSeed = 400
 $script:ArenaOptionNames = @'
 {
   "season": "\u7ade\u6280\u573a\u671f\u6570",
+  "engine": "\u7ade\u6280\u573a\u6a21\u62df\u5f15\u64ce",
   "win_rate": "\u7ade\u6280\u573a\u80dc\u7387\u53c2\u6570",
   "own_recalculation": "\u6bcf\u65e5\u6311\u6218\u81ea\u52a8\u91cd\u7b97\u5df1\u65b9\u6570\u636e"
 }
@@ -272,7 +278,7 @@ function Get-GkhOwnScoreCacheEvidence([string]$Path, [int]$RequestedSimulations)
     if (
         $cacheSchemaVersion -notin @(1, 2) -or
         $cache.upstream_commit -isnot [string] -or
-        [string]$cache.upstream_commit -cnotmatch '^[0-9a-f]{40}$' -or
+        [string]$cache.upstream_commit -cnotmatch '\A(?:[0-9a-f]{40}|gka-v[1-9]\d*:\d+\.\d+\.\d+:[0-9a-f]{40}:[0-9a-f]{64})\z' -or
         -not (Test-GkhInteger $cache.season) -or
         [int64]$cache.season -lt 1 -or
         $stageIds.Count -ne 3 -or
@@ -488,7 +494,7 @@ function Write-GkhArenaConfiguration(
     New-Item -ItemType Directory -Path $configRoot | Out-Null
     $ownRecalculationValue = if ($AutoRecalculateOwn) { 'Yes' } else { 'No' }
 
-    Write-GkhUtf8Json (Join-Path $configRoot 'maa_pi_config.json') ([ordered]@{
+    $settings = [ordered]@{
         controller = [ordered]@{ name = 'PC' }
         win32 = [ordered]@{ _placeholder = 0 }
         resource = 'DMM'
@@ -515,7 +521,11 @@ function Write-GkhArenaConfiguration(
                 )
             }
         )
-    })
+    }
+    if ($Engine) {
+        $settings.task[0].option += [ordered]@{ name = $script:ArenaOptionNames.engine; value = $Engine.ToLowerInvariant() }
+    }
+    Write-GkhUtf8Json (Join-Path $configRoot 'maa_pi_config.json') $settings
     Write-GkhUtf8Json (Join-Path $configRoot 'config.json') ([ordered]@{
         CurrentLanguage = 'zh-CN'
         ResourceUpdateChannelInitialized = $true
@@ -552,6 +562,9 @@ function Write-GkhArenaConfiguration(
     }
     if ($null -ne $OwnCacheMetadata) {
         $runManifest['own_cache'] = $OwnCacheMetadata
+    }
+    if ($Engine) {
+        $runManifest['engine'] = $Engine.ToLowerInvariant()
     }
     Write-GkhUtf8Json (Join-Path $Destination 'GKH_MAAPICLI_ARENA_RUN.json') $runManifest
 }
@@ -766,6 +779,12 @@ function Invoke-GkhElevatedArenaWorker([string]$PreparedRuntime, [int]$WorkerTim
         @()
     }
     $seasonOptions = @($configuredOptions | Where-Object { $_.name -ceq $script:ArenaOptionNames.season })
+    $engineOptions = @($configuredOptions | Where-Object { $_.name -ceq $script:ArenaOptionNames.engine })
+    $hasEngine = $manifestPropertyNames -ccontains 'engine'
+    if ($hasEngine -and ($manifest.engine -cnotin @('gka', 'ris') -or $engineOptions.Count -ne 1 -or
+        $engineOptions[0].value -cne $manifest.engine)) {
+        throw 'Prepared arena engine selection is invalid or has changed.'
+    }
     $winRateOptions = @($configuredOptions | Where-Object { $_.name -ceq $script:ArenaOptionNames.win_rate })
     $ownOptions = @($configuredOptions | Where-Object { $_.name -ceq $script:ArenaOptionNames.own_recalculation })
     $winRateOptionProperties = if ($winRateOptions.Count -eq 1) {
@@ -819,7 +838,7 @@ function Invoke-GkhElevatedArenaWorker([string]$PreparedRuntime, [int]$WorkerTim
         $manifest.auto_recalculate_own -ne $expectedAutoRecalculateOwn -or
         $configuredTasks.Count -ne 1 -or
         $configuredTasks[0].name -cne $script:ArenaTaskName -or
-        $configuredOptions.Count -ne 3 -or
+        $configuredOptions.Count -ne (3 + [int]$hasEngine) -or
         $seasonOptions.Count -ne 1 -or
         $seasonOptions[0].value -cne 'latest' -or
         $winRateOptions.Count -ne 1 -or

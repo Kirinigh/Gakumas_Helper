@@ -8,11 +8,15 @@ from utils.runtime_paths import resolve_packaged_runtime_path
 from card_selection.model import ModelIntegrityError
 from live_decision.catalog import SkillCardFeatureCatalog
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 from .outing import outing_offer_boxes
 from .activity_production import read_card_offers
 from .nonbattle_inventory import load_flat_inventory_readers
+
+REWARD_PAGES = frozenset({
+    'SELECT_CARD', 'SELECT_DRINK', 'SELECT_PITEM', 'PITEM_CUSTOMIZE', 'LEGEND_CARD_PICK',
+    'SKILL_CARD_ENHANCE', 'SKILL_CARD_REMOVAL', 'SKILL_CARD_COPY', 'SKILL_CARD_CHANGE_1',
+    'SKILL_CARD_CHANGE_2', 'SPECIAL_GUIDANCE', 'PDRINK_MAX', 'PDRINK_MAX_CONFIRM',
+})
 
 _PLANS = {
     'ProducePlanType_Plan1': 'sense',
@@ -28,10 +32,10 @@ def _contains_letter(box, letter):
 
 
 def hif_reward_options(skin):
-    select = hiro_module('vision.card_select')
-    cards = hiro_module('vision.cards')
-    master = hiro_module('master')
-    native_options = select.select_card_options
+    from agent.production import master
+    from agent.production.vision import cards
+    from agent.production.vision import card_select as select
+    native_options = select.base_card_options
 
     @cache
     def resources():

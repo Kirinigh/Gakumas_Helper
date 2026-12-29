@@ -40,8 +40,9 @@ def _names(enum):
 
 def _stage(rules, formation, stage):
     """Use the bound floor and the same weight rounding and star rules as PR #5."""
-    from hiro.search.tower import objective
     from gakumas_exam.newgame import turn_counts
+
+    from agent.production.search.tower import objective
 
     if not stage:
         raise ValueError('gakumas-engine 缺少当前楼层绑定')

@@ -82,6 +82,7 @@ class ArenaOwnScoreEvaluation:
     error_detail: str | None = None
     summary_warning: str | None = None
     summary_error_detail: str | None = None
+    provider_error_code: str | None = None
 
 
 class ArenaOwnScoreService:
@@ -130,6 +131,7 @@ class ArenaOwnScoreService:
                 status="incomplete_input",
                 attempts=attempt,
                 error=str(failure),
+                provider_error_code=getattr(failure, "code", None),
             )
         if validate_capture is not None:
             try:
@@ -332,14 +334,22 @@ def prepare_own_score_cache(
         )
         if evaluation.status != "calculated":
             return evaluation, None
-    try:
-        cached = cache_store.load_for_match(
+
+    select_lineup = getattr(adapter, "select_cached_lineup", None)
+
+    def load_scores():
+        # A dual adapter may switch engines while calculating the first batch.
+        current = adapter.expected_upstream_commit if select_lineup is not None else expected_upstream_commit
+        return cache_store.load_for_match(
             season=season,
             stage_ids=stage_ids,
             simulations=simulations,
             seed=seed,
-            expected_upstream_commit=expected_upstream_commit,
+            expected_upstream_commit=current,
         )
+
+    try:
+        cached = load_scores()
         if cached is not None:
             validate_snapshot_for_cache(cached[0])
     except OwnScoreResimulationRequired as error:
@@ -358,11 +368,18 @@ def prepare_own_score_cache(
             season=season,
             stage_ids=stage_ids,
         )
-        if snapshot is None:
-            cached = None
-        else:
+        cached = None
+        if snapshot is not None:
             validate_snapshot_for_cache(snapshot)
+            if select_lineup is not None and select_lineup(snapshot) != expected_upstream_commit:
+                try:
+                    cached = load_scores()
+                except OwnScoreResimulationRequired:
+                    pass
+                if cached is not None and cached[0] != snapshot:
+                    raise OwnScoreCacheError("切换模拟引擎时己方缓存已变更")
 
+        if snapshot is not None and cached is None:
             class CachedOwnSnapshotProvider:
                 def read_own(self) -> Mapping[str, Any]:
                     return snapshot
@@ -380,13 +397,7 @@ def prepare_own_score_cache(
             if evaluation.status != "calculated":
                 return evaluation, None
             try:
-                cached = cache_store.load_for_match(
-                    season=season,
-                    stage_ids=stage_ids,
-                    simulations=simulations,
-                    seed=seed,
-                    expected_upstream_commit=expected_upstream_commit,
-                )
+                cached = load_scores()
                 if cached is not None:
                     validate_snapshot_for_cache(cached[0])
             except OwnScoreCacheError as error:

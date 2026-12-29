@@ -164,6 +164,7 @@
       "entry": "Challenge",
       "option": [
         "竞技场期数",
+        "竞技场模拟引擎",
         "竞技场选敌策略",
         "每日挑战自动重算己方数据"
       ],
@@ -181,6 +182,7 @@
       "entry": "ArenaOwnScore",
       "option": [
         "竞技场期数",
+        "竞技场模拟引擎",
         "arena_recalculate_own_score_parameters"
       ],
       "default_check": false,
@@ -234,6 +236,36 @@
     }
   ],
   "option": {
+    "竞技场模拟引擎": {
+      "type": "select",
+      "label": "$竞技场模拟引擎",
+      "description": "$竞技场模拟引擎说明",
+      "default_case": "gka",
+      "cases": [
+        {
+          "name": "gka",
+          "label": "GKArenaTool",
+          "pipeline_override": {
+            "ChallengeEngineConfig": {
+              "attach": {
+                "engine": "gka"
+              }
+            }
+          }
+        },
+        {
+          "name": "ris",
+          "label": "RIS / unoeins",
+          "pipeline_override": {
+            "ChallengeEngineConfig": {
+              "attach": {
+                "engine": "ris"
+              }
+            }
+          }
+        }
+      ]
+    },
     "竞技场期数": {
       "type": "select",
       "dynamic_cases": true,
@@ -1137,6 +1169,7 @@
           "description": "$胜率选敌说明",
           "option": [
             "竞技场期数",
+            "竞技场模拟引擎",
             "竞技场 Grade",
             "竞技场选敌策略",
             "每日挑战自动重算己方数据"
@@ -2382,6 +2415,34 @@
       ],
       "label": "$偶像之路自动回忆"
     },
+    "偶像之路锁种跟踪": {
+      "type": "switch",
+      "label": "$启用锁种跟踪",
+      "description": "$偶像之路锁种跟踪说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "IdolRoadTrackerSettings": {
+              "attach": {
+                "shadow": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "IdolRoadTrackerSettings": {
+              "attach": {
+                "shadow": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "偶像之路出牌策略": {
       "type": "select",
       "label": "$偶像之路出牌策略",
@@ -2764,6 +2825,7 @@
           "option": [
             "偶像之路自动回忆",
             "偶像之路出牌策略",
+            "偶像之路锁种跟踪",
             "偶像之路必须三星",
             "偶像之路失败重试次数"
           ],

@@ -6,8 +6,12 @@ import re
 import json
 from uuid import uuid4
 from dataclasses import asdict, replace
+from collections.abc import Iterator
 
-from .worker import Prefix, submit
+from agent.live_decision.live_core.rules import native_drink_ids, ordered_drink_slots
+from agent.live_decision.live_core.events import job_id
+
+from .worker import Prefix, submit, release
 from .evidence import Exam, Replay, face_key, public_card, action_tokens, observed_types
 
 
@@ -49,7 +53,7 @@ def _view(native, request, hud, bindings, panel, *, bottles=None):
     view = opening_frame(view, exam["limit"])
     hand = native.native.zone("hand")
     slots = dict(request.card_slots)
-    proof = dict(id=hud.frame_id, hand_slots=[slots[uid] for uid in hand], drink_slots=[slot for slot, _ in request.drink_slots])
+    proof = dict(id=hud.frame_id, hand_slots=[slots[uid] for uid in hand])
     if exam["produce"] != "tower":
         proof.update(_instance_evidence(raw, rules))
         for name in ("deck", "grave", "lost", "hold"):
@@ -62,12 +66,18 @@ def _view(native, request, hud, bindings, panel, *, bottles=None):
     ids = {card.instance_id: card.card_id for card in request.state.deck.hand}
     if not hud.estimated_upgrade_slots and len(hand) == len(hud.hand) and all(ids[uid] == hud.hand[slots[uid]] for uid in hand):
         observed.append("hand")
+    # A native token indexes occupied bottles in physical order. A retained
+    # bottle from an earlier read does not prove any currently empty slots.
+    drinks = ordered_drink_slots(request.drink_slots)
     if (
         bottles is not None
-        and getattr(bottles, "fully_observed", True)
-        and tuple(request.drink_slots) == tuple(hud.drinks)
-        and dict(request.drink_slots) == {slot: row.get("drink_id") for slot, row in bottles.items()}
+        and getattr(bottles, "fully_observed", True) is True
+        and all(row.get("state", "OCCUPIED") == "OCCUPIED" for row in bottles.values())
+        and drinks == ordered_drink_slots(hud.drinks)
+        and dict(drinks) == {slot: row.get("drink_id") for slot, row in bottles.items()}
+        and native_drink_ids(rules.drink_forms, drinks) == list(view["drinks"])
     ):
+        proof["drink_slots"] = [slot for slot, _ in drinks]
         observed.append("drinks")
     # Screen readings outrank the simulated values. A rejected score and
     # modeled play counts are not independent observations of the full num.
@@ -89,6 +99,10 @@ class Observer:
         stage = str(host.loadout.overview.layer) if profile == "tower" else label
         self.exam = Exam(owner or local, stage, local, profile)
         self.host, self.native = host, native
+        self.session = session
+        self.label = label
+        self.scope = self._scope()
+        self.closed = False
         self.resumed = resumed or getattr(native, "from_checkpoint", False)
         self.panel = getattr(host, "opening_panel", None) or {}
         self.measured = []
@@ -100,21 +114,47 @@ class Observer:
         self.committed_jobs = set()
         self.failed = None
         self.outstanding = None
+        self.progress = None
+
+    def _scope(self):
+        """Use only identities the host already holds. Never visit a profile."""
+        host = self.host
+        trace = getattr(self.session, "trace", None)
+        stage = str(host.loadout.overview.layer) if self.exam.profile == "tower" else getattr(host, "label", None)
+        return (
+            id(getattr(host, "native_session", None)), id(trace),
+            getattr(host, "position_owner", None), getattr(trace, "produce_run_id", None),
+            getattr(host, "__dict__", {}).get("producer_id"), getattr(trace, "__dict__", {}).get("producer_id"),
+            getattr(trace, "exam_retries", {}).get(self.label, 0),
+            stage, *(self.native.exam.get(k) for k in ("produce", "step", "idol")),
+        )
 
     def notice(self, name, *args):
         """Observer failures can invalidate only the diagnostic attempt."""
-        if self.failed and name != "finish":
-            return
-        if self.replay is None and name not in ("visible", "finish"):
-            # An already dispatched action can finish while the host restores
-            # a saved prompt. It predates this observer's first public frame.
-            self.resumed = True
+        if self.closed:
             return
         try:
+            if self.scope != self._scope():
+                self.failed = "scope_changed"
+                self.closed = True
+                self._expire()
+                if self.progress is not None:
+                    self.progress.finished = True
+                return
+            if self.failed and name != "finish":
+                return
+            if self.replay is None and name not in ("visible", "finish"):
+                # A restored prompt predates this attempt's public evidence.
+                self.resumed = True
+                return
             getattr(self, name)(*args)
         except Exception as error:
             self.failed = f"{name}.{type(error).__name__}"
             self._report(getattr(args[0], "score", None) if name == "finish" else None)
+        finally:
+            if name == "finish" or self.closed:
+                self.closed = True
+                release(self.exam)
 
     def _expire(self):
         if self.outstanding is not None:
@@ -134,6 +174,7 @@ class Observer:
                 dict(self.selections),
                 score,
                 self.failed,
+                progress=self.progress,
             )
             self.outstanding = prefix.expired
             submit(prefix)
@@ -144,6 +185,8 @@ class Observer:
     def _capture(self, request, view, proof):
         if self.resumed or view["exam"]["turn"] != 1:
             return {"missing": ["opening_before_resume"]}
+        if "drinks" not in proof["observed"]:
+            return {"missing": ["opening_drinks_unread"]}
         try:
             if self.exam.profile == "tower":
                 from .tower import capture
@@ -160,10 +203,14 @@ class Observer:
             return {"missing": [reason]}
 
     def visible(self, request, legal):
+        if isinstance(legal, Iterator):
+            # An observer may not consume the strategy's single-use input.
+            raise ValueError("one-shot legal iterator")
         screen = self.host.live_screen
         hud = screen.observation
         bindings = {k: action for k, action in self.native.actions.items() if action in legal}
         view, proof = _view(self.native, request, hud, bindings, self.panel, bottles=getattr(screen, "drinks", None))
+        changed = True
         if self.replay is None:
             self.opening = self._capture(request, view, proof)
             self.replay = Replay(self.exam, view)
@@ -173,19 +220,34 @@ class Observer:
         else:
             # A reread or a cancelled first tap is not another play. Keep
             # the final before-frame for the *actual* physical dispatch.
-            self.replay.refresh(view)
-            self.frames.pop()
+            changed = self.replay.refresh(view)
+            previous = self.frames.pop()
+            changed = changed or previous != proof
         turn = view["exam"]["turn"]
+        previous_types = self.measured
         self.measured = observed_types(
             len(self.measured), panel=self.measured, observed=[None] * (turn - 1) + [("vocal", "dance", "visual").index(hud.attribute) + 1]
         )
         self.frames.append(proof)
         self.request_id, self.bindings = request.snapshot_id, bindings
         self.hand = hud.hand
+        self.drinks = tuple(zip(ordered_drink_slots(request.drink_slots), view["drinks"], strict=True))
+        self.intent = None
         self.dispatch = None
         self.sent_job = None
         self.choices = []
-        self._report()
+        if changed or self.measured != previous_types or self.outstanding is None:
+            self._report()
+
+    def decision(self, request, action):
+        if request.snapshot_id != self.request_id or action not in self.bindings.values():
+            raise ValueError("unbound intent")
+        self.intent = action
+
+    def reread(self, request, released):
+        if released and self.accepted_step is None and self.request_id == request.snapshot_id:
+            self.intent = self.dispatch = self.sent_job = None
+            self.choices = []
 
     def target(self, action, slot, screen):
         # current_card_target may have rebound a uniquely visible card
@@ -215,11 +277,11 @@ class Observer:
     def sent(self, request, action, job):
         self._expire()
         self.sent_job = None
-        if action is None or self.request_id != request.snapshot_id:
+        if (action is None or self.request_id != request.snapshot_id
+                or self.intent is not None and self.intent != action):
             return
-        if getattr(job, "succeeded", None) is True:
-            job = job.job_id
-        self.sent_job = (action, job) if type(job) is int and job > 0 else None
+        if (number := job_id(job)) is not None:
+            self.sent_job = (action, number)
 
     def choice(self, menu, receipt):
         if self.exam.profile == "tower" and receipt.owner is None:
@@ -237,13 +299,16 @@ class Observer:
         jobs = [job, *(receipt.job_id for _, receipt in self.choices)]
         if len(set(jobs)) != len(jobs) or self.committed_jobs.intersection(jobs):
             raise ValueError("reused job")
-        self.committed_jobs.update(jobs)
         token = tokens[0]
         row = dict(owner=owner, job_id=job, frame_id=self.frames[-1]["id"], kind=token[0])
         if token[0] == "play":
             self._physical_play(action, row)
         elif token[0] == "drink":
-            row.update(source_slot=action.source_slot, drink_id=self.native.rules.drink_forms[action.drink_id])
+            wire = self.native.rules.drink_forms[action.drink_id]
+            if self.drinks[token[1]] != ((action.source_slot, action.drink_id), wire):
+                raise ValueError("different dispatched bottle")
+            row.update(source_slot=action.source_slot, drink_id=wire)
+        self.committed_jobs.update(jobs)
         if self.choices:
             self.selections[len(self.actions)] = [dict(engine_instances=list(ids), receipt=asdict(receipt)) for ids, receipt in self.choices]
         self.accepted_step = ((owner, job), tokens, row)
@@ -257,6 +322,8 @@ class Observer:
 
     def finish(self, settlement):
         self._expire()
+        if self.progress is not None:
+            self.progress.finished = True
         if settlement is None or settlement.score is None:
             return
         if not self.failed:

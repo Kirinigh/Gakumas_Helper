@@ -15,8 +15,8 @@ from numpy import float32
 
 from agent.master_data import shared_master_rows
 
+from .hiro_runtime import HIRO_NATIVE_MASTER, hiro_runtime_root
 from .hiro_runtime import HIRO_MASTER_REVISION as _MASTER
-from .hiro_runtime import hiro_runtime_root
 from .high_score.kernel import (
     RuleEvent,
     EffectKind,
@@ -42,7 +42,7 @@ from .high_score.contracts import (
 )
 from .high_score.state_copy import register_copy_record
 
-_MASTER_SHA256 = '356d02de14a485b35c64c77d28610a018926f052b272e62f46ed6cf0e697a412'
+_MASTER_SHA256 = '3f4c24c046ea3ca0ed1f339a6e9bfc5b987b6df8028cabcef178267d7089b449'
 _FAMILIES = {
     172: ('p_card-02-men-3_004', 'produce'),
     516: ('p_card-02-act-1_037', 'produce'),
@@ -78,7 +78,8 @@ def has_tower_card_rules(card_ids):
 
 
 def tower_skip_recovery():
-    setting, = _native_master()['ExamSetting']
+    # Hiro opens Tower with the normal exam setting. Refine has a separate row.
+    setting, = (row for row in _native_master()['ExamSetting'] if row['id'] == 'p_exam_setting-1')
     return setting['examTurnEndRecoveryStamina']
 
 
@@ -199,7 +200,7 @@ def _links(row):
 
 @lru_cache(maxsize=1)
 def _native_master():
-    path = hiro_runtime_root() / 'native-master' / f'master-{_MASTER}.json'
+    path = hiro_runtime_root() / 'native-master' / HIRO_NATIVE_MASTER
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != _MASTER_SHA256:
         raise ValueError('idol_road_native_card_rules_revision_mismatch')
@@ -245,11 +246,16 @@ def tower_card_tables():
 
 
 def extend_uinet_master(master):
-    """Add the shared Rust rules data to a native exam policy's model master."""
+    """Use the native rule snapshot for both existing and newly added model rows."""
+    # Both UINet versions consume sparse protobuf fields. The native rows
+    # already have integer enums, but explicit zeros can mask fields such as
+    # targetUpgradeCount in the encoder. Reuse the bundled model's reader.
+    from ._vendor.gkms_uinet.master import _plain
+
     tables = _native_master()
     for row in tables['ProduceCard']:
         key = row['id'], row['upgradeCount']
-        master.cards.setdefault(key, {k: v for k, v in row.items() if k != 'upgradeCount'})
+        master.cards[key] = _plain({k: v for k, v in row.items() if k != 'upgradeCount'})
     for table, name in (
         ('ProduceExamEffect', 'effects'), ('ProduceExamTrigger', 'triggers'),
         ('ProduceExamStatusEnchant', 'enchants'), ('ProduceCardSearch', 'searches'),
@@ -257,9 +263,9 @@ def extend_uinet_master(master):
         ('ProduceDrink', 'drinks'), ('ProduceDrinkEffect', 'drink_effects'),
     ):
         target = getattr(master, name)
-        for row in tables.get(table, ()):
+        for row in tables[table]:
             key = (row['id'], row['customizeCount']) if table == 'ProduceCardCustomize' else row['id']
-            target.setdefault(key, row)
+            target[key] = _plain(row)
     return master
 
 

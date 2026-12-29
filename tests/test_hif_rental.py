@@ -287,33 +287,34 @@ def test_stop_signal_and_missing_input_proof_end_without_fallback(rt):
 
 
 def test_formation_wrapper_enforces_existing_rental_even_with_next_already_enabled(rt, monkeypatch):
-    opening = rt.modules['runtime.opening']
-    steps = NS(check_support=lambda *a, **kw: None, check_memory_set=forbid, rental_pick=forbid)
-    read = NS(read_support_formation=lambda *args, **kw: board(tile(OTHER)))
-    borrow = NS(_tap_and_decide=forbid)
-    rt.modules.update({'produce.formation_steps': steps, 'vision.support_screens': read,
-                       'vision.memory_icons': NS(read_step3_icons=forbid), 'vision.ocr': NS(screen_texts=lambda _: []),
-                       'produce.rental': borrow, 'runtime.nav': NS(find=lambda *a: True)})
-    monkeypatch.setattr(chinai77_formation, 'hiro_module', rt.modules.__getitem__)
-    original = steps.check_support
+    from agent.production.vision import ocr, support_screens
+    from agent.production.produce import formation_steps as steps
+    from agent.production.runtime import opening
 
-    def tap(runtime, frame, indicator, match, step):
-        runtime.device.tap(*match.rect.center)
-        return True
+    monkeypatch.setattr(ocr, 'screen_texts', lambda _: [])
+    monkeypatch.setattr(support_screens, 'read_support_formation', lambda *a, **kw: board(tile(OTHER)))
+    monkeypatch.setattr(steps, 'autofix_support', lambda *a: None)
+    monkeypatch.setattr(steps, 'rental_pick', forbid)
+    monkeypatch.setattr(opening, '_select_set', lambda *_: lambda: 'before')
+    monkeypatch.setattr(opening, '_next_enabled', rt.enabled)
+    monkeypatch.setattr(opening.nav, 'find', lambda f, key: True if key == 'Produce.TextStepIndicator2' else None)
+    original = opening._handlers.get()
 
-    opening._tap_next_once = tap
+    def drive(advance, timeout, label):
+        assert rt.scans == 1 and rt.taps == [EMPTY]
+        advance(rt.shot())
+
+    rt.drive = drive
     tracker = NS(visible_account=lambda _: {}, export_state=lambda: {'account': {}}, update=lambda **kw: None)
     rt.prepare(board(tile(OTHER)), board(tile(OTHER)), board(tile()), board(tile()))
     advisor = NS(package_mode=True, formation=dict(preselect_set=14, rental_request=(rt.request, 9)),
                  tracker=tracker, issue=forbid)
     with chinai77_formation.watch_formation(advisor, None, rt=rt):
-        steps.check_support('before')
-        assert rt.scans == 1 and rt.taps == [EMPTY]
+        opening.step2(rt, set_no=9)
         with pytest.raises(Blocked, match='不自动改借'):
-            steps.rental_pick(None, 'Da', 'Da')
-        assert opening._tap_next_once(rt, rt.shot(), None, rt.enabled(None, None), 2)
+            opening._handlers.get().rental_pick(None, 'Da', 'Da')
         assert rt.taps == [EMPTY, NEXT]
-    assert steps.check_support is original and steps.rental_pick is forbid and opening._tap_next_once is tap
+    assert opening._handlers.get() is original and steps.rental_pick is forbid
 
 
 def test_manual_readback_reports_an_occupied_unreadable_slot_then_recovers(rt):

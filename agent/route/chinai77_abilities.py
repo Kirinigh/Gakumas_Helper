@@ -5,8 +5,8 @@ from collections import defaultdict
 
 import cv2
 
+from agent.production.vision import ocr
 from agent.route.chinai77_formation import MemoryBranches
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.route.chinai77_state_master import text_key
 
 
@@ -20,7 +20,7 @@ def _read_page(tracker, image, parse, banners, stats):
     # Hiro supplies 720x1280 frames and sorts boxes in display order. Never join
     # a clipped banner to text from another scroll position or to the bottom tabs.
     body = ''
-    for box in hiro_module('vision.ocr').screen_texts(image):
+    for box in ocr.screen_texts(image):
         x, y = box.rect.center
         if not (85 < x < 555 and y < 1040):
             continue
@@ -104,14 +104,16 @@ def _inventory_cards(tracker, entries, visible, parse):
 
 def read_abilities(tracker, images, inventory):
     """Return observed update kwargs only. Never infer an empty loadout from missing reads."""
-    parse = hiro_module('vision.memory').parse_stat
+    from agent.production.vision.memory import parse_stat as parse
+    from agent.production.vision.memory_icons import STEP3_ICONS
+
     banners, stats = {}, []
     for image in images:
         if image is not None:
             _read_page(tracker, image, parse, banners, stats)
     # Overlapping pages repeat complete rows. With no picker selection on
     # direct entry, a partial list cannot establish the remaining slots.
-    if len(banners) != len(hiro_module('vision.memory_icons').STEP3_ICONS):
+    if len(banners) != len(STEP3_ICONS):
         return {}
     facts = dict(memory_enchants=tracker.memory_enchants(banners))
     if entries := (inventory or {}).get('entries'):

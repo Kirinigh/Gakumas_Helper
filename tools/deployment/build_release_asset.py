@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import sys
 import json
 import stat
 import hashlib
@@ -20,6 +21,7 @@ import argparse
 import tempfile
 from typing import Any
 from pathlib import Path
+from contextlib import nullcontext
 from email.parser import Parser
 from collections.abc import Mapping
 
@@ -28,9 +30,11 @@ import numpy as np
 try:
     from tools.deployment import file_update
     from tools.deployment import build_derived_package as derived_package
+    from tools.deployment import card_gallery_validation as card_galleries
 except ModuleNotFoundError:  # Direct script execution from tools/deployment.
     import file_update
     import build_derived_package as derived_package
+    import card_gallery_validation as card_galleries
 
 try:
     from tools.deployment.privacy_gate import PrivacyGateError, validate_tree
@@ -367,7 +371,9 @@ def _validate_component_production_handoff(
         allow_inactive_placeholders
         and component in {"card_vision", "arena_card_vision", "arena_badge_reference"}
         and type(manifest.get("schema_version")) is int
-        and manifest["schema_version"] == 2
+        and (manifest["schema_version"] == 2 or (
+            manifest["schema_version"] == 3 and component in {"card_vision", "arena_card_vision"}
+        ))
         and status == static_handoff.TEMPORARY_PLACEHOLDER_STATUS
     ):
         # Only the inventory entry may defer this gate. Full strict validation
@@ -1494,11 +1500,16 @@ def _enabled_gallery_prefix(arrays: Any, count: int) -> dict[str, Any]:
     flags = arrays["reference_enabled"]
     if flags.dtype != np.bool_ or flags.ndim != 1 or not count < len(flags) or not flags[:count].all() or flags[count:].any():
         raise ReleaseBuildError("inline enabled gallery mask is invalid")
-    return {key: arrays[key][:count] for key in arrays.files if key != "reference_enabled"}
+    return {key: arrays[key][:count] for key in arrays if key != "reference_enabled"}
+
+
+def _gallery_arrays(value):
+    """Use the already verified expansion, or open a conventional NPZ."""
+    return nullcontext(value) if isinstance(value, dict) else np.load(value, allow_pickle=False)
 
 
 def _load_skill_card_gallery_contract(
-    path: Path,
+    path: Path | dict[str, np.ndarray],
     *,
     label: str,
     allow_inactive_placeholders: bool = False,
@@ -1511,7 +1522,7 @@ def _load_skill_card_gallery_contract(
     dict[int, str],
 ]:
     try:
-        with np.load(path, allow_pickle=False) as arrays:
+        with _gallery_arrays(path) as arrays:
             if active_prefix_count is not None:
                 arrays = _enabled_gallery_prefix(arrays, active_prefix_count)
             required = {
@@ -2577,6 +2588,13 @@ def _validate_candidate(
     ):
         if relative not in critical_files:
             raise ReleaseBuildError(f"candidate arena detector is absent from critical file inventory: {relative}")
+    try:
+        required_gka = derived_package.gka_build_input.calculator_files(candidate, interface)
+    except (KeyError, AttributeError, TypeError, ValueError, OSError) as error:
+        raise ReleaseBuildError(f"candidate default arena calculator is not ready: {error}") from error
+    missing_gka = required_gka.difference(critical_files)
+    if missing_gka:
+        raise ReleaseBuildError(f"candidate GK components missing from critical files: {sorted(missing_gka)}")
     _validate_mfa_core_build_binding(candidate, build, critical_files)
     _validate_framework_build_binding(candidate, build, critical_files)
     for relative, expected_hash in critical_files.items():
@@ -2625,7 +2643,62 @@ def _validate_packaged_p_item_qualification(candidate: Path, manifest: Mapping[s
         raise ReleaseBuildError("packaged P-item recognizer source differs from the scoped qualification")
 
 
-def _component_inventory(candidate: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+def _validate_retained_p_item_coverage(
+    candidate: Path,
+    manifest: Mapping[str, Any],
+    inventory_entry: Mapping[str, Any],
+    text: Mapping[str, Any],
+) -> None:
+    """Bind the image and text exceptions separately to the approved source files."""
+    classification = _load_object(candidate / "data/p_item_classification.json")
+    coverage = classification["gallery_coverage"]
+    if (
+        coverage["manifest_sha256"] != inventory_entry["manifest_sha256"]
+        or coverage["gallery_sha256"] != manifest["reference_gallery"]["sha256"]
+    ):
+        raise ReleaseBuildError("P-item gallery differs from the approved classification")
+    # The release contract has checked the blank image, each disabled item
+    # and its catalog identity. Some of these items already have real text.
+    missing = inventory_entry.get("temporary_missing_references", {})
+    body_ids = {row["id"] for row in _load_object(candidate / "data/p_item_detail_text.json")["rows"]}
+    expected = sorted(set(missing.get("business_ids", [])) - body_ids)
+    if text.get("temporary_missing_ids", []) != expected or text["missing_ids"] or text["binding_mismatch_ids"]:
+        raise ReleaseBuildError("P-item text exceptions differ from approved missing references")
+
+
+def _component_inventory(
+    candidate: Path,
+    *,
+    gallery_baseline: Path | None = None,
+    source_assets: Path | None = None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Preserve the packager's return contract while sharing the read-only checks."""
+    report, raw = _inspect_components(candidate, gallery_baseline=gallery_baseline, source_assets=source_assets)
+    return report["components"], raw
+
+
+def validate_component_inventory(
+    candidate: Path, *, gallery_baseline: Path | None = None, source_assets: Path | None = None,
+) -> dict[str, Any]:
+    """Validate a local program tree without constructing or writing release assets."""
+    return _inspect_components(candidate, gallery_baseline=gallery_baseline, source_assets=source_assets)[0]
+
+
+def _inspect_components(
+    candidate: Path, *, gallery_baseline: Path | None, source_assets: Path | None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    try:
+        return _read_component_inventory(candidate.resolve(), gallery_baseline, source_assets)
+    except ReleaseBuildError:
+        raise
+    except (OSError, EOFError, ValueError, TypeError, KeyError, IndexError, AttributeError, ImportError,
+            zipfile.BadZipFile, derived_package.BuildError) as error:
+        raise ReleaseBuildError(f"invalid component inventory: {error}") from error
+
+
+def _read_component_inventory(
+    candidate: Path, gallery_baseline: Path | None, source_assets: Path | None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     raw: dict[str, dict[str, Any]] = {}
     inventory: dict[str, Any] = {}
     for name, relative in COMPONENT_MANIFESTS.items():
@@ -2689,9 +2762,30 @@ def _component_inventory(candidate: Path) -> tuple[dict[str, Any], dict[str, dic
         name for name in placeholder_components
         if raw[name].get("production_handoff", {}).get("status") == static_handoff.TEMPORARY_PLACEHOLDER_STATUS
     }
-    if temporary:
+    if temporary and temporary != placeholder_components:
+        raise ReleaseBuildError("temporary placeholder components must be packaged together")
+
+    retained = None
+    compact = any(raw[k].get("schema_version") == 3 for k in ("card_vision", "arena_card_vision"))
+    replacing = any("retained_classification_sha256" in raw[k].get("build", {}) for k in temporary)
+    if compact or replacing:
         if temporary != placeholder_components:
-            raise ReleaseBuildError("temporary placeholder components must be packaged together")
+            raise ReleaseBuildError("retained card galleries require all three placeholder components")
+        try:
+            retained = card_galleries.validate_retained_galleries(
+                candidate, assets=source_assets or Path(__file__).resolve().parents[2] / "assets",
+                baseline=gallery_baseline, manifests=raw, paths=COMPONENT_MANIFESTS,
+                catalog_path=cost_catalog_dir / "skill_cards.json",
+                status=static_handoff.TEMPORARY_PLACEHOLDER_STATUS,
+                placeholder_sha256=static_handoff.TEMPORARY_PLACEHOLDER_IMAGE_SHA256,
+            )
+        except (card_galleries.GalleryValidationError, RuntimeError) as error:
+            raise ReleaseBuildError(f"card gallery validation failed: {error}") from error
+        placeholder_bases = retained.parents
+        inline_placeholder_bases = temporary
+        for name, (_, base) in placeholder_bases.items():
+            _validate_component_production_handoff(name, base)
+    elif temporary:
         classification_path = _resolve_inside(candidate, "data/skill_card_classification.json")
         preserved_classification_path = _resolve_inside(
             candidate,
@@ -2760,19 +2854,13 @@ def _component_inventory(candidate: Path) -> tuple[dict[str, Any], dict[str, dic
         candidate,
         COMPONENT_MANIFESTS["arena_badge_reference"],
     ).parent
-    card_class_names, card_rows, card_ids, card_groups, card_group_by_id = (
-        _load_skill_card_gallery_contract(
-        _resolve_inside(card_root, str(card["gallery"]["path"])),
-        label="card vision",
-        allow_inactive_placeholders=bool(placeholder_bases),
-        )
+    card_data = retained.arrays["card_vision"] if retained else _resolve_inside(card_root, str(card["gallery"]["path"]))
+    arena_data = retained.arrays["arena_card_vision"] if retained else _resolve_inside(arena_card_root, str(arena_card["gallery"]["path"]))
+    card_class_names, card_rows, card_ids, card_groups, card_group_by_id = _load_skill_card_gallery_contract(
+        card_data, label="card vision", allow_inactive_placeholders=bool(placeholder_bases),
     )
-    arena_class_names, arena_rows, arena_ids, arena_groups, arena_group_by_id = (
-        _load_skill_card_gallery_contract(
-        _resolve_inside(arena_card_root, str(arena_card["gallery"]["path"])),
-        label="arena card vision",
-        allow_inactive_placeholders=bool(placeholder_bases),
-        )
+    arena_class_names, arena_rows, arena_ids, arena_groups, arena_group_by_id = _load_skill_card_gallery_contract(
+        arena_data, label="arena card vision", allow_inactive_placeholders=bool(placeholder_bases),
     )
     badge_arena_manifest_path = arena_card_root / "manifest.json"
     badge_arena_manifest = arena_card
@@ -2780,16 +2868,18 @@ def _component_inventory(candidate: Path) -> tuple[dict[str, Any], dict[str, dic
     if placeholder_bases:
         preserved_arena_root, badge_arena_manifest = placeholder_bases["arena_card_vision"]
         badge_arena_manifest_path = preserved_arena_root / ("inherited-manifest.json" if "arena_card_vision" in inline_placeholder_bases else "manifest.json")
-        _, badge_arena_rows, _, _, _ = _load_skill_card_gallery_contract(
-            _resolve_inside(preserved_arena_root, badge_arena_manifest["gallery"]["path"]),
-            label="preserved active arena card vision",
-            active_prefix_count=arena_card["build"]["preserved_rows"] if "arena_card_vision" in inline_placeholder_bases else None,
-        )
+        if not retained:
+            _, badge_arena_rows, _, _, _ = _load_skill_card_gallery_contract(
+                _resolve_inside(preserved_arena_root, badge_arena_manifest["gallery"]["path"]),
+                label="preserved active arena card vision",
+                active_prefix_count=arena_card["build"]["preserved_rows"] if "arena_card_vision" in inline_placeholder_bases else None,
+            )
     arena_build = badge_arena_manifest.get("build", {})
     if arena_build.get("tool_contract") == "task095-arena-full-ui-union-v1":
         union_root = badge_arena_manifest_path.parent
         union_manifest = badge_arena_manifest
-        badge_arena_manifest_path = union_root / "preserved_base/manifest.json"
+        history = retained.history if retained else union_root / "preserved_base"
+        badge_arena_manifest_path = history / "manifest.json"
         if sha256_file(badge_arena_manifest_path).casefold() != str(arena_build.get("base_manifest_sha256")).casefold():
             raise ReleaseBuildError("full UI preserved base manifest mismatch")
         badge_arena_manifest = json.loads(badge_arena_manifest_path.read_text(encoding="utf-8"))
@@ -2798,9 +2888,8 @@ def _component_inventory(candidate: Path) -> tuple[dict[str, Any], dict[str, dic
             raise ReleaseBuildError("full UI preserved base gallery mismatch")
         if badge_arena_manifest["model"] != union_manifest["model"]:
             raise ReleaseBuildError("full UI reference extension changed the encoder")
-        with np.load(base_gallery, allow_pickle=False) as old, np.load(
-            _resolve_inside(union_root, union_manifest["gallery"]["path"]), allow_pickle=False
-        ) as stored_union:
+        stored = arena_data if retained else _resolve_inside(union_root, union_manifest["gallery"]["path"])
+        with np.load(base_gallery, allow_pickle=False) as old, _gallery_arrays(stored) as stored_union:
             new = _enabled_gallery_prefix(stored_union, arena_card["build"]["preserved_rows"]) if "arena_card_vision" in inline_placeholder_bases else stored_union
             count = len(old["class_names"])
             if (
@@ -2829,7 +2918,7 @@ def _component_inventory(candidate: Path) -> tuple[dict[str, Any], dict[str, dic
             arena_reference_rows_by_id.get(business_id, 0) + 1
         )
     ready_badge_base = None
-    if released_928_bases:
+    if released_928_bases or retained:
         _, enabled_badge_parent = placeholder_bases["arena_badge_reference"]
         _, enabled_arena_parent = placeholder_bases["arena_card_vision"]
         ready_badge_base = _validate_ready_masked_badge_inheritance(
@@ -3024,15 +3113,43 @@ def _component_inventory(candidate: Path) -> tuple[dict[str, Any], dict[str, dic
     )
     if missing_p_item_references is not None:
         inventory["p_item_reference"]["temporary_missing_references"] = missing_p_item_references
+    if retained:
+        # The existing text checker executes the lightweight packaged reader.
+        # Verify its source first, permitting the release export's line endings.
+        reader = "agent/arena_winrate/p_item_text_reference.py"
+        trusted = Path(__file__).resolve().parents[2] / reader
+        if _resolve_inside(candidate, reader).read_text(encoding="utf-8") != trusted.read_text(encoding="utf-8"):
+            raise ReleaseBuildError("packaged P-item text reader differs from release source")
     try:
-        derived_package.validate_candidate_p_item_text(candidate)
+        text_coverage = derived_package.validate_candidate_p_item_text(candidate)
     except derived_package.PItemTextCoverageError as error:
         raise ReleaseBuildError(str(error)) from error
-    return inventory, raw
+    if retained:
+        _validate_retained_p_item_coverage(candidate, p_item, inventory["p_item_reference"], text_coverage)
+        _validate_ris_engine_build_binding(
+            _load_object(_resolve_inside(candidate, "GAKUMAS_HELPER_BUILD.json")), engine, engine_root / "manifest.json",
+        )
+        derived_package._validate_engine_bundle(engine_root)
+    active_prefixes = {}
+    status = "PASS"
+    if temporary:
+        active_prefixes = {name: raw[name]["build"]["enabled_rows"] for name in card_galleries.COMPONENTS}
+        layout = "COMPACT" if compact else "INLINE"
+        disabled_count = len(card["runtime"]["temporary_placeholder_business_ids"])
+        status = f"PASS_{layout}_{len(card_ids) - disabled_count}_PLUS_{disabled_count}"
+    return {
+        "status": status, "components": inventory, "active_prefixes": active_prefixes,
+        "known_p_text": text_coverage, "skill_ids": len(card_ids), "groups": len(card_groups),
+    }, raw
 
 
-def _write_deterministic_zip(candidate: Path, destination: Path) -> None:
-    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9, allowZip64=True) as archive:
+def _write_deterministic_zip(candidate: Path, destination: Path, *, reuse=None) -> None:
+    from contextlib import nullcontext
+
+    prior = reuse.members() if reuse is not None else nullcontext()
+    with prior as old, zipfile.ZipFile(
+        destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9, allowZip64=True,
+    ) as archive:
         for source in sorted((path for path in candidate.rglob("*") if path.is_file()), key=lambda path: path.relative_to(candidate).as_posix()):
             relative = source.relative_to(candidate).as_posix()
             info = zipfile.ZipInfo(relative, ZIP_TIMESTAMP)
@@ -3041,9 +3158,42 @@ def _write_deterministic_zip(candidate: Path, destination: Path) -> None:
             info._compresslevel = archive.compresslevel
             info.create_system = 3
             info.external_attr = (source.stat().st_mode & 0xFFFF) << 16
+            if old is not None and reuse.copy_member(old, archive, source, info):
+                continue
             with source.open("rb") as input_stream, archive.open(info, "w", force_zip64=True) as output_stream:
                 for chunk in iter(lambda: input_stream.read(1024 * 1024), b""):
                     output_stream.write(chunk)
+
+
+def write_program_archives(
+    candidate: Path, package_path: Path, build: dict[str, Any], *,
+    previous_candidate: Path | None = None, require_full: bool = False,
+) -> dict[str, Any] | None:
+    """Shared artifact step for qualified snapshots and the batch release builder."""
+    if package_path.exists() or package_path.is_symlink():
+        raise ReleaseBuildError(f"release output already exists: {package_path}")
+    contract = build["update_contract"]
+    files = contract.get("file_update_protocol") == 1
+    reuse = None
+    if files and previous_candidate is not None:
+        prior = _load_object(previous_candidate / "GAKUMAS_HELPER_BUILD.json")
+        if prior.get("derived_version") != contract["previous_channel_version"]:
+            raise ReleaseBuildError("delta base must be the recorded previous formal release")
+        if not require_full:
+            reuse = file_update.previous_archive(previous_candidate, build)
+    _write_deterministic_zip(candidate, package_path, reuse=reuse)
+    _validate_written_zip(
+        candidate, package_path, expected_mfa_core_sha256=build["mfa_core"]["payload"]["sha256"],
+    )
+    if not files:
+        return None
+    update = file_update.build_adjacent(
+        candidate, previous_candidate, package_path.parent, require_full=require_full, reuse=reuse,
+    )
+    if reuse is not None:
+        print(f"Verified reuse from {reuse.version}: {reuse.members_copied} members, "
+              f"{reuse.groups_copied} repair groups", file=sys.stderr)
+    return update
 
 
 def build_release_assets(
@@ -3055,6 +3205,8 @@ def build_release_assets(
     qualification: str = "arena_preview",
     previous_candidate: Path | None = None,
     require_full: bool = False,
+    gallery_baseline: Path | None = None,
+    source_assets: Path | None = None,
 ) -> dict[str, Path]:
     candidate = candidate.resolve()
     output_dir = output_dir.resolve()
@@ -3095,7 +3247,7 @@ def build_release_assets(
         raise ReleaseBuildError(
             "candidate must record its upstream Maa version separately from the GKH version"
         )
-    components, raw = _component_inventory(candidate)
+    components, raw = _component_inventory(candidate, gallery_baseline=gallery_baseline, source_assets=source_assets)
     _validate_ris_engine_build_binding(
         build,
         raw["arena_engine_catalog"],
@@ -3134,11 +3286,8 @@ def build_release_assets(
     with tempfile.TemporaryDirectory(prefix="gakumas-release-", dir=output_dir) as temporary:
         temporary_root = Path(temporary)
         package_path = temporary_root / package_name
-        _write_deterministic_zip(candidate, package_path)
-        _validate_written_zip(
-            candidate,
-            package_path,
-            expected_mfa_core_sha256=build["mfa_core"]["payload"]["sha256"],
+        update = write_program_archives(
+            candidate, package_path, build, previous_candidate=previous_candidate, require_full=require_full,
         )
         package_sha256 = sha256_file(package_path)
 
@@ -3225,14 +3374,8 @@ def build_release_assets(
                 "Uninterrupted two-day arena daily acceptance remains open",
             ],
         }
-        if build["update_contract"].get("file_update_protocol") == 1:
-            if previous_candidate is not None:
-                previous_build = _load_object(previous_candidate / "GAKUMAS_HELPER_BUILD.json")
-                if previous_build.get("derived_version") != build["update_contract"]["previous_channel_version"]:
-                    raise ReleaseBuildError("delta base must be the recorded previous formal release")
-            release_manifest["file_update"] = file_update.build_adjacent(
-                candidate, previous_candidate, temporary_root, require_full=require_full,
-            )
+        if update is not None:
+            release_manifest["file_update"] = update
             delta = release_manifest["file_update"]["delta"]
             if delta:
                 if (output_dir / delta["asset"]).exists():
@@ -3274,6 +3417,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--release-repository", required=True)
     parser.add_argument("--qualification", choices=tuple(RELEASE_CHANNELS), default="arena_preview")
     parser.add_argument("--previous-candidate", type=Path)
+    parser.add_argument("--gallery-baseline", type=Path, help="Prior gallery assets root for an offline source export")
+    parser.add_argument("--source-assets", type=Path, help="Trusted release source assets directory (default: this checkout)")
     parser.add_argument("--require-full", action="store_true")
     return parser
 
@@ -3287,6 +3432,8 @@ def main() -> int:
         release_repository=args.release_repository,
         qualification=args.qualification,
         previous_candidate=args.previous_candidate,
+        gallery_baseline=args.gallery_baseline,
+        source_assets=args.source_assets,
         require_full=args.require_full,
     )
     print(json.dumps({name: str(path) for name, path in assets.items()}, ensure_ascii=False))

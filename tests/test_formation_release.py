@@ -1,9 +1,11 @@
 """Synthetic data exercises packaging boundaries. Actual Core is checked in every release."""
 
 import io
+import sys
 import json
 import shutil
 import zipfile
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -146,6 +148,106 @@ def test_project_release_notice_covers_the_frozen_output_only(tmp_path):
     write(tmp_path / "ASSET_PROVENANCE.md", notice.encode())
     with pytest.raises(ValueError, match="Unapproved"):
         art.admit(tmp_path, {"datasets": rows, "usage": "LOCAL_VALIDATION_ONLY"}, {"other.png": PIN})
+
+
+@pytest.fixture
+def reviewed_supplement(tmp_path, monkeypatch):
+    rows = [{"manifest_sha256": key, "selected_names": count}
+            for key, count in zip(art.CLASSIFIER_V2, art.DISPLAY_COUNTS, strict=True)]
+    write(tmp_path / art.CLASSIFIER, {"sources": {"datasets": rows}})
+    selected = {
+        "dataset": "kaa-game-data/skill_cards@" + art.DISPLAY_MASTER,
+        "source_type": "formation_display_only",
+        "manifest_sha256": art.DISPLAY_MANIFEST,
+        "archive_sha256": art.DISPLAY_ARCHIVE,
+        "art_names": 2328, "role_variants": 141, "hidden_refinements": 10,
+        "redistribution": None, "selected_names": 151,
+    }
+    report = {"datasets": rows + [selected], "catalog": art.DISPLAY_MASTER, "usage": "LOCAL_VALIDATION_ONLY",
+              "names": 2328, "png": 2039, "aliases": 289}
+    _, files = art.gallery(sample(tmp_path / "gallery"), {A, B, C})
+    monkeypatch.setitem(art.PUBLIC_ART, art.GALLERY_V2, (art._output_id(files), NOTICE))
+    write(tmp_path / "ASSET_PROVENANCE.md", NOTICE.encode())
+    return report, files
+
+
+def test_reviewed_supplement_is_distinct_from_classifier_and_does_not_relicense_inputs(tmp_path, reviewed_supplement):
+    report, files = reviewed_supplement
+    immutable = json.dumps(report)
+    claim = art.admit(tmp_path, report, files)
+    assert json.dumps(report) == immutable
+    assert len(art.CLASSIFIER_V2) == 15 and len(art.GALLERY_V2) == 15
+    assert claim["sources"] == [*art.CLASSIFIER_V2[:-1], art.DISPLAY_MANIFEST]
+    assert art.DISPLAY_MANIFEST not in art._classifier_sources(tmp_path)
+    assert art._approval(tmp_path, files, tuple(claim["sources"])) == NOTICE
+    # A new, unused source must match the complete classifier before it can be ignored.
+    report["datasets"].insert(-1, {"manifest_sha256": PIN, "selected_names": 0})
+    with pytest.raises(ValueError, match="classifier"):
+        art.admit(tmp_path, report, files)
+    write(tmp_path / art.CLASSIFIER, {"sources": {"datasets": report["datasets"][:-1]}})
+    assert art.admit(tmp_path, report, files) == claim
+
+
+@pytest.mark.parametrize("change", [
+    "order", "catalog", "supplement", "duplicate", "archive", "purpose", "count", "unused", "distribution",
+    "aliases", "notice", "approved", "classifier", "retarget", "role", "hidden", "source",
+])
+def test_display_grant_is_limited_to_fixed_sources_and_output(tmp_path, reviewed_supplement, change):
+    report, files = reviewed_supplement
+    rows = report["datasets"]
+    if change == "order":
+        rows[0], rows[1] = rows[1], rows[0]
+    elif change == "catalog":
+        report["catalog"] = "a" * 40
+    elif change == "supplement":
+        rows.pop()
+    elif change == "duplicate":
+        rows.append(rows[-1])
+    elif change == "archive":
+        rows[-1]["archive_sha256"] = PIN
+    elif change == "purpose":
+        rows[-1]["source_type"] = "classifier"
+    elif change == "count":
+        rows[0]["selected_names"] -= 1
+        rows[1]["selected_names"] += 1
+    elif change == "unused":
+        rows[-2]["manifest_sha256"] = PIN
+        write(tmp_path / art.CLASSIFIER, {"sources": {"datasets": rows[:-1]}})
+    elif change == "distribution":
+        rows[-1]["redistribution"] = "PUBLIC_DISPLAY"
+    elif change == "aliases":
+        files["aliases.json"] = PIN
+    elif change == "notice":
+        write(tmp_path / "ASSET_PROVENANCE.md", b"earlier gallery")
+    elif change == "approved":
+        report["usage"] = "PUBLIC_DISPLAY"
+    elif change == "classifier":
+        write(tmp_path / art.CLASSIFIER, {"sources": {"datasets": rows}})
+    elif change == "retarget":
+        rows[-1]["dataset"] = "another archive"
+    elif change == "role":
+        rows[-1]["role_variants"] = 140
+    elif change == "hidden":
+        rows[-1]["hidden_refinements"] = 9
+    elif change == "source":
+        rows[-1]["manifest_sha256"] = PIN
+    with pytest.raises(ValueError):
+        art.admit(tmp_path, report, files)
+
+
+def test_display_cli_uses_its_own_release_tree_in_isolated_mode(tmp_path):
+    args = [sys.executable, "-I", "-B", str(ROOT / "tools/deployment/formation_art.py"), "--help"]
+    assert b"--formation-art-dataset" in subprocess.check_output(args, cwd=tmp_path, timeout=15)
+
+
+def test_display_grant_binds_the_actual_notice_and_exact_output():
+    sha, tag = art.PUBLIC_ART[art.GALLERY_V2]
+    assert sha == "041fce017123d012a5285dcb5672668e127349ed2318cffac36d7b8303a3619f"
+    assert art.DISPLAY_MASTER == art.MASTER
+    for key in ("ASSET_PROVENANCE.md", "tools/deployment/public/ASSET_PROVENANCE.md"):
+        notice = (ROOT / key).read_text("utf8")
+        for field in (art.DISPLAY_MASTER, art.DISPLAY_MANIFEST, art.DISPLAY_ARCHIVE, tag, sha):
+            assert field in notice
 
 
 def test_controls_cannot_be_downgraded_to_legacy(tmp_path):

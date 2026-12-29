@@ -1,8 +1,9 @@
 """Shared single-frame geometry for a settled exam hand."""
 
+from types import SimpleNamespace
 from dataclasses import dataclass
 
-from .hiro_runtime import hiro_module, hiro_ui_templates
+from .live_core.hand import HALF_WIDTH, badge_layout, measured_suffix_count
 
 
 @dataclass(frozen=True)
@@ -12,7 +13,6 @@ class ExamHandRow:
     score: float
 
 
-_EXAM_HALF_WIDTH = 96
 _TITLE_BORDER = 2
 
 
@@ -31,45 +31,59 @@ def _letter_hand(image, detected, detector):
             or not detected or any(detector._hif_card_is_raised(box) for box in detected)):
         return None
     try:
-        with hiro_ui_templates():
-            locator = hiro_module('vision.hand_slots')
-            slots = sorted(locator.hand_slots(image), key=lambda slot: slot.letter.center.x)
-            if not 1 <= len(slots) <= 5 or locator.raised_card(image) is not None:
-                return None
+        from agent.production.vision import hand_slots as locator
+        slots = locator.hand_slots(image)
+        if locator.raised_card(image) is not None:
+            return None
     except (ImportError, FileNotFoundError):
         return None
-    centers = [slot.letter.center.x for slot in slots]
-    gaps = [right - left for left, right in zip(centers, centers[1:])]
-    tops = [slot.letter.y1 for slot in slots]
-    if (gaps and (min(gaps) < 100 or max(gaps) > 225 or max(gaps) - min(gaps) > 12)
-            or max(tops) - min(tops) > 8):
-        return None
-    boxes = tuple((x - _EXAM_HALF_WIDTH, y - 200, 2 * _EXAM_HALF_WIDTH, 248)
-                  for x, y in zip(centers, tops, strict=True))
-    if not hand_row_ready(boxes) or boxes[0][0] < 0 or boxes[-1][0] + boxes[-1][2] > 720:
-        return None
+    return badge_layout(slots, detected, ready=hand_row_ready, same_box=detector._hif_duplicate_box)
 
-    # The two edges must still agree with Maa. The badge proves a missing
-    # interior slot on this very image, irrespective of the card's name.
-    matched = {}
-    fragments = []
-    for candidate in detected:
-        x, y, _, _ = candidate
-        options = [i for i, (left, top, _, _) in enumerate(boxes) if abs(x - left) <= 26 and abs(y - top) <= 24]
-        if not options:
-            fragments.append(candidate)
-        elif len(options) != 1 or options[0] in matched:
-            return None
-        else:
-            matched[options[0]] = candidate
-    if 0 not in matched or len(boxes) - 1 not in matched:
-        return None
-    # A narrow detection can be an extra piece of a card that already has a
-    # complete physical slot. Do not let the fragment become an extra slot.
-    if any(box[2] >= 135 or not any(abs(box[1] - boxes[i][1]) <= 24
-               and detector._hif_duplicate_box(box, boxes[i]) for i in matched) for box in fragments):
-        return None
-    return boxes, matched, [slot.available for slot in slots]
+
+def preview_hand_boxes(image, detector, boxes, playable, *, slot, count):
+    """Recover a missing neighbour only for an already selected physical card.
+
+    The top strip comes from the observed 26–28 px lift at the normalized
+    exam resolution. Never add a card to a decision hand or infer its name.
+    """
+    original = boxes, playable
+    if (len(boxes) >= count or len(boxes) < 2 or getattr(image, 'shape', ()) != (1280, 720, 3)):
+        return original
+    raised = [i for i, box in enumerate(boxes) if detector._hif_card_is_raised(box)]
+    if len(raised) != 1 or raised[0] not in playable:
+        return original
+    try:
+        from agent.production.vision import hand_slots as locator
+        others = locator.hand_slots(image)
+        if len(others) + 1 != count:
+            return original
+        x, y, width, height = locator.box('InProduce.BoxCardLetter').xywh
+        band = (x, y - 26, width, height)
+        lifted = [m.rect for name in ('InProduce.A', 'InProduce.M', 'InProduce.T')
+                  for m in locator.tpl(name).find_all(image, region=band)]
+        if len(lifted) != 1:
+            return original
+        observed = [*others, SimpleNamespace(letter=lifted[0], available=raised[0] in playable)]
+    except (ImportError, FileNotFoundError):
+        return original
+
+    def aligned(row):
+        return ([i for i, box in enumerate(row) if detector._hif_card_is_raised(box)] == [slot]
+                and abs(row[0][0] + row[-1][0] + row[-1][2] - 720) <= 24)
+
+    binding = badge_layout(observed, boxes, ready=aligned, same_box=detector._hif_duplicate_box, preview=slot)
+    if binding is None:
+        return original
+    anchored, matched, available = binding
+    if matched.get(slot) != boxes[raised[0]]:
+        return original
+    enabled = {boxes[i] for i in playable}
+    # Preserve measured boxes and availability when present. Only the
+    # missing interior cell gets its position and tint from its own badge.
+    aligned_boxes = tuple(matched.get(i, box) for i, box in enumerate(anchored))
+    for i, box in matched.items():
+        available[i] = box in enabled
+    return aligned_boxes, tuple(i for i, usable in enumerate(available) if usable)
 
 
 def anchor_exam_hand(image, rows, detector, *, recover_bright_cards=False):
@@ -121,9 +135,13 @@ def playable_exam_boxes(anchored):
 
 def read_hiro_upgrade_suffix(image, box, *, center_x=None):
     """Read the upgrade glyphs from a title, keeping clipped suffixes unknown."""
+    from agent.production.vision import hif as vision_hif
+
     x, y, width, height = box
     try:
-        return hiro_module('vision.hif').plus_count(image[y:y + height, x:x + width], center_x=center_x)
+        crop = image[y:y + height, x:x + width]
+        grade = vision_hif.plus_count(crop, center_x=center_x)
+        return measured_suffix_count(crop, grade) if center_x is None else grade
     except (ImportError, FileNotFoundError):
         return None
 
@@ -131,16 +149,17 @@ def read_hiro_upgrade_suffix(image, box, *, center_x=None):
 def _matching_letters(letters, box):
     x, y, _, _ = box
     return [i for i, letter in enumerate(letters)
-            if abs(letter.center.x - (x + 96)) <= 26 and abs(letter.y1 - (y + 200)) <= 24]
+            if abs(letter.center.x - (x + HALF_WIDTH)) <= 26 and abs(letter.y1 - (y + 200)) <= 24]
 
 
 def hiro_hand_click_box(image, box):
     """Use Hiro's left-half target for a Maa card bound to its letter badge."""
+    from agent.production.vision import hand_slots as vision_hand_slots
+
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return box
     try:
-        with hiro_ui_templates():
-            slots = hiro_module('vision.hand_slots').hand_slots(image)
+        slots = vision_hand_slots.hand_slots(image)
     except (ImportError, FileNotFoundError):
         return box
     matches = _matching_letters([slot.letter for slot in slots], box)
@@ -152,10 +171,9 @@ def exam_hand_title_crops(image, boxes):
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return
     try:
-        with hiro_ui_templates():
-            locator = hiro_module('vision.hand_slots')
-            letters = sorted(locator.card_letters(image), key=lambda letter: letter.center.x)
-        hif = hiro_module('vision.hif')
+        from agent.production.vision import hand_slots as locator
+        letters = sorted(locator.card_letters(image), key=lambda letter: letter.center.x)
+        from agent.production.vision import hif
     except (ImportError, FileNotFoundError):
         return
 
@@ -182,18 +200,47 @@ def exam_hand_title_crops(image, boxes):
             yield slot, crop
 
 
-def _visible_grade(hif, image, letter, next_center, row):
+def correct_full_grade(hif, image, letter, next_center, row):
+    """Replace the entire card version when a complete title disproves an extra plus."""
+    grade = row.get('plus')
+    if (not grade or grade < 2 or row.get('upgrade') != grade or not row.get('card_id')
+            or getattr(image, 'shape', ()) != (1280, 720, 3) or not 1080 <= letter.y1 <= 1088
+            or next_center is not None and next_center - letter.center.x < 2 * HALF_WIDTH):
+        return row
+    actual = measured_suffix_count(hif._name_crop(image, letter, next_center), grade)
+    if actual == grade:
+        return row
+    version = hif.card_version(row['card_id'], actual) if actual is not None else None
+    if version is None:
+        # A missing master version cannot leave the disproved grade's effect
+        # text or payment data attached to an otherwise unknown reading.
+        return dict(row, plus=None, upgrade=None, name=None, effect=None,
+                    genki_cost=None, hp_cost=None, extra_cost=None)
+    return {**row, **hif.card_summary(version), 'plus': actual}
+
+
+def _visible_grade(hif, image, letter, next_center, row, *, resampled_art=False):
     """A clipped '+' can leave enough ink for Hiro to report zero instead of unknown."""
+    if isinstance(row, dict) and (row.get('plus') or 0) >= 2:
+        return correct_full_grade(hif, image, letter, next_center, row)
     if next_center is None or row.get('plus') != 0 or row.get('upgrade') != 0:
         return row
     cx = letter.x1 + letter.w // 2
     # Use the actual exam card edge. The neighbouring two-pixel outline
     # otherwise joins the last glyph in Hiro's centered-name calculation.
-    right = next_center - _EXAM_HALF_WIDTH - _TITLE_BORDER
+    right = next_center - HALF_WIDTH - _TITLE_BORDER
     if not cx < right < cx + 95:
         return row
     crop = hif._name_crop(image, letter, right + hif.CARD_HALF_W)
-    if hif.plus_count(crop, center_x=min(cx, 95)) is None:
+    center = min(cx, 95)
+    if hif.plus_count(crop, center_x=center) is None:
+        # When neither crop can count the suffix, Hiro's zero came from the
+        # left edge. Recheck it on the trimmed title. A name recovered only
+        # by resampling the art cannot establish a hidden grade.
+        if (not resampled_art and row.get('card_id') and row.get('name')
+                and hif.plus_by_layout(crop, row['name'], center_x=center) == 0
+                and hif.plus_count(hif._name_crop(image, letter, next_center), center_x=center) is None):
+            return row
         return dict(row, plus=None, upgrade=None)
     return row
 
@@ -205,38 +252,37 @@ def read_hiro_hand_slot(image, box, slot, ocr):
     from .hiro_maa_device import hiro_maa_vision
 
     try:
-        with hiro_ui_templates():
-            locator = hiro_module('vision.hand_slots')
-            letters = sorted(locator.card_letters(image), key=lambda letter: letter.center.x)
-            matches = _matching_letters(letters, box)
-            if len(matches) != 1:
-                return None
-            index, = matches
-            letter = letters[index]
-            next_center = letters[index + 1].center.x if index + 1 < len(letters) else None
-            with hiro_maa_vision(ocr):
-                hif = hiro_module('vision.hif')
-                row = _visible_grade(hif, image, letter, next_center, hif._read_card(image, slot, letter, next_center))
-                cx, top = letter.center.x, letter.y1
-                if next_center is None or row.get('card_id') or next_center - hif.CARD_HALF_W >= box[0] + box[2]:
-                    return row
-                # The larger hand artwork in a 720p exam still ends at the same
-                # letter badge. Resample just its visible half for Hiro's reader;
-                # keep the original title, grade glyphs and availability pixels.
-                import cv2
-
-                width = hif.CARD_OFFSET[0] - min(dx for dx, _ in hif.ART_SHIFTS)
-                height = hif.CARD_OFFSET[1] - min(dy for _, dy in hif.ART_SHIFTS)
-                left, upper = cx - round(width * 1.10), top - round(height * 1.10)
-                if left < box[0] or upper < box[1] or cx > next_center - hif.CARD_HALF_W:
-                    return row
-                sample = image.copy()
-                sample[top - height:top, cx - width:cx] = cv2.resize(
-                    image[upper:top, left:cx], (width, height), interpolation=cv2.INTER_AREA)
-                scaled = hif._read_card(sample, slot, letter, next_center)
-                if scaled.get('source') in ('art', 'art+name') and scaled['art_score'] >= hif.ART_SURE:
-                    return _visible_grade(hif, image, letter, next_center, scaled)
+        from agent.production.vision import hand_slots as locator
+        letters = sorted(locator.card_letters(image), key=lambda letter: letter.center.x)
+        matches = _matching_letters(letters, box)
+        if len(matches) != 1:
+            return None
+        index, = matches
+        letter = letters[index]
+        next_center = letters[index + 1].center.x if index + 1 < len(letters) else None
+        with hiro_maa_vision(ocr):
+            from agent.production.vision import hif
+            row = _visible_grade(hif, image, letter, next_center, hif._read_card(image, slot, letter, next_center))
+            cx, top = letter.center.x, letter.y1
+            if next_center is None or row.get('card_id') or next_center - hif.CARD_HALF_W >= box[0] + box[2]:
                 return row
+            # The larger hand artwork in a 720p exam still ends at the same
+            # letter badge. Resample just its visible half for Hiro's reader;
+            # keep the original title, grade glyphs and availability pixels.
+            import cv2
+
+            width = hif.CARD_OFFSET[0] - min(dx for dx, _ in hif.ART_SHIFTS)
+            height = hif.CARD_OFFSET[1] - min(dy for _, dy in hif.ART_SHIFTS)
+            left, upper = cx - round(width * 1.10), top - round(height * 1.10)
+            if left < box[0] or upper < box[1] or cx > next_center - hif.CARD_HALF_W:
+                return row
+            sample = image.copy()
+            sample[top - height:top, cx - width:cx] = cv2.resize(
+                image[upper:top, left:cx], (width, height), interpolation=cv2.INTER_AREA)
+            scaled = hif._read_card(sample, slot, letter, next_center)
+            if scaled.get('source') in ('art', 'art+name') and scaled['art_score'] >= hif.ART_SURE:
+                return _visible_grade(hif, image, letter, next_center, scaled, resampled_art=True)
+            return row
     except (ImportError, FileNotFoundError):
         return None
 
@@ -246,16 +292,16 @@ def exam_hand_marks(image):
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return ()
     try:
-        with hiro_ui_templates() as templates:
-            locator = hiro_module('vision.hand_slots')
-            letters = locator.card_letters(image)
-            # A slightly lifted edge card can leave Hiro's normal letter strip
-            # without reaching its central raised-card region. Reuse the same
-            # upstream templates and raised-card threshold in the gap.
-            upper_strip = (0, 1040, 720, 39)
-            letters.extend(hit.rect for kind in ('A', 'M')
-                           for hit in templates.tpl(f'InProduce.{kind}').find_all(
-                               image, region=upper_strip, threshold=locator.RAISED_MIN))
+        from agent.production.vision import hand_slots as locator
+        from agent.production.vision import ui_templates as templates
+        letters = locator.card_letters(image)
+        # A slightly lifted edge card can leave Hiro's normal letter strip
+        # without reaching its central raised-card region. Reuse the same
+        # upstream templates and raised-card threshold in the gap.
+        upper_strip = (0, 1040, 720, 39)
+        letters.extend(hit.rect for kind in ('A', 'M')
+                       for hit in templates.tpl(f'InProduce.{kind}').find_all(
+                           image, region=upper_strip, threshold=locator.RAISED_MIN))
     except (ImportError, FileNotFoundError):
         return ()
     return tuple(sorted({(letter.x1 // 8, letter.y1 // 8) for letter in letters}))

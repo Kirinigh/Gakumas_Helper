@@ -75,6 +75,20 @@ def _covered_ids(reference: Mapping, catalog: Sequence[Mapping]) -> frozenset[in
                      and row["id"] not in unavailable)
 
 
+def lost_reference_ids(previous: Path, fallback: Path, rows: Sequence[Mapping], reference: Mapping) -> list[int]:
+    """Detect regressions across catalogs, not new items that never had a reference."""
+    bound = bundle_reference_path(previous)
+    try:
+        current = load_reference(bound or fallback)
+    except (OSError, ValueError):
+        if bound is not None:
+            raise
+        # An absent or unusable optional host file cannot supply a working binding.
+        return []
+    old = _covered_ids(current, read_p_item_rows(previous))
+    return sorted(old - _covered_ids(reference, rows))
+
+
 def choose_reference(catalog: Sequence[Mapping], *, active: Mapping | None,
                      packaged: Mapping | None, published: Mapping | None) -> dict | None:
     """Never discard previously usable bindings to install a newer text asset.

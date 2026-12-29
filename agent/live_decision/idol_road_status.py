@@ -40,11 +40,12 @@ class VisibleStatus:
 
 def read_hiro_statuses(image, ocr, *, cache):
     """Use the full upstream column on the same captured frame as the hand."""
-    from .hiro_runtime import hiro_module, hiro_ui_templates
+    from agent.production.vision import status as vision_status
+
     from .hiro_maa_device import hiro_maa_ocr
 
-    with hiro_ui_templates(), hiro_maa_ocr(ocr):
-        rows = hiro_module('vision.status').read_status_column(image, cache=cache)
+    with hiro_maa_ocr(ocr):
+        rows = vision_status.read_status_column(image, cache=cache)
     return tuple(VisibleStatus(row['slot'], row['kind'], row.get('type'), row.get('card_id'),
         row.get('value'), row.get('unit'), row.get('turns'), tuple(row.get('alternatives', ())),
         bool(row.get('debuff')), bool(row.get('faint'))) for row in rows)
@@ -117,26 +118,24 @@ def _blue_status_components(image, column):
 
 def read_hajime_lesson_concentration(image, read_value):
     """Read the lesson rail when its shifted slots are missed by the exam layout."""
-    from .hiro_runtime import hiro_module, hiro_ui_templates
+    from agent.production.vision import status
 
-    status = hiro_module('vision.status')
     centers = []
-    with hiro_ui_templates():
-        for x, y in _blue_status_components(image, _LESSON_COLUMN):
-            if not any(abs(y - status._slot_y(slot)) <= 12 for slot in range(status.MAX_SLOTS)):
-                continue
-            # The blue pixels locate the icon. Hiro confirms its outline and distinguishes it
-            # from the similar concentration modifier icons before we read any digits.
-            edge, _ = status.diamond_score_at(image, x, y)
-            if edge < status.DIAMOND_MIN:
-                continue
-            half = status.SLOT_HALF
-            matches = status.match_status_icon(image[y - half:y + half, x - half:x + half])
-            if len(matches) < 2:
-                continue
-            (score, icon), (other, _) = matches[:2]
-            if icon == 'examlessonbuff' and score >= .82 and score - other >= .09:
-                centers.append((x, y))
+    for x, y in _blue_status_components(image, _LESSON_COLUMN):
+        if not any(abs(y - status._slot_y(slot)) <= 12 for slot in range(status.MAX_SLOTS)):
+            continue
+        # The blue pixels locate the icon. Hiro confirms its outline and distinguishes it
+        # from the similar concentration modifier icons before we read any digits.
+        edge, _ = status.diamond_score_at(image, x, y)
+        if edge < status.DIAMOND_MIN:
+            continue
+        half = status.SLOT_HALF
+        matches = status.match_status_icon(image[y - half:y + half, x - half:x + half])
+        if len(matches) < 2:
+            continue
+        (score, icon), (other, _) = matches[:2]
+        if icon == 'examlessonbuff' and score >= .82 and score - other >= .09:
+            centers.append((x, y))
     if len(centers) != 1:
         return None
     x, y = centers[0]

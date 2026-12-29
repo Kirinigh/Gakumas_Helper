@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "revision": "task410-p-item-text-v16",
+  "revision": "task410-p-item-text-v17",
   "source": {
     "repository": "https://github.com/vertesan/gakumasu-diff",
     "revision": "5b8969e363ae60cd1d9bf64560783b4b445f7da6",
@@ -154,7 +154,7 @@
     ],
     "compilation": {
       "source_revision": "41a909eeb117262a7b768d7c94dadc653a22cac1",
-      "catalog_revision": "9a022b037cc90df9001e46d0d06e730412d674a1",
+      "catalog_revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
       "generator_revision": "task410-p-item-text-compiler-v1"
     },
     "binding_updates": [
@@ -227,6 +227,22 @@
         "previous_reference_sha256": "a4f6306fffd392431ebba7106ace31706fde73f2092540230be75e31edde3a4f",
         "evidence_commit": "4f5bca02d9de9e6fc30b4bd52985e5799091372f",
         "description": "Preserve the native 3-turn and 6-turn text. Bind the production catalog effects to its corrected elapsed indices 2 and 5 for the third and sixth turns."
+      },
+      {
+        "repository": "https://github.com/gakumas-tools/gakumas-tools",
+        "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+        "file": "packages/gakumas-data/csv/p_items.csv",
+        "sha256": "D855A504937828D4ED1FB54A3C75DE68A5F93E32CF849B7533DD36F89F1D4A3C",
+        "git_blob_sha1": "743fd10885019a212352bf67b40c9d45e353b30f",
+        "business_ids": [
+          530,
+          534,
+          536
+        ],
+        "previous_reference_revision": "task410-p-item-text-v16",
+        "previous_reference_sha256": "6eed0744bef4e26d4999d7e3e6686048330a532c1e21657bec8a82f14c42d5e8",
+        "evidence_commit": "41a909eeb117262a7b768d7c94dadc653a22cac1",
+        "description": "Bind the newly published normal effects for P530, P534 and P536. Preserve the independently recompiled native Audition paragraphs and the existing enhanced forms."
       }
     ],
     "reviewed_binding_refresh": {
@@ -9281,7 +9297,7 @@
         "sourceType": "pIdol",
         "pIdolId": 171,
         "welfare": false,
-        "effects": ""
+        "effects": "at:activeCardUsed { moveRandomToHand[active & (deck | discarded)](2); cardUsesRemaining+=1; fixedStamina-=1; limit:1 }"
       }
     },
     {
@@ -9326,7 +9342,7 @@
         "sourceType": "pIdol",
         "pIdolId": 173,
         "welfare": false,
-        "effects": ""
+        "effects": "at:cardUsed { if:goodConditionTurns>=1 & cardHasEffect(goodConditionTurns) { effectCounter+=1; if:effectCounter%2==1 { addCardToTopOfDeck(950) } } }"
       }
     },
     {
@@ -9371,7 +9387,7 @@
         "sourceType": "pIdol",
         "pIdolId": 174,
         "welfare": false,
-        "effects": ""
+        "effects": "at:startOfStage { fixedStamina-=1; limit:1 }; at:beforeCardUsed { if:usedCardBaseId==954 { doubleCardEffectCards+=1; limit:1 } }"
       }
     },
     {

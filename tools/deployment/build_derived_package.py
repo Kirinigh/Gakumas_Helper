@@ -31,10 +31,10 @@ except ModuleNotFoundError:  # Direct script execution from tools/deployment.
     from hiro_opencv_binding import HiroOpenCVBindingError, bind_hiro_opencv
 
 try:
-    from tools.deployment import file_update, formation_art
+    from tools.deployment import file_update, formation_art, gka_build_input
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from tools.deployment import file_update, formation_art
+    from tools.deployment import file_update, formation_art, gka_build_input
 
 try:
     from tools.deployment.arena_detector_contract import (
@@ -1234,6 +1234,11 @@ def _validate_python_runtime(root: Path, *, framework_version: str | None = None
                 check=False,
             )
             completed_processes.append(("import", import_completed))
+            if import_completed.returncode == 0 and (root / "assets/arena-gka").is_dir():
+                try:
+                    gka_build_input.check_runtime(root, runtime, smoke_environment)
+                except (KeyError, ValueError, TypeError, OSError, subprocess.TimeoutExpired) as error:
+                    raise BuildError(f"GKArenaTool embedded Python smoke failed: {error}") from error
     inventory_after = _tree_snapshot(root)
     if inventory_after != inventory_before:
         paths_before = set(inventory_before)
@@ -1437,6 +1442,7 @@ def build_derived_package(
     idol_road_runtime: Path | None = None,
     idol_road_engine_sha256: str | None = None,
     formation_art_datasets: tuple[Path, ...] = (),
+    gka_archive: Path | None = None,
 ) -> Path:
     if production_commit is not None:
         production_commit = _validate_production_commit(production_commit)
@@ -1447,6 +1453,13 @@ def build_derived_package(
     source_root = source_root.resolve()
     upstream_archive = upstream_archive.resolve()
     engine_bundle = engine_bundle.resolve()
+    if gka_archive is None:
+        default_gka = engine_bundle.parent / gka_build_input.ARCHIVE_NAME
+        configured = os.environ.get("GKH_GKA_ARCHIVE")
+        gka_archive = Path(configured) if configured else default_gka if default_gka.is_file() else None
+    if (gka_archive is None and production_commit is not None
+            and (source_root / "agent/arena_winrate/gka_adapter.py").is_file()):
+        raise BuildError(f"Supply the offline GK calculator with --gka-archive {gka_build_input.ARCHIVE_NAME}")
     mfa_core_bundle = mfa_core_bundle.resolve()
     python_site_packages = python_site_packages.resolve()
     output = output.resolve()
@@ -1609,6 +1622,12 @@ def build_derived_package(
         engine_target = candidate / "assets" / "arena-winrate"
         engine_target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(engine_bundle, engine_target)
+        gka = None
+        if gka_archive is not None:
+            try:
+                gka = gka_build_input.stage_gka(gka_archive, candidate / "assets" / "arena-gka")
+            except (KeyError, ValueError, OSError, zipfile.BadZipFile) as error:
+                raise BuildError(f"GKArenaTool input is not usable: {error}") from error
 
         python_target = candidate / "python" / "Lib" / "site-packages"
         _replace_tree(python_site_packages, python_target)
@@ -1653,6 +1672,9 @@ def build_derived_package(
         )
         if framework is not None:
             critical_hashes.update(framework["files"])
+        if gka is not None:
+            for relative in sorted(gka_build_input.calculator_files(candidate, interface)):
+                critical_hashes[relative] = sha256_file(candidate / relative)
         if validate_python_runtime:
             critical_hashes.update(_paired_runtime_files(candidate, shared=framework is not None))
         python_packages = (
@@ -1682,6 +1704,7 @@ def build_derived_package(
             "arena_engine": {
                 "commit": engine_manifest["commit"],
                 "manifest_sha256": sha256_file(engine_bundle / "manifest.json"),
+                **({"gka": gka} if gka is not None else {}),
             },
             "mfa_core": {
                 "schema_version": MFA_CORE_BUNDLE_SCHEMA_VERSION,
@@ -1753,6 +1776,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--upstream-tag", required=True)
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--engine-bundle", type=Path, required=True)
+    parser.add_argument("--gka-archive", type=Path, help="Verified GK Windows ZIP (or GKH_GKA_ARCHIVE)")
     parser.add_argument("--mfa-core-bundle", type=Path, required=True)
     parser.add_argument("--idol-road-runtime", type=Path, help="Qualified tower tools and compact Hiro input")
     parser.add_argument("--idol-road-engine-sha256", help="SHA-256 of the tower executable accepted in offline QA")
@@ -1784,6 +1808,7 @@ def main() -> int:
         upstream_tag=args.upstream_tag,
         source_revision=args.source_revision,
         engine_bundle=args.engine_bundle,
+        gka_archive=args.gka_archive,
         mfa_core_bundle=args.mfa_core_bundle,
         idol_road_runtime=args.idol_road_runtime,
         idol_road_engine_sha256=args.idol_road_engine_sha256,

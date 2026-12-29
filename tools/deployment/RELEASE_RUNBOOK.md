@@ -10,7 +10,7 @@
 - 公开版本使用独立 GKH 语义化版本 (Semantic Versioning, SemVer) `vMAJOR.MINOR.PATCH`；本批次固定的上游 Maa 标签作为独立来源字段记录，不拼入 GKH 版本。
 - `arena_preview` 的 manifest 通道为 `beta`，GitHub Release 必须是 prerelease；`arena_release` 的通道为 `stable`，Release 必须是非 prerelease，并设为 GitHub Latest。不得只修改远端开关而保留不同资格的包。普通客户端更新固定复用 MFAAvalonia 内置 GitHub 资源更新及其文件事务回滚；本文的候选、散列、Defender 和公开历史门只服务构建／发布，不构成第二套客户端更新协议。
 - 公开发布与本机安装是两个独立批次。发布流程不得覆盖现有安装，也不得自动切换 `current`。
-- 普通源码更新使用 `--source-update`，在已验证公开 `main` 的线性历史上追加真实的功能、修复或文档提交，保持父提交的版本号，不生成本次发布公告、不打包、不创建 tag 或 Release。可以逐次推送，也可以积累多个已验证提交后一次普通快进 (fast-forward) 推送；每次推送仍须核对相应授权和明确提交清单。
+- 普通源码更新使用 `--source-update`，在已验证的公开 `main` 上追加单父的功能、修复或文档提交，保持父提交的版本号，不生成本次发布公告、不打包、不创建 tag 或 Release。可以逐次推送，也可以积累多个已验证提交后一次普通快进 (fast-forward) 推送；每次推送仍须核对相应授权和明确提交清单。
 
 启动公告与 GitHub 发布说明 (Release notes) 是独立产物。启动公告从 `tools/deployment/public/STARTUP_ANNOUNCEMENT.md` 生成到 `assets/resource/announcement/01_更新公告.md`，只保留面向用户的更新摘要、使用方法与提醒；不得附加逐提交日志或制品校验元数据。GitHub 页面由 `generate_release_notes.py` 调用固定 git-cliff，使用 `tools/deployment/git-cliff.toml` 对两版之间全部公开提交分类，列出作者、提交链接、完整版本比较及制品来源。不得再把启动公告正文直接作为 GitHub 发布说明，也不得要求两处正文相等。新快照不再携带旧 `assets/resource/Changelog.md`。普通源码更新与完整历史检查均优先采用新路径，仅在新路径不存在时兼容旧路径；迁移和后续源码更新必须保留已发布正文的原始字节。
 
@@ -240,11 +240,11 @@ dry-run 必须通过；正式推送前再次确认远端预期 SHA。成功后�
 生成后必须确认：
 
 - 独立 Git 仓库、仅有 `refs/heads/main`、无 remote，`HEAD` 的唯一父提交精确等于本次生成选定的 `$PublicParentSha`；
-- `$PublicParentSha..HEAD` 恰好一个提交，完整可达历史只有一个根、无 merge，且开发提交对象不存在；远端基线到 `HEAD` 可以有多笔新增提交，数量、顺序和 SHA 必须与本次明确提交清单完全一致；
+- `$PublicParentSha..HEAD` 恰好一个提交，完整可达历史只有一个根，历史合并只接受已核实的公开对象，开发提交对象不得出现在输出库中；远端基线到 `HEAD` 可以有多笔新增提交，数量、顺序和 SHA 必须与本次明确提交清单完全一致；
 - 工作树干净，`git fsck --full --strict --no-reflogs` 通过且无不可达对象；
 - 每个可达提交的原始 Git tree 路径与 blob 都通过公开允许清单和隐私扫描；空树、Windows 设备名、路径大小写碰撞、路径个人标识、伪装或嵌套 ZIP，以及归档成员路径、内容、comment/extra 元数据均失败关闭；不能以 `.gitattributes` 的 `export-ignore` 或 `export-subst` 隐藏内容；
 - 无本机运行态、用户数据、凭据、链接/重解析点、内部任务标识或开发历史；
-- 新公开提交的作者及提交者固定为 `Kirinigh <293894750+Kirinigh@users.noreply.github.com>`，使用GitHub账号关联的隐私邮箱与显式日期；历史同时接受原 `Gakumas Helper Release <noreply@gakumas-helper.invalid>` 成对身份，拒绝任意邮箱及作者/提交者混配，不含签名或额外提交头。普通提交保留经核验的 UTF-8 具体标题及可选正文，版本保持父版；发版提交使用发布消息并提高版本。既有历史消息原样验证和保留，不因采用普通提交流程而更名或重写历史；
+- 新公开提交的作者及提交者固定为 `Kirinigh <293894750+Kirinigh@users.noreply.github.com>`，使用GitHub账号关联的隐私邮箱与显式日期；历史同时接受原 `Gakumas Helper Release <noreply@gakumas-helper.invalid>` 成对身份，其余身份、签名或附加提交头只限已逐对象核对的历史拉取请求，不得沿用到新提交。普通提交保留经核验的 UTF-8 具体标题及可选正文，版本保持父版；发版提交使用发布消息并提高版本。既有历史消息原样验证和保留，不因采用普通提交流程而更名或重写历史；
 - `README.md`、`assets/interface.json`、`pyproject.toml` 的版本、仓库和许可证元数据正确；
 - 普通源码提交运行与实际变化相关的现有测试和检查；版本发布使用已冻结解释器在公开快照内执行测试并返回 0：
 
@@ -261,6 +261,8 @@ finally {
 
 记录生成的公开提交 SHA，并追加到本次明确提交清单。版本发布的后续候选必须从最终发版公开提交构建，不能再从开发提交或可变工作树构建。
 
+塔运行时和主表就绪后，从同一公开快照执行 `& $Python -B -m pytest -q -p no:cacheprovider tools/idol_road/tests/test_stages.py`，确认五项实际运行。舞台回归默认按逻辑处理器数量的一半并行，最少一个进程，最多六个。每例的种子、搜索线程和时限、跳过与复演检查保持不变。排查资源争用时可临时设置 `GKH_STAGE_TEST_PROCESSES=1` 串行复查，排查后移除变量。此设置仅控制离线测试。
+
 ## 8. CANDIDATE_VERIFIED：从公开提交构建候选
 
 ### 带偶像之路编成窗口的构建
@@ -268,7 +270,7 @@ finally {
 含 `road_profile`、`road_deck` 的版本必须同时提供同一提交的编成界面、塔运行时和项目确认随包提供的编成缩略图。没有编成页的历史版本如 v1.0.5 沿用旧 Core，在下面的候选命令中省略两项 `--idol-road-` 参数和 `"@$GalleryArguments"`。不得移除界面字段、启用个人图库或用历史 Core 来跳过校验。
 
 1. 在 Windows 上从本批公开提交的干净导出目录执行下列构建。固定工具链、行尾和补丁字节，使用与构建器相同的 Git 导出设置。`$MfaCoreBundle` 仅应有 `MFAAvalonia.Core.dll` 和 `build.json`。`$MfaWork` 为空，`$NugetFeed` 仅含已核验的离线依赖。将 `$env:DOTNET_ROOT` 指向同一固定 SDK 目录，将 `$env:GKH_AVALONIA_HEADLESS` 指向通过 `formation_probe.py` 摘要验证的 Avalonia.Headless 11.3.12 程序集。后者只在验图时加载，禁止打入成品。
-2. `$EngineRepo` 提供锁定的本地引擎源码。`$TowerInput` 单独准备，含两份程序、两份许可证、引擎 `build.json`、`tower-master.gkmp` 和已核验的 `rust_gnrpa/204f5d8859d88cd3ad31ed817155c517cf32de16` 紧凑运行时。`pack_master.py` 在提供同版紧凑主表和依赖的隔离目录运行。两个程序需完成路径隐私检查、来源与离线回归核对。将通过核对的引擎 SHA-256 独立记为 `$VerifiedEngineHash`，不可临时读取待验程序给自己放行。
+2. `$EngineRepo` 提供锁定的本地引擎源码。`$TowerInput` 单独准备，含两份程序、两份许可证、引擎 `build.json`、`tower-master.gkmp` 和已核验的 `rust_gnrpa/df0d2ae9d50f2898c8ef196311a0a6a3b349ae19` 紧凑运行时。`pack_master.py` 在提供同版紧凑主表和依赖的隔离目录运行。两个程序需完成路径隐私检查、来源与离线回归核对。将通过核对的引擎 SHA-256 独立记为 `$VerifiedEngineHash`，不可临时读取待验程序给自己放行。
 
 ```powershell
 & $Python tools/idol_road/build_ui.py $MfaArchive $Dotnet $MfaWork $MfaCoreBundle --source $NugetFeed
@@ -336,17 +338,38 @@ finally {
 - 冒烟只验证启动/退出，不执行游戏任务或发送游戏输入；
 - 不安装候选，不切换活动版本。
 
+### 离线核对组件清单 (component inventory)
+
+在受信任的发布工具和对应的本地 Python 环境中，对准备好的程序目录或正式包的解压副本运行以下命令。目录应直接包含 `resource/`、`data/`、`agent/` 和 `assets/arena-winrate/`。检查会读取成品的 P 道具正文模块，只用于可信的本地构建。成功时向标准输出写出完整 JSON，失败时返回非零退出码。命令不修改候选，不安装或生成包。
+
+```powershell
+& $Python -B -X utf8 (Join-Path $ReleaseWorktree 'tools\deployment\validate_component_inventory.py') `
+  --candidate $CandidateDirectory `
+  --source-assets $ApprovedAssets `
+  --gallery-baseline $PreviousGalleryRoot
+if ($LASTEXITCODE -ne 0) { throw '组件清单核对失败' }
+```
+
+- `--source-assets` 默认取工具所在仓库的 `assets/`。使用导出树时，指向本批已核准、与成品逐字节对应的源资产目录。它须独立于候选，包含分类、正文、手牌遮挡图库、继承清单及竞技场的 `preserved_base/` 历史文件。紧凑包不携带该历史目录。导出引起的换行变化也可能导致摘要不符，应选回对应批次的输入。
+- 当构建记录有 `retained_classification_sha256` 时，基线 (baseline) 是**本次占位启用前**的图库根目录，直接含 `data/skill_card_classification.json` 和 `resource/base/model/`。可用匹配的旧版程序目录或原始图库。省略 `--gallery-baseline` 时，只查本地 Git 首父历史最近两次分类变更，按声明的摘要选择。导出树、浅克隆或前版缺共享表而无法精确还原时须显式提供匹配输入。只在末尾追加占位的版次省略此参数。
+- 已有相同批次的核准清单时，加 `--expected-inventory $VerifiedInventory` 比对全部字段，包括六个组件、启用行数、临时缺图和正文缺项。预览、封包、安装留样各自从实物重算。正式构建入口 `build_release_asset.py` 也接受上述两个源目录参数，共用同一套组件检查。该检查只覆盖组件，其他发布验收仍按下文执行。
+
+手牌与竞技场须使用相同格式版本 (schema version)。版本 3 通过同一强化标记表还原两套原始图库，核对原始摘要、启用前缀、非替换行、七种遮挡配置和标记图库的继承证据。标记图库保持版本 2。版本 2 内嵌标记仍按相应历史契约或保留占位证据检查。缺少父代资料、两库混用版本、占位被启用、目录或来源不符时不得跳过检查。报告中的 `PASS_COMPACT_…` 或 `PASS_INLINE_…` 根据实物计算，版本号和业务编号不作为豁免条件。
+
 ## 9. ASSETS_VERIFIED：生成不可变发布资产
 
 编成页成品在生成完整包前再次核对显示、来源和受管清单。封包后重新读取 ZIP 成员及绑定，增量包从上一版受管清单重建完整目标清单，覆盖新增、替换、删除和别名变化。旧源包可没有编成页。分别演练全量和增量，核对 `.local/card-art`、`.local/card-art.txt`、编成存档与用户配置保持，个人图优先、缺失时使用包内图。确认损坏、缺图、错误别名均拒绝，更新失败能回退。不得把个人目录加入更新库存。
 
 ```powershell
+# 存在前一正式版时，将 PreviousCandidate 设为其已核验的解压目录。首次发布设为 $null。
+$PreviousArgs = @()
+if ($PreviousCandidate) { $PreviousArgs = @('--previous-candidate', $PreviousCandidate) }
 & $Python (Join-Path $ReleaseWorktree 'tools\deployment\build_release_asset.py') `
   --candidate $CandidateDirectory `
   --output-dir $ReleaseDirectory `
   --release-version $Version `
   --release-repository $Repository `
-  --qualification $Qualification
+  --qualification $Qualification @PreviousArgs
 ```
 
 每次发布保留以下三个完整包资产；启用文件增量且存在兼容的前一正式版本时，另生成一个相邻增量资产：
@@ -358,11 +381,15 @@ finally {
 
 制作相邻增量时额外传入 `--previous-candidate <前一正式版本完整包的已核验解压目录>`，其版本必须等于本批 `previous_channel_version`，不可使用改过的本机安装目录。运行库、框架或布局不兼容时自动完整更新；维护者也可传 `--require-full` 明确取消该相邻增量。首次支持新更新器时前版没有文件库存，必须只提供完整包交付新更新器。每次只制作上一正式版本至本版的差分，旧 Release 和链上资产持续保留，不能为补链重写旧发布。
 
+默认复用上一正式版中未改变的压缩内容，无需额外开关。以 `--previous-candidate` 指向的目录为基准，在其上一级读取 `verified-publication.json` 或 `publication/verified-publication.json`，使用配套的 `assets`。仓库、版本、源码引用、更新清单和重用附件必须与已验证的发布记录一致。记录缺失时仍可从普通解压目录按原方式生成。记录有歧义、内容不符或配套文件损坏时停止，核实来源后重建。
+
+仅在 CPython 3.12 和兼容的 ZIP64 布局下复用逐文件核对过的压缩流，重新生成目录和文件头。变更项或不兼容的成员重新压缩。修复分组仅在成员名单和内容均一致时复用。最终仍重新打开完整包比对成品、验证编成显示，并由增量包重建目标清单。`--require-full` 关闭复用和增量生成。此优化不改变客户端更新格式。
+
 相邻更新沿用文件清单协议。旧版 `runtime_refresh=true` 会传输整套可变依赖。精简版保留兼容字段 `compatibility.runtime_refresh=1`，在目标状态中将 `runtime_refresh` 设为 `false`，增量只携带新增和改变的程序文件。旧客户端执行严格基底核验，已改动的 Python 依赖或期数可能需要取完整包。完整修复使用下载包的更新进程，清理过期依赖和空发行记录。首次启动也会检查过渡版本留下的空记录，仅移除清单外、无文件且无链接的 `.dist-info` 目录树。
 
 当相邻两版均支持精简模式时，构建工具同时输出 `GakumasHelper-repair-<VERSION>-<GROUP>.gkhrepair`。这些可选补件与清单、校验文件同时发布。更新器逐个核对未变的依赖，按需请求含缺件的组，只写入缺少或不匹配的文件。若补件不完整、校验不符或超过下载预算，则取完整包。多步更新逐步核验目标，后续步骤直接复用上一步已验证的状态。首次从旧版迁移时无需发布旧客户端无法读取的补件。
 
-精简图库构建使用上一版已核验的完整素材和相同版本的包内 Python。`tools/deployment/compact_runtime.py <SOURCE> <OUTPUT>` 只生成替代输入，组装时从原库存中排除 `replaced_files` 返回的路径，并将输出按原相对路径合入。对既有 Hiro 运行源码应用 `tools/deployment/hiro/portable-stock.patch`，同步应用本版读取端，重新生成运行清单、发布库存和对应源码。不得仅删除原图。每次换图库时逐项复核两路支援、道具模板与掩码、偶像卡描述和饮料映射。主库首次使用时按固定表顺序在 `.local/runtime-data/hiro-master` 还原，使用原指针校验数据库后复用。
+精简图库构建使用上一版已核验的完整素材和相同版本的包内 Python。`tools/deployment/compact_runtime.py <SOURCE> <OUTPUT>` 只生成替代输入，组装时从原库存中排除 `replaced_files` 返回的路径，并将输出按原相对路径合入。从固定版 Hiro `df0d2ae9` 的干净源码应用 `tools/deployment/hiro/portable-stock.patch` 和 `tools/deployment/hiro/card-readers.patch`，分别接入库存和技能卡读取。连同同版原生引擎、主表、日程及索引重新生成运行清单、发布库存和对应源码。不得仅删除原图。本版由 `HIRO_NATIVE_MASTER` 指定原生主表文件 `master-0ba551c6c3f80abbc17ff046393c5a7461cf4167-c7a32ed6.json`，其中含 `ProduceCardPool`。需要用本版导出器和七补丁引擎配套构建，旧版同主表无后缀的缓存不适用。每次换图库时逐项复核两路支援、道具模板与掩码、偶像卡描述和饮料映射。主库首次使用时按固定表顺序在 `.local/runtime-data/hiro-master` 还原，使用原指针校验数据库后复用。
 
 `file_update` 清单说明完整目标库存与可选相邻差分；客户端根据来源和目标主/次版本、整条相邻链兼容性、实际本地基底及总下载体积选择路径，最多32步且至少节省20%。当前正式单目录安装支持增量；其它渠道/布局继续原完整更新。首版复用 `changes.json` 文件增删改和 MFA 的事务，不使用二进制差分、断点续传或跨次下载缓存。
 
@@ -384,7 +411,7 @@ finally {
 
 官方来源：https://github.com/orhun/git-cliff/releases/tag/v2.14.1 。Windows x64 输入为 `git-cliff-2.14.1-x86_64-pc-windows-msvc.zip`，SHA-256 `791aa263079aa7894e24d4e2f8e978aa6214e9dd9dbf04f79ae5f3565758f1a1`，许可证 MIT / Apache-2.0。工具缓存放在批准的本地构建目录，首次取得后核对摘要并执行 Defender 扫描；保留包内许可证。缺少固定版本时停止，不在生成步骤隐式下载，也不回退成人工摘要。
 
-在最终公开源码与 manifest 已冻结后生成；`$PreviousVersion` 是本渠道上一次已发布版本，必须先通过只读远端检查，并把其标签取到公开快照。不得用远端当前 main 或工作树 HEAD^ 代替上版边界；本地上版标签必须与远端对应标签一致。`$PublicSha` 必须匹配 manifest 的来源，生成器还会检查干净、完整、线性的公开历史以及现有目标标签。
+在最终公开源码与 manifest 已冻结后生成；`$PreviousVersion` 是本渠道上一次已发布版本，必须先通过只读远端检查，并把其标签取到公开快照。不得用远端当前 main 或工作树 HEAD^ 代替上版边界；本地上版标签必须与远端对应标签一致。`$PublicSha` 必须匹配 manifest 的来源，生成器还会检查干净完整的公开历史、第一父链及既有目标标签。
 
 ```powershell
 $ReleaseNotesDirectory = Join-Path $BatchDirectory 'release-notes'
@@ -563,12 +590,26 @@ if ($Qualification -eq 'arena_release') {
 ## 16. 公开历史不变量
 
 - 初次建库必须显式使用 `--initial-public-root`；已有公开 `main` 后禁止再次生成根提交。
-- 每次生成只以上一个已验证公开提交为唯一父提交，并增加一个对应真实逻辑变化的脱敏提交；父提交可以是实时核验的远端 `main`，也可以是本次已验证但尚未推送的公开提交。一次发版之前允许多次普通提交，也允许多次或一次快进推送。开发仓库、开发 worktree、浅历史、merge、replace、graft、alternate、额外 ref 和任意历史隐私门失败都必须拒绝。
+- 每次生成只以上一个已验证公开提交为唯一父提交，并增加一个对应真实逻辑变化的脱敏提交；父提交可以是实时核验的远端 `main`，也可以是本次已验证但尚未推送的公开提交。一次发版之前允许多次普通提交，也允许多次或一次快进推送。开发仓库、开发 worktree、浅历史、未核准的合并、replace、graft、alternate、额外 ref 和任意历史隐私门失败都必须拒绝。
 - 普通提交保持父版，因此完整公开链可以有多个相同版本的提交；发版提交才要求版本严格递增。显式提交日期不得回退，消息必须描述本次实际变化。既有 `vMAJOR.MINOR.PATCH+gkh.*` 组合版本仅在迁移前作为兼容历史接受；出现首个独立 GKH SemVer 后不得重新出现旧命名空间，也不得版本倒退。各提交记录的上游 Maa 标签仍须作为独立来源字段通过验证。
 - 构建器逐提交读取原始 Git blob 验证完整公开链；公开历史不得依赖导出属性隐藏内容。
 - 推送只使用普通 fast-forward。远端 SHA 漂移时停止并重新核对已公开状态和未推清单，必要时从新的已验证基线重新生成，不通过 force、临时 merge 或父提交替换补救。
 - 生成的新公开快照本身就是下一次普通更新或发版可复用的父仓库；应保留到后续快照通过验证并完成相应远端复核。
 - 已发 tag 和 Release 资产保持不变。已批准的初始提交标题更名仅按构建器中固定的旧根对象兼容，全部文件树、作者和日期仍须与原历史一致；既有 tag 和下载包继续指向迁移前的源码，不要求迁移后的 `main` 包含这些旧 tag。该一次性历史兼容不改变后续普通快进规则，也不允许任意根改名。
+
+### 已公开的拉取请求与历史兼容
+
+- 从公开仓库核实拉取请求的实际合并提交、作者、变更树和有序父关系。`public_pr_history.py` 仅承认逐对象核准的图。贡献分支中已有的合并也要完整核对。未知合并、缺失依赖、父顺序或原始对象不符时停止。新增的导出提交仍须只有已验证的直接父提交，推送仍限快进。
+- 以第一父链上的实际合入点划分来源。分支交叉时，前面已计入的提交不再次认领。所有公开提交均保留独立链接，发行说明按实际作者合并致谢，每个已接纳的请求保留链接、范围和对应提交。不要把合并操作者当作分支作者。同一请求如有维护者实际补交代码，在 `additional_contributions` 逐人登记相应提交，保留单个请求链接。`source_commits` 仅属于同一项的 `contributor`。复算应使用当批冻结的配置原始字节，核验正文与记录两份输出。
+- `public_snapshot_compat.py` 仅列出实查过的历史版本记录和已公开的具名路径。旧版标题、日期和工程版本差异只适用于固定提交。v0.9.2 正文中的两处旧编号仅认该提交原始字节。历史 .NET 开发工具版本的误报按已核父链、文件路径、原始对象和版本文本区分。新文件、改写后的正文和真实网络地址仍按原规则拦截。工具逐树核对路径和隐私，历史功能分支已移除的试装脚本不得重新导出。道具或饮料目录有增删改时，按完整目录复查清单与图片。导出前对照上一公开树和冻结源码，已发表的测试及指南不应缺失或回到合并前的旧内容。遇到缺件先核对源树，不扩大目录授权。
+
+### 独立培育与考试的源码核对
+
+- 用已冻结源码的 `tools/task275/build_tower_choice_runtime.ps1` 核对七份补丁的名称和顺序。公开树同时保留 `tools/task275/live_core_runtime.py`，可在离线目录用 `python -m tools.task275.live_core_runtime --help` 核对命令参数。模型、原生扩展及其运行目录作为独立输入审查。公开源码不从个人目录补取程序、模型或对局资料。
+- 隔离构建使用 `-IsolatedOutput` 指定新目录。`tools/deployment/isolated_cargo.py` 从 `-ToolchainRoot` 下面的 `cargo-home` 读取离线输入，只复制索引配置、锁文件涉及的索引项及已核对的包，目标在新目录的 `scratch/cargo-home`。未携带工作站配置、访问凭据或已展开的缓存，编译仍使用 `--offline --locked`。
+- 运行依赖布局和主表的测试时，开发树需预置与 `formation_art.HIRO_SOURCE_SHA` 匹配的只读源资料。`agent/production/paths.py` 定义源码和成品的查找位置。源码导出不应含运行目录或本地游戏记录。
+- 维护 `tools/deployment/public/ASSET_PROVENANCE.md` 时，逐节对照上版根目录的来源声明。模板改动会重新生成根文件，旧版本保留的来源与授权说明应随模板一同更新。用 `tests/test_public_runtime_sources.py` 检查导出结果，再核对新增文件及其许可范围。
+- 导出后对照公开第一父提交逐件复核共用文件和测试。保留已接纳的拉取请求改动，不以路径仍存在作为功能已保留的证据。
 
 ## 17. 维护规则
 

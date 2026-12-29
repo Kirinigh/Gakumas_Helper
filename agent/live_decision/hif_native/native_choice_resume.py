@@ -3,7 +3,10 @@ import json
 import math
 from dataclasses import asdict
 
+from route.battle_policy import FORMAL_PROFILES
+
 from . import diagnostic_depth_reached
+from ..live_core.receipts import verify_hif_click
 from .native_settlement_resume import (
     exact_state,
     load_result,
@@ -24,7 +27,26 @@ def current_choice_panel(panel):
             and len(set(frames)) == len(frames))
 
 
+def unresolved_choice_dispatch(journal):
+    """Detail navigation shares pending_ui_captured even while a tap is in flight."""
+    if str(journal.get('stage')).endswith('_dispatch_pending'):
+        return True
+    detail = journal.get('detail_navigation') or {}
+    if (str(journal.get('detail_stage')).endswith('_dispatch_pending')
+            and detail.get('input_may_have_been_dispatched') is not False):
+        return True
+    if any(step.get('state') == 'dispatch_pending' for step in journal.get('choice_scrolls', ())):
+        return True
+    for step in (detail, journal.get('choice') or {}):
+        if ('job_id' in step and step.get('input_may_have_been_dispatched') is not False
+                and (type(step['job_id']) is not int or step['job_id'] <= 0)):
+            return True
+    return False
+
+
 def require_current_choice_evidence(journal):
+    if unresolved_choice_dispatch(journal):
+        raise ValueError('HIF drink or selection dispatch is unconfirmed; do not replay')
     choice = journal.get('choice') or {}
     for panel in (journal.get('choice_panel'), choice.get('before_panel'), choice.get('selected_panel')):
         if panel is not None and not current_choice_panel(panel):
@@ -45,6 +67,7 @@ def has_confirmed_choice(journal):
     choice = journal.get('choice') or {}
     return (journal.get('stage') in ('choice_submitted', 'settled')
         and choice.get('confirmation_submitted') is True and choice.get('input_may_have_been_dispatched') is True
+        and ('job_id' not in choice or type(choice['job_id']) is int and choice['job_id'] > 0)
         and type(choice.get('choice_submit_count')) is int and choice['choice_submit_count'] == 1)
 
 
@@ -57,7 +80,9 @@ def is_confirmed_retrieval_stop(row):
     except (ValueError, TypeError):
         return False
     return (row.get('status') == 'STOP' and not row.get('transaction_closed')
-        and row.get('formal_params', {}).get('hif_policy_profile') == 'hif-strong-reference-trial-v1'
+        and row.get('formal_params', {}).get('hif_policy_profile') in FORMAL_PROFILES
+        and journal.get('action', {}).get('drink_id') == '22'
+        and journal.get('action', {}).get('kind') == 'USE_DRINK'
         and journal.get('stage') == 'choice_submitted' and has_confirmed_choice(journal)
         and closed_observer_record(row))
 
@@ -85,6 +110,46 @@ def is_pending_retrieval_stop(row, *, runtime=None):
         return False
 
 
+def _selection_input(choice):
+    if choice.get('selection_input') is not None:
+        return choice['selection_input']
+    return choice if choice.get('selection_click_count') == 1 else None
+
+
+def _verify_selected_job(row, parent=None):
+    """A continued panel can inherit only the actual selection of its direct parent."""
+    choice = row['choice_journal'].get('choice') or {}
+    selected = _selection_input(choice)
+    if parent is not None and has_unconfirmed_choice_selection(parent['choice_journal']):
+        previous = parent['choice_journal']['choice']
+        prior = _selection_input(previous)
+        if (not _same(previous['action'], choice.get('action'))
+                or prior and 'job_id' in prior and selected is None):
+            raise ValueError('HIF continuation lost its selected card or selection job')
+    if selected is None:
+        if any(step.get('exam_phase') == 'choice_select' for step in row['native_input_dispatches']):
+            raise ValueError('HIF selected card lacks its Maa receipt')
+        return
+    if selected.get('record_id') != row['id'] and parent is not None:
+        prior = _selection_input(parent['choice_journal'].get('choice') or {})
+        if prior and all(_same(selected.get(key), prior.get(key)) for key in
+                         ('record_id', 'dispatch_index', 'job_id', 'box', 'endpoints')):
+            return
+    if 'job_id' not in selected and not any(step.get('exam_phase') == 'choice_select'
+                                            for step in row['native_input_dispatches']):
+        return  # Pre-existing selected panels are independently rebound on a fresh image.
+    index = selected.get('dispatch_index')
+    if type(index) is not int or not 0 <= index < len(row['native_input_dispatches']):
+        raise ValueError('HIF selected card lacks its original dispatch')
+    sent = row['native_input_dispatches'][index]
+    x, y, w, h = selected['box']
+    if ((sent.get('x'), sent.get('y')) != (x + w // 2, y + h // 2)
+            or not same_endpoint_observation(sent.get('endpoints'), selected.get('endpoints'),
+                                             row['endpoints']['game']['pid'])):
+        raise ValueError('HIF selection differs from its actual Maa input')
+    verify_hif_click(selected, row, index, 'choice_select')
+
+
 def load_choice_source(runtime, name, module, trail=(), *, allow_closed_transaction=False):
     from live_decision.high_score.choice import verify_hif_pending_choice
 
@@ -109,11 +174,13 @@ def load_choice_source(runtime, name, module, trail=(), *, allow_closed_transact
         previous_choice = parent['choice_journal'].get('choice', {})
         if previous_choice.get('confirmation_submitted') is True and journal.get('choice') != previous_choice:
             raise ValueError('retrieval continuation changed an already confirmed selection')
+        _verify_selected_job(row, parent)
         if any(e.get('execution_submit_count', 0) or e.get('end_turn_submit_count', 0) for e in row.get('live_events', ())):
             raise ValueError('retrieval continuation contains another business action')
         verified = verify_hif_pending_choice(projected.source_bundle, projected.action,
             exact_state(journal['pending_state']))
         return verified, baseline, row
+    _verify_selected_job(row)
     run = module.HifLiveRunContext(**row['observed_live_context'])
     from .native_opening_root import has_native_opening_root, load_native_opening_root, verify_native_round_context
     inventory_source = None
@@ -248,11 +315,14 @@ def _confirmed_outcomes(runtime, projected, row):
         if name in visited or len(visited) >= 20:
             raise ValueError('retrieval confirmation ancestry is cyclic or unbounded')
         visited.add(name)
-        matches = [entry for entry in current.get('native_input_dispatches', ())
-                   if entry.get('kind') != 'swipe'
+        matches = [index for index, entry in enumerate(current.get('native_input_dispatches', ()))
+                   if entry.get('kind') != 'swipe' and choice.get('record_id', name) == name
+                   and choice.get('dispatch_index', index) == index
                    and (entry.get('x'), entry.get('y')) == (x+width//2, y+height//2)
                    and same_endpoint_observation(entry.get('endpoints'), endpoints, game_pid)]
-        owners.extend(name for _ in matches)
+        for index in matches:
+            verify_hif_click(choice, current, index, 'choice_confirm')
+            owners.append(name)
         if not current.get('native_choice_source'):
             break
         current = load_result(runtime, current['native_choice_source'])

@@ -13302,16 +13302,26 @@ def _hif_drink_completion(context, frames, core, action):
         readings.append((drink_slot_targets(context, frame), empty))
     if not readings or len(readings) != len(core['frame_ids']):
         raise ValueError('drink_completion_requires_observed_frames')
-    if all(empty[action.source_slot] is not None and filled[action.source_slot] is None
-           for filled,empty in readings):
+    bundle = getattr(context,'gkh_hif_opening_state',None)
+    old = tuple(getattr(bundle,'drink_slots', ()) or ())
+    if type(action.source_slot) is not int or (action.source_slot,action.drink_id) not in old:
+        raise ValueError('consumed_drink_slot_not_observed_empty')
+    after = tuple(enumerate(drink for slot,drink in old if slot != action.source_slot))
+    retained = set(dict(old)) - {action.source_slot}
+    packed = set(range(len(after)))
+
+    def compatible(occupied):
+        return all((empty[i] if i in occupied else filled[i]) is None
+                   for filled, empty in readings for i in range(4))
+
+    # With gaps, a consumed slot can be empty under *both* layouts. Keep
+    # positions only when no positive observation conflicts with that layout
+    # and, if different, the compressed layout has been ruled out.
+    if (all(empty[action.source_slot] is not None for _, empty in readings)
+            and compatible(retained) and (packed == retained or not compatible(packed))):
         return dict(kind='drink_slot_empty', slot=action.source_slot, drink_id=action.drink_id,
             frame_ids=list(core['frame_ids']), empty_observations=len(readings), stable=True,
             observations=[empty[action.source_slot] for _,empty in readings])
-    bundle = getattr(context,'gkh_hif_opening_state',None)
-    old = tuple(getattr(bundle,'drink_slots', ()) or ())
-    if (action.source_slot,action.drink_id) not in old:
-        raise ValueError('consumed_drink_slot_not_observed_empty')
-    after = tuple(enumerate(drink for slot,drink in old if slot != action.source_slot))
     observations = []
     for filled,empty in readings:
         row = []
@@ -14558,11 +14568,11 @@ class ProduceLiveDecisionObserve(CustomAction):
                         import csv
                         from functools import partial
 
+                        from live_decision.item_hud import observe_default_item_slots, observe_hud_first_item_inventory
                         from live_decision.item_panel import (
                             resolve_item_descriptions,
                             observe_item_description_transaction,
                         )
-                        from live_decision.item_hud import observe_default_item_slots, observe_hud_first_item_inventory
                         from live_decision.high_score.contracts import PlanType
                         from live_decision.high_score.catalog_v2 import compile_item_catalog
 

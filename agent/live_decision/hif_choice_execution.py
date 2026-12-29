@@ -4,6 +4,7 @@ import time
 from dataclasses import asdict
 
 from .high_score.choice import hif_choice_settlements
+from .live_core.receipts import finish_hif_click
 
 
 def _target(panel, action):
@@ -47,7 +48,7 @@ def _dispatch(context, box, captured_at, record, journal, stage):
     controller = context.tasker.controller
     endpoints = verify_maa_input_endpoints(controller.info,
         expected_client_size=getattr(context, 'gkh_hif_client_size', (720, 1280)))
-    record.update(box=list(box), endpoints=endpoints, input_may_have_been_dispatched=True)
+    record.update(box=list(box), endpoints=endpoints, input_may_have_been_dispatched=True, job_id=None)
     journal(stage + '_dispatch_pending', {'choice': record})
 
     def record_no_dispatch():
@@ -63,6 +64,9 @@ def _dispatch(context, box, captured_at, record, journal, stage):
         raise ValueError('HIF choice input frame expired after recording')
     record['input_evidence_age_ms'] = elapsed
     x, y, width, height = box
+    if getattr(context.tasker, 'stopping', False) is True:
+        record_no_dispatch()
+        raise ValueError('HIF choice task stopped')
     try:
         job = controller.post_click(x+width//2, y+height//2)
     except Exception:
@@ -70,8 +74,7 @@ def _dispatch(context, box, captured_at, record, journal, stage):
         if dispatches_before is not None and count() == dispatches_before:
             record_no_dispatch()
         raise
-    if not job.wait().succeeded:
-        raise ValueError('HIF choice Maa input failed; do not repeat without observation')
+    finish_hif_click(controller, job, record, stage)
 
 
 def _capture_input_frame(capture_frame):
@@ -131,6 +134,11 @@ def confirm_hif_choice_card(context, projected, panel, action, *, observe_panel,
     confirmation = dict(action=asdict(action), card_slots=panel['card_slots'],
         before_panel=choice_record['before_panel'], selected_panel=panel,
         choice_submit_count=1, confirmation_submitted=False, input_panel=fresh['pages'][0])
+    if choice_record.get('selection_input'):
+        confirmation['selection_input'] = choice_record['selection_input']
+    elif choice_record.get('selection_click_count') and 'job_id' in choice_record:
+        confirmation['selection_input'] = {key: choice_record[key] for key in
+            ('box', 'endpoints', 'job_id', 'record_id', 'dispatch_index') if key in choice_record}
     # Re-entrant calls after an uncertain dispatch must recover from the
     # journal and observed UI, not send the same confirmation again.
     choice_record['choice_confirm_started'] = True

@@ -103,6 +103,13 @@ class Stage:
                 self.stamp(image, self.marker)
             return image
         self.text(self.header or ('4.開始確認' if self.segment == 'qualify' else '2.開始確認'), 32, 36, 135)
+        if not self.direct:
+            # The native Step 4 waits for the labels of the complete item panel.
+            self.text('衣装', 80, 710)
+            self.text('アイテム', 96, 921)
+            for key in (NOTE, PT):
+                x, y, w, h = self.ui.tpl(key).slice_rect
+                self.text('使う', x + w, y + h // 2 - 11, 40)
         if self.show_memory and self.segment == 'main':
             for n, value in enumerate(self.memory):
                 self.text(value, 365 + 117*n, 484)
@@ -146,9 +153,9 @@ class Stage:
 
     fault_code = ''
 
-    def launch(self):
+    def launch(self, **checks):
         self.checkout.enter(self.rt, self.segment, skin=SKIN, memory=MEMORY if self.segment == 'main' else (),
-                            before_start=self.verify, formation=self.desired, package_mode=True)
+                            before_start=self.verify, formation=self.desired, package_mode=True, **checks)
 
 
 @pytest.fixture
@@ -165,7 +172,7 @@ def stage(monkeypatch, request):
         monkeypatch.setattr(opening, 'choose_mode', lambda *a, **kw: True)
         for op in ('step1', 'step2', 'step3'):
             monkeypatch.setattr(opening, op, lambda *a, **kw: None)
-        for module in ('runtime.frame', 'runtime.guard', 'vision.ocr', 'produce.memory_select'):
+        for module in ('runtime.frame', 'runtime.guard', 'vision.ocr'):
             monkeypatch.setattr(hiro_module(module), 'screen_texts', lambda *a, **kw: list(rig.words))
         monkeypatch.setattr(hiro_module('produce.memory_select'), 'select_memory',
                             lambda *a, **kw: pytest.fail('wrong memory would trigger selection'))
@@ -432,6 +439,61 @@ def test_skipping_hiro_opening_without_a_charge_cannot_start_the_main_loop(stage
     with pytest.raises(stage.blocked, match='没有成功'):
         stage.launch()
     assert not stage.clicks and not stage.records
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
+def test_plain_next_cannot_land_on_a_visible_ap_button(stage, monkeypatch):
+    def wrong_next(rt, *args, **kwargs):
+        frame = rt.screen.shot()
+        start = stage.opening.nav.find(frame, DIRECT if stage.direct else NORMAL)
+        rt.device.tap(*start.rect.center)
+
+    monkeypatch.setattr(stage.opening, 'new_produce', wrong_next)
+    with pytest.raises(stage.blocked, match='未授权'):
+        stage.launch()
+    assert not stage.records and not stage.clicks and not stage.rt.device._tap_checks
+
+
+@pytest.mark.parametrize('stage', ['main', 'direct'], indirect=True)
+def test_verify_actual_finals_idol_after_slow_preflight_before_receipt(stage):
+    frames = []
+
+    def reject(frame):
+        frames.append(stage.sequence)
+        assert frame is stage.rt.screen.frame and stage.sequence > stage.preflight[0]
+        raise ValueError('different idol')
+
+    stage.before = lambda s: s.sleep(8)
+    with pytest.raises(stage.blocked, match='different idol'):
+        stage.launch(verify_idol=reject)
+    assert len(frames) == 1 and not stage.records and not stage.clicks
+
+
+@pytest.mark.parametrize('stage', ['direct'], indirect=True)
+def test_direct_finals_preserves_native_assist_confirmation_after_one_charge(stage, monkeypatch):
+    capture, dispatch = stage.screenshot, stage.tap
+    aid = []
+
+    def screen():
+        image = capture()
+        if stage.paid is not None and not aid:
+            stage.text(stage.opening.ASSIST_START_TEXT, 160, 460, 413)
+            stage.text('決定', 325, 754, 70)
+        return image
+
+    def send(x, y):
+        if (x, y) == (360, 765):
+            assert stage.records[-1]['main']['sdk_success'] is True
+            aid.append((x, y))
+            return 48
+        return dispatch(x, y)
+
+    monkeypatch.setattr(stage, 'screenshot', screen)
+    monkeypatch.setattr(stage, 'tap', send)
+    stage.launch(verify_idol=lambda _: 'i_card-kcna-3-014')
+    assert aid == [(360, 765)] and len(stage.clicks) == 1
+    assert stage.records[-1]['main']['confirmed_idol'] == 'i_card-kcna-3-014'
+    assert len(stage.records) == 2 and stage.records[-1]['main']['job_id'] == 47
 
 
 def _add_checkbox(stage, monkeypatch, kind, left, top):

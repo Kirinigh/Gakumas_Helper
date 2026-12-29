@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import importlib.util
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -131,6 +132,137 @@ class FormationArtTests(unittest.TestCase):
         else:
             manifest["sources"] = sources
         write_json(path, manifest)
+
+    def sprite_fixture(self):
+        self.roles.append("hkne")
+        self.refine = "img_general_skillcard_ref-1_096"
+        self.cards.extend(
+            dict(id="p_card-01-ref-1_096", assetId=self.refine, isRefine=True, libraryHidden=True, isCharacterAsset=False, upgradeCount=grade)
+            for grade in (0, 1)
+        )
+        self.write_catalog()
+        self.sprite = self.root / "display"
+        self.sprite.mkdir()
+        self.datasets.insert(0, self.sprite)
+        self.archive = self.sprite / "skill_cards.zip"
+        self.source = self.sprite / "dataset_manifest.json"
+        files = {}
+        with zipfile.ZipFile(self.archive, "w") as z:
+            for i, name in enumerate([SHARED, self.refine, *(ROLE + "-" + role for role in self.roles)]):
+                stream = io.BytesIO()
+                mode = "RGB" if name == self.refine else "RGBA"
+                Image.new(mode, (256, 256), (10 + i, 180, 80)).save(stream, "PNG")
+                data = stream.getvalue()
+                z.writestr(name + ".png", data)
+                files["skill_cards/" + name + ".png"] = {"size": len(data), "md5": hashlib.md5(data, usedforsecurity=False).hexdigest()}
+        manifest = write_json(self.source, {"version": "fixture", "files": files})
+        self.enterContext(
+            patch.multiple(BUILDER, SPRITE_MASTER="fixture", SPRITE_MANIFEST=manifest, SPRITE_ARCHIVE=digest(self.archive.read_bytes()))
+        )
+
+    def test_display_supplement_is_separate_from_classifier_and_restricted_to_gaps(self):
+        self.build()
+        old = {p.name: p.read_bytes() for p in self.output.iterdir()}
+        self.output = self.root / "with-sprites"
+        self.sprite_fixture()
+        report = self.build()
+        self.assertEqual([r["selected_names"] for r in report["datasets"]], [1, 3, 2])
+        self.assertEqual([report[k] for k in ("definitions", "positions", "names", "png", "aliases")], [7, 28, 6, 4, 2])
+        extra = report["datasets"][-1]
+        self.assertEqual((extra["source_type"], extra["role_variants"], extra["hidden_refinements"]), ("formation_display_only", 1, 1))
+        self.assertIsNone(extra["redistribution"])
+        self.assertEqual(report["usage"], "LOCAL_VALIDATION_ONLY")
+        for filename, data in old.items():
+            self.assertEqual((self.output / filename).read_bytes(), data)
+        for name in (ROLE + "-hkne", self.refine):
+            with Image.open(self.output / (name + ".png")) as im:
+                self.assertEqual((im.mode, im.size), ("RGBA", (72, 72)))
+        self.assertEqual(self.build(verify=True)["action"], "verify")
+        with self.assertRaisesRegex(ValueError, "Cannot replace"):
+            BUILDER.render({ROLE}, {ROLE: None}, {ROLE: b"other"})
+
+    def test_display_source_never_grants_its_own_use(self):
+        for label in ("first", "extra"):
+            self.set_sources(label, {"official_asset_server": {"redistribution": "PUBLIC_DISPLAY"}})
+        self.pin()
+        self.sprite_fixture()
+        self.assertEqual(self.build()["usage"], "LOCAL_VALIDATION_ONLY")
+
+    def test_missing_primary_and_unreviewed_suffixes_still_fail_with_sprites(self):
+        self.sprite_fixture()
+        self.datasets.append(self.sprite)
+        with self.assertRaisesRegex(ValueError, "Duplicate display"):
+            self.build()
+        self.datasets.pop()
+        primary = self.datasets.pop()
+        with self.assertRaisesRegex(ValueError, "Missing datasets"):
+            self.build()
+        self.datasets.append(primary)
+        self.roles.append("unreviewed")
+        self.write_catalog()
+        with self.assertRaisesRegex(ValueError, "missing variants"):
+            self.build()
+        self.roles.pop()
+        self.write_catalog()
+        (primary / "art" / (ROLE + "-aa.webp")).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_no_unbound_ordinary_card_or_incomplete_refinement(self):
+        self.sprite_fixture()
+        original = self.cards[-1].copy()
+        for key, value in (
+            ("libraryHidden", False),
+            ("isRefine", False),
+            ("isCharacterAsset", True),
+            ("id", "ordinary"),
+            ("assetId", SHARED),
+            ("upgradeCount", 2),
+        ):
+            with self.subTest(field=key):
+                self.cards[-1] = {**original, key: value}
+                self.write_catalog()
+                with self.assertRaisesRegex(ValueError, "Unbound card"):
+                    self.build()
+        self.cards.pop()
+        self.write_catalog()
+        with self.assertRaisesRegex(ValueError, "Incomplete hidden refinement pair"):
+            self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_display_release_pins_archive_manifest_and_member(self):
+        self.sprite_fixture()
+        with patch.object(BUILDER, "SPRITE_MASTER", "wrong"):
+            with self.assertRaisesRegex(ValueError, "does not match this catalog"):
+                self.build()
+        with self.archive.open("ab") as stream:
+            stream.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "archive SHA-256"):
+            self.build()
+        manifest = json.loads(self.source.read_bytes())
+        del manifest["files"]["skill_cards/" + SHARED + ".png"]
+        revised = write_json(self.source, manifest)
+        with self.assertRaisesRegex(ValueError, "manifest: SHA-256"):
+            self.build()
+        with patch.object(BUILDER, "SPRITE_MANIFEST", revised):
+            with self.assertRaisesRegex(ValueError, "full tower inventory"):
+                self.build()
+        self.assertFalse(self.output.exists())
+
+    def test_sprite_member_check_survives_repacked_archive(self):
+        self.sprite_fixture()
+        manifest = json.loads(self.source.read_bytes())
+        manifest["files"]["skill_cards/" + self.refine + ".png"]["md5"] = "a" * 32
+        with patch.object(BUILDER, "SPRITE_MANIFEST", write_json(self.source, manifest)):
+            with self.assertRaisesRegex(ValueError, "differs from manifest"):
+                self.build()
+        with zipfile.ZipFile(self.archive, "a") as z:
+            z.writestr("../hidden.png", b"not a member")
+        with patch.multiple(BUILDER, SPRITE_MANIFEST=digest(self.source.read_bytes()), SPRITE_ARCHIVE=digest(self.archive.read_bytes())):
+            with self.assertRaisesRegex(ValueError, "file list"):
+                self.build()
+        self.assertFalse(self.output.exists())
 
     def test_usage_requires_explicit_grant_even_for_an_alias_only_source(self):
         public = {"official_asset_server": {"redistribution": "PUBLIC_DISPLAY"}}

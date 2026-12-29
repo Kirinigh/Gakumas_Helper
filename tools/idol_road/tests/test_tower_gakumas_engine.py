@@ -19,7 +19,7 @@ from agent.live_decision.high_score.decision_box import open_native_decision_box
 @pytest.fixture(scope='module')
 def floor():
     session, box, hud = make_floor(1, None, layer=27, drinks=((0, '14'), (2, '14'), (3, '22')))
-    from hiro.bench_bridge.tower import layer_exam
+    from agent.production.bench_bridge.tower import layer_exam
 
     stage = layer_exam('tower_001-jsna', 27, 'exam_review')
     form = SimpleNamespace(

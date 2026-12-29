@@ -7,6 +7,7 @@ Endpoint/elevation and frame-age checks remain the caller's responsibility.
 import time
 import weakref
 from copy import deepcopy
+from contextlib import contextmanager
 
 MAA_CAPTURE_ERROR_PREFIX = 'Maa 截图失败：'
 _MARKER = '_gkh_hif_capture_adapter'
@@ -18,6 +19,18 @@ class HifCaptureAdapterError(ValueError):
 
 class HifWindowSizeChanged(HifCaptureAdapterError):
     """Discard this frame. Any pending input still belongs to the old capture."""
+
+
+def wait_capture(job):
+    """Keep the posted capture and its completion together, even with a forwarding SDK."""
+    if job is None:
+        raise HifCaptureAdapterError('Maa capture job unavailable')
+    posted = getattr(job, 'job_id', None)
+    result = job.wait()
+    completed = getattr(result, 'job_id', None)
+    if type(posted) is int and type(completed) is int and posted != completed:
+        raise HifCaptureAdapterError('Maa capture job changed while waiting')
+    return result
 
 
 class _Forwarder:
@@ -50,7 +63,12 @@ class _CaptureJob(_Forwarder):
         self._hif_window_size = window_size
 
     def wait(self):
-        self._hif_wrapped.wait()
+        try:
+            wait_capture(self._hif_wrapped)
+        except (OSError, RuntimeError, ValueError):
+            if self._hif_adapter._hif_latest is self:
+                self._hif_adapter._hif_latest = None
+            raise
         if self._hif_captured_at is None:
             # Preserve the Maa completion time, before copying/resizing pixels.
             self._hif_captured_at = time.perf_counter()
@@ -87,6 +105,7 @@ class HifCaptureAdapter(_Forwarder):
         self._hif_capture_count = 0
         self._hif_last_metadata = None
         self._hif_input_guard = None
+        self._hif_live_device = None
         self._hif_window_size = None
         if input_guard is not None:
             self.bind_input_guard(input_guard)
@@ -97,12 +116,41 @@ class HifCaptureAdapter(_Forwarder):
             raise HifCaptureAdapterError('HIF input ownership guard cannot be replaced')
         self._hif_input_guard = guard
 
+    @contextmanager
+    def bind_live_device(self, device):
+        """A nested exam or result handler still belongs to the outer device."""
+        previous = self._hif_live_device
+        self._hif_live_device = previous or device
+        try:
+            yield
+        finally:
+            self._hif_live_device = previous
+
+    def _check_live_device(self):
+        if self._hif_live_device is not None:
+            try:
+                self._hif_live_device.check()
+            except (OSError, RuntimeError, ValueError) as error:
+                self._hif_latest = None
+                raise HifCaptureAdapterError(str(error)) from error
+
     def _authorise_input(self):
-        if self._hif_input_guard is not None and self._hif_input_guard() is not True:
-            raise HifCaptureAdapterError('HIF input ownership is not active')
-        if self._hif_window_size is not None:
-            self._check_input()
-            self._check_window_size(self._hif_latest._hif_window_size)
+        original = self._hif_latest
+        if self._hif_live_device is not None and self._hif_live_device.blocked:
+            raise RuntimeError('Maa input outcome is unknown')
+        try:
+            if self._hif_input_guard is not None and self._hif_input_guard() is not True:
+                raise HifCaptureAdapterError('HIF input ownership is not active')
+            self._check_live_device()
+            if original is not self._hif_latest:
+                raise HifCaptureAdapterError('HIF capture job was superseded during input authorization')
+            if self._hif_window_size is not None:
+                self._check_input()
+                self._check_window_size(original._hif_window_size)
+        except (OSError, RuntimeError, ValueError):
+            if original is self._hif_latest:
+                self._hif_latest = None
+            raise
 
     def bind_window_size(self, read_size):
         """Allow a new size after a fresh capture, never for a previously mapped point."""
@@ -129,9 +177,8 @@ class HifCaptureAdapter(_Forwarder):
     def _normalize(self, image, captured_at):
         import numpy as np
 
-        from .hiro_runtime import hiro_module
+        from agent.production.devices import base as geometry
 
-        geometry = hiro_module('devices.base')
         if self._hif_screen is None:
             self._hif_screen = geometry.LogicalScreen()
         try:
@@ -168,10 +215,11 @@ class HifCaptureAdapter(_Forwarder):
         )
 
     def post_screencap(self, *args, **kwargs):
+        self._hif_latest = None
+        self._check_live_device()
         requested_at = time.perf_counter()
         window_size = None
         if self._hif_window_size is not None:
-            self._hif_latest = None
             window_size = self._hif_window_size()
         job = _CaptureJob(self._hif_wrapped.post_screencap(*args, **kwargs), self, requested_at, window_size)
         self._hif_latest = job
@@ -181,6 +229,8 @@ class HifCaptureAdapter(_Forwarder):
         """Keep normalization/provenance around either trusted capture path."""
         if not callable(guard):
             raise HifCaptureAdapterError('HIF capture guard must be callable')
+        self._hif_latest = None
+        self._check_live_device()
         requested_at = time.perf_counter()
         capture = getattr(self._hif_wrapped, 'capture_with_guard', None)
         if callable(capture):
@@ -198,6 +248,8 @@ class HifCaptureAdapter(_Forwarder):
         capture = getattr(self._hif_wrapped, 'capture_with_record_guard', None)
         if not callable(guard) or not callable(capture):
             raise HifCaptureAdapterError('HIF record capture guard is unavailable')
+        self._hif_latest = None
+        self._check_live_device()
         requested_at = time.perf_counter()
         job = _CaptureJob(capture(guard, *args, **kwargs), self, requested_at)
         self._hif_latest = job
@@ -231,10 +283,19 @@ class HifCaptureAdapter(_Forwarder):
         right, bottom = self._point(x + width - 1, y + height - 1)
         return [left, top, right - left + 1, bottom - top + 1]
 
+    def _post_mapped(self, dispatch, *args, **kwargs):
+        self._authorise_input()
+        device = self._hif_live_device
+        if device is None:
+            return dispatch(*args, **kwargs)
+        # Mark before the SDK call. A disconnected controller can lose the
+        # response even when the action has already reached the client.
+        device.blocked = True
+        return device.track_native_job(dispatch(*args, **kwargs))
+
     def post_click(self, x, y, *args, **kwargs):
         point = self._point(x, y)
-        self._authorise_input()
-        return self._hif_wrapped.post_click(*point, *args, **kwargs)
+        return self._post_mapped(self._hif_wrapped.post_click, *point, *args, **kwargs)
 
     def post_click_with_guard(self, x, y, *, final_guard):
         """Map/authorise first, then keep the caller's guard at the SDK edge."""
@@ -268,8 +329,7 @@ class HifCaptureAdapter(_Forwarder):
     def post_swipe(self, x1, y1, x2, y2, duration, *args, **kwargs):
         begin = self._point(x1, y1)
         end = self._point(x2, y2)
-        self._authorise_input()
-        return self._hif_wrapped.post_swipe(*begin, *end, duration, *args, **kwargs)
+        return self._post_mapped(self._hif_wrapped.post_swipe, *begin, *end, duration, *args, **kwargs)
 
     def _unsupported_coordinates(self, *args, **kwargs):
         raise HifCaptureAdapterError('HIF adapter supports coordinate input only through Click/Swipe')

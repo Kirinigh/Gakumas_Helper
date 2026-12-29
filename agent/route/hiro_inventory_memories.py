@@ -1,13 +1,11 @@
-"""Run Hiro's sliced memory scanner on the current Maa session and account store."""
+"""Run sliced memory scans against the current Maa session and account store."""
 
 import json
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from agent.live_decision.hiro_runtime import _RUNTIME_OWNER, hiro_module
-
-from .hiro_cultivation import _replace
+from .hiro_inventory_account import formation_account
 
 logger = logging.getLogger(__name__)
 
@@ -34,19 +32,22 @@ def _summary(result, imported, *, scanned, error=None, home_returned=None):
 
 
 def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slot, full_after=None):
-    scanner = hiro_module('memory_scan')
-    refresh = hiro_module('memory_refresh')
-    menus = hiro_module('produce.formation_menu')
-    pickers = hiro_module('produce.memory_picker')
-    filters = hiro_module('produce.memory_filter')
-    nav = hiro_module('runtime.nav')
-    info = hiro_module('cli.cmd_info')
+    from agent.production import memory_scan as scanner
+    from agent.production import memory_refresh as refresh
+    from agent.production.produce import memory_filter as filters
+    from agent.production.produce import memory_picker as pickers
+    from agent.production.produce import formation_menu as menus
+    from agent.production.runtime import nav
+    from agent.production.loop.errors import ResumeBlocked
+    from agent.production.produce.ops import ocr_boxes
+    from agent.production.devices.base import DeviceError
+    from agent.production.runtime.loop import _pass_through
 
     arch = store.unlocks()
     keys, skipped = scanner.split_locked(keys, arch)
     result = {'slices': [], 'pending': keys, 'skipped': skipped, 'complete': not keys}
     if not keys:
-        return _summary(result, info.import_inventory('memories', result, source='maa-memory-refresh'), scanned=[])
+        return _summary(result, store.import_inventory('memories', result, source='maa-memory-refresh'), scanned=[])
 
     rows = store.latest('formations')[1]
 
@@ -54,7 +55,7 @@ def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slo
         device.swipe(*points, duration=pickers.SWIPE_DURATION, hold=pickers.SWIPE_HOLD)
 
     picker = pickers.Picker(device.shoot, device.click, swipe, clock=rt.clock, sleep=device.sleep,
-                            ocr=device.ocr or hiro_module('produce.ops').ocr_boxes)
+                            ocr=device.ocr or ocr_boxes)
     if memory_slot and memory_slot[0] == 'hif':
         from agent.route.chinai77 import current_campaign
 
@@ -92,11 +93,33 @@ def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slo
                     return None
                 return scanner.known_for_slice(store, slice_key, empty=context['empty'])
 
-            result = scanner.scan_slices(
-                picker, keys, folder, known_for=known, budget_s=budget,
-                on_slice=scanner.slices_progress_writer(progress, context),
-                reopen=scanner.make_reopen(device, where, ready=ready),
-            )
+            on_slice, on_page = scanner.slice_hooks(progress, context, resume_on=scanner.resume_enabled(),
+                                                     importer=store.import_inventory)
+            deadline = rt.clock() + budget if budget is not None else None
+
+            def scan(remaining, state):
+                available = None if deadline is None else deadline - rt.clock()
+                if available is not None and available <= 0:
+                    return {'slices': [], 'pending': remaining, 'complete': False, 'sort_state': state}
+                return scanner.scan_slices(
+                    picker, remaining, folder, known_for=known, budget_s=available, state=state,
+                    on_slice=on_slice, on_progress=on_page,
+                    resume_for=lambda key: scanner.resume_for_slice(store, key, empty=context['empty']),
+                    reopen=scanner.make_reopen(device, where, ready=ready),
+                    forced_title=lambda: scanner._forced_title_screen(device),
+                )
+
+            def recover():
+                # Never attach a post-login page to the previous account's active scan.
+                if not context['empty'] or not context['mode'] or not context['formation_set']:
+                    return False
+                if not nav.recover_date_change_home(rt) or formation_account(rt) != store.current_account():
+                    return False
+                again = menus.open_picker(device, 'memory', ready=ready,
+                    use_set=lambda _: (context['mode'], context['formation_set']))
+                return scanner.scan_context(again, rows) == context
+
+            result = scanner.scan_slices_recovering(scan, keys, picker=picker, recover=recover)
             result.update(context=context, skipped=skipped)
         except Exception as error:
             failure = error
@@ -112,8 +135,14 @@ def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slo
         changed = result.get('formation_may_have_changed') or picker.formation_may_have_changed
         left = result.get('left_picker') or isinstance(failure, pickers.LeftPicker) or getattr(picker, 'left_picker', False)
         try:
-            imported = info.import_inventory('memories', result, source='maa-memory-refresh')
+            imported = store.import_inventory('memories', result, source='maa-memory-refresh')
         finally:
+            if isinstance(failure, _pass_through()):
+                # Preserve the host's interruption and its own recovery path.
+                # The picker may have set these flags while handling the same stop.
+                if changed or left:
+                    failure.add_note(f'回忆扫描中断，编成可能改变={bool(changed)}，选择页未确认={bool(left)}')
+                raise failure
             if changed:
                 raise refresh.FormationMayHaveChanged('回忆扫描时选择页意外关闭，编成可能已改变。') from failure
             if left:
@@ -122,6 +151,10 @@ def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slo
 
     if failure is not None and not isinstance(failure, (menus.FormationWriteError, filters.MemoryFilterError)):
         raise failure
+    scanned = [row['key'] for row in result['slices'] if not row.get('rejected')]
+    if result.get('date_change_failed'):
+        # The screen may now belong to a different account or slot. Do not navigate by the old receipt.
+        return _summary(result, imported, scanned=scanned, error=result['date_change_failed'], home_returned=False)
     if where and where.get('used') and where.get('set'):
         try:
             menus.back_to(device, where)
@@ -131,12 +164,11 @@ def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slo
     try:
         nav.goto_home(rt)
         home_returned = True
-    except (hiro_module('runtime.loop').ResumeBlocked, hiro_module('devices.base').DeviceError) as error:
+    except (ResumeBlocked, DeviceError) as error:
         logger.warning('回忆扫描后未能回到首页：%s', error)
         home_returned = False
         home_error = str(error)
 
-    scanned = [row['key'] for row in result['slices'] if not row.get('rejected')]
     rejected = next((row['rejected'] for row in result['slices'] if row.get('rejected')), None)
     return _summary(result, imported, scanned=scanned, error=str(failure) if failure else rejected or home_error,
                     home_returned=home_returned)
@@ -144,19 +176,17 @@ def _scan(rt, device, store, directory, keys, *, incremental, budget, memory_slo
 
 def refresh_memories(rt, device, store, *, style, refresh, directory, memory_slot=None, keys=None):
     """Return refresh status and pending slices. The planner reads raw inventory from Store."""
-    if store is None:
+    if store is None or not store.current_account():
         raise ValueError('回忆库存刷新需要已绑定当前账号的资料库。')
     if refresh not in ('incremental', 'full', 'before-start'):
         raise ValueError(f'未知的回忆库存刷新模式：{refresh}')
-    slices = hiro_module('state.memory_slices')
+    from agent.production import memory_refresh
+    from agent.production.state import memory_slices as slices
+
     requested = list(dict.fromkeys(keys)) if keys is not None else None
     if requested is not None and set(requested) - set(slices.SLICES):
         raise ValueError('回忆库存刷新包含未知分片。')
-    stores = hiro_module('cli.store')
-    info = hiro_module('cli.cmd_info')
-
-    with (_RUNTIME_OWNER, _replace(stores, 'open_store', lambda: store),
-          _replace(info, 'open_store', lambda: store)):
+    with store.bound():
         whole, _ = store.latest('memories')
         full_after = whole['scanned_at'] if whole and whole['complete'] is not True else None
         if refresh != 'before-start':
@@ -172,5 +202,5 @@ def refresh_memories(rt, device, store, *, style, refresh, directory, memory_slo
                             memory_slot=memory_slot, full_after=full_after)
             return summary
 
-        hiro_module('memory_refresh').ensure_fresh(style, store=store, run_scan=run_scan)
+        memory_refresh.ensure_fresh(style, store=store, run_scan=run_scan)
         return summary

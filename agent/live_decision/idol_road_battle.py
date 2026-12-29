@@ -8,7 +8,6 @@ import cv2
 import numpy as np
 
 from .exam_hud import read_exam_rank_label
-from .hiro_runtime import _RUNTIME_OWNER, hiro_module
 from .idol_road_formation import (
     FormationCard,
     FormationIdol,
@@ -19,6 +18,7 @@ from .idol_road_formation import (
     read_formation_overview,
     has_fourth_formation_memory,
 )
+from .live_core.tower_vision import read_ranked_columns as _read_hiro_live_ranking
 from .high_score.decision_box import open_decision_box
 from .high_score.gkms_master_forms import PLAN_CODES, card_form
 from .high_score.gkms_shadow_adapter import ExamContext, TurnPlayHistory
@@ -35,34 +35,19 @@ def _ranking_columns(player_rank):
     return columns[::-1]
 
 
-def read_idol_road_live_ranking(image, read_number, *, hiro=False):
+def read_idol_road_live_ranking(image, read_number, *, hiro=False, include_columns=False):
     """Read the player's live score, with the fixed-layout Maa reader as fallback."""
     if image.shape != (1280, 720, 3):
         return None
     official = _read_hiro_live_ranking(image, read_number) if hiro else None
-    if official is not None and official['score'] is not None:
-        return official
-    fallback = _read_maa_live_ranking(image, read_number)
-    if official is not None and (fallback is None or fallback['rank'] != official['rank']):
-        return official
-    return fallback
-
-
-def _read_hiro_live_ranking(image, read_number):
-    vision = hiro_module('vision.tower')
-
-    def maa_number(frame, box):
-        left, top, right, bottom = box
-        return read_number(frame, (left, top, right - left, bottom - top))
-
-    with _RUNTIME_OWNER:
-        original = vision.read_number
-        vision.read_number = maa_number
-        try:
-            result = vision.read_tower_ranking(image)
-        finally:
-            vision.read_number = original
-    return {'rank': result['my_rank'], 'score': result['my_score']} if result is not None else None
+    result = official
+    if official is None or official['score'] is None:
+        fallback = _read_maa_live_ranking(image, read_number)
+        if official is None or (fallback is not None and fallback['rank'] == official['rank']):
+            result = fallback
+    if include_columns or result is None:
+        return result
+    return {'rank': result['rank'], 'score': result['score']}
 
 
 def _read_maa_live_ranking(image, read_number):
@@ -98,73 +83,90 @@ def _read_maa_live_ranking(image, read_number):
         score, following = scores[index:index + 2]
         if score is not None and following is not None and score < following:
             scores[index] = None
-    return {'rank': player + 1, 'score': scores[player]}
+    return {'rank': player + 1, 'score': scores[player], 'scores': scores, 'source': 'maa_ranking'}
 
 
-def read_idol_road_result(rows, *, idol_name=None):
-    """Read the displayed player's rank and points on Hiro's ranking layout."""
-    tokens = [(re.sub(r'\s+', '', row.text), row.box[0] + row.box[2] / 2, row.box[1] + row.box[3] / 2)
-              for row in rows]
+def read_idol_road_result(rows, *, idol_name=None, confirmed_next=False, allow_unscored=False, context_rows=()):
+    """Bind a score to the player's badge or a unique named row on a tower ranking."""
+    from .live_core.tower import is_result_overlay
+
+    def fields(observations):
+        return [(''.join(row.text.split()), row.box[0] + row.box[2] / 2, row.box[1] + row.box[3] / 2)
+                for row in observations]
+
+    points_column, context = fields(rows), fields(context_rows)
+    tokens = points_column + context
+    if any(is_result_overlay(text) for text, _, _ in tokens):
+        return None
     badges = {int(match[1]) for text, x, y in tokens if x < 200 and 130 <= y <= 260
               and (match := re.fullmatch(r'([1-6])位?', text))}
-    scores = sorted((y, int(match[1].replace(',', ''))) for text, _, y in tokens if 260 < y < 1080
-                    and (match := re.fullmatch(r'(\d+|\d{1,3}(?:,\d{3})+)[Pp][tTlI1]?', text)))
-    if not scores:
+    scores = sorted((y, int(match[1].replace(',', ''))) for text, _, y in points_column if 260 < y < 1080
+                    and (match := re.fullmatch(r'(\d+|\d{1,3}(?:,\d{3})+)[Pp][tTlI1|]{0,2}', text)))
+    if not scores or len(badges) > 1:
         return None
     labels = [(y, rank) for text, x, y in tokens if x < 150 and 260 < y < 1080
               and (rank := read_exam_rank_label(text)) is not None]
-    if not badges and idol_name and any('不合格' in text and x < 230 and 130 <= y <= 260
-                                        for text, x, y in tokens):
-        # Hiro reads the idol's own row on failure, where the top-left rank
-        # badge is replaced by 不合格 and the last rival may be off-screen.
+    failed = any('不合格' in text and x < 230 and 100 <= y <= 260 for text, x, y in tokens)
+    # A light badge may be read as "R" or "8". Only an in-tower Next
+    # button and the left ranking column establish this alternative layout.
+    next_visible = confirmed_next or any('次へ' in text and 1080 <= y <= 1260 for text, _, y in tokens)
+    has_place = any('位' in text and x < 200 and 130 <= y <= 260 for text, x, y in tokens)
+    passed_page = next_visible and len(scores) >= 3 and (has_place or len({rank for _, rank in labels}) >= 3)
+    if (failed and (badges or next_visible)) or (next_visible and any(rank > 3 for rank in badges)):
+        return None
+    own = None
+    if idol_name:
         name = re.sub(r'\s+', '', idol_name)
-        own_rows = [y for text, x, y in tokens if text == name and 180 < x < 500 and 300 < y < 1080]
-        if len(own_rows) == 1:
-            own, = own_rows
-            ranks = [rank for y, rank in labels if 4 <= rank <= 6 and abs(y - own) < 52]
+        own_rows = {y for text, x, y in tokens if text == name and 180 < x < 500 and 300 < y < 1080}
+        if own_rows:
+            # The name can be cut off entirely in the narrow Pt crop. A
+            # contradiction on the full image vetoes both score readers,
+            # even if the Next button's text or the other ranks are missing.
+            if max(own_rows) - min(own_rows) >= 52:
+                return None
+            own = sum(own_rows) / len(own_rows)
+            ranks = {rank for y, rank in labels if abs(y - own) < 52}
+            if (len(ranks) > 1 or (badges and ranks and badges != ranks)
+                    or any(rank in badges and abs(y - own) >= 70 for y, rank in labels)):
+                return None
             points = [score for y, score in scores if 0 < y - own < 70]
-            if len(ranks) == len(points) == 1:
-                return {'rank': ranks[0], 'score': points[0], 'failed': True}
-        return None
-    if len(badges) != 1:
-        return None
+            if (passed_page or failed) and len(ranks) == len(points) == 1:
+                rank, = ranks
+                if (rank > 3) != failed:
+                    return None
+                result = dict(rank=rank, score=points[0])
+                if failed:
+                    result['failed'] = True
+                return result
+    if not badges:
+        return dict(rank=None, score=None) if passed_page and allow_unscored else None
     rank, = badges
     rank_rows = [y for y, found in labels if found == rank]
     bound = [(y, score) for y, score in scores if any(abs(y - ry) < 55 for ry in rank_rows)]
-    if len(bound) == 1:
+    if len(bound) == 1 and (own is None or 0 < bound[0][0] - own < 70):
         return {'rank': rank, 'score': bound[0][1]}
-    if not rank_rows and len(scores) == 6:
+    if (not rank_rows and len(scores) == 6 and len({y for y, _ in scores}) == 6
+            and (own is None or 0 < scores[rank - 1][0] - own < 70)):
         # With all six entries present, the game lists them in rank order.
         return {'rank': rank, 'score': scores[rank - 1][1]}
+    if allow_unscored and next_visible and len(scores) >= 3 and rank <= 3:
+        return dict(rank=rank, score=None)
     return None
 
 
-def read_idol_road_result_frame(ocr, image, *, idol_name=None, hiro=False):
+def read_idol_road_result_frame(ocr, image, *, idol_name=None, hiro=False, confirmed_next=None, allow_unscored=False):
     """Use the same player score columns in every Tower strategy."""
     labels = tuple(ocr(image, roi=(0, 130, 200, 950)))
     scores = tuple(ocr(image, roi=(206, 304, 153, 781)))
-    if hiro:
-        buttons = tuple(ocr(image, roi=(0, 1080, 720, 168)))
-        tokens = [(''.join(row.text.split()), (x, y, x + w, y + h))
-                  for row in labels + scores + buttons for x, y, w, h in (row.box,)]
-        page = hiro_module('vision.tower').tower_page(image, tokens)
-        if page and page[0] == 'TOWER_RANKING':
-            fields = page[1]
-            if fields.get('failed'):
-                own = [row for row in fields['rows'] if row['name'] == re.sub(r'\s+', '', idol_name or '')
-                       and 4 <= row['rank'] <= 6]
-            else:
-                own = [row for row in fields['rows'] if row['rank'] == fields['my_rank']]
-            if len(own) == 1:
-                result = dict(rank=own[0]['rank'], score=own[0]['score'])
-                if fields.get('failed'):
-                    result['failed'] = True
-                return result
-    if (result := read_idol_road_result(labels + scores, idol_name=idol_name)) is not None:
+    buttons = tuple(ocr(image, roi=(0, 1080, 720, 168))) if hiro else ()
+    narrow = labels + scores + buttons
+    page = tuple(ocr(image, roi=(0, 0, 720, 1280))) if idol_name or confirmed_next is not None else ()
+    if (result := read_idol_road_result(narrow, idol_name=idol_name, context_rows=page,
+                                      confirmed_next=confirmed_next)) is not None:
         return result
-    rows = tuple(ocr(image))
-    return (read_idol_road_result(rows, idol_name=idol_name)
-            or read_idol_road_result(tuple(row for row in rows if row.box[0] < 150) + scores, idol_name=idol_name))
+    page = page or tuple(ocr(image))
+    return read_idol_road_result(page, idol_name=idol_name, context_rows=narrow,
+                                 confirmed_next=confirmed_next, allow_unscored=allow_unscored)
 
 
 @dataclass(frozen=True)

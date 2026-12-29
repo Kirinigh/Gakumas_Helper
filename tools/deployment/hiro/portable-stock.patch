@@ -1,7 +1,7 @@
 diff --git a/src/hiro/vision/idols.py b/src/hiro/vision/idols.py
 --- a/src/hiro/vision/idols.py
 +++ b/src/hiro/vision/idols.py
-@@ -39,14 +39,30 @@
+@@ -40,14 +40,30 @@
  @cache
  def _db() -> tuple[tuple[str, ...], np.ndarray]:
      d = _idol_dir()
@@ -39,7 +39,7 @@ diff --git a/src/hiro/vision/idols.py b/src/hiro/vision/idols.py
 +    return keys, (np.stack([rows[k] for k in keys]) if keys else np.zeros((0, BINS**3 * 9), np.float32))
 
 
- def query(img: np.ndarray, threshold: float | None = None) -> tuple[str, float] | None:
+ # 图库之外再比的 (键, 描述子矩阵)：记下的一览缩略图（hiro.state.idol_thumbs，N304）
 diff --git a/src/hiro/vision/support.py b/src/hiro/vision/support.py
 --- a/src/hiro/vision/support.py
 +++ b/src/hiro/vision/support.py
@@ -55,7 +55,7 @@ diff --git a/src/hiro/vision/support.py b/src/hiro/vision/support.py
      g -= g.mean()
      return g / (np.linalg.norm(g) + 1e-6)
 
-@@ -50,14 +55,22 @@
+@@ -61,14 +66,25 @@
      if folder is None:
          return [], np.zeros((0, 1), np.float32), {}  # 没有支援卡图：support_card_id 给 None
      index = json.loads((folder / "index.json").read_text(encoding="utf-8")) if (folder / "index.json").exists() else {}
@@ -64,7 +64,10 @@ diff --git a/src/hiro/vision/support.py b/src/hiro/vision/support.py
 +    bank = folder / "support_features.npz"
 +    if bank.is_file():
 +        with np.load(bank, allow_pickle=False) as data:
-+            ids, rows = data["keys"].tolist(), data["hiro"]
++            if blank is not None and tuple(data["badge_blank"]) != blank:
++                raise ValueError("Unexpected support badge area")
++            ids = data["keys"].tolist()
++            rows = data["masked" if blank is not None else "hiro"]
 +            if (str(data["opencv"]) != cv2.__version__ or rows.dtype != np.uint8
 +                    or rows.shape != (len(ids), VEC[1], VEC[0]) or len(ids) != len(set(ids))):
 +                raise ValueError("Invalid support feature bank")
@@ -74,9 +77,9 @@ diff --git a/src/hiro/vision/support.py b/src/hiro/vision/support.py
          if im is None:
              continue
 -        keys.append(png.stem)
--        rows.append(_vec(im[: int(im.shape[0] * ART_TOP), :, :3]))
+-        rows.append(_vec(blank_corner(im[: int(im.shape[0] * ART_TOP), :, :3], blank)))
 -    return keys, np.stack(rows), index
-+        vectors[png.stem] = _vec(im[: int(im.shape[0] * ART_TOP), :, :3])
++        vectors[png.stem] = _vec(blank_corner(im[: int(im.shape[0] * ART_TOP), :, :3], blank))
 +    keys = sorted(vectors, key=lambda key: folder / (key + ".png"))
 +    return keys, np.stack([vectors[k] for k in keys]), index
 
@@ -149,7 +152,7 @@ diff --git a/src/hiro/vision/items.py b/src/hiro/vision/items.py
 diff --git a/src/hiro/defaults/assets.py b/src/hiro/defaults/assets.py
 --- a/src/hiro/defaults/assets.py
 +++ b/src/hiro/defaults/assets.py
-@@ -142,6 +142,14 @@
+@@ -162,6 +162,14 @@
          best, best_n = None, 0
          for p in paths:
              n = sum(1 for _ in p.iterdir()) if p.is_dir() else 0
@@ -164,7 +167,7 @@ diff --git a/src/hiro/defaults/assets.py b/src/hiro/defaults/assets.py
              if n > best_n:
                  best, best_n = p, n
          return best
-@@ -157,6 +165,9 @@
+@@ -177,6 +185,9 @@
          """公开游戏图的原图目录：idol_cards（选偶像，hiro.vision.idols）/ skill_cards（卡面图库 hiro.vision.card_db、卡格缩略图）
          / drinks（饮料图标）。随仓库素材包里同类的图合成过底色，特征和原图不同，这几处要原图。
          补过新卡（game_data_extra）时给的是合并目录（_overlay）：原图在前、只多出原图没有的新卡。"""
@@ -177,21 +180,33 @@ diff --git a/src/hiro/defaults/assets.py b/src/hiro/defaults/assets.py
 diff --git a/src/hiro/game_images_update.py b/src/hiro/game_images_update.py
 --- a/src/hiro/game_images_update.py
 +++ b/src/hiro/game_images_update.py
-@@ -139,6 +139,10 @@
+@@ -138,11 +138,20 @@
+         manifest = json.loads(get(man_url))
          for cat in CATEGORIES:
              base = base_dir() / cat
-             indexed = set()
+-            if not (base.is_dir() and any(base.iterdir())):
++            indexed = set()
 +            if cat == "idol_cards" and (base / "idol_hist.npz").is_file():
 +                import numpy as np
 +                with np.load(base / "idol_hist.npz", allow_pickle=False) as hist:
 +                    indexed.update(hist["keys"].tolist())
-             if cat == "skill_cards" and not (base.is_dir() and any(base.iterdir())):
-                 from hiro.vision.prebuilt_raw_cards import stock_skill_names
-
++            if cat == "skill_cards" and not (base.is_dir() and any(base.iterdir())):
++                from hiro.vision.prebuilt_raw_cards import stock_skill_names
++
++                indexed = stock_skill_names(base)
++            if not indexed and not (base.is_dir() and any(base.iterdir())):
+                 # 钉住版本的原图还没装好：不补（不然整套拉上游最新、没回归过的图，#212 review），等装好以后再补
+                 logger.info("公开游戏图：%s 原图还没装好，这次不补", cat)
+                 continue
+-            have = {p.name for d in (base, extra / cat) if d.is_dir() for p in d.iterdir()}
++            have = indexed | {p.name for d in (base, extra / cat) if d.is_dir() for p in d.iterdir()}
+             want = missing(manifest, cat, have)
+             if not want:
+                 continue
 diff --git a/src/hiro/cli/cmd_doctor.py b/src/hiro/cli/cmd_doctor.py
 --- a/src/hiro/cli/cmd_doctor.py
 +++ b/src/hiro/cli/cmd_doctor.py
-@@ -375,7 +375,12 @@
+@@ -401,7 +401,12 @@
      counts = {}
      for cat in GAME_IMAGE_MIN:
          d = root / cat

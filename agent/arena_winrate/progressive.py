@@ -15,6 +15,7 @@ from .schema import validate_own_snapshot, validate_opponent_snapshot
 from .adapter import MATCH_RULE, PROTOCOL_VERSION, SCORE_AGGREGATION, SubprocessArenaAdapter
 from .service import DEFAULT_CALIBRATION_CACHE, ArenaEvaluation, ArenaProviderAttemptFailure
 from .decision import QUICK_THIRD_OPPONENT_RULE, select_first_qualified
+from .gka_adapter import GKUnavailable, DualArenaAdapter
 from .cancellation import ArenaTaskCancelled, ArenaReadSuperseded
 from ._reader_errors import ArenaSessionInvalid
 
@@ -50,11 +51,11 @@ class ProgressiveArenaService:
     def evaluate(self, reader, own_snapshot, *, own_score_cache=None, allow_click=False):
         own = validate_own_snapshot(own_snapshot)
         adapter = copy(self.adapter)
-        session = (
-            adapter.progressive_session()
-            if type(adapter) is SubprocessArenaAdapter and own_score_cache is not None
-            else nullcontext()
-        )
+        session = nullcontext()
+        if isinstance(adapter, DualArenaAdapter):
+            session = adapter.progressive_session(own)
+        elif type(adapter) is SubprocessArenaAdapter and own_score_cache is not None:
+            session = adapter.progressive_session()
         with session:
             return self._evaluate(reader, own, adapter, own_score_cache, allow_click)
 
@@ -75,6 +76,8 @@ class ProgressiveArenaService:
         if hasattr(adapter, "cancel_check"):
             adapter.cancel_check = worker_cancel
         completed = []
+        submitted = []
+        replay = []
         estimates = []
         batches = []
         failures = []
@@ -116,6 +119,21 @@ class ProgressiveArenaService:
             timeline["simulations"].append({
                 **run_timing, "collected": time.perf_counter() - started,
             })
+            if isinstance(error, GKUnavailable) and isinstance(adapter, DualArenaAdapter) and adapter.using_gk:
+                # Reuse only submitted snapshots. The foreground may already have
+                # finished reading the next one. Never reread or score it twice.
+                self.cancel_check()
+                adapter.switch_to_ris(error)
+                batches.clear()
+                estimates.clear()
+                decision = None
+                if policy is not None:
+                    policy.reset_comparison()
+                replay.extend(submitted)
+                future = executor.submit(simulate, replay.pop(0))
+                if wait:
+                    collect(wait=True)
+                return
             if error is not None:
                 raise _SimulationFailure(error)
             expected_position = len(estimates)
@@ -139,6 +157,10 @@ class ProgressiveArenaService:
                 decision = policy.choose(decision)
             if decision is not None:
                 timeline["decision_ready"] = time.perf_counter() - started
+            elif replay:
+                future = executor.submit(simulate, replay.pop(0))
+                if wait:
+                    collect(wait=True)
 
         def poll():
             collect()
@@ -167,6 +189,7 @@ class ProgressiveArenaService:
                 status=status, attempts=attempts, safe_to_click=status == "selected" and allow_click, decision=decision,
                 error=None if error is None else str(error), provider_attempt_failures=tuple(failures),
                 distribution_summary={"mode": "progressive", "lower_threshold": None if highest_pt else self.lower_threshold,
+                                      "engine": "gka" if getattr(adapter, "using_gk", False) else "ris",
                                       "simulated_positions": [item.position for item in estimates],
                                       "simulation_seconds": simulation_seconds,
                                       "batches": [{"stages": batch.stage_distributions, "parallelism": batch.parallelism}
@@ -195,6 +218,7 @@ class ProgressiveArenaService:
             # the foreground collector updates the summary and touches Maa.
             return batch, finished - run_started, failure, {
                 "position": request["opponent_positions"][0],
+                **({"engine": "gka" if adapter.using_gk else "ris"} if isinstance(adapter, DualArenaAdapter) else {}),
                 "started": run_started - started, "finished": finished - started,
             }
 
@@ -264,7 +288,10 @@ class ProgressiveArenaService:
                     collect(wait=True)
                     if decision is not None:
                         break
-                    future = executor.submit(simulate, request_for(snapshot))
+                    request = request_for(snapshot)
+                    if isinstance(adapter, DualArenaAdapter) and adapter.using_gk:
+                        submitted.append(request)
+                    future = executor.submit(simulate, request)
                 collect(wait=True)
             except _SimulationFailure as error:
                 try:

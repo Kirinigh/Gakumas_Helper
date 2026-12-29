@@ -1,41 +1,31 @@
 {
   "build": {
-    "appended_rows": 16,
-    "base_gallery_sha256": "1A3B43E6871B843BD3D94F8A5E6C3D286D8FB9243918F8730E50665619406E3A",
-    "base_manifest_sha256": "0276131A0C17EB78D720CDB6D2B12CCDBF12A52AA81769CA799700228E026EBB",
+    "appended_rows": 28,
+    "base_gallery_sha256": "869695A9E5A6EBEAD54FA3238362EF4A296404AA41315F018CD7A3122BE3550C",
+    "base_manifest_sha256": "4A68FA1F0ABDB44D05B339BB7215B6ECDA1CA56D2AA9D2CD530DA11E1A849021",
     "current_catalog_source": {
       "repository": "https://github.com/gakumas-tools/gakumas-tools",
-      "revision": "9a022b037cc90df9001e46d0d06e730412d674a1",
-      "sha256": "8F8BA8A50E9A0BD8D8CA28092B2C8C7CAB2E9282150ED29A1155AD656644730A"
+      "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+      "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
     },
-    "enabled_rows": 8565,
+    "enabled_rows": 8573,
     "inherited_validation": {
       "array_relation": "EXACT_PREFIX",
-      "gallery_sha256": "1A3B43E6871B843BD3D94F8A5E6C3D286D8FB9243918F8730E50665619406E3A",
+      "gallery_sha256": "869695A9E5A6EBEAD54FA3238362EF4A296404AA41315F018CD7A3122BE3550C",
       "manifest_path": "inherited-manifest.json",
-      "manifest_sha256": "0276131A0C17EB78D720CDB6D2B12CCDBF12A52AA81769CA799700228E026EBB",
-      "row_count": 8565,
+      "manifest_sha256": "4A68FA1F0ABDB44D05B339BB7215B6ECDA1CA56D2AA9D2CD530DA11E1A849021",
+      "row_count": 8573,
       "scope": "enabled_original_rows_only"
     },
     "mode": "GALLERY_ONLY_NO_TRAINING",
-    "preserved_rows": 8565,
-    "retained_classification_sha256": "AE485AACC4CEBBDD190FB02A5E85664A7D6E0E4969727AC591828A9FE5EC1743",
+    "preserved_rows": 8573,
+    "retained_classification_sha256": "23EC4E9E21BE3A3C90ECC535B18C475DD2437D26E74E67812F5ECB53466C24F2",
     "retained_disabled_reference_proof": {
       "disabled_business_ids": [
         942,
         943,
         944,
         945,
-        946,
-        947,
-        948,
-        949,
-        950,
-        951,
-        952,
-        953,
-        954,
-        955,
         956,
         957,
         958,
@@ -982,26 +972,36 @@
         938,
         939,
         940,
-        941
+        941,
+        946,
+        947,
+        948,
+        949,
+        950,
+        951,
+        952,
+        953,
+        954,
+        955
       ],
-      "gallery_sha256": "9443F3AE52A155B3BBC923342EC618DCC98401767ACCDC811B0D6A46E13CAE6F",
-      "manifest_sha256": "623CC0D28E47ABFE4B0325491EDDAF9381F5EC037CDA273C2CCEB218FAFA2DEC",
+      "gallery_sha256": "EBF0CA24C2375FC9DB68F5380F6576E6BA3F4958AFF1A03B599F503B4E38BD80",
+      "manifest_sha256": "4CCAB22CC5FCEE2671F9C7E59F1D48094E9627059CAC52FC2319C462F39411F6",
       "rule_version": "temporary-placeholder-reference-v1"
     },
     "tool_contract": "task095-temporary-placeholder-append-v1"
   },
   "component": "arena_custom_card_embedding",
   "gallery": {
-    "bytes": 2733637,
-    "class_table_bytes": 154543,
+    "bytes": 2735842,
+    "class_table_bytes": 154803,
     "class_table_path": "arena_card_embedding_classes.json",
-    "class_table_sha256": "F2FC1F8BC4055BC3B38748CFE7B77EADD5ADCFC3D982C1A489C639A02AC9A2C7",
+    "class_table_sha256": "F56E32F67CA60A2195907E1C6E78D915A39E3B65A23ABF47110DB7B524E46DF7",
     "distance": "cosine_similarity",
     "embedding_dim": 128,
     "path": "arena_card_embedding_gallery.npz",
-    "reconstructed_sha256": "9E768996B111E339CF045CC4CA99403994F8F85EECE4522926FF697AAE3EFF59",
-    "sha256": "AED037268E35ABD1B9C349531A10603F967D7CD7761328D8AB030A16FB0F8EC5",
-    "upgrade_marker_table_sha256": "2CBB2DC6D6C0C679F63ADD83CC99C953251EE229F594C93EC3576D639AB80680"
+    "reconstructed_sha256": "B8FA48C8C4D730DAA546D9D26AB4AC92569757C925D100407E96D3CD2BB13020",
+    "sha256": "7F2035776BBF5FA7F87E4D174DCF8AC70ECBDD09F8D898A482CBBCA71127CC72",
+    "upgrade_marker_table_sha256": "81BC7BE352D1E3C71244BB71934CAD4C0ADB5D8792A1548FF904C33357C82405"
   },
   "model": {
     "bytes": 441780,
@@ -1024,18 +1024,30 @@
       943,
       944,
       945,
-      946,
-      947,
-      948,
-      949,
-      952,
-      953,
-      954,
-      955,
       956,
       957,
       958,
-      959
+      959,
+      960,
+      961,
+      962,
+      963,
+      964,
+      965,
+      966,
+      967,
+      968,
+      969,
+      970,
+      971,
+      972,
+      973,
+      974,
+      975,
+      976,
+      977,
+      978,
+      979
     ],
     "temporary_reference_rule_version": "temporary-placeholder-reference-v1",
     "upgrade_maximum_distance": 0.015,
@@ -1043,10 +1055,10 @@
   },
   "schema_version": 3,
   "source": {
-    "business_card_id_count": 959,
-    "business_card_id_max": 959,
+    "business_card_id_count": 979,
+    "business_card_id_max": 979,
     "business_card_id_min": 1,
-    "business_card_id_set_sha256": "07D9ED7A7322F89DD0F879A10A917DBB9F1F9095486C01C8040848A1F42849AD",
+    "business_card_id_set_sha256": "D20C6349CDF49111DF2A7A461A95A23B4EE016815B170611C4A3DD08900D62D0",
     "business_card_ids": [
       1,
       2,
@@ -2006,18 +2018,44 @@
       956,
       957,
       958,
-      959
+      959,
+      960,
+      961,
+      962,
+      963,
+      964,
+      965,
+      966,
+      967,
+      968,
+      969,
+      970,
+      971,
+      972,
+      973,
+      974,
+      975,
+      976,
+      977,
+      978,
+      979
     ],
-    "dataset_id": "task095-skill-card-extension-pc-705100-0112-950-951-20261226",
+    "dataset_id": "task095-skill-card-extension-pc-705100-0112-946-949-952-955-20261227",
     "dataset_manifest_mode": "EXTENSION",
-    "dataset_manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4",
-    "dataset_revision": "pc-705100-0112-950-951-20261226",
-    "extension_business_card_id_count": 2,
+    "dataset_manifest_sha256": "D42512DE854DB193C33133310AA998896F94601248C3E8076F0473C65363B975",
+    "dataset_revision": "pc-705100-0112-946-949-952-955-20261227",
+    "extension_business_card_id_count": 8,
     "extension_business_card_ids": [
-      950,
-      951
+      946,
+      947,
+      948,
+      949,
+      952,
+      953,
+      954,
+      955
     ],
-    "image_class_count": 8581,
+    "image_class_count": 8601,
     "inherited_source_domain": "OFFICIAL_RAW_CARD_ART_WITH_FROZEN_FULL_UI_REFERENCES",
     "source_domain": "OFFICIAL_RAW_CARD_ART_WITH_FROZEN_FULL_UI_REFERENCES_WITH_EXCLUDED_TEMPORARY_PLACEHOLDERS",
     "temporary_placeholders": {
@@ -2026,18 +2064,30 @@
         943,
         944,
         945,
-        946,
-        947,
-        948,
-        949,
-        952,
-        953,
-        954,
-        955,
         956,
         957,
         958,
-        959
+        959,
+        960,
+        961,
+        962,
+        963,
+        964,
+        965,
+        966,
+        967,
+        968,
+        969,
+        970,
+        971,
+        972,
+        973,
+        974,
+        975,
+        976,
+        977,
+        978,
+        979
       ],
       "catalog": {
         "repository": "https://github.com/gakumas-tools/gakumas-tools",
@@ -2077,62 +2127,6 @@
           "visual_group_id": "provisional:944"
         },
         {
-          "business_id": 946,
-          "name": "叶えた夢は、いまも",
-          "reference_enabled": false,
-          "upgraded": false,
-          "visual_group_id": "provisional:946"
-        },
-        {
-          "business_id": 947,
-          "name": "叶えた夢は、いまも+",
-          "reference_enabled": false,
-          "upgraded": true,
-          "visual_group_id": "provisional:946"
-        },
-        {
-          "business_id": 948,
-          "name": "皆さんを夢中に",
-          "reference_enabled": false,
-          "upgraded": false,
-          "visual_group_id": "provisional:948"
-        },
-        {
-          "business_id": 949,
-          "name": "皆さんを夢中に+",
-          "reference_enabled": false,
-          "upgraded": true,
-          "visual_group_id": "provisional:948"
-        },
-        {
-          "business_id": 952,
-          "name": "夢みたいな現実",
-          "reference_enabled": false,
-          "upgraded": false,
-          "visual_group_id": "provisional:952"
-        },
-        {
-          "business_id": 953,
-          "name": "夢みたいな現実+",
-          "reference_enabled": false,
-          "upgraded": true,
-          "visual_group_id": "provisional:952"
-        },
-        {
-          "business_id": 954,
-          "name": "伝われ～～～っ！",
-          "reference_enabled": false,
-          "upgraded": false,
-          "visual_group_id": "provisional:954"
-        },
-        {
-          "business_id": 955,
-          "name": "伝われ～～～っ！+",
-          "reference_enabled": false,
-          "upgraded": true,
-          "visual_group_id": "provisional:954"
-        },
-        {
           "business_id": 956,
           "name": "ぜんぶを掴み取って",
           "reference_enabled": false,
@@ -2159,6 +2153,246 @@
           "reference_enabled": false,
           "upgraded": true,
           "visual_group_id": "provisional:958"
+        },
+        {
+          "business_id": 960,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "表現力α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:960"
+        },
+        {
+          "business_id": 961,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "表現力α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:960"
+        },
+        {
+          "business_id": 962,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "判断力α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:962"
+        },
+        {
+          "business_id": 963,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "判断力α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:962"
+        },
+        {
+          "business_id": 964,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "応用力α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:964"
+        },
+        {
+          "business_id": 965,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "応用力α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:964"
+        },
+        {
+          "business_id": 966,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "適応力α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:966"
+        },
+        {
+          "business_id": 967,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "適応力α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:966"
+        },
+        {
+          "business_id": 968,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "完成度α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:968"
+        },
+        {
+          "business_id": 969,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "完成度α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:968"
+        },
+        {
+          "business_id": 970,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "習熟度α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:970"
+        },
+        {
+          "business_id": 971,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "習熟度α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:970"
+        },
+        {
+          "business_id": 972,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "洗練度α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:972"
+        },
+        {
+          "business_id": 973,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "洗練度α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:972"
+        },
+        {
+          "business_id": 974,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "主体性α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:974"
+        },
+        {
+          "business_id": 975,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "主体性α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:974"
+        },
+        {
+          "business_id": 976,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "柔軟性α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:976"
+        },
+        {
+          "business_id": 977,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "柔軟性α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:976"
+        },
+        {
+          "business_id": 978,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "積極性α",
+          "reference_enabled": false,
+          "upgraded": false,
+          "visual_group_id": "provisional:978"
+        },
+        {
+          "business_id": 979,
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "name": "積極性α+",
+          "reference_enabled": false,
+          "upgraded": true,
+          "visual_group_id": "provisional:978"
         }
       ],
       "replacement_required": "replace placeholders with verified actual card art and matching source identities; rebuild and validate after release",
@@ -2166,7 +2400,7 @@
       "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING"
     },
     "training_target": "encoder unchanged; gallery reference augmentation only",
-    "visual_identity_count": 492
+    "visual_identity_count": 502
   },
   "validation": {
     "pending": [

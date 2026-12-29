@@ -27,6 +27,10 @@ def supports_round(command, revision):
         return False
 
 
+class SimulatorTimeout(AdapterError):
+    """The pipe exceeded its deadline, including process launch and writes."""
+
+
 class OpponentSimulator:
     """A single pipe exchange at a time. No requests survive cancellation."""
 
@@ -78,7 +82,7 @@ class OpponentSimulator:
                 check()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise AdapterError(f"adapter timed out after {timeout:g}s")
+                    raise SimulatorTimeout(f"adapter timed out after {timeout:g}s")
                 try:
                     line = future.result(timeout=min(.1, remaining))
                 except TimeoutError:

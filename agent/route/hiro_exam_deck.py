@@ -7,12 +7,16 @@ import unicodedata
 from types import SimpleNamespace
 from functools import lru_cache
 from itertools import product
-from contextlib import ExitStack
 from collections import Counter
 from dataclasses import dataclass
 
+from agent.production.vision import ocr, deck
+from agent.production.vision import cards as card_vision
 from agent.utils.effect_text import normalize_score_effect_text
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.production.devices import active
+from agent.production.produce import ops
+from agent.production.produce import deck_review as review
+from agent.production.runtime import interrupts
 
 _ZONE_NAMES = {'手札': 'hand', '山札': 'deck', '捨札': 'grave', '除外': 'lost', '保留': 'hold'}
 _ZONE_LABEL = re.compile(r'(手札|山札|捨[札礼]|除外|保留)\s*\(\s*(\d+)\s*\)')
@@ -22,11 +26,10 @@ _DECK_LAYOUT_JITTER = 4
 
 
 def grid_upgrade_is_ambiguous(card):
-    """Hiro's positive grid badge cannot distinguish the master's enhanced forms."""
+    """A positive grid badge cannot distinguish the master's enhanced forms."""
     if card.get('upgrade') != 1 or not card.get('card_id'):
         return False
-    version = hiro_module('vision.cards').card_version
-    return any(version(card['card_id'], grade) is not None for grade in (2, 3))
+    return any(card_vision.card_version(card['card_id'], grade) is not None for grade in (2, 3))
 
 
 def _exam_deck_thumbnail_upgrade(frames, card, plan_type):
@@ -58,14 +61,12 @@ def _exam_deck_thumbnail_upgrade(frames, card, plan_type):
         return None
     upgrade = int(form['upgraded'])
     candidate = dict(card_id=card['card_id'], upgrade=upgrade)
-    version = hiro_module('vision.cards').card_version
-    return upgrade if version(card['card_id'], upgrade) is not None and not grid_upgrade_is_ambiguous(candidate) else None
+    return upgrade if card_vision.card_version(card['card_id'], upgrade) is not None and not grid_upgrade_is_ambiguous(candidate) else None
 
 
 def _exam_deck_detail_form(frame):
     from agent.live_decision.inventory import INVENTORY_DETAIL_TITLE_ROI
 
-    deck, ocr = hiro_module('vision.deck'), hiro_module('vision.ocr')
     choices = [match for row in ocr.screen_texts(frame, INVENTORY_DETAIL_TITLE_ROI)
                if (match := deck.card_from_name(row.text))]
     if not choices:
@@ -89,7 +90,6 @@ def _exam_deck_detail_upgrade(frames, card_id):
 def _exam_deck_cursor_cells(frame, zones):
     import cv2
 
-    deck = hiro_module('vision.deck')
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     return tuple((name, cell['row'], cell['col'], cell['card_id'], cell.get('upgrade'))
                  for name, cards in zones.items() for cell in cards if cell.get('rect')
@@ -137,11 +137,10 @@ def _exam_deck_detail_customizations(runtime, frames, card_id, grade):
                      customizations=groups[0]))
         return groups[0]
     if log is not None:
-        detail = hiro_module('vision.ocr').screen_texts
         log(dict(event='hiro_combat_deck_customization_unverified', card_id=card_id, upgrade=grade,
                  detail_text=[[(row.text, list(row.box), row.score) for row in rows] for rows in observations],
                  complete_details=coverage,
-                 reread=[[row.text for row in detail(frame, (175, 95, 525, 320), scale=2.0)] for frame in frames]))
+                 reread=[[row.text for row in ocr.screen_texts(frame, (175, 95, 525, 320), scale=2.0)] for frame in frames]))
     return None
 
 
@@ -162,7 +161,7 @@ def _combat_detail_complete_body(frame, rows):
             if .95 <= row.score <= 1]
     blur = cv2.GaussianBlur(frame, (0, 0), 1.5)
     sharp = cv2.addWeighted(frame, 2.7, blur, -1.7, 0)
-    read = hiro_module('vision.ocr').screen_texts
+    read = ocr.screen_texts
     if len(fits) >= 2 and all(.95 <= row.score <= 1 for row in fits[:2]):
         # Wrapped text begins at the left below the last sure row, even
         # when the previous row contains a glyph.
@@ -233,14 +232,16 @@ def _detail_effect_phrase(original, effect, parts, value_slots, describe):
 
 @lru_cache(maxsize=128)
 def _detail_customization_variants(card_id, grade):
-    master = hiro_module('search.exam_env')._master()
+    from agent.production.brain.cards import description_text as describe
+    from agent.production.search.exam_env import _master
+
+    master = _master()
     from gakumas_exam.cards import ExamCard
     from gakumas_exam.master import E
 
     fixed = master.get('ProduceCard', card_id, grade)
     if fixed is None or not fixed['produceCardCustomizeIds']:
         return ()
-    describe = hiro_module('brain.cards').description_text
     desc = E('ExamDescriptionType')
     value_slots = {desc[name]: (part_field, effect_field) for name, part_field, effect_field in (
         ('CustomizeEffectValue1', 'effectValue1', 'effectValue1'),
@@ -424,8 +425,10 @@ def _exam_deck_grade_from_effects(runtime, frames, card_id):
     if len(observed) != 2 or observed[0] != observed[1]:
         return None
 
-    master = hiro_module('search.exam_env')._master()
-    describe = hiro_module('brain.cards').description_text
+    from agent.production.brain.cards import description_text as describe
+    from agent.production.search.exam_env import _master
+
+    master = _master()
     signatures = {}
     templates = set()
     for grade in range(4):
@@ -475,7 +478,6 @@ def _exam_deck_read_positive_detail(frame, card_id, *, evidence=None):
     """Read a missing OCR suffix independently of the card-grid badge."""
     from agent.live_decision.inventory import INVENTORY_DETAIL_TITLE_ROI
 
-    deck, ocr = hiro_module('vision.deck'), hiro_module('vision.ocr')
     for region in (INVENTORY_DETAIL_TITLE_ROI, (170, 95, 530, 140)):
         rows = ocr.screen_texts(frame, region, scale=3.0)
         if evidence is not None:
@@ -489,7 +491,7 @@ def _exam_deck_read_positive_detail(frame, card_id, *, evidence=None):
         if grade := match['upgrade']:
             return grade
         if grade := _printed_detail_suffix(frame, region, row.rect):
-            if hiro_module('vision.cards').card_version(card_id, grade) is not None:
+            if card_vision.card_version(card_id, grade) is not None:
                 return grade
     return None
 
@@ -505,7 +507,6 @@ def _exam_deck_offhand_grade(frames, card_id, grade):
         return positive[0] if grade in (0, positive[0]) else None
     if any(value is not None for value in positive) or grade != 0:
         return None
-    deck, ocr = hiro_module('vision.deck'), hiro_module('vision.ocr')
     for frame in frames:
         if getattr(frame, 'shape', ()) != (1280, 720, 3):
             return None
@@ -538,7 +539,6 @@ def _exam_deck_new_selection(frames, card_id):
     # preview of this same family could belong to another physical copy.
     if any(form is not None for form in forms):
         return len(set(forms)) == 1 and forms[0][0] != card_id
-    ocr = hiro_module('vision.ocr')
     blank = 'スキルカードが選択されていません'
     witnesses = []
     for frame in frames:
@@ -561,7 +561,6 @@ def _combat_deck_button(image, opening_seen, find_stock):
     point = find_stock(image)
     if point is not None:
         return point
-    deck = hiro_module('vision.deck')
     if (getattr(image, 'shape', None) != (1280, 720, 3) or not opening_seen(image)
             or deck.is_deck_list(image)):
         return None
@@ -589,8 +588,6 @@ def _combat_deck_button(image, opening_seen, find_stock):
 
 
 def _deck_close_point(image, *, total, proposed=None):
-    deck = hiro_module('vision.deck')
-    review = hiro_module('produce.deck_review')
     if not deck.is_deck_list(image) or (total is not None and deck.read_deck_size(image) != total):
         return None
     cx, cy = review.CLOSE_TAP
@@ -599,11 +596,11 @@ def _deck_close_point(image, *, total, proposed=None):
         return abs(x - cx) <= 75 and abs(y - cy) <= 50
 
     targets = [((x1 + x2) // 2, (y1 + y2) // 2)
-               for text, _, (x1, y1, x2, y2) in hiro_module('produce.ops').ocr_boxes(image)
+               for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)
                if text.strip() in review.CLOSE_TEXTS]
     if not targets:
         # The page reader can put the close icon and label in one OCR box.
-        texts = hiro_module('vision.ocr').screen_texts(image, (300, 1125, 170, 80))
+        texts = ocr.screen_texts(image, (300, 1125, 170, 80))
         targets = [(row.rect.center.x, row.rect.center.y) for row in texts
                    if row.text.strip() in review.CLOSE_TEXTS and on_button(*row.rect.center)]
     if len(targets) == 1 and on_button(*targets[0]) and (proposed is None or on_button(*proposed)):
@@ -616,15 +613,16 @@ def _combat_deck_retry_state(frame):
 
     if not getattr(frame, 'has_dialog', False):
         return None
-    comm = hiro_module('loop.comm_error')
+    from agent.production.loop import comm_error as comm
+    from agent.production.vision import pages
+
     boxes = frame.boxes
     error = comm.comm_error(boxes)
     if error is None:
         return None
-    deck = hiro_module('vision.deck')
     if getattr(frame.img, 'shape', None) != (1280, 720, 3):
         return None
-    header = hiro_module('vision.pages').dialog_header(frame.img)
+    header = pages.dialog_header(frame.img)
     if header is None:
         return None
     top, bottom = header
@@ -663,7 +661,6 @@ def _settle_combat_deck_retry(frame, rt, *, forward=False):
         bottom, point, waiting = state
         if point is None and (not waiting or not forward and frame.img.shape[0] - bottom >= 160):
             return None
-    deck = hiro_module('vision.deck')
     previous = (frame, state[1]) if state is not None and state[1] is not None else None
     cleared = not getattr(frame, 'has_dialog', False) and deck.is_deck_list(frame.img)
     for _ in range(6):
@@ -697,35 +694,29 @@ def _same_combat_deck_retry_point(left, right):
 
 
 def _retry_combat_deck_dialog(frame, rt, point, *, confirmed=None):
-    """Let Hiro retry once, with the covered deck still visible on confirmation."""
-    from .hiro_cultivation import _replace
-
-    shoot = rt.screen.shot
+    """Let the interrupt owner confirm this specific panel and account for one retry."""
 
     def confirm():
-        fresh = shoot() if confirmed is None else confirmed
+        fresh = rt.screen.shot() if confirmed is None else confirmed
         if not _same_combat_deck_retry_point(point, _combat_deck_retry_point(fresh)):
             return SimpleNamespace(has_dialog=False)
         return fresh
 
-    with _replace(rt, 'screen', SimpleNamespace(shot=confirm)):
-        outcome = hiro_module('runtime.interrupts').comm(frame, rt)
+    outcome = interrupts.comm(frame, rt, confirm=confirm)
     return 'retry' if outcome == '通信エラー：retry' else 'no_input'
 
 
 def close_open_hajime_combat_deck(device, ocr, *, recover_retry=False):
     """Close the held combat panel once, then return to the original HUD."""
-    from agent.live_decision.hiro_runtime import hiro_ui_templates
+    from agent.production.runtime.frame import Frame
     from agent.live_decision.hiro_maa_device import hiro_maa_ocr
 
-    deck = hiro_module('vision.deck')
-    with hiro_ui_templates(), hiro_maa_ocr(ocr):
+    with hiro_maa_ocr(ocr):
         before = device.screenshot()
-        frame_type = hiro_module('runtime.frame').Frame
         if recover_retry:
-            frame = frame_type(before, time.monotonic())
+            frame = Frame(before, time.monotonic())
             if frame.has_dialog:
-                rt = SimpleNamespace(screen=SimpleNamespace(shot=lambda: frame_type(device.screenshot(), time.monotonic())),
+                rt = SimpleNamespace(screen=SimpleNamespace(shot=lambda: Frame(device.screenshot(), time.monotonic())),
                                      device=device, clock=time.monotonic, sleep=time.sleep, session=None)
                 ready = _settle_combat_deck_retry(frame, rt)
                 if ready is None:
@@ -735,13 +726,13 @@ def close_open_hajime_combat_deck(device, ocr, *, recover_retry=False):
                     _retry_combat_deck_dialog(frame, rt, point, confirmed=confirmed)
                     frame = rt.screen.shot()
                 before = frame.img
-                if frame_type(before, time.monotonic()).has_dialog or not deck.is_deck_list(before):
+                if Frame(before, time.monotonic()).has_dialog or not deck.is_deck_list(before):
                     raise ValueError('cultivation_hajime_deck_panel_changed')
         if not deck.is_deck_list(before):
             return False
         total = deck.read_deck_size(before)
         fresh = device.screenshot()
-        if recover_retry and frame_type(fresh, time.monotonic()).has_dialog:
+        if recover_retry and Frame(fresh, time.monotonic()).has_dialog:
             raise ValueError('cultivation_hajime_deck_panel_changed')
         if type(total) is not int or not (target := _deck_close_point(fresh, total=total)):
             raise ValueError('cultivation_hajime_deck_control_changed')
@@ -749,7 +740,7 @@ def close_open_hajime_combat_deck(device, ocr, *, recover_retry=False):
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
             current = device.screenshot()
-            if recover_retry and frame_type(current, time.monotonic()).has_dialog:
+            if recover_retry and Frame(current, time.monotonic()).has_dialog:
                 raise ValueError('cultivation_hajime_deck_panel_changed')
             if not deck.is_deck_list(current):
                 return True
@@ -842,7 +833,6 @@ def _combat_deck_clipped_cursor(frame, layout, slot):
     """Find both surviving lower corners of an otherwise covered cursor."""
     import cv2
 
-    deck = hiro_module('vision.deck')
     h, s, v = cv2.split(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
     orange = (h >= 8) & (h <= 22) & (s >= 150) & (v >= 180)
     expand, corner = deck.CURSOR_EXPAND, deck.CURSOR_CORNER
@@ -875,28 +865,53 @@ def _combat_deck_consistent_partial_selection(frames, layouts, slot, markers):
                for frame, layout, marked in zip(frames, layouts, markers, strict=True))
 
 
+def _deck_texts(image):
+    return [(text, ((x1 + x2) // 2, (y1 + y2) // 2))
+            for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)]
+
+
+def review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe):
+    """Read a manual or resumed HIF deck, keeping the caller's badge reader."""
+    from .chinai77 import current_campaign
+
+    # A package and its review share the active produce session. Do not
+    # infer this from capture_dir: a manual review can also disable captures.
+    verify_zones = getattr(current_campaign(), 'package_mode', False) is True
+    counts = {}
+
+    def read_page(image):
+        return read_exam_deck_page(image, counts, verify_zones=verify_zones)
+
+    def merge_pages(pages):
+        return finish_exam_deck(pages, verify_zones=verify_zones)
+
+    with deck.readers(match=exam_deck_card_reader(deck.match_grid_card, plan_type)), ops.capture_scope(None):
+        return review.review_deck(shoot=shoot, click=click, swipe=swipe, ocr_texts=_deck_texts,
+                                  read_page=read_page, merge_pages=merge_pages, save_dir=capture_dir)
+
+
 def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, inspect_hand_growth=None,
                        verify_offhand_forms=None):
-    """Reuse Hiro's panel navigation over the combat panel's card zones."""
+    """Review the same panel in HIF and in an observed audition opening."""
     if inspect_hand_growth is not None:
         return _review_combat_hand_growth(rt, plan_type, opening_seen, inspect_hand_growth)
-    from .hiro_cultivation import _replace
 
-    review = hiro_module('produce.deck_review')
-    sleep = hiro_module('devices.active').sleep
-    ops = hiro_module('produce.ops')
-    deck = hiro_module('vision.deck')
+    def raw_shoot():
+        return rt.screen.shot().img
+
+    if opening_seen is None:
+        return review_hif_deck(capture_dir, plan_type, shoot=raw_shoot, click=rt.device.tap, swipe=rt.device.swipe)
+
+    sleep = active.sleep
     list_swipe = tuple(review.LIST_SWIPE)
-    scan_swipe, scan_limit = list_swipe, review.MAX_SCREENS
-    if opening_seen is not None:
-        x1, y1, x2, y2 = list_swipe
-        distance = y1 - y2
-        stride = min(distance, round(deck.GEOMETRY['list']['row_pitch']))
-        scan_swipe = (x1, y1, x2, y1 - stride)
-        # Keep the original scan distance while leaving a full row for the strict merge.
-        scan_limit = 1 + ((review.MAX_SCREENS - 1) * distance + stride - 1) // stride
+    x1, y1, x2, y2 = list_swipe
+    distance = y1 - y2
+    stride = min(distance, round(deck.GEOMETRY['list']['row_pitch']))
+    scan_swipe = (x1, y1, x2, y1 - stride)
+    # Keep the original scan distance while leaving a full row for the strict merge.
+    scan_limit = 1 + ((review.MAX_SCREENS - 1) * distance + stride - 1) // stride
     counts, totals, conflicts = {}, set(), set()
-    log = getattr(getattr(rt, 'raw_device', None), 'log', None) if opening_seen is not None else None
+    log = getattr(getattr(rt, 'raw_device', None), 'log', None)
     panel_seen = False
     first_page_ready = False
     recovered_top = False
@@ -906,8 +921,6 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
     grade_conflicts = []
     detail_attempts = set()
     pages = []
-    close_panel = review._close
-    find_stock_button = deck.find_deck_button
     match_stock_card = deck.match_grid_card
     viewport, forward_pending, generation = None, False, 0
     viewport_frame = None
@@ -915,23 +928,20 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
     retry_steps, progress_steps = set(), set()
     retry_count, retry_credits, owned_episode = 0, 0, None
     clock = getattr(rt, 'clock', time.monotonic)
-    opened_at = clock() if opening_seen is not None else None
-
-    def raw_shoot():
-        return rt.screen.shot().img
+    last_progress = clock()
 
     def shoot():
         nonlocal panel_seen, first_page_ready, recovered_top, top_verified
         image = panel_shot(viewport, forward=forward_pending) if viewport is not None else raw_shoot()
-        if opening_seen is None or closing or first_page_ready or not deck.is_deck_list(image):
+        if closing or first_page_ready or not deck.is_deck_list(image):
             return image
         if not panel_seen:
             panel_seen = True
-            return image  # Hiro still waits for the opening animation before its first read.
+            return image  # The panel reader still waits for the opening animation.
         first_page_ready = True
         headings = _exam_deck_headings(image, deck.LIST_VIEW)
         if not headings or headings[0][2] != 'hand':
-            # Return the actual top frame to Hiro before it stores imgs[0].
+            # Return the actual top frame before the reader stores its first image.
             # Otherwise it compares the next scrolled frame to the old bottom frame.
             recovered_top = True
             if log is not None:
@@ -942,10 +952,6 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
             headings = _exam_deck_headings(image, deck.LIST_VIEW)
         top_verified = bool(headings and headings[0][2] == 'hand' and headings[0][3] > 0)
         return image
-
-    def texts(image):
-        return [(text, ((x1 + x2) // 2, (y1 + y2) // 2))
-                for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)]
 
     def parts(read):
         zones = {name: zone['cards'] for name, zone in read.get('physical_zones', {}).items()}
@@ -992,19 +998,22 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
         raise ValueError('cultivation_hajime_deck_panel_changed')
 
     def check_action_window():
-        if opened_at is not None and clock() - opened_at > hiro_module('runtime.interrupts').COMM_RETRY_MAX_S:
+        if clock() - last_progress > interrupts.COMM_RETRY_MAX_S:
             panel_changed('scan_panel_deadline')
 
     def record_progress(kind, key):
-        nonlocal owned_episode, retry_credits
+        nonlocal owned_episode, retry_credits, last_progress
         mark = kind, key
         if mark in progress_steps:
             return
         progress_steps.add(mark)
+        # Only distinct, verified progress renews the stale-control guard.
+        # Never time out a progressing deck because earlier pages took time.
+        last_progress = clock()
         if owned_episode is None or getattr(rt, '_comm_retry', None) is not owned_episode:
             return
         # Pinned Hiro treats confirmed progress as ending the consecutive
-        # network episode. A scan still has its own total and wall-clock limits.
+        # network episode. A scan still has its own page and retry limits.
         rt._comm_retry = None
         owned_episode = None
         retry_credits = min(retry_credits + 1, max(0, scan_limit - 1))
@@ -1076,7 +1085,7 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
     def stock_view(image):
         if not deck.is_deck_list(image):
             return None
-        with _replace(deck, 'match_grid_card', match_stock_card):
+        with deck.readers(match=match_stock_card):
             return read_exam_deck_page(image, counts.copy())
 
     def reissue_rebounded_swipe(frame, reference, step):
@@ -1113,7 +1122,6 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
                 and (not forward or closing or deck.is_deck_list(frame.img))):
             return frame.img
         step = (generation, forward) if detail is None else (generation, 'detail', *detail.target[:3])
-        interrupts = hiro_module('runtime.interrupts')
         check_action_window()
         if step in retry_steps:
             panel_changed('viewport_retry_used' if detail is None else 'detail_retry_used', forward=forward, detail=detail)
@@ -1351,11 +1359,10 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
 
     def read_page(image):
         nonlocal screens, viewport, viewport_frame, forward_pending, generation
-        if opening_seen is not None and not deck.is_deck_list(image):
+        if not deck.is_deck_list(image):
             raise ValueError('cultivation_hajime_deck_panel_changed')
         previous = counts.copy()
-        page = (read_strict_page(image, counts) if opening_seen is not None
-                else read_exam_deck_page(image, counts))
+        page = read_strict_page(image, counts)
         conflicts.update(zone for zone, count in previous.items() if counts[zone] != count)
         visible_counts = {}
         for heading in page.get('headings', ()):
@@ -1364,14 +1371,15 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
                 conflicts.add(zone)
         if page['total_cards'] is not None:
             totals.add(page['total_cards'])
-        if opening_seen is not None:
-            if forward_pending and _combat_deck_forward_view(viewport, page, deck.GEOMETRY['list']['row_pitch']):
-                generation += 1
-            viewport, viewport_frame, forward_pending = page, image, False
-            reread_upgrades(image, page)
-            page.update(finish_exam_deck([page], strict=True))
-            page['pieces'] = {name: _cell_receipt(cells) for name, cells in parts(page).items() if name is not None}
-            pages.append(page)
+        if forward_pending and _combat_deck_forward_view(viewport, page, deck.GEOMETRY['list']['row_pitch']):
+            generation += 1
+            if not conflicts and len(totals) == 1:
+                record_progress('viewport', generation)
+        viewport, viewport_frame, forward_pending = page, image, False
+        reread_upgrades(image, page)
+        page.update(finish_exam_deck([page], strict=True))
+        page['pieces'] = {name: _cell_receipt(cells) for name, cells in parts(page).items() if name is not None}
+        pages.append(page)
         if log is not None:
             screens += 1
             log(dict(event='hiro_combat_deck_page', screen=screens, total=page['total_cards'],
@@ -1379,29 +1387,29 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
                      unlabelled=_cell_receipt(page.get('unlabelled_cards', ()))))
         return page
 
+    def find_button(image):
+        return _combat_deck_button(image, opening_seen, deck.find_deck_button)
+
     def click(x, y):
-        if opening_seen is not None:
-            image = panel_shot(viewport, forward=forward_pending) if closing and viewport is not None else raw_shoot()
-            if closing:
-                if not deck.is_deck_list(image):
-                    return None
-                count = next(iter(totals)) if len(totals) == 1 else None
-                target = _deck_close_point(image, total=count, proposed=(x, y))
-                if target is None:
-                    raise ValueError('cultivation_hajime_deck_control_changed')
-                x, y = target
-            elif (not opening_seen(image) or deck.is_deck_list(image)
-                  or deck.find_deck_button(image) != (x, y)):
+        image = panel_shot(viewport, forward=forward_pending) if closing and viewport is not None else raw_shoot()
+        if closing:
+            if not deck.is_deck_list(image):
+                return None
+            count = next(iter(totals)) if len(totals) == 1 else None
+            target = _deck_close_point(image, total=count, proposed=(x, y))
+            if target is None:
                 raise ValueError('cultivation_hajime_deck_control_changed')
-            check_action_window()
+            x, y = target
+        elif not opening_seen(image) or deck.is_deck_list(image) or find_button(image) != (x, y):
+            raise ValueError('cultivation_hajime_deck_control_changed')
+        check_action_window()
         return rt.device.tap(x, y)
 
     def swipe(*gesture):
         nonlocal forward_pending, forward_swipe
-        if opening_seen is not None:
-            image = panel_shot(viewport, forward=forward_pending) if viewport is not None else raw_shoot()
-            if not deck.is_deck_list(image):
-                raise ValueError('cultivation_hajime_deck_panel_changed')
+        image = panel_shot(viewport, forward=forward_pending) if viewport is not None else raw_shoot()
+        if not deck.is_deck_list(image):
+            raise ValueError('cultivation_hajime_deck_panel_changed')
         forward = gesture[:4] == list_swipe
         if forward:
             gesture = (*scan_swipe, *gesture[4:])
@@ -1414,57 +1422,48 @@ def review_combat_deck(rt, plan_type, *, capture_dir=None, opening_seen=None, in
     def close(*args, **kwargs):
         nonlocal closing
         closing = True
-        return close_panel(*args, **kwargs)
+        return review._close(*args, **kwargs)
 
-    with ExitStack() as scope:
-        scope.enter_context(_replace(review, 'SAVE_DIR', capture_dir))
-        scope.enter_context(_replace(review, '_close', close))
-        scope.enter_context(_replace(deck, 'match_grid_card', exam_deck_card_reader(deck.match_grid_card, plan_type)))
-        scope.enter_context(_replace(deck, 'read_deck_list', read_page))
-        if opening_seen is None:
-            scope.enter_context(_replace(deck, 'merge_deck_list', finish_exam_deck))
-        else:
-            scope.enter_context(_replace(deck, 'merge_deck_list', lambda pages: finish_exam_deck(pages, strict=True)))
-            scope.enter_context(_replace(deck, 'find_deck_button',
-                                         lambda image: _combat_deck_button(image, opening_seen, find_stock_button)))
-            scope.enter_context(_replace(review, 'MAX_SCREENS', scan_limit))
-        result = review.review_deck(shoot=shoot, click=click, swipe=swipe, ocr_texts=texts)
-    if opening_seen is not None:
-        page = result.get('page') or {}
-        zones = page.get('zones') or {}
-        result['zone_witness'] = {}
-        if first_page_ready and not top_verified:
-            result = {**result, 'deck': None, 'deck_size': None,
-                      'problems': [*result['problems'], 'combat deck hand heading missing at the top']}
-        if conflicts or len(totals) > 1:
-            result = {**result, 'deck': None, 'deck_size': None,
-                      'problems': [*result['problems'], 'combat deck counts changed between pages']}
-        if grade_conflicts:
-            result = {**result, 'deck': None, 'deck_size': None,
-                      'problems': [*result['problems'], 'conflicting combat deck upgrade observations']}
-        merged = page.get('merged') or {}
-        uncertain = {part['zone'] for part in merged.get('unassigned', ())}
-        printed = {row['zone']: row['count'] for read in pages for row in read.get('headings', ())}
-        total = page.get('total_cards')
-        if (result.get('opened') is True and result.get('closed') is True and top_verified
-                and not conflicts and not grade_conflicts and None not in uncertain
-                and type(total) is int and totals == {total}
-                and all(read['total_cards'] == total for read in pages)
-                and _OPENING_ZONES <= printed.keys() and sum(printed.values()) == total
-                and printed == {name: zone['count'] for name, zone in zones.items()}):
-            # An incomplete draw pile cannot stand in for a complete deck, but it
-            # does not undo individually resolved sections with their own counts.
-            result['zone_witness'] = {name: zone for name, zone in zones.items()
-                                      if zone['complete'] and name not in uncertain}
-        if log is not None:
-            log(dict(event='hiro_combat_deck_review', opened=result.get('opened'), closed=result.get('closed'),
-                     screens=screens, returned_to_top=recovered_top, top_verified=top_verified,
-                     scan_pixels=scan_swipe[1] - scan_swipe[3], screen_limit=scan_limit,
-                     totals=sorted(totals), missing_headings=sorted(_OPENING_ZONES - zones.keys()),
-                     conflicting_zone_counts=sorted(conflicts), merged=merged,
-                     witnessed_zones=sorted(result['zone_witness']),
-                     conflicting_upgrades=grade_conflicts,
-                     deck_size=result.get('deck_size'), problems=result.get('problems', [])))
+    with deck.readers(match=exam_deck_card_reader(match_stock_card, plan_type)), ops.capture_scope(None):
+        result = review.review_deck(shoot=shoot, click=click, swipe=swipe, ocr_texts=_deck_texts,
+                                    read_page=read_page, merge_pages=lambda scans: finish_exam_deck(scans, strict=True),
+                                    find_button=find_button, close=close, max_screens=scan_limit, save_dir=capture_dir,
+                                    sleep=sleep, clock=clock)
+    page = result.get('page') or {}
+    zones = page.get('zones') or {}
+    result['zone_witness'] = {}
+    if first_page_ready and not top_verified:
+        result = {**result, 'deck': None, 'deck_size': None,
+                  'problems': [*result['problems'], 'combat deck hand heading missing at the top']}
+    if conflicts or len(totals) > 1:
+        result = {**result, 'deck': None, 'deck_size': None,
+                  'problems': [*result['problems'], 'combat deck counts changed between pages']}
+    if grade_conflicts:
+        result = {**result, 'deck': None, 'deck_size': None,
+                  'problems': [*result['problems'], 'conflicting combat deck upgrade observations']}
+    merged = page.get('merged') or {}
+    uncertain = {part['zone'] for part in merged.get('unassigned', ())}
+    printed = {row['zone']: row['count'] for read in pages for row in read.get('headings', ())}
+    total = page.get('total_cards')
+    if (result.get('opened') is True and result.get('closed') is True and top_verified
+            and not conflicts and not grade_conflicts and None not in uncertain
+            and type(total) is int and totals == {total}
+            and all(read['total_cards'] == total for read in pages)
+            and _OPENING_ZONES <= printed.keys() and sum(printed.values()) == total
+            and printed == {name: zone['count'] for name, zone in zones.items()}):
+        # An incomplete draw pile cannot stand in for a complete deck, but it
+        # does not undo individually resolved sections with their own counts.
+        result['zone_witness'] = {name: zone for name, zone in zones.items()
+                                  if zone['complete'] and name not in uncertain}
+    if log is not None:
+        log(dict(event='hiro_combat_deck_review', opened=result.get('opened'), closed=result.get('closed'),
+                 screens=screens, returned_to_top=recovered_top, top_verified=top_verified,
+                 scan_pixels=scan_swipe[1] - scan_swipe[3], screen_limit=scan_limit,
+                 totals=sorted(totals), missing_headings=sorted(_OPENING_ZONES - zones.keys()),
+                 conflicting_zone_counts=sorted(conflicts), merged=merged,
+                 witnessed_zones=sorted(result['zone_witness']),
+                 conflicting_upgrades=grade_conflicts,
+                 deck_size=result.get('deck_size'), problems=result.get('problems', [])))
     return result
 
 
@@ -1479,8 +1478,6 @@ class _HandGrowthWitness:
 
 def _review_combat_hand_growth(rt, plan_type, opening_seen, inspection):
     """Inspect one card in the visible hand section, then return to battle."""
-    from .hiro_cultivation import _replace
-
     result = dict(opened=False, closed=False, hand_growth=None)
     if (not callable(opening_seen) or not isinstance(inspection, tuple) or len(inspection) != 4):
         return result
@@ -1498,9 +1495,7 @@ def _review_combat_hand_growth(rt, plan_type, opening_seen, inspection):
         hand_count = expected_hand
     else:
         return result
-    deck = hiro_module('vision.deck')
-    review = hiro_module('produce.deck_review')
-    sleep = hiro_module('devices.active').sleep
+    sleep = active.sleep
     log = getattr(getattr(rt, 'raw_device', None), 'log', None)
 
     def shoot():
@@ -1593,7 +1588,7 @@ def _review_combat_hand_growth(rt, plan_type, opening_seen, inspection):
     def report(stage, reason, frames, receipts):
         if log is None:
             return
-        read = hiro_module('vision.ocr').screen_texts
+        read = ocr.screen_texts
         for frame, receipt in zip(frames, receipts, strict=True):
             if 'upper_text' in receipt:
                 continue
@@ -1605,7 +1600,7 @@ def _review_combat_hand_growth(rt, plan_type, opening_seen, inspection):
                  upgrade=grade, expected_count=hand_count, views=receipts))
 
     try:
-        with _replace(deck, 'match_grid_card', exam_deck_card_reader(deck.match_grid_card, plan_type)):
+        with deck.readers(match=exam_deck_card_reader(deck.match_grid_card, plan_type)):
             sleep(.6)
             first = shoot()
             sleep(.2)
@@ -1688,7 +1683,7 @@ def exam_deck_card_reader(original, plan_type):
         except (ImportError, OSError, ModelIntegrityError):
             return card
         if family is not None:
-            alternative = hiro_module('vision.cards').card_version(family, 0)
+            alternative = card_vision.card_version(family, 0)
             # With no category evidence, a missing first match keeps the full
             # gallery available for special cards outside the current plan.
             if alternative is not None and ((card is None and category is None) or matches(alternative, category)):
@@ -1699,7 +1694,6 @@ def exam_deck_card_reader(original, plan_type):
 
 
 def _exam_deck_headings(image, view):
-    ocr = hiro_module('vision.ocr')
     left, top, _, bottom = view
     headings = []
     for row in ocr.screen_texts(image, (left + 16, top - 15, 215, bottom - top + 15)):
@@ -1723,8 +1717,7 @@ def _cell_receipt(cards):
     return dict(cells=len(cards), unread=unread)
 
 
-def read_exam_deck_page(image, known_counts=None):
-    deck = hiro_module('vision.deck')
+def read_exam_deck_page(image, known_counts=None, *, verify_zones=False):
     left, top, right, bottom = deck.LIST_VIEW
 
     def read_rows(region):
@@ -1751,7 +1744,8 @@ def read_exam_deck_page(image, known_counts=None):
         zones[zone] = {'count': count, 'cards': cells}
         if known_counts is not None:
             known_counts[zone] = count
-    page = finish_exam_deck([{'total_cards': deck.read_deck_size(image), 'zones': zones}])
+    page = finish_exam_deck([{'total_cards': deck.read_deck_size(image), 'zones': zones}],
+                            verify_zones=verify_zones)
     page['headings'] = observed
     page['physical_zones'] = zones
     page['pieces'] = {name: _cell_receipt(part['cards']) for name, part in zones.items()}
@@ -1955,7 +1949,6 @@ def _exam_deck_merge_viewports(layout):
 
 def finish_exam_deck(pages, *, strict=False, verify_zones=False):
     """A complete zone has the on-screen count and no unresolved cell."""
-    deck = hiro_module('vision.deck')
     total = next((page['total_cards'] for page in pages if page['total_cards'] is not None), None)
     conflicts = []
     zones, merged_zones, zone_headings, zone_roles = {}, {}, {}, {}
@@ -2037,12 +2030,13 @@ def finish_exam_deck(pages, *, strict=False, verify_zones=False):
         count = group['count']
         screens = group['cards']
         full = [cards for cards in screens if len(cards) == count]
-        if full and verify_zones:
-            # Keep partial readings as evidence. A wholly unreadable fragment
-            # has no anchor and cannot contradict or improve a full view.
-            screens = [view for view in screens if any(c.get('card_id') for c in view)] or full
-        elif full and not strict:
-            screens = full
+        if full and not strict:
+            # An overlapping tail can refute a full view. A fragment with
+            # no readable card has no anchor to contradict that view.
+            if verify_zones:
+                screens = [view for view in screens if any(c.get('card_id') for c in view)] or full
+            else:
+                screens = full
         merged = deck.merge_dialog_screens(screens, expected=count)
         if verify_zones and len(screens) > 1 and merged['complete'] and len(merged['cards']) == count:
             conflicts.extend(dict(zone=name, **c) for c in _verify_merged_cells(screens, merged))
@@ -2060,7 +2054,9 @@ def finish_exam_deck(pages, *, strict=False, verify_zones=False):
         cards = merged['cards']
         group['cards'] = cards
         receipt = _cell_receipt(cards)
-        unread = receipt['unread'] if strict else merged['unknown']
+        # The first view can have every title but no customization reading.
+        # Let the usual scroll fill the missing badge before reporting a deck.
+        unread = receipt['unread'] if strict or verify_zones else merged['unknown']
         group['aligned'] = merged['complete'] and len(cards) == count and not cell_conflicts
         group['complete'] = group['aligned'] and not unread
         merged_zones[name] = dict(count=count, **receipt, complete=group['complete'],

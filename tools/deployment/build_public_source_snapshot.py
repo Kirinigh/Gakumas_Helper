@@ -23,21 +23,25 @@ from datetime import datetime
 from collections.abc import Callable
 
 try:
+    from tools.deployment import public_snapshot_compat as published
     from tools.deployment.privacy_gate import (
+        HISTORICAL_SDK_BLOBS,
         PrivacyGateError,
         validate_tree,
         validate_relative_path,
         private_machine_markers,
     )
-    from tools.deployment.public_pr_history import PUBLIC_MERGES, verify_public_pr
+    from tools.deployment.public_pr_history import PUBLIC_MERGES, TOWER_COMMITS, verify_public_pr
 except ModuleNotFoundError:  # Direct script execution from tools/deployment.
+    import public_snapshot_compat as published
     from privacy_gate import (
+        HISTORICAL_SDK_BLOBS,
         PrivacyGateError,
         validate_tree,
         validate_relative_path,
         private_machine_markers,
     )
-    from public_pr_history import PUBLIC_MERGES, verify_public_pr
+    from public_pr_history import PUBLIC_MERGES, TOWER_COMMITS, verify_public_pr
 
 HIF_ITEM_REFERENCE_DIRECTORY = "assets/data/hif_item_icons"
 HIF_DRINK_ICON_DIRECTORY = "assets/data/hif_drink_icons"
@@ -114,6 +118,15 @@ FILE_ALLOWLIST = (
     "tools/sync_support_cards.py",
     "tools/task080_build_badge_reference.py",
     "tools/task275/battle_advice_mock.py",
+    "tools/task275/build_tower_choice_runtime.ps1",
+    "tools/task275/hiro-tower-choice.patch",
+    "tools/task275/hiro-tower-live-state.patch",
+    "tools/task275/hiro-tower-stamina-search.patch",
+    "tools/task275/hiro-tower-previous-card.patch",
+    "tools/task275/hiro-tower-deck-first.patch",
+    "tools/task275/hiro-tower-pool-cost.patch",
+    "tools/task275/hiro-tower-move-shortage.patch",
+    "tools/task275/live_core_runtime.py",
     "tools/task275/gkms_continuous_policy.py",
     "tools/task275/gkms_v2_observation.py",
     "tools/task275_item_coverage.py",
@@ -136,6 +149,40 @@ FILE_ALLOWLIST = (
 )
 
 DATA_ALLOWLIST = (
+    # Retain the existing HIF runtime files by exact name. Do not export records or private model folders.
+    "hif_fast/master/Character.json",
+    "hif_fast/master/ExamInitialDeck.json",
+    "hif_fast/master/IdolCard.json",
+    "hif_fast/master/ProduceCard.json",
+    "hif_fast/master/ProduceCardCustomize.json",
+    "hif_fast/master/ProduceCardGrowEffect.json",
+    "hif_fast/master/ProduceCardSearch.json",
+    "hif_fast/master/ProduceDrink.json",
+    "hif_fast/master/ProduceDrinkEffect.json",
+    "hif_fast/master/ProduceExamBattleConfig.json",
+    "hif_fast/master/ProduceExamEffect.json",
+    "hif_fast/master/ProduceExamStatusEnchant.json",
+    "hif_fast/master/ProduceExamTrigger.json",
+    "hif_fast/master/ProduceStepAuditionDifficulty.json",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/LICENSE",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/__init__.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/customize.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/data/arch.json",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/data/enums.json",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/data/uiobs.v1.schema.json",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/data/uiobs.v2.schema.json",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/data/vocab.v1.json",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/data/vocab.v2.json",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/encode.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/encode2.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/feat.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/feat2.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/master.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/obs.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/gkms_uinet/policy.py",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/model/gkms_uinet.onnx",
+    "hif_fast/uinet21/1fc50378753bd35fb239bebb77cb315c019915ff/task280-v65-provenance.json",
+    "hif_policy_candidates/ppo-27502-v1.json",
     "arena_own_score_schema.json",
     "arena_winrate_schema.json",
     "card_selection_presets.yaml",
@@ -152,6 +199,19 @@ DATA_ALLOWLIST = (
 )
 
 PUBLIC_TEST_ALLOWLIST = (
+    "tests/test_archive_reuse.py",
+    "tests/test_component_inventory.py",
+    "tests/test_public_runtime_sources.py",
+    "tests/test_arena_dual_engine.py",
+    "tests/test_arena_event_exclusion.py",
+    "tests/test_ind_runtime_projection.py",
+    "tests/test_ind_hifrewards.py",
+    "tests/test_ind_hifshop.py",
+    "tests/test_live_core_hif.py",
+    "tests/test_live_core_routes.py",
+    "tests/test_live_core_screen.py",
+    "tests/test_paid_cultivation_reentry.py",
+    "tools/task275/tests/test_build_tower_choice_runtime.py",
     "tests/fixtures/live_decision/task275_anomaly_golden_v1.json",
     "tests/test_arena_grade.py",
     "tests/test_arena_stage_catalog.py",
@@ -172,6 +232,14 @@ PUBLIC_TEST_ALLOWLIST = (
     "tests/test_task280_uiobs_bridge.py",
     "tests/test_task285_seed_bench.py",
     "tests/test_task410_public_arena_regressions.py",
+)
+
+# These tests arrive with the optional adviser modules. Never traverse
+# their test directory or export local advisers, recordings or manifests.
+ADVISOR_TESTS = (
+    "tests/test_advisor_rpc.py",
+    "tests/test_external_exam_advisor.py",
+    "tests/test_ind_external_produce.py",
 )
 
 GENERATED_FILE_ALLOWLIST = (
@@ -264,6 +332,7 @@ class PublicHistoryValidationCache:
 
     def __init__(self) -> None:
         self._files: set[tuple[str, str]] = set()
+        self._reference_trees: set[tuple[str, str]] = set()
         self._machine_markers: tuple[bytes, ...] | None = None
         self.files_scanned = 0
         self.bytes_scanned = 0
@@ -273,12 +342,17 @@ class PublicHistoryValidationCache:
         markers = private_machine_markers()
         if markers != self._machine_markers:
             self._files.clear()
+            self._reference_trees.clear()
             self._machine_markers = markers
 
 
 PUBLIC_ANNOUNCEMENT_PATH = "assets/resource/announcement/01_更新公告.md"
 LEGACY_CHANGELOG_PATH = "assets/resource/Changelog.md"
+# The old PR-side packaging experiment was removed before the public merge.
+# Always rescan it and never allow it in a new export.
+HISTORICAL_TOWER_TOOL = "tools/idol_road/package.py"
 HISTORY_METADATA_PATHS = frozenset({
+    HISTORICAL_TOWER_TOOL, *HISTORICAL_SDK_BLOBS,
     "assets/interface.json", "pyproject.toml",
     PUBLIC_ANNOUNCEMENT_PATH, LEGACY_CHANGELOG_PATH,
 })
@@ -444,6 +518,8 @@ def _materialize_git_tree(
     env: dict[str, str],
     verified_files: set[tuple[str, str]] | None = None,
     listed_files: dict[str, str] | None = None,
+    verified_references: set[tuple[str, str]] | None = None,
+    listed_references: set[tuple[str, str]] | None = None,
 ) -> int:
     if destination.exists():
         raise PublicSnapshotError(f"Git tree destination already exists: {destination}")
@@ -462,6 +538,9 @@ def _materialize_git_tree(
     blob_paths: set[str] = set()
     blob_targets: dict[str, list[Path]] = {}
     path_machine_markers = private_machine_markers()
+    # These validators compare a manifest with its entire directory. A new
+    # tree ID (even a deletion alone) requires every referenced member.
+    recheck: list[str] = []
     for record in records:
         try:
             metadata, raw_path = record.split(b"\t", 1)
@@ -520,6 +599,12 @@ def _materialize_git_tree(
             seen_prefix_casefold[prefix_casefolded] = prefix
         if is_tree:
             tree_paths.add(git_path)
+            if git_path in (HIF_ITEM_REFERENCE_DIRECTORY, HIF_DRINK_ICON_DIRECTORY):
+                key = (git_path, object_sha)
+                if listed_references is not None:
+                    listed_references.add(key)
+                if verified_references is None or key not in verified_references:
+                    recheck.append(git_path + "/")
             continue
         blob_paths.add(git_path)
         if listed_files is not None:
@@ -528,6 +613,7 @@ def _materialize_git_tree(
             verified_files is not None
             and (git_path, object_sha) in verified_files
             and git_path not in HISTORY_METADATA_PATHS
+            and not git_path.startswith(tuple(recheck))
         ):
             continue
         blob_targets.setdefault(object_sha, []).append(destination.joinpath(*parts))
@@ -548,6 +634,20 @@ def _materialize_git_tree(
         env=env,
     )
     return len(blob_paths)
+
+
+def _retain_public_inputs(source: Path, output: Path, parent_paths: set[str]) -> None:
+    """Carry only explicitly reviewed additional inputs. A stale export cannot discard published tests or guides."""
+    for relative in (*published.PUBLISHED_INPUTS, *ADVISOR_TESTS):
+        if (source / relative).is_file() and not (output / relative).exists():
+            _copy_file(source, output, relative)
+    required = {
+        name for name in parent_paths
+        if name.startswith("guides/") or "tests" in Path(name).parts or name in published.PUBLISHED_INPUTS
+    }
+    missing = sorted(name for name in required if not (output / name).is_file())
+    if missing:
+        raise PublicSnapshotError(f"public export would drop previously published inputs: {missing[:8]}")
 
 
 def _copy_file(source_root: Path, output: Path, relative: str) -> None:
@@ -701,6 +801,11 @@ def _rewrite_pyproject(path: Path, *, version: str, repository: str) -> None:
 
 def _is_allowlisted_public_file(relative: Path) -> bool:
     normalized = relative.as_posix()
+    # These packages contain only code. A saved receipt or an exam frame
+    # can have no private metadata and still be a user's session data.
+    code_roots = ("agent/live_decision/live_core/", "agent/route/", "agent/production/")
+    if normalized.casefold().startswith(code_roots) and relative.suffix != ".py":
+        return False
     if normalized in FORMATION_SOURCE or normalized in FORMATION_TESTS:
         return True
     if normalized.startswith(f"{HIF_DRINK_ICON_DIRECTORY}/"):
@@ -712,7 +817,7 @@ def _is_allowlisted_public_file(relative: Path) -> bool:
         )
     if normalized in GENERATED_FILE_ALLOWLIST or normalized in FILE_ALLOWLIST:
         return True
-    if normalized in PUBLIC_TEST_ALLOWLIST:
+    if normalized in PUBLIC_TEST_ALLOWLIST or normalized in ADVISOR_TESTS or normalized in published.PUBLISHED_INPUTS:
         return True
     if normalized in {f"assets/data/{name}" for name in DATA_ALLOWLIST}:
         return True
@@ -886,8 +991,10 @@ def _validate_hif_drink_icons(directory: Path) -> None:
             raise PublicSnapshotError(f"cultivation drink icon differs from its manifest: {item_id}")
 
 
-def _validate_snapshot(output: Path) -> dict[str, int]:
-    public_test_paths = {Path(path) for path in PUBLIC_TEST_ALLOWLIST + FORMATION_TESTS}
+def _validate_snapshot(
+    output: Path, *, history_commit: str | None = None, reviewed_source_history: bool = False,
+) -> dict[str, int]:
+    public_test_paths = {Path(path) for path in PUBLIC_TEST_ALLOWLIST + FORMATION_TESTS + ADVISOR_TESTS + published.PUBLISHED_TESTS}
     public_test_ancestors = {parent for path in public_test_paths for parent in path.parents}
     for path in output.rglob("*"):
         relative = path.relative_to(output)
@@ -896,7 +1003,8 @@ def _validate_snapshot(output: Path) -> dict[str, int]:
             part.casefold() in FORBIDDEN_PATH_NAMES_CASEFOLD for part in relative.parts
         ):
             raise PublicSnapshotError(f"public snapshot contains a forbidden path: {relative.as_posix()}")
-        if path.is_file() and not _is_allowlisted_public_file(relative):
+        historical_tool = history_commit in TOWER_COMMITS and relative.as_posix() == HISTORICAL_TOWER_TOOL
+        if path.is_file() and not historical_tool and not _is_allowlisted_public_file(relative):
             raise PublicSnapshotError(
                 f"public snapshot contains a file outside the public allowlist: {relative.as_posix()}"
             )
@@ -913,6 +1021,7 @@ def _validate_snapshot(output: Path) -> dict[str, int]:
             project_path_predicate=lambda _relative: True,
             allowed_emails=PUBLIC_IDENTITY_EMAILS,
             allow_arena_engine_config=False,
+            reviewed_source_history=reviewed_source_history and history_commit is not None,
         )
     except PrivacyGateError as error:
         raise PublicSnapshotError(str(error)) from error
@@ -957,6 +1066,30 @@ def _git_common_dir(repository: Path, *, env: dict[str, str]) -> Path:
     if not value.is_absolute():
         value = repository / value
     return value.resolve()
+
+
+def _verify_message_identifiers(commit: str, raw_commit: bytes) -> None:
+    body = raw_commit.partition(b"\n\n")[2]
+    identifiers = INTERNAL_TASK_IDENTIFIER_PATTERN.findall(body)
+    if not identifiers:
+        return
+    header = f"commit {len(raw_commit)}\0".encode("ascii")
+    if (
+        commit != published.REVIEWED_LEGACY_NOTE
+        or len(identifiers) != 2
+        or hashlib.sha1(header + raw_commit).hexdigest() != commit
+    ):
+        raise PublicSnapshotError("public history contains an internal task identifier in a message")
+
+
+def _check_parent_dates(commit: str, parents: tuple[str, ...], day: str, verified_days: dict[str, str]) -> None:
+    # A reversed topological traversal may visit an older sibling immediately
+    # after a newer merge. Only actual parent edges constrain the commit day.
+    for parent in parents:
+        if parent not in verified_days:
+            raise PublicSnapshotError(f"public history parent was not verified before its child: {commit}")
+        if day < verified_days[parent]:
+            raise PublicSnapshotError(f"public history commit dates are not monotonic: {commit}")
 
 
 def _validate_public_history(
@@ -1038,7 +1171,7 @@ def _validate_public_history(
         if len(fields) == 1:
             roots += 1
         elif len(fields) != 2 and fields[0] not in PUBLIC_MERGES:
-            raise PublicSnapshotError("public parent history must be linear and contain no merge commits")
+            raise PublicSnapshotError("public parent history contains an unreviewed merge commit")
         commits.append(fields[0])
         parents_by_commit[fields[0]] = tuple(fields[1:])
     if roots != 1 or not commits or commits[-1] != parent_revision:
@@ -1054,10 +1187,16 @@ def _validate_public_history(
     except ValueError as error:
         raise PublicSnapshotError(str(error)) from error
 
+    # Only immutable ancestors of known public objects may use historical
+    # SDK spellings. A later child that reintroduces one is checked normally.
+    reviewed = set(published.INTERFACE_TRANSITIONS) | published.LATER_TAG_TARGETS | public_pr
+    for key in reversed(commits):
+        if key in reviewed:
+            reviewed.update(parents_by_commit[key])
     history_root = temporary / "verified-public-history"
     history_root.mkdir()
     seen_versions: set[str] = set()
-    previous_commit_date: str | None = None
+    verified_days: dict[str, str] = {}
     previous_legacy_core: tuple[int, int, int] | None = None
     previous_legacy_date: int | None = None
     previous_legacy_revision: int | None = None
@@ -1074,7 +1213,9 @@ def _validate_public_history(
         approved_pr_commit = commit in public_pr
         if len(metadata) != 4 or (not approved_pr_commit and metadata[0] not in PUBLIC_HISTORY_IDENTITIES):
             raise PublicSnapshotError(f"public history commit identity is not fixed: {commit}")
-        public_version = _release_version_from_message(metadata[1], commit=commit)
+        transition = published.INTERFACE_TRANSITIONS.get(commit)
+        known_timestamp = transition is not None or commit == published.LOCAL_TIMESTAMP_FIX
+        public_version = transition or _release_version_from_message(metadata[1], commit=commit)
         source_update = public_version is None
         if source_update:
             if commit not in PUBLIC_MERGES:
@@ -1092,7 +1233,7 @@ def _validate_public_history(
             )
         legacy_match = LEGACY_PUBLIC_VERSION_PATTERN.fullmatch(public_version)
         if source_update:
-            date = metadata[3][:10] if approved_pr_commit else metadata[2].removesuffix("T00:00:00Z")
+            date = metadata[3][:10] if approved_pr_commit or known_timestamp else metadata[2].removesuffix("T00:00:00Z")
             expected_date = _release_commit_date(date)
             expected_message = None
         elif legacy_match is not None:
@@ -1151,18 +1292,14 @@ def _validate_public_history(
                     f"public history independent GKH versions are not monotonic: {public_version}"
                 )
             previous_project_version = project_version
-            if metadata[2] != metadata[3]:
+            if not transition and metadata[2] != metadata[3]:
                 raise PublicSnapshotError(f"public history commit date is inconsistent: {commit}")
-            expected_date = _release_commit_date(metadata[2].removesuffix("T00:00:00Z"))
+            expected_date = _release_commit_date(metadata[3][:10] if transition else metadata[2].removesuffix("T00:00:00Z"))
             expected_message = f"{metadata[1]}\n"
-        if not approved_pr_commit and metadata[2:] != [expected_date, expected_date]:
+        if not (approved_pr_commit or known_timestamp) and metadata[2:] != [expected_date, expected_date]:
             raise PublicSnapshotError(f"public history commit date is inconsistent: {commit}")
-        if previous_commit_date is not None and expected_date < previous_commit_date:
-            raise PublicSnapshotError(
-                f"public history commit dates are not monotonic: {commit}"
-            )
+        _check_parent_dates(commit, parents_by_commit[commit], expected_date, verified_days)
         seen_versions.add(public_version)
-        previous_commit_date = expected_date
         raw_commit = _run_bytes(("git", "cat-file", "commit", commit), cwd=parent_root, env=env)
         try:
             raw_headers, raw_message = raw_commit.split(b"\n\n", 1)
@@ -1180,13 +1317,13 @@ def _validate_public_history(
             raise PublicSnapshotError(
                 f"public history commit contains unsupported headers or a signature: {commit}"
             )
-        if source_update:
+        if source_update or transition:
             message = decoded_message.removesuffix("\n")
-            if commit not in PUBLIC_MERGES:
+            if source_update and commit not in PUBLIC_MERGES:
                 _validate_source_commit_message(message)
             message_path = history_root / "commit-message.txt"
             message_path.write_text(message, encoding="utf-8")
-            _reject_internal_task_identifiers(history_root)
+            _verify_message_identifiers(commit, raw_commit)
             try:
                 validate_tree(
                     history_root,
@@ -1201,11 +1338,15 @@ def _validate_public_history(
 
         tree = history_root / f"{index:04d}-{commit}"
         listed_files: dict[str, str] = {}
+        listed_references: set[tuple[str, str]] = set()
         _materialize_git_tree(
             parent_root, commit, tree, env=env,
             verified_files=history_cache._files, listed_files=listed_files,
+            verified_references=history_cache._reference_trees, listed_references=listed_references,
         )
-        privacy = _validate_snapshot(tree)
+        privacy = _validate_snapshot(
+            tree, history_commit=commit, reviewed_source_history=commit in reviewed,
+        )
         interface_path = tree / "assets" / "interface.json"
         try:
             interface = json.loads(interface_path.read_text(encoding="utf-8"))
@@ -1223,7 +1364,12 @@ def _validate_public_history(
             if changelog != previous_changelog:
                 raise PublicSnapshotError("source update must preserve the published changelog")
             project = tomllib.loads((tree / "pyproject.toml").read_text(encoding="utf-8"))
-            if project.get("project", {}).get("version") != public_version.removeprefix("v"):
+            project_version = public_version.removeprefix("v")
+            if commit in published.EARLY_PROJECT_SOURCES:
+                if listed_files["pyproject.toml"] != published.EARLY_PROJECT_BLOB:
+                    raise PublicSnapshotError("historical project metadata differs from the published object")
+                project_version = "0.8.2"
+            if project.get("project", {}).get("version") != project_version:
                 raise PublicSnapshotError("source update must preserve the published project version")
             if _run(
                 ("git", "rev-parse", f"{commit}^{{tree}}"), cwd=parent_root, env=env
@@ -1238,10 +1384,12 @@ def _validate_public_history(
         # Only successful path-sensitive checks enter the batch cache. A new
         # path or changed blob is materialized and scanned before it is reused.
         history_cache._files.update(listed_files.items())
+        history_cache._reference_trees.update(listed_references)
         history_cache.files_scanned += privacy["files_scanned"]
         history_cache.bytes_scanned += privacy["bytes_scanned"]
         history_cache.file_checks_reused += len(listed_files) - privacy["files_scanned"]
         shutil.rmtree(tree)
+        verified_days[commit] = expected_date
         previous_public_version = public_version
         previous_changelog = changelog
     history_root.rmdir()
@@ -1376,6 +1524,14 @@ def build_public_snapshot(
                 _copy_file(exported, output, f"assets/data/{name}")
             for relative in PUBLIC_TEST_ALLOWLIST:
                 _copy_file(exported, output, relative)
+            parent_paths: set[str] = set()
+            if public_parent_root is not None and public_parent_revision is not None:
+                parent_paths = set(_run_bytes(
+                    ("git", "ls-tree", "-r", "--name-only", "-z", public_parent_revision),
+                    cwd=public_parent_root,
+                    env=release_git_environment,
+                ).decode("utf-8").split("\0"))
+            _retain_public_inputs(exported, output, parent_paths)
 
             public_readme = output / "tools" / "deployment" / "public" / "README.md"
             readme_text = public_readme.read_text(encoding="utf-8")
@@ -1391,15 +1547,24 @@ def build_public_snapshot(
             announcement_path.parent.mkdir(parents=True, exist_ok=True)
             if source_update:
                 assert public_parent_root is not None
-                parent_paths = set(_run_bytes(
-                    ("git", "ls-tree", "-r", "--name-only", "-z", public_parent_revision,
-                     "--", PUBLIC_ANNOUNCEMENT_PATH, LEGACY_CHANGELOG_PATH),
-                    cwd=public_parent_root,
-                    env=release_git_environment,
-                ).decode("utf-8").split("\0"))
                 parent_announcement = _published_announcement_path(parent_paths)
                 if parent_announcement is None:
                     raise PublicSnapshotError("public parent has no published announcement")
+                # Earlier public roots contain additional source notices. Do not
+                # replace them with an unchanged, shorter template on a code update.
+                for name in ("ASSET_PROVENANCE.md", "README.md", ".gitignore"):
+                    template = "tools/deployment/public/" + name.lstrip(".")
+                    if name not in parent_paths or template not in parent_paths:
+                        continue
+                    old_template = _run_bytes(
+                        ("git", "show", f"{public_parent_revision}:{template}"),
+                        cwd=public_parent_root, env=release_git_environment,
+                    )
+                    if old_template == (output / template).read_bytes():
+                        (output / name).write_bytes(_run_bytes(
+                            ("git", "show", f"{public_parent_revision}:{name}"),
+                            cwd=public_parent_root, env=release_git_environment,
+                        ))
                 announcement_path.write_bytes(_run_bytes(
                     ("git", "show", f"{public_parent_revision}:{parent_announcement}"),
                     cwd=public_parent_root,
@@ -1436,7 +1601,9 @@ def build_public_snapshot(
                 )
             interface["version"] = version
             interface["github"] = repository
-            interface_path.write_text(json.dumps(interface, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            rendered_interface = json.dumps(interface, ensure_ascii=False, indent=2) + "\n"
+            if not source_update or interface_path.read_text(encoding="utf-8") != rendered_interface:
+                interface_path.write_text(rendered_interface, encoding="utf-8")
             _rewrite_pyproject(output / "pyproject.toml", version=version, repository=repository)
 
             _validate_snapshot(output)

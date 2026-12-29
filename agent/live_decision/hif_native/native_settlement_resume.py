@@ -279,6 +279,49 @@ def decoded_dispatched_action(row, bundle=None):
         event_name = 'live_end_turn' if action.kind is ActionKind.END_TURN else 'live_upstream_card'
         events = [event for event in row.get('live_events', ())
             if event.get('event') == event_name]
+        if action.kind is ActionKind.PLAY_CARD:
+            journal = row['upstream_ui_journal']
+            inputs = journal['inputs']
+            confirms = [tap for tap in inputs if tap['phase'] == 'confirm']
+            if len(confirms) != 1:
+                raise ValueError('upstream card confirmation is not unique')
+            # A missed selection publishes its observation before the same
+            # transaction can confirm. Only an audited prefix of this exact
+            # card's taps can precede the final report (or a crash before it).
+            prefix = inputs[:-1]
+            if events and events[0].get('execution_submit_count') == 0:
+                if not prefix or inputs[-1]['phase'] != 'confirm':
+                    raise ValueError('upstream selection lacks a confirmed continuation')
+                previous = -1
+                for tap in prefix:
+                    index = tap.get('dispatch_index')
+                    if (tap.get('phase') != 'select' or type(index) is not int
+                            or not previous < index < confirms[0]['dispatch_index']
+                            or dispatches[index].get('kind', 'click') != 'click'
+                            or any(type(tap.get(key)) is not int or tap[key] != dispatches[index].get(key)
+                                   for key in ('x', 'y'))):
+                        raise ValueError('upstream selection differs from its audited dispatch')
+                    previous = index
+            while events and events[0].get('execution_submit_count') == 0:
+                earlier = events.pop(0)
+                ui = earlier.get('ui') or {}
+                observed = earlier.get('reobserved_battle') or {}
+                selection = ui.get('selection_retry') or {}
+                binding = journal.get('selection_retry') or {}
+                if (type(earlier['execution_submit_count']) is not int or earlier.get('end_turn_submit_count', 0)
+                        or earlier.get('accepted') is not False or earlier.get('executed') is not False
+                        or earlier.get('action') != journal['action']
+                        or (earlier.get('proposal') or {}).get('action', journal['action']) != journal['action']
+                        or any(ui.get(key) != journal[key] for key in ('kind', 'revision', 'action'))
+                        or observed.get('classification') not in ('unchanged', 'changed', 'unreadable')
+                        or observed.get('execution_submit_count', 0) or observed.get('executed', False)
+                        or selection.get('outcome') != 'observe_current_page'
+                        or any(selection.get(key) != binding.get(key) for key in ('bound_boxes', 'bound_index'))
+                        or ui.get('inputs') != prefix):
+                    raise ValueError('upstream selection observation differs from confirmed card')
+            if events and (type(events[0].get('execution_submit_count')) is not int
+                           or events[0]['execution_submit_count'] != 1):
+                raise ValueError('upstream card report lacks one actual submission')
         if len(events) > 1:
             raise ValueError('upstream UI has more than one action report')
         # A crash can precede final publication. The actual dispatch above is
@@ -308,19 +351,26 @@ def decoded_dispatched_action(row, bundle=None):
     action = GameAction(**raw)
     action.validate()
 
-    def dispatched_click(x, y, endpoints):
+    def dispatched_click(step, previous):
+        from ..live_core.receipts import verify_hif_click
+
+        x, y, width, height = step['box']
+        endpoints = step.get('endpoints')
         _verified_endpoints(endpoints, game_pid)
-        matches = [index for index, entry in enumerate(dispatches) if entry.get('kind') != 'swipe'
-                   and (entry.get('x'), entry.get('y')) == (x, y)
+        matches = [index for index, entry in enumerate(dispatches) if index > previous and entry.get('kind') != 'swipe'
+                   and ('dispatch_index' not in step or step['dispatch_index'] == index)
+                   and (entry.get('x'), entry.get('y')) == (x + width // 2, y + height // 2)
                    # The controller audit retains size tuples in memory;
                    # logger events already crossed JSON and contain lists.
                    # Compare the exact persisted shape, retaining every value.
                    and same_endpoint_observation(entry['endpoints'], endpoints, game_pid)]
-        if len(matches) != 1:
+        if not matches or step['phase'] == 'use' and len(matches) != 1:
             raise ValueError('joint confirmation has no unique audited input')
-        return matches
+        verify_hif_click(step, row, matches[0], 'drink_' + step['phase'])
+        return matches[0]
 
     if action.kind is ActionKind.USE_DRINK:
+        from ..drink_panel import physical_drink_slot
         from ..opening_observer import valid_opening_frame_ids
 
         transactions = event.get('transactions', ())
@@ -332,7 +382,8 @@ def decoded_dispatched_action(row, bundle=None):
         used = used[0]
         name_frames = used.get('page_frame_ids', ())
         before_frames = used.get('before_frame_ids', ())
-        if (used.get('slot') != action.source_slot or used.get('input_may_have_been_dispatched') is not True
+        if (type(action.source_slot) is not int or type(used.get('slot')) is not int
+                or used.get('slot') != action.source_slot or used.get('input_may_have_been_dispatched') is not True
                 or used.get('strategy_state_bound') is not True or used.get('calibration_only') is not False
                 or used.get('use_control_geometry') != 'miyu_action_box'
                 or not valid_opening_frame_ids(before_frames) or len(before_frames) != 1
@@ -344,24 +395,28 @@ def decoded_dispatched_action(row, bundle=None):
                 or observation.get('available') is not True or type(observation.get('confidence')) not in (int, float)
                 or not 0 <= observation['confidence'] <= 1):
             raise ValueError('native drink identity or availability is unverified')
-        confirmations = [item for item in used.get('inputs', ()) if item.get('phase') == 'use']
-        if len(confirmations) != 1 or any(step.get('phase') == 'use_retry' for step in used['inputs']):
+        steps = used.get('inputs', ())
+        if [step.get('phase') for step in steps] not in (['open', 'use'], ['open', 'open_retry', 'use']):
             raise ValueError('native drink confirmation is not unique')
-        confirmation = confirmations[0]
+        confirmation = steps[-1]
         box = confirmation.get('box', ())
         def valid_box(value):
             return (isinstance(value, (tuple, list)) and len(value) == 4
                 and all(type(v) is int for v in value) and min(value[2:]) > 0)
-        if not valid_box(box):
+        if not all(valid_box(step.get('box')) for step in steps):
             raise ValueError('native drink confirmation geometry is unverified')
+        if any(physical_drink_slot(step['box']) != action.source_slot for step in steps[:-1]):
+            raise ValueError('native drink opening differs from its physical slot')
         fresh = used.get('use_preinput_observation') or {}
         if ((row.get('formal_params') or {}).get('hif_policy_profile') not in
                 FORMAL_PROFILES
+                or 'job_id' in confirmation and fresh.get('name') != observation['name']
                 or not valid_box(fresh.get('use_box')) or tuple(fresh['use_box']) != tuple(box)
                 or not isinstance(used.get('use_preinput_frame_id'), str) or not used['use_preinput_frame_id']):
             raise ValueError('native drink confirmation differs from its observed current button')
-        x, y, width, height = box
-        dispatched_click(x + width // 2, y + height // 2, confirmation.get('endpoints'))
+        previous = -1
+        for step in steps:
+            previous = dispatched_click(step, previous)
     else:
         raise ValueError('native source action is unsupported')
     return action, event
@@ -874,8 +929,10 @@ def replay_pending_submission(runtime, row, module, bundle, baseline, *, invento
             use = next(step for transaction in submitted['transactions'] if transaction.get('use_submitted') is True
                        for step in transaction['inputs'] if step['phase'] == 'use')
             x, y, w, h = use['box']
-            origin_index = next(i for i, item in enumerate(row['native_input_dispatches'])
-                if item.get('kind') != 'swipe' and (item.get('x'), item.get('y')) == (x + w//2, y + h//2))
+            origin_index = use.get('dispatch_index')
+            if origin_index is None:
+                origin_index = next(i for i, item in enumerate(row['native_input_dispatches'])
+                    if item.get('kind') != 'swipe' and (item.get('x'), item.get('y')) == (x + w//2, y + h//2))
         return bundle, replay_confirmed_hif_hold(policy, row, origin_dispatch_index=origin_index), baseline, row
     witness = None
     if observed_state is not None and inventory_expected is None:

@@ -1,0 +1,18 @@
+--- a/src/exam.rs
++++ b/src/exam.rs
+@@ -1732,10 +1732,14 @@ impl Exam {
+-    pub fn use_pool(&mut self, card: CardId, _with_cost: bool) {
++    pub fn use_pool(&mut self, card: CardId, with_cost: bool) {
+         if self.zone_of(card).is_none() {
+             return;
+         }
+         self.remove_card(card);
+         self.hand.push(card);
+         let actions = self.remaining_actions;
+         self.remaining_actions += 1;
++        // Only waive the selected card's declared cost. play() drains the
++        // command queue recursively, so each UsePool owns its own decision.
++        let outer_skip = std::mem::replace(&mut self.skip_cost, !with_cost);
+         self.play(card);
++        self.skip_cost = outer_skip;
+         self.remaining_actions = actions;

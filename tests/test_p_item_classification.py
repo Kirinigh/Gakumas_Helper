@@ -142,12 +142,24 @@ def test_missing_arena_reference_rejected(fixture_inputs):
 def test_complete_artifact():
     index = BUILDER.read(ROOT / "assets/data/p_item_classification.json")
     items = {r["business_id"]: r for r in index["items"]}
-    assert list(items) == [*range(1, 524), *range(526, 540)]
-    assert index["counts"]["kind"] == dict(p_idol=347, support_inheritable=50, support_non_inheritable=92, other=48)
-    assert index["official_unmapped_business_ids"] == [*range(431, 440), *range(532, 540)]
+    assert list(items) == [*range(1, 524), *range(526, 540), *range(696, 724)]
+    assert index["counts"]["kind"] == dict(p_idol=347, support_inheritable=50, support_non_inheritable=92, other=76)
+    assert index["official_unmapped_business_ids"] == [*range(431, 440), 532, 533, 538, 539]
     assert index["status"] == "USER_AUTHORIZED_TEMPORARY_MISSING_REFERENCES"
-    assert index["temporary_missing_references"]["business_ids"] == list(range(532, 540))
+    assert index["temporary_missing_references"]["business_ids"] == [532, 533, 538, 539]
     assert index["temporary_missing_references"]["reference_enabled"] is False
+    assert index["sources"]["tops_event_only"]["business_ids"] == list(range(696, 724))
+    assert set(index["gallery_coverage"]["without_reference_business_ids"]) == {i for i, r in items.items() if not r["reference_available"]}
+    assert items[700]["source"]["official"]["id"] == "pitem_01-1-097-refine"
+    for bid in range(696, 724):
+        item = items[bid]
+        source = item["source"]
+        native = source["official"]
+        assert (item["kind"], item["upgraded"], item["paired_business_id"], item["reference_available"]) == ("other", False, None, False)
+        assert source["catalog_source_type"] == "tops" and "temporary_missing_reference" not in source
+        assert native["name"] == item["name"] and native["libraryHidden"] is True and native["isRefine"] is True
+        stage = bid not in {698, 699, *range(709, 715)}
+        assert native["isExamEffect"] is stage and source["catalog_mode"] == ("stage" if stage else "produce")
     for normal, name, owner in (
         (532, "踏み出した輝き", 172),
         (534, "燃え上がる輝き", 173),
@@ -159,10 +171,23 @@ def test_complete_artifact():
             assert item["name"] == name + ("+" if bid != normal else "")
             assert item["upgraded"] is (bid != normal)
             assert item["paired_business_id"] == partner
-            assert item["reference_available"] is False
             assert item["source"]["catalog_p_idol_id"] == owner
-            assert item["source"]["official"] is None
-            assert item["source"]["temporary_missing_reference"]["reference_enabled"] is False
+            if normal in (534, 536):
+                assert item["reference_available"] is True
+                official = item["source"]["official"]
+                prefix, asset, native_owner = {
+                    534: ("01", "335", "i_card-hume-3-020"),
+                    536: ("02", "331", "i_card-fktn-3-018"),
+                }[normal]
+                assert official["id"] == f"pitem_{prefix}-3-{asset}-{bid - normal}"
+                assert official["assetId"] == f"img_general_pitem_3-{asset}"
+                assert official["originIdolCardId"] == native_owner
+                assert official["isUpgraded"] is item["upgraded"] and official["isExamEffect"] is True
+                assert "temporary_missing_reference" not in item["source"]
+            else:
+                assert item["reference_available"] is False
+                assert item["source"]["official"] is None
+                assert item["source"]["temporary_missing_reference"]["reference_enabled"] is False
             if owner in (174, 175):
                 assert (item["plan"], item["kind"], item["source"]["catalog_mode"]) == ("logic", "p_idol", "stage")
     for normal, family, owner, native_owner in (
@@ -195,7 +220,7 @@ def test_complete_artifact():
         for value, ids in groups.items():
             assert ids == [i for i, r in items.items() if r[facet] == value]
             assert len(ids) == index["counts"][facet][value]
-    assert sum(r["reference_available"] for r in items.values()) == 466
+    assert sum(r["reference_available"] for r in items.values()) == 470
     assert sum(r["upgraded"] for r in items.values()) == 172
     for r in items.values():
         if r["paired_business_id"] is not None:
@@ -339,7 +364,7 @@ def test_exact_combination_filters():
     index = BUILDER.read(ROOT / "assets/data/p_item_classification.json")
     expected = [r["business_id"] for r in index["items"] if r["plan"] in {"free", "logic"} and r["kind"] == "support_inheritable"]
     assert BUILDER.select_ids(index, plan=["free", "logic"], kind="support_inheritable") == expected
-    assert BUILDER.select_ids(index) == [*range(1, 524), *range(526, 540)]
+    assert BUILDER.select_ids(index) == [*range(1, 524), *range(526, 540), *range(696, 724)]
     assert 511 in BUILDER.select_ids(index, plan="sense", kind="support_non_inheritable")
     assert 511 not in BUILDER.select_ids(index, kind="support_inheritable")
     assert {516, 517} <= set(BUILDER.select_ids(index, plan="sense", kind="support_non_inheritable"))

@@ -4,7 +4,7 @@ from copy import deepcopy
 from collections import Counter
 from dataclasses import dataclass
 
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.production import contracts
 
 
 def _form(card):
@@ -13,8 +13,6 @@ def _form(card):
 
 def hand_badge(battle, request, slot):
     """Read presence only. The branch and its level must come from the deck receipts."""
-    import cv2
-
     screen = battle.live_screen
     hud = screen.observation
     boxes = screen.boxes
@@ -23,10 +21,20 @@ def hand_badge(battle, request, slot):
     if (battle.frame_id != hud.frame_id or not 0 <= slot < len(boxes) or len(boxes) != len(hud.hand)
             or cards.get(instances.get(slot)) != hud.hand[slot]):
         return None
+    return hand_badge_at(battle.image, boxes, slot)
+
+
+def hand_badge_at(image, boxes, slot):
+    """Read the mark on one exposed physical hand slot, without assuming an instance."""
+    import cv2
+
+    if image is None or type(slot) is not int or not 0 <= slot < len(boxes):
+        return None
     x, y, width, height = boxes[slot]
-    deck = hiro_module('vision.deck')
-    cell = battle.image[y:y + height, x:x + width]
-    if (cell.shape[:2] != (height, width) or min(width, height) <= 0
+    from agent.production.vision import deck
+
+    cell = image[y:y + height, x:x + width]
+    if (min(x, y) < 0 or cell.shape[:2] != (height, width) or min(width, height) <= 0
             or any(left < x + width * deck.CUSTOM_BOX[3] for left, *_ in boxes[slot + 1:])):
         return None
     # Hiro's thumbnail reader indexes both axes by the crop's height.
@@ -101,7 +109,6 @@ def _reconcile_produce(session, rows, resolved=()):
     if ('produce.deck' in state.pending_review and not _story_pending(state)
             or Counter(map(_form, old)) != Counter(map(_form, rows))):
         return None
-    contracts = hiro_module('contracts')
     seq = session.trace.next_seq()
     args = dict(deck=old, deck_size=len(rows), source='exam_zones')
     if resolved:
@@ -150,7 +157,8 @@ def _resolve_zone_upgrades(page, state, tracker):
         if grade is None and len({up for (key, up, badge), n in remaining.items()
                                  if n and cid == key and badge == custom}) != 1:
             return None
-    deck = hiro_module('vision.deck')
+    from agent.production.vision import deck
+
     raw = dict(cards=cards, deck_size=len(cards), **deck._finish(cards, len(cards), []))
     filled = deck.fill_vague_upgrades(raw, list(prior))
     if not filled or Counter(map(_form, filled['deck'])) != known:
@@ -192,10 +200,11 @@ class OpeningReview:
                 pool[key] -= 1
             else:
                 pending.append((slot, key))
-        find = hiro_module('bench_bridge.screen').ScreenTracker._find
+        from agent.production.bench_bridge.screen import ScreenTracker
+
         bases = {}
         for slot, key in pending:
-            base = find(pool, key)
+            base = ScreenTracker._find(pool, key)
             if (base is None or base[1] >= key[1] or slot not in getattr(frame, 'explicit_upgrade_slots', ())
                     or slot in getattr(frame, 'estimated_upgrade_slots', ())):
                 return None
@@ -237,31 +246,27 @@ def opening_review(battle):
 
     from .chinai77 import current_campaign
     from .hiro_product import _review_hif_deck
-    from .hiro_cultivation import _replace
 
     advisor = current_campaign()
     if advisor is None or getattr(battle, 'recovered_position', None) is not None:
         return None
     state = battle.session.state
-    # A verified daily deck does not certify the current combat zones, the
-    # opening hand or its temporary support upgrades. Only OpeningReview.apply
-    # binds those observations to a complete native deck for the strict package.
+    # The daily ledger does not establish the physical hand or temporary
+    # support upgrades for a new Rule 91 exam.
     package = getattr(advisor, 'package_mode', False) is True
-    if (not package
-            and not {'produce.deck', 'produce.deck_size'}.intersection(state.pending_review)
+    if (not package and not {'produce.deck', 'produce.deck_size'}.intersection(state.pending_review)
             and state.field_status.get('produce.deck') == 'verified' and advisor.opening is None):
         return None
     if (getattr(battle, 'opening_panel', None) or {}).get('current_turn') not in (None, 1):
         return None
-    device = hiro_module('devices.active').device
+    from agent.production.vision import deck
+    from agent.production.devices.active import device
+
     plan = f'ProducePlanType_Plan{PLAN_CODES[battle.loadout.idol.plan.value] - 1}'
-    deck = hiro_module('vision.deck')
-    # Package review is required on every fresh exam. Do not implicitly opt
-    # the user into Hiro's optional, separate archive of raw deck screenshots.
     capture_dir = None if package else battle.session.trace.dir / 'exam-deck'
-    with _replace(deck, 'read_card_grid', _badge_grid(battle, advisor.tracker, deck)):
+    with deck.readers(grid=_badge_grid(battle, advisor.tracker, deck)):
         review = _review_hif_deck(capture_dir, plan, shoot=device.screenshot,
-                                  click=device.click, swipe=device.swipe, verify_zones=package)
+                                  click=device.click, swipe=device.swipe)
     if review['opened'] and not review['closed']:
         raise ValueError('Hiro did not confirm closing the HIF deck panel')
     page = review.get('page') or {}
@@ -292,8 +297,8 @@ def opening_review(battle):
                         problems=review['problems'], unread=unread))
         return None
     if package:
-        # Deck size alone cannot attest a physical deal. The public merged
-        # zones and their counters must agree, including empty off-hand zones.
+        # The native opening can represent only the actual hand and a bag
+        # of remaining cards. Keep duplicates and distinguish unknown badges.
         observed = [card for group in zones.values() for card in group['cards']]
         if (not review['opened'] or not review['closed'] or not {'hand', 'deck', 'grave'} <= zones.keys()
                 or len(cards) != page.get('total_cards')

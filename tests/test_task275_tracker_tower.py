@@ -1,12 +1,14 @@
 """Shadow Tower evidence uses only the formation and already available rules."""
 
 import sys
+import json
+import subprocess
 from copy import deepcopy
 from types import SimpleNamespace as NS
 
 import pytest
 
-from agent.exam_tracker import tower
+from agent.exam_tracker import tower, worker
 from agent.exam_tracker.evidence import Exam, Replay
 
 
@@ -124,6 +126,45 @@ def test_prepare_reuses_checked_setup_and_preserves_branches(monkeypatch):
     setup["opening"]["deck"].reverse()
     with pytest.raises(ValueError, match="order changed"):
         tower.prepare(doc)
+
+
+@pytest.mark.parametrize("reject", [True, False])
+def test_worker_prepares_only_the_document_in_a_separate_interpreter_once_per_attempt(monkeypatch, tmp_path, reject):
+    args = _opening()
+    view = args[3]
+    view["exam"].update(plan=2, step=None)
+    view.update(grave=[], lost=[], hold=[], legal=[["end"]])
+    opening = tower.capture(*args)
+    exam = Exam("run", "17", "attempt", "tower")
+    prefix = worker.Prefix(exam, Replay(exam, view), opening, (2,), (), (), {}, None, None)
+    setup = dict(opening={"deck": []}, order=[2, 1, 3], counts=[3, 3, 3])
+    calls = []
+
+    def prepare_once(cmd, **kwargs):
+        assert cmd[0] == sys.executable and cmd[-1].endswith("tower.py")
+        assert "-I" in cmd and "-B" in cmd
+        assert json.loads(kwargs["input"]) == opening["document"]
+        calls.append(cmd)
+        if reject:
+            raise subprocess.CalledProcessError(1, cmd)
+        return NS(stdout=json.dumps(setup).encode())
+
+    def inspect(binary, master, request, **kwargs):
+        assert request["mode"] == ("observe" if reject else "verify")
+        assert request["loadout"] == ({} if reject else setup)
+        return {"status": "public" if reject else "ambiguous"}
+
+    asset = tmp_path / "asset"
+    asset.touch()
+    monkeypatch.setattr(worker, "_assets", lambda _: (asset, asset))
+    monkeypatch.setattr(tower, "prepare", lambda _: pytest.fail("must not use the host SQLite connection"))
+    monkeypatch.setattr(tower.subprocess, "run", prepare_once)
+    monkeypatch.setattr(worker, "track", inspect)
+    survey = worker.Worker()
+    for _ in range(2):
+        result = survey.evaluate(prefix)
+        assert result.get("verification_issue") == ("tower_setup_unavailable" if reject else None)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("uinet", [False, True])

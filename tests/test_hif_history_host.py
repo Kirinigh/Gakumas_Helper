@@ -1,11 +1,13 @@
-"""Hiro page fields through the real host and back, without a device or a model."""
+"""First-day formation, native session and menu receipts, without a device or a model."""
 
 from types import SimpleNamespace
 
 import pytest
+from test_hif_initial_item import start_segment
 
+from agent.production import contracts as ctl
 from agent.route.chinai77 import IDOL, PROFILE, prepare
-from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root
+from agent.production.brain.deciders import _invalid_decision
 
 
 class LocalMenu:
@@ -26,10 +28,11 @@ class LocalMenu:
         pass
 
 
-@pytest.mark.parametrize("idol, invalid, unique", [(IDOL, False, 1), (IDOL, True, 1), ("i_card-hrnm-3-017", False, 2)])
-def test_first_day_host_maps_original_slot_and_records_execution(monkeypatch, idol, invalid, unique):
-    if not (hiro_runtime_root() / "src/hiro/exec/exam.py").is_file():
-        pytest.skip("requires the optional offline Hiro catalogue and Python runtime")
+@pytest.mark.parametrize("idol, invalid, unique, rank, late", [
+    (IDOL, False, 1, 1, False), (IDOL, True, 1, 1, False), ("i_card-hrnm-3-017", False, 2, 1, False),
+    (IDOL, False, 1, 2, False), (IDOL, False, 1, 2, True),
+])
+def test_first_day_host_maps_original_slot_and_records_execution(tmp_path, monkeypatch, idol, invalid, unique, rank, late):
     from agent.route import hif_package
     from agent.route.chinai77_strict import ChinaiAcceptanceError
 
@@ -39,11 +42,10 @@ def test_first_day_host_maps_original_slot_and_records_execution(monkeypatch, id
                           exam="public91-v1", master="fixture", open_exam=lambda: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(hif_package, "load_package", lambda *_: pkg)
     settings = dict(chinai_menu="package", chinai_opening="package", hif_package_id="test",
-                    chinai_level_limit_rank=6, chinai_potential_rank=1, chinai_dearness_level=37,
+                    chinai_level_limit_rank=6, chinai_potential_rank="" if late else rank, chinai_dearness_level=37,
                     chinai_panel_04=5, chinai_panel_06=0)
     host = prepare(full=True, idol=idol, qualifier=PROFILE, finals=PROFILE, settings=settings)
     report = dict(trace_run="one", idol=idol, exam_policies={"qualify": PROFILE, "main": PROFILE})
-    ctl = hiro_module("contracts")
     state = ctl.GameState(mode="produce", seq=1, produce=dict(
         mode="produce-007", step=1, stamina=40, max_stamina=40, produce_point=230, star=30,
         params=dict(Vo=275, Da=355, Vi=255), growth_permil=dict(Vo=1230, Da=1603, Vi=1484),
@@ -54,18 +56,26 @@ def test_first_day_host_maps_original_slot_and_records_execution(monkeypatch, id
     state.page_fields = dict(complete=True, options=[dict(option="special_guidance"), dict(option="rest"),
                                                     dict(option="shop", disabled=True), dict(option="gift")])
     team = [("3-0030", 60), ("3-0069", 55), ("2-0007", 50), ("3-0070", 55), ("3-0099", 40), ("3-0064", 60)]
-    form = dict(idol=dict(id=idol, level_limit_rank=6, potential_rank=1),
+    form = dict(idol=dict(id=idol, level_limit_rank=6, potential_rank=rank),
                 account=dict(dearness_level=37, growth_panel=host.account["growth_panel"]),
                 supports=[dict(id="s_card-" + c, level=n, rental=i == 5) for i, (c, n) in enumerate(team)],
                 memories=[])
     try:
         with host.bind(report, None, lambda: None):
-            host.begin_segment("qualify")
-            host.policy.confirm_formation(form)
+            session = start_segment(tmp_path, idol, "qualify", host)
+            if late:
+                host.tracker.update(**host.tracker.visible_account([f"才能開花{rank}"]))
+            host.formation["verify"] = lambda: host.policy.confirm_formation(form)
+            host.verify_formation()
+            # Keep the actual initialization and source when the first menu becomes visible.
+            state.produce = {**session.state.produce, **state.produce}
+            state.sources = session.state.sources.copy()
+            session.state = state
+            assert state.produce["items"] == [host.tracker.own_item(rank)]
 
             def decide():
                 return host.produce_decide(state.page.name, state, None, {}, context=None,
-                                           invalid=hiro_module("brain.deciders")._invalid_decision, mode="hif", idol=idol)
+                                           invalid=_invalid_decision, mode="hif", idol=idol)
 
             if invalid:
                 with pytest.raises(ChinaiAcceptanceError, match="ACTION_SELECT"):
@@ -82,6 +92,8 @@ def test_first_day_host_maps_original_slot_and_records_execution(monkeypatch, id
             assert request["row"]["state"]["auditions"] == {}
             view = request["row"]["state"]
             assert view["idol"] == idol and view["wappen"] == 0
+            own = {host.tracker.own_item(0), host.tracker.own_item(2)}
+            assert [item["id"] for item in view["items"] if item["id"] in own] == [host.tracker.own_item(rank)]
             assert len(view["deck"]) == len(host.tracker.initial_deck) + unique
             assert all(card["up"] == 1 for card in view["deck"][-unique:])
             assert request["start"]["formation"] == form

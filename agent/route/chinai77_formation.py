@@ -1,7 +1,6 @@
-"""Collect formation facts from the existing Hiro selection and inventory reads."""
+"""Collect formation facts from the current Maa selection and inventory reads."""
 from __future__ import annotations
 
-import re
 import inspect
 from pathlib import Path
 from functools import cached_property
@@ -12,47 +11,23 @@ from dataclasses import dataclass
 from agent.live_decision.hiro_runtime import hiro_module
 
 
-@contextmanager
-def match_memory_banners():
-    """Keep Hiro's numeric sibling check, excluding a double-read of the HIF badge."""
-    from agent.route.hiro_cultivation import _replace
-
-    writer = hiro_module('produce.formation_writer')
-    read = writer._abilities_text
-
-    def text(key):
-        return re.sub(r'H\.I\.F[A-Za-z0-9]*(?=H\.I\.F専用重複発動不可)', '', read(key))
-
-    with _replace(writer, '_abilities_text', text):
-        yield
-
-
 def observe_picker(picker, advisor):
     """Use the two images already read by Picker.read_selected, without extra swipes or OCR."""
-    from agent.route.hiro_cultivation import _replace
+    from agent.production.vision import memory as vision
+    from agent.production.produce.memory_picker import entry_key
 
-    vision = hiro_module('vision.memory')
-    entry_key = hiro_module('produce.memory_picker').entry_key
-    read, flip = picker.read_selected, picker.to_page
-
-    def selected():
+    def selected(item, front, _front_boxes, reverse, boxes):
         extra = {}
-
-        def observe(page, **kw):
-            img, boxes = flip(page, **kw)
-            try:
-                if page == 1:
-                    extra['customized'] = vision._customized(img)
-                else:
-                    details = vision.read_ability_page(img, [(text, box) for text, _, box in boxes])
-                    if details['ability']:
-                        extra.update(ability=details['ability'], ability_truncated=details['ability_truncated'])
-            except Exception as error:
-                advisor.issue('memory page', error)
-            return img, boxes
-
-        with _replace(picker, 'to_page', observe):
-            item = read()
+        try:
+            extra['customized'] = vision._customized(front)
+        except Exception as error:
+            advisor.issue('memory page', error)
+        try:
+            details = vision.read_ability_page(reverse, [(text, box) for text, _, box in boxes])
+            if details['ability']:
+                extra.update(ability=details['ability'], ability_truncated=details['ability_truncated'])
+        except Exception as error:
+            advisor.issue('memory page', error)
         if item.get('card') and extra:
             # Preserve the upstream inventory/selection key. A fresh selection
             # can supply the missing badge of an older cached inventory.
@@ -63,9 +38,8 @@ def observe_picker(picker, advisor):
             else:
                 seen[key] = extra
             item.update(extra)
-        return item
 
-    picker.read_selected = selected
+    picker.observe_memory = selected
     return picker
 
 
@@ -350,7 +324,8 @@ def selected_memories(plan, inventory, advisor=None):
     entries = inventory.get('entries', ()) if isinstance(inventory, dict) else inventory
     by_key = {}
     if entries:
-        key_for = hiro_module('produce.memory_picker').entry_key
+        from agent.production.produce.memory_picker import entry_key as key_for
+
         for item in entries:
             if item.get('card') and isinstance(item.get('stats'), dict):
                 by_key.setdefault(key_for(item), []).append(item)
@@ -455,9 +430,11 @@ def _team(support, actual, borrowed, *, detailed=False):
 
 
 def _manual_inventory(advisor, entries, seen, icons):
+    from agent.production.produce.memory_picker import entry_key
+
     from .chinai77_roster import manual_plan
 
-    manual = manual_plan(entries, seen, icons, hiro_module('produce.memory_picker').entry_key)
+    manual = manual_plan(entries, seen, icons, entry_key)
     return selected_memories(manual, entries, advisor)
 
 
@@ -494,48 +471,52 @@ def _inspect_saved_set(rt, advisor, icons, set_no):
 
 @contextmanager
 def watch_formation(advisor, plan, *, rt=None):
-    """Observe Step 2/3 and inspect missing saved-set evidence before leaving Step 3."""
-    from agent.route.hiro_cultivation import _replace
+    """Observe the active formation and verify the saved set before leaving Step 3."""
+    from agent.production.vision import ocr
+    from agent.production.vision import memory_icons as icons
+    from agent.production.vision import support_screens as screens
+    from agent.production.produce import rental
+    from agent.production.produce import formation_steps as steps
+    from agent.production.runtime import opening
 
-    steps = hiro_module('produce.formation_steps')
-    screens = hiro_module('vision.support_screens')
-    icons = hiro_module('vision.memory_icons')
-    rental = hiro_module('produce.rental')
-    opening = hiro_module('runtime.opening')
-    advance = opening._tap_next_once
-    check_support, read_support = steps.check_support, screens.read_support_formation
-    read_icons, confirm = icons.read_step3_icons, rental._tap_and_decide
     data = {}
     plan = plan or {}
     package = getattr(advisor, 'package_mode', False) is True
     full = getattr(advisor, 'hif8', False) is True or package
     preselect = package and not plan.get('memory') and 'preselect_set' in advisor.formation
     requested = advisor.formation.get('rental_request') if package else None
+    handlers = {}
     gate = None
     if requested is not None:
         from .hif_rental import RentalSession
 
         if not preselect or rt is None:
             raise ValueError('HIF 借卡：未能绑定此次支援编成，未启用自动替代。')
+
+        def read_support(image, *, boxes):
+            return screens.read_support_formation(image, boxes=boxes, notify=False)
+
         request, support_set = requested
         gate = RentalSession(request, rt, support_set, read_support, getattr(rt.raw_device, 'log', None))
+        handlers['rental_pick'] = gate.forbid_fallback
 
     if preselect:
         from .hif_preselect_memory import MemoryReadError, memory_guard, guard_step3_next
 
         set_no = advisor.formation['preselect_set']
-        check_memory = steps.check_memory_set
 
         def checked_memory(*args, **kwargs):
-            result = check_memory(*args, **kwargs)
-            # The next-button loop has a 20-second timeout. Inspect the slots
-            # before it begins, then recheck the actual frame used for Next.
+            result = steps.check_memory_set(*args, **kwargs)
+            # Read the details before the timed Next loop. That loop rechecks
+            # the selected slots on the frame actually used for dispatch.
             data.pop('confirmed_step3', None)
             with memory_guard(advisor):
                 if rt is None:
                     raise MemoryReadError('回忆核对缺少当前运行环境')
                 data['reference'], data['entries'] = _inspect_saved_set(rt, advisor, icons, set_no)
             return result
+
+        handlers['check_memory_set'] = checked_memory
 
     def verify():
         from .chinai77_roster import issued
@@ -566,18 +547,15 @@ def watch_formation(advisor, plan, *, rt=None):
         except (LookupError, TypeError, ValueError, OSError) as error:
             advisor.blocked('编成核对', error)
 
-    def formation(image, *args, **kw):
-        observed = read_support(image, *args, **kw)
-        if observed and observed.get('view') == 'step2':
-            data['support'] = observed
-        return observed
+    def formation(observed):
+        data['support'] = observed
 
     def checked(image, *args, **kw):
-        outcome = check_support(image, *args, **kw)
+        outcome = steps.check_support(image, *args, **kw)
         try:
             if 'support' not in data:
-                formation(image)
-            texts = hiro_module('vision.ocr').screen_texts(image)
+                screens.read_support_formation(image)
+            texts = ocr.screen_texts(image)
             observed = advisor.tracker.visible_account(texts)
             if full:
                 account = advisor.tracker.export_state()['account']
@@ -589,43 +567,41 @@ def watch_formation(advisor, plan, *, rt=None):
                 data['account_error'] = str(error)
             advisor.issue('formation', error)
         if gate is not None:
-            # Even an existing rental makes Hiro skip rental_pick. Check it here
-            # before either that branch or the Step 2 navigation loop can run.
+            # An enabled Next bypasses the ordinary rental picker.
             data['rental'] = gate.choose()
         return outcome
 
-    def selected(row, ctrl):
-        ok = confirm(row, ctrl)
-        if ok:
-            data['rental'] = row.get('card')
-        return ok
+    def selected(row):
+        data['rental'] = row.get('card')
 
     def next_once(rt, frame, indicator, match, step):
+        def advance():
+            return opening._tap_next_once(rt, frame, indicator, match, step)
+
         if gate is not None and step == 2:
-            sent = gate.advance(rt, frame, match, lambda: advance(rt, frame, indicator, match, step))
+            sent = gate.advance(rt, frame, match, advance)
         elif preselect and step == 3:
             with memory_guard(advisor):
-                if data.get('confirmed_step3'):
-                    return False
-                if hiro_module('runtime.nav').find(frame, indicator) is None:
+                if data.get('confirmed_step3') or opening.nav.find(frame, indicator) is None:
                     return False
                 if 'reference' not in data:
                     raise MemoryReadError('未读取第 3 步回忆详情')
                 with guard_step3_next(rt, frame, set_no, data['reference']) as receipt:
-                    sent = advance(rt, frame, indicator, match, step)
+                    sent = advance()
                 if bool(sent) != bool(receipt):
                     raise MemoryReadError('回忆页提交回执不一致，已停止。')
                 if sent:
                     data['memories'] = receipt
                     data['confirmed_step3'] = True
+                return sent
         else:
-            sent = advance(rt, frame, indicator, match, step)
+            sent = advance()
         if sent and step == 2:
             # check_support runs *before* the rental. The existing next-button
             # frame shows the selected team, even when the list row was partial.
             data['final_support'] = False
             try:
-                final = gate.final if gate is not None else read_support(frame.img)
+                final = gate.final if gate is not None else screens.read_support_formation(frame.img, notify=False)
                 if final and final.get('view') == 'step2':
                     if full:
                         data['support'] = final
@@ -641,39 +617,31 @@ def watch_formation(advisor, plan, *, rt=None):
                 pass  # The observed own slots and rental remain available.
         if full and not preselect and sent and step == 3:
             # Reuse the very frame on which the host verified the final Next button.
-            memories(frame.img, expect=(plan.get('memory') or {}).get('cards') or None)
-            data['confirmed_step3'] = True
+            icons.read_step3_icons(frame.img, expect=(plan.get('memory') or {}).get('cards') or None)
         return sent
 
-    def memories(*args, **kwargs):
-        result = read_icons(*args, **kwargs)
+    def memories(result):
         if not preselect:
             data['memories'] = result
-        return result
 
     with ExitStack() as scope:
-        if gate is not None:
-            scope.enter_context(_replace(steps, 'rental_pick', gate.forbid_fallback))
-        if preselect:
-            scope.enter_context(_replace(steps, 'check_memory_set', checked_memory))
         if full:
             advisor.formation['verify'] = verify
             scope.callback(advisor.formation.pop, 'verify', None)
+        reference_scorer = None
         if not package and (plan.get('support') or {}).get('method') == 'chinai77':
+            from agent.production.brain import support_select
+
             from .chinai77_lineup import prefer_rental
 
-            select = hiro_module('brain.support_select')
-            original = select.rental_scorer
-
             def reference_scorer(own, main, plan, *, any_attr):
-                return prefer_rental(original(own, main, plan, any_attr=True))
+                return prefer_rental(support_select.rental_scorer(own, main, plan, any_attr=True))
 
-            scope.enter_context(_replace(select, 'rental_scorer', reference_scorer))
-        scope.enter_context(_replace(screens, 'read_support_formation', formation))
-        scope.enter_context(_replace(steps, 'check_support', checked))
-        scope.enter_context(_replace(icons, 'read_step3_icons', memories))
-        scope.enter_context(_replace(rental, '_tap_and_decide', gate.forbid_fallback if gate is not None else selected))
-        scope.enter_context(_replace(opening, '_tap_next_once', next_once))
+        scope.enter_context(screens.observe_formation(formation))
+        scope.enter_context(steps.bind(check_support=checked, rental_scorer=reference_scorer))
+        scope.enter_context(icons.observe_step3(memories))
+        scope.enter_context(rental.observe_selection(selected))
+        scope.enter_context(opening.bind(next_once=next_once, **handlers))
         yield
 
     if full:

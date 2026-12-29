@@ -1,5 +1,4 @@
 """One guarded, non-retrying CONSULT action using the active Maa controller."""
-from agent.live_decision.hiro_runtime import hiro_module
 
 from .consult_discard import game_day, read_snapshot, validate_proposal, validate_discard_receipt
 from .consult_discard_ocr import detail_button, confirm_button
@@ -12,7 +11,7 @@ def _check(condition, message):
 
 def _held(image, stock):
     """Physical slots only. A missing/unknown icon is not proof of an empty space."""
-    items = hiro_module('vision.items')
+    from agent.production.vision import items
     slots = items.read_drink_slots(image)
     _check(len(slots) == len(items.DRINK_CENTERS), '饮料栏格数变化')
     for i, row in enumerate(slots):
@@ -39,20 +38,24 @@ def _stable(previous, current):
 def _button(frame, name, reader):
     # With a confirmation over an older details panel, Hiro identifies the
     # foreground sheet by its lowest orange header band with white lettering.
+    from agent.production.vision import ocr as vision_ocr
+    from agent.production.vision import pages as vision_pages
+
     if not frame.has_dialog:
         return None
-    band = hiro_module('vision.pages').dialog_header(frame.img)
+    band = vision_pages.dialog_header(frame.img)
     if not band:
         return None
     top = max(0, band[0] - 8)
-    texts = hiro_module('vision.ocr').screen_texts(frame.img, (0, top, 720, 1280-top))
+    texts = vision_ocr.screen_texts(frame.img, (0, top, 720, 1280-top))
     point = reader([(r.text, r.conf, tuple(r.rect)) for r in texts], name, band=band)
     return (point, name) if point else None
 
 
 def _affordable(image, shelf, pp):
     """A guessed SALE price must not be the reason for destroying an owned drink."""
-    shop = hiro_module('vision.shop')
+    from agent.production.vision import ocr as vision_ocr
+    from agent.production.vision import shop
     for row in shelf[4:]:
         if row['purchased'] or row['price'] > pp:
             continue
@@ -68,7 +71,7 @@ def _affordable(image, shelf, pp):
             continue
         left = shop.COLS[row['index'] - 4]
         y, end = shop.PRICE_BAND[shop.DRINK_Y]
-        labels = hiro_module('vision.ocr').screen_texts(image, (left, y, shop.CELL, end-y), scale=3)
+        labels = vision_ocr.screen_texts(image, (left, y, shop.CELL, end-y), scale=3)
         digits = ''.join(ch for item in sorted(labels, key=lambda item: item.rect[0]) for ch in item.text if ch.isdecimal())
         if (digits in (str(price), f'{regular}{price}') and all(item.conf >= .95 for item in labels)):
             return True
@@ -119,11 +122,14 @@ class _Discard:
         raise ValueError(f'无法连续核对{what}，未重复点击')
 
     def _shelf(self, frame, *, after=False):
+        from agent.production.vision import extract as vision_extract
+        from agent.production.produce import shop as produce_shop
+
         image = frame.img
         if (frame.has_dialog or self.rt.classify(image).name != 'CONSULT'
-                or not hiro_module('produce.shop').consult_idle(image)):
+                or not produce_shop.consult_idle(image)):
             return None
-        seen = hiro_module('vision.extract')._consult(image)
+        seen = vision_extract._consult(image)
         # One missing price is still "complete" to the ordinary shop reader.
         # Wait for the full evidence within the same observation deadline.
         if (not seen.get('complete') or any(seen.get(k) is None for k in ('drinks', 'produce_point', 'stamina', 'rerolls_left'))
@@ -144,7 +150,7 @@ class _Discard:
             return None
         item = slots[self.slot]
         center = tuple(item['center'])
-        items = hiro_module('vision.items')
+        from agent.production.vision import items
         x, y = items.DRINK_CENTERS[self.slot]
         _check(center in {(x, y + dy) for dy in items.DRINK_ROWS_DY}, '底栏目标瓶位不一致')
         name = item.get('name')
@@ -152,17 +158,16 @@ class _Discard:
         return center, name
 
     def _tap(self, read, what):
-        from .hiro_cultivation import _replace
-
         frame, target = self._observe(read, what)
         point, identity = target
         raw = self.rt.raw_device
-        send = raw.tap
         jobs = self.receipt['jobs']
         prior = len(jobs)
         attempted = False
 
-        def capture(x, y):
+        def capture(x, y, *, dispatch):
+            from agent.production.runtime import guard as runtime_guard
+
             nonlocal attempted
             # GuardedDevice may refresh an aging frame while checking dangerous
             # words. The *new* frame must justify the same point and identity.
@@ -181,9 +186,9 @@ class _Discard:
                 self.sequence = raw.sequence
             _check(self.rt.screen.frame is current and self.sequence == raw.sequence, '点击前读取的画面已过期')
             self._active()
-            _check(0 <= self.rt.clock() - current.t <= hiro_module('runtime.guard').FRESH_S, '点击前确认画面已过期')
+            _check(0 <= self.rt.clock() - current.t <= runtime_guard.FRESH_S, '点击前确认画面已过期')
             attempted = True
-            receipt = send(x, y)
+            receipt = dispatch(x, y)
             _check(type(receipt) is int and receipt > 0 and receipt not in jobs, '咨询丢瓶缺少唯一输入回执')
             jobs.append(receipt)
             self.taps.append([x, y])
@@ -193,8 +198,7 @@ class _Discard:
             self.advisor.details['consult_discard'] = self.receipt
             self.advisor.save(flush=True)
         try:
-            with _replace(raw, 'tap', capture):
-                self.rt.device.tap(*point)
+            self.rt.device.tap_with_receipt(*point, capture)
             _check(len(jobs) == prior + 1, '未确认咨询丢瓶输入')
         finally:
             # Only a proven pre-dispatch rejection can clear the pending marker.
@@ -206,6 +210,8 @@ class _Discard:
         return identity
 
     def execute(self, action):
+        from agent.production import contracts
+
         advisor = self.advisor
         _check('consult_discard' not in advisor.details and callable(advisor.persist) and advisor.run_trace,
                '咨询丢瓶有未决操作或无法保存回执')
@@ -218,7 +224,7 @@ class _Discard:
         self._active()
         self.receipt['phase'] = 'verified'
         advisor.save(flush=True)
-        return hiro_module('contracts').ExecutionResult(action=action, ok=True, taps=self.taps, page_before='CONSULT',
+        return contracts.ExecutionResult(action=action, ok=True, taps=self.taps, page_before='CONSULT',
                                                         page_after='CONSULT', seconds=self.rt.clock() - self.started)
 
 

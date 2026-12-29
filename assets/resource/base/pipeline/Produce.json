@@ -1136,6 +1136,7 @@
     }
   },
   "ProduceChooseStrengthenFlag": {
+    "timeout": 5000,
     "recognition": {
       "type": "TemplateMatch",
       "param": {
@@ -1150,6 +1151,23 @@
         ]
       }
     },
+    "pre_delay": 0,
+    "post_delay": 0,
+    "next": [
+      "ProduceChooseStrengthenCancel",
+      "ProduceChooseStrengthenClick"
+    ]
+  },
+  "ProduceChooseStrengthenClick": {
+    "timeout": 5000,
+    "recognition": {
+      "type": "And",
+      "param": {
+        "all_of": [
+          "ProduceChooseStrengthenFlag"
+        ]
+      }
+    },
     "pre_delay": 200,
     "action": {
       "type": "Click",
@@ -1162,13 +1180,24 @@
         ]
       }
     },
-    "post_delay": 200,
+    "post_delay": 400,
     "next": [
-      "ProduceChooseStrengthenClick"
+      "ProduceChooseStrengthenCancel",
+      "ProduceChooseStrengthen",
+      "ProduceChooseStrengthenRetry"
     ]
   },
-  "ProduceChooseStrengthenClick": {
-    "pre_delay": 200,
+  "ProduceChooseStrengthenRetry": {
+    "timeout": 5000,
+    "recognition": {
+      "type": "And",
+      "param": {
+        "all_of": [
+          "ProduceChooseStrengthenFlag"
+        ]
+      }
+    },
+    "pre_delay": 0,
     "action": {
       "type": "Click",
       "param": {
@@ -1182,18 +1211,26 @@
     },
     "post_wait_freezes": 200,
     "focus": {
-      "Node.Recognition.Succeeded": "[color:DeepSkyBlue]选择强化[/color]"
+      "Node.Action.Succeeded": "强化选择 - 已补点选牌"
     },
     "next": [
-      "ProduceChooseStrengthen",
-      "[JumpBack]Click_1"
+      "ProduceChooseStrengthenCancel",
+      "ProduceChooseStrengthen"
     ]
   },
   "ProduceChooseStrengthen": {
+    "timeout": 5000,
     "recognition": {
       "type": "TemplateMatch",
       "param": {
-        "template": "produce/strengthen.png"
+        "roi": [
+          225,
+          1115,
+          410,
+          83
+        ],
+        "template": "produce/strengthen.png",
+        "threshold": 0.8
       }
     },
     "action": {
@@ -1201,23 +1238,73 @@
       "param": {}
     },
     "post_wait_freezes": 200,
+    "focus": {
+      "Node.Action.Succeeded": "强化选择 - 已点击强化按钮"
+    },
     "next": [
-      "ProduceChooseStrengthen",
-      "ProduceChooseStrengthenConfirm",
-      "[JumpBack]Click_1"
+      "ProduceChooseStrengthenCancel",
+      "ProduceChooseStrengthenDone"
     ]
   },
-  "ProduceChooseStrengthenConfirm": {
+  "ProduceChooseStrengthenDone": {
     "recognition": {
-      "type": "DirectHit",
-      "param": {}
+      "type": "TemplateMatch",
+      "param": {
+        "roi": [
+          0,
+          28,
+          182,
+          58
+        ],
+        "template": "produce/strengthen_icon.png"
+      }
     },
+    "inverse": true,
     "pre_delay": 0,
     "action": {
       "type": "DoNothing",
       "param": {}
     },
     "post_delay": 0
+  },
+  "ProduceChooseStrengthenCancel": {
+    "recognition": {
+      "type": "And",
+      "param": {
+        "all_of": [
+          {
+            "recognition": "TemplateMatch",
+            "roi": [
+              80,
+              1110,
+              275,
+              100
+            ],
+            "template": "produce/cancel.png"
+          },
+          {
+            "recognition": "TemplateMatch",
+            "roi": [
+              365,
+              1115,
+              275,
+              87
+            ],
+            "template": "produce/strengthen_paid_confirm.png",
+            "threshold": 0.9
+          }
+        ],
+        "box_index": 0
+      }
+    },
+    "action": {
+      "type": "Click",
+      "param": {}
+    },
+    "post_wait_freezes": 500,
+    "focus": {
+      "Node.Action.Succeeded": "强化选择 - 已取消付费强化"
+    }
   },
   "ProduceChooseDeleteFlag": {
     "recognition": {

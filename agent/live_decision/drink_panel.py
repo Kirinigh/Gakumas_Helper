@@ -13,6 +13,7 @@ from .layout import calibrated_live_client_size
 from .inventory import _inventory_ocr, capture_initial_live_checkpoint, fresh_identity_reobserve_allowed, unresolved_live_resource_evidence
 from .drink_icons import EVENT_GREEN_JUICE_ID, EVENT_GREEN_JUICE_NAME
 from .status_panel import StatusInspectionError, _inside, _normalize_status_text
+from .live_core.receipts import finish_hif_click
 from .hif_capture_adapter import captured_at as frame_captured_at
 
 _DRINK_SLOT_REGIONS = tuple((x, 1154, 90, 90) for x in (17, 102, 187, 273))
@@ -102,9 +103,18 @@ def capture_stable_drink_controls(context, capture_frames, checkpoint, event):
     raise ValueError('drink control observation budget exhausted')
 
 
+def physical_drink_slot(box):
+    """Match the original bottle position, including gaps in a partially filled rack."""
+    x, y, width, height = box
+    if any(type(value) is not int for value in box) or min(width, height) <= 0:
+        return None
+    center = {'box': (x + width // 2, y + height // 2, 1, 1)}
+    slots = [i for i, roi in enumerate(_DRINK_SLOT_REGIONS) if _inside(center, roi)]
+    return slots[0] if len(slots) == 1 else None
+
+
 def _planned_drink_target(context, slot, fresh, frame_identifier, event):
     """Locate the policy's physical bottle on the first readable current frame."""
-    roi = _DRINK_SLOT_REGIONS[slot]
     deadline = time.perf_counter() + 4.0
     while time.perf_counter() < deadline and getattr(context.tasker, 'stopping', False) is not True:
         image, captured_at = fresh()
@@ -120,8 +130,7 @@ def _planned_drink_target(context, slot, fresh, frame_identifier, event):
         rows = hit.filtered_results if hit and hit.hit else ()
         boxes = sorted((tuple(row.box) for row in rows), key=lambda box: box[0])
         event.update(slot=slot, before_frame_ids=[frame_identifier(image)], control_observations=[boxes])
-        targets = [box for box in boxes if _inside(
-            {'box': (box[0] + box[2] // 2, box[1] + box[3] // 2, 1, 1)}, roi)]
+        targets = [box for box in boxes if physical_drink_slot(box) == slot]
         if len(targets) == 1:
             event['preinput_controls'] = boxes
             return targets[0], captured_at
@@ -395,6 +404,21 @@ def _wait_drink_panel(context, fresh, *, opened, timeout, open_probe=None):
     return False
 
 
+def _miyu_drink_name(context, image):
+    try:
+        rows = _inventory_ocr(context, image, 'ProduceRecognitionScore',
+                              roi=[20,560,680,430], expected=r'[^\n]+')
+    except RuntimeError:
+        return None
+    headings = [r for r in rows if r.box[0] < 130 and 'Pドリンク' in _normalize_status_text(r.text)]
+    if not headings:
+        return None
+    title_y = min(r.box[1] for r in headings)
+    candidates = (r for r in rows if 170 <= r.box[0] <= 540 and 50 <= r.box[1]-title_y <= 110
+                  and r.box[3] >= 20)
+    return min(candidates, key=lambda candidate: candidate.box[1], default=None)
+
+
 def _miyu_drink_detail(context, fresh, names, event, frame_identifier, *, allow_raw=False, verify_open=False):
     """Use fb8's heading-relative name ROI; the first catalog match suffices."""
     for attempt in range(2):
@@ -404,22 +428,12 @@ def _miyu_drink_detail(context, fresh, names, event, frame_identifier, *, allow_
 
             if set(upstream_drink_actions(context, image)) != {'use', 'cancel'}:
                 continue
-        try:
-            rows = _inventory_ocr(context, image, 'ProduceRecognitionScore',
-                                  roi=[20,560,680,430], expected=r'[^\n]+')
-        except RuntimeError:
-            rows = ()
-        headings = [r for r in rows if r.box[0] < 130 and 'Pドリンク' in _normalize_status_text(r.text)]
-        if headings:
-            title_y = min(r.box[1] for r in headings)
-            candidates = [r for r in rows if 170 <= r.box[0] <= 540 and 50 <= r.box[1]-title_y <= 110
-                          and r.box[3] >= 20]
-            if candidates:
-                row = min(candidates, key=lambda candidate: candidate.box[1])
-                name = _normalize_status_text(row.text)
-                if name in names or (allow_raw and attempt == 1 and name):
-                    event['page_frame_ids'] = [frame_identifier(image)]
-                    return dict(name=name, confidence=float(row.score), name_box=tuple(row.box))
+        row = _miyu_drink_name(context, image)
+        if row is not None:
+            name = _normalize_status_text(row.text)
+            if name in names or (allow_raw and attempt == 1 and name):
+                event['page_frame_ids'] = [frame_identifier(image)]
+                return dict(name=name, confidence=float(row.score), name_box=tuple(row.box))
         if attempt == 0:
             time.sleep(.2)
     raise ValueError('drink name is unresolved')
@@ -553,10 +567,17 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
     if upstream:
         event['detail_flow'] = 'miyu'
     started = time.perf_counter()
+    last_image = None
 
     def fresh():
+        nonlocal last_image
+        requested = time.perf_counter()
         image = controller.post_screencap().wait().get()
-        return image, frame_captured_at(controller, image)
+        observed = frame_captured_at(controller, image)
+        if current_use and not requested <= observed <= time.perf_counter():
+            raise ValueError('drink capture belongs to an earlier request')
+        last_image = image
+        return image, observed
 
     def current_controls():
         image, captured_at = fresh()
@@ -587,13 +608,21 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
         if not upstream and (time.perf_counter()-captured_at)*1000 > maximum_age_ms:
             raise ValueError('drink detail input frame expired')
         event['input_click_count'] += 1
-        event['inputs'].append(dict(phase=phase, box=box, endpoints=endpoints))
+        step = dict(phase=phase, box=box, endpoints=endpoints)
+        event['inputs'].append(step)
+        if _use_name is not None:
+            step['job_id'] = None
         if phase == 'use' and _on_use_progress is not None:
             _on_use_progress('dispatch_pending', event)
             if not upstream and (time.perf_counter()-captured_at)*1000 > maximum_age_ms:
                 raise ValueError('drink detail input frame expired after recording')
         x,y,w,h = box
-        if not controller.post_click(x+w//2,y+h//2).wait().succeeded:
+        if getattr(context.tasker, 'stopping', False) is True:
+            raise ValueError('drink task stopped')
+        job = controller.post_click(x+w//2,y+h//2)
+        if _use_name is not None:
+            finish_hif_click(controller, job, step, 'drink_' + phase)
+        elif not job.wait().succeeded:
             raise ValueError('Maa drink detail input failed')
 
     def checked_source():
@@ -765,6 +794,7 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
         if _use_name is not None and failure is None:
             if event['observation']['name'] != _use_name or event['observation'].get('available') is not True:
                 raise ValueError('bound drink identity or availability changed')
+            named_image = last_image
             image, captured_at = fresh()
             event['use_preinput_frame_id'] = frame_identifier(image)
             if current_use:
@@ -773,7 +803,15 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
                 button = upstream_drink_actions(context, image).get('use')
                 if button is None:
                     raise ValueError('drink use button is no longer visible')
-                detail = dict(use_box=button)
+                # The same 使う button can appear for a different bottle. Bind
+                # the title to this frame without another whole-battle read.
+                x, y, width, height = event['observation']['name_box']
+                if not (isinstance(image, np.ndarray) and isinstance(named_image, np.ndarray)
+                        and np.array_equal(named_image[y:y+height, x:x+width], image[y:y+height, x:x+width])):
+                    title = _miyu_drink_name(context, image)
+                    if title is None or _normalize_status_text(title.text) != _use_name:
+                        raise ValueError('bound drink identity changed before use')
+                detail = dict(use_box=button, name=_use_name)
                 event['use_control_geometry'] = 'miyu_action_box'
             else:
                 detail = read_drink_detail(context, image, names)

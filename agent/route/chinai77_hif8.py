@@ -38,16 +38,25 @@ class _Stream:
         return reply
 
     def send(self, request):
-        self.process.stdin.write(json.dumps(request, allow_nan=False).encode('ascii') + b'\n')
-        self.process.stdin.flush()
+        payload = json.dumps(request, allow_nan=False).encode('ascii') + b'\n'
+        try:
+            self.process.stdin.write(payload)
+            self.process.stdin.flush()
+        except OSError as error:
+            # A flush can fail after the child consumed the message. Do not
+            # submit it again or silently switch to a different menu model.
+            raise ValueError('HIF8 进程通信中断，请核对本地 Python 和 PyTorch 环境') from error
         return self.receive()
 
 
 class Hif8Menu:
-    def __init__(self, root, bundle):
+    stream_factory = None
+
+    def __init__(self, root, bundle, *, stream_factory=None):
         self.solver_root = verify_solver(root / 'solver77')
         self.backtracks = _module(self.solver_root / 'worker/world.py')._Backtracks
         self.bundle = bundle
+        self.stream_factory = stream_factory
         # Only the process hosting the model needs torch. No interpreter path
         # is ever accepted from a save, a game task or an inference response.
         python = bundle.root.parent / '.venv/Scripts/python.exe'
@@ -88,7 +97,8 @@ class Hif8Menu:
         self.started = False
         try:
             root = self.bundle.root
-            self.actor = _Stream([str(self.python), '-I', '-B', '-X', 'utf8', '-u', 'policy/predict.py', '--jsonl'], root)
+            stream = self.stream_factory or _Stream
+            self.actor = stream([str(self.python), '-I', '-B', '-X', 'utf8', '-u', 'policy/predict.py', '--jsonl'], root)
             # Fail before any game operation if this optional runtime isn't available.
             example = json.loads((root / 'policy/hif8_example.json').read_bytes())
             expected = json.loads((root / 'policy/hif8_example_expected.json').read_bytes())
@@ -100,7 +110,7 @@ class Hif8Menu:
             # The embedded host's _pth may force site even with -S. Keep the
             # encoder site-free by using the selected HIF8 environment.
             command = [str(self.python), '-I', '-B', '-S', '-X', 'utf8', '-u', str(worker), '--jsonl']
-            self.encoder = _Stream(command, root)
+            self.encoder = stream(command, root)
             if self.encoder.receive() != dict(ready=True):
                 raise ValueError('HIF8 编码器未就绪')
             if self.data['calls']:

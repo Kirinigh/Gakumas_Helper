@@ -6,6 +6,7 @@ import pytest
 
 from agent.route import hiro_exam_deck
 from agent.live_decision import inventory_customization
+from agent.production.vision import ocr
 from agent.route.hiro_exam_deck import _customizations_from_detail, _exam_deck_detail_customizations
 
 
@@ -97,8 +98,7 @@ def test_combat_detail_requires_blank_pixels_beyond_the_read_tail(monkeypatch):
         ('温存に変更', 161), ('熱意追加+6', 198), ('すべてのスキルカードのコスト値減', 234),
     ))
     tail = SimpleNamespace(text='少-1', rect=SimpleNamespace(y1=271, y2=297), conf=.99)
-    monkeypatch.setattr(hiro_exam_deck, 'hiro_module',
-                        lambda _: SimpleNamespace(screen_texts=lambda *args, **kwargs: [tail]))
+    monkeypatch.setattr(ocr, 'screen_texts', lambda *args, **kwargs: [tail])
 
     assert hiro_exam_deck._combat_detail_complete_body(frame, rows) == (
         (*tuple(row.text for row in rows), '少-1'), ('温存に変更',),

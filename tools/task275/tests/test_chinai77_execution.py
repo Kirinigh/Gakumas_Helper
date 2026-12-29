@@ -1,15 +1,28 @@
-"""Hiro events and finite-state fake screens. No device is opened."""
+"""Local HIF events and finite-state fake screens. No device is opened."""
 from types import SimpleNamespace as NS
+from functools import partial
 
 import pytest
 
 from agent.route import chinai77 as campaign
 from agent.route import hiro_cultivation as route
 from agent.route import chinai77_execution as execution
+from agent.production import contracts
+from agent.production.loop import events as ledger
+from agent.production.vision import cards as card_vision
+from agent.production.vision import digits, ui_templates
+from agent.production.devices import active as devices
+from agent.production.produce import card_ops as ops
+from agent.production.produce import interval as iv
+from agent.production.produce import special_guidance as sg
 from agent.route.chinai77_policy import PROFILE
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.production.produce.hif import HifCore
 
 CARD = 'p_card-01-men-1_025'
+
+
+class _CampaignCore(execution.ChinaiPages, HifCore):
+    """The production route composes these same two page owners."""
 
 
 @pytest.mark.parametrize('marks,alt_plan,replaced,reads', [
@@ -24,8 +37,8 @@ def test_chinai_shop_uses_gallery_only_for_conflicting_category(
     import numpy as np
 
     from agent.live_decision import idol_road_formation
+    from agent.production.vision import deck, shop
 
-    deck, shop = hiro_module('vision.deck'), hiro_module('vision.shop')
     original = NS(_id='mental', name='ment', category='ProduceCardCategory_MentalSkill',
                   plan_type='ProducePlanType_Common')
     other = NS(_id='active', name='act', category='ProduceCardCategory_ActiveSkill',
@@ -33,76 +46,105 @@ def test_chinai_shop_uses_gallery_only_for_conflicting_category(
     seen = []
     image = np.zeros((1280, 720, 3), np.uint8)
     monkeypatch.setattr(deck, 'match_grid_card', lambda _: original)
-    monkeypatch.setattr(hiro_module('vision.cards'), 'card_version', lambda key, grade: other)
+    monkeypatch.setattr(card_vision, 'card_version', lambda key, grade: other)
     monkeypatch.setattr(idol_road_formation, 'load_formation_thumbnail_matcher',
                         lambda: NS(identify_deck_family=lambda crop: seen.append(crop.shape) or 'active'))
+    from agent.route import hiro_exam_deck  # noqa: F401
+
+    # Load the exam before substituting the mark reader for the two shop layouts.
+    monkeypatch.setattr(ui_templates, 'tpl', lambda name: NS(find_all=lambda _, **kw: name[-1] in marks))
     with execution.card_dialogs(NS(tracker=NS(idol=dict(planType='ProducePlanType_Plan1')))):
-        # Enter the real Hiro handlers before patching only the shelf read.
-        # Exam imports tpl by value and must never retain this find_all stub.
-        monkeypatch.setattr(hiro_module('vision.ui_templates'), 'tpl',
-                            lambda name: NS(find_all=lambda _, **kw: name[-1] in marks))
+        reader = shop._card_reader.get()
         for y in (shop.CARD_Y, 715):
-            assert shop._card(image, 220, y)['card_id'] == ('active' if replaced else 'mental')
+            assert reader(image, 220, y)['card_id'] == ('active' if replaced else 'mental')
     assert seen == [(shop.CELL, shop.CELL, 3)] * (2 * reads)
+    assert shop._card_reader.get() is None
     assert shop._card(image, 220)['card_id'] == 'mental'
 
 
-def test_chinai_deck_review_separates_the_red_plus_arm_from_lower_artwork():
+@pytest.fixture
+def read_grade(monkeypatch):
+    """Pass a known single cell to the actual grid reader, isolating the grade crop."""
+    from agent.production.vision import deck
+
+    monkeypatch.setattr(deck, '_marks', lambda *a: [])
+    monkeypatch.setattr(deck, '_tiles', lambda *a: [(0, 0, 0, 0)])
+    monkeypatch.setattr(deck, '_identify', lambda cell, match, plus: dict(upgrade=plus(cell)))
+
+    def read(cell):
+        layout = 'list' if cell.shape[0] == 141 else 'dialog'
+        row, = deck.read_card_grid(cell, (0, 0, *cell.shape[:2]), layout)
+        return row['upgrade']
+
+    return read
+
+
+def test_chinai_deck_review_separates_the_red_plus_arm_from_lower_artwork(read_grade):
     import numpy as np
 
-    deck = hiro_module('vision.deck')
+    from agent.production.vision import deck
+
     original = deck.PLUS_BOX
     cell = np.zeros((141, 141, 3), np.uint8)
     cell[74:84, 110:122, 2] = 255
     assert deck._plus(cell) == 1
     with execution.card_dialogs(NS(tracker=NS(idol=dict(planType='ProducePlanType_Plan1')))):
-        assert deck._plus(cell) == 0
-        cell[54:63, 110:122, 2] = 255
+        assert read_grade(cell) == 0
         assert deck._plus(cell) == 1
+        cell[54:63, 110:122, 2] = 255
+        assert read_grade(cell) == 1
     assert deck.PLUS_BOX == original
+    cell[54:63, 110:122, 2] = 0
+    assert read_grade(cell) == 1
 
 
-def test_full_size_deck_grade_ignores_art_at_midline_but_keeps_dialog_geometry():
+def test_full_size_deck_grade_ignores_art_at_midline_but_keeps_dialog_geometry(read_grade):
     import numpy as np
 
-    deck = hiro_module('vision.deck')
+    from agent.production.vision import deck
+
     grid = np.zeros((141, 141, 3), np.uint8)
     grid[66:72, 116:128, 2] = 255
     dialog = np.zeros((118, 118, 3), np.uint8)
     dialog[55:59, 96:108, 2] = 255
     assert deck._plus(grid) == 1
     with execution.card_dialogs(NS(tracker=NS(idol=dict(planType='ProducePlanType_Plan1')))):
-        assert deck._plus(grid) == 0
-        assert deck._plus(dialog) == 1
+        assert read_grade(grid) == 0
+        assert read_grade(dialog) == 1
         grid[57:67, 113:131, 2] = 255
-        assert deck._plus(grid) == 1
+        assert read_grade(grid) == 1
 
 
 def test_chinai_decoration_reuses_hiro_bag_outline_when_white_border_is_covered(monkeypatch):
-    custom = hiro_module('vision.pitem_custom')
-    picker = hiro_module('vision.pitem_select')
-    def old(_):
-        return [False, False, True]
+    import numpy as np
 
-    monkeypatch.setattr(custom, 'candidates_present', old)
-    monkeypatch.setattr(custom, 'is_decoration_stage', lambda _: True)
-    monkeypatch.setattr(custom, 'plush_kinds', lambda _: ['ロボ'] * 3)
+    from agent.production.vision import pitem_custom as custom
+    from agent.production.vision import pitem_select as picker
+
+    # Only the right pouch has a white border. The other two use the
+    # same-frame decoration and the visible coloured outline.
+    image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    image[760:780, 500:650] = 255
+    image[340:500, 290:430, 2] = 255
+    old = custom.candidates_present
+    assert old(image) == [False, False, True]
+    monkeypatch.setattr(custom._Pouches, 'plush', lambda self, x: 'ロボ')
     marks = ['花', 'リボン', '羽']
-    monkeypatch.setattr(custom, 'decoration_kinds', lambda _: marks)
+    monkeypatch.setattr(custom._Pouches, 'decoration', lambda self, x: marks[custom.SLOTS_X.index(x)])
     rows = [dict(slot=i, rect=[51+216*i, 789, 186, 191]) for i in range(3)]
     monkeypatch.setattr(picker, 'read_pitem_select', lambda *a, **kw: dict(options=rows))
     with execution.card_dialogs(NS(tracker=NS(idol=dict(planType='ProducePlanType_Plan1')))):
-        assert custom.custom_names(None, '黄') == ['花ロボ（黄）', 'リボンロボ（黄）', '羽ロボ（黄）']
+        assert custom.custom_names(image, '黄') == ['花ロボ（黄）', 'リボンロボ（黄）', '羽ロボ（黄）']
         rows[0]['rect'], marks[1] = None, None
-        assert custom.custom_names(None, '黄') == [None, None, '羽ロボ（黄）']
+        assert custom.custom_names(image, '黄') == [None, None, '羽ロボ（黄）']
         monkeypatch.setattr(custom, 'is_decoration_stage', lambda _: False)
-        assert custom.candidates_present(None) == [False, False, True]
+        assert custom.candidates_present(image) == [False, False, True]
     assert custom.candidates_present is old
 
 
 @pytest.fixture
 def active():
-    advisor = NS(interval_end=False, interval_custom=True, guidance=None, issues=[])
+    advisor = NS(interval_end=False, interval_custom=True, guidance=None, issues=[], strict=False, shelf=None)
     advisor.issue = lambda *args: advisor.issues.append(args)
     token = campaign._active.set(advisor)
     try:
@@ -112,11 +154,14 @@ def active():
 
 
 def test_action_select_recovers_only_missing_stat_glyphs(active, monkeypatch):
-    source = hiro_module('vision.action')
-    reader = hiro_module('vision.extract')
+    from agent.production.vision import items
+    from agent.production.vision import action as source
+    from agent.production.vision import extract as reader
+
     state = source.ActionSelectState(None, 6, 37, 37, 230, dict(vo=None, da=394, vi=None), {}, {}, 15, None,
                                      [source.ActionOption('gift', '', None, (359, 1009))])
     monkeypatch.setattr(reader, 'read_action_select', lambda _: state)
+    monkeypatch.setattr(items, 'read_bar_drinks', lambda _: {})
     monkeypatch.setattr(source, 'stat_boxes', lambda _: dict(vo=1, da=2, vi=3))
     calls = []
 
@@ -124,22 +169,25 @@ def test_action_select_recovers_only_missing_stat_glyphs(active, monkeypatch):
         calls.append((box, align))
         return {1: 302, 3: 324}[box]
 
-    monkeypatch.setattr(hiro_module('vision.digits'), 'read_int', number)
+    monkeypatch.setattr(digits, 'read_int', number)
     with execution.guidance(active):
-        got = reader.read_action_select(object())
-        assert got.params == dict(vo=302, da=394, vi=324) and got.complete
+        got = reader._action_select(object())
+        assert got['params'] == dict(vo=302, da=394, vi=324) and got['complete']
         assert calls == [(1, True), (3, True)]
         state.options.clear()
-        assert not reader.read_action_select(object()).complete
+        assert not reader._action_select(object())['complete']
     assert reader.read_action_select(None) is state and state.params['vo'] is None
+    assert reader._action_select(None)['params']['vo'] is None
 
 
 @pytest.mark.parametrize('unavailable', [61, 1, None])
 def test_action_select_rereads_only_unavailable_fields_and_badge_in_current_frame(active, monkeypatch, unavailable):
     import numpy as np
 
-    source = hiro_module('vision.action')
-    reader = hiro_module('vision.extract')
+    from agent.production.vision import items
+    from agent.production.vision import action as source
+    from agent.production.vision import extract as reader
+
     frame = np.zeros((1280, 720, 3), dtype=np.uint8)
     options = [source.ActionOption('open_lesson', '', 'vo', (172, 1023), hp_cost=unavailable),
                source.ActionOption('open_lesson', '', 'vi', (544, 1023), hp_cost=8)]
@@ -147,29 +195,30 @@ def test_action_select_rereads_only_unavailable_fields_and_badge_in_current_fram
     monkeypatch.setattr(reader, 'read_action_select', lambda _: state)
     monkeypatch.setattr(source, 'ocr_line', lambda *_args, **_kwargs: '270')
     monkeypatch.setattr(source, '_cost_by_heart', lambda _image, x, y, cost: {(172, 1093, None): 6}[x, y, cost])
-    items = hiro_module('vision.items')
+    monkeypatch.setattr(items, 'read_bar_drinks', lambda _: {})
     pairs = [[(0.9, 'item'), (0.15, 'other')]] + [[(0.0, ''), (0.0, '')]] * 5
     library = NS(names={'item': 'H.I.Fワッペン'}, match_many=lambda patches: pairs)
     monkeypatch.setattr(items, '_library', lambda *_: library)
     monkeypatch.setattr(execution, '_white_digits', lambda *_: 10)
     with execution.guidance(active):
-        got = reader.read_action_select(frame)
-        assert got.star == 270 and active.wappen_left == 10
-        assert [v.hp_cost for v in got.options] == [6, 8]
+        got = reader._action_select(frame)
+        assert got['star'] == 270 and active.wappen_left == 10
+        assert [v['hp_cost'] for v in got['options']] == [6, 8]
         assert state.star is None and state.options[0].hp_cost == unavailable
         pairs[0] = [(0.9, 'item'), (0.89, 'other')]
-        reader.read_action_select(frame)
+        reader._action_select(frame)
         assert active.wappen_left is None
 
 
 @pytest.mark.parametrize('glyph, expected', [(6, 6), (None, 61), (1, 61)])
 def test_lesson_wide_crop_repeats_trailing_digit_only_use_valid_isolated_glyph(monkeypatch, glyph, expected):
-    action = hiro_module('vision.action')
+    from agent.production.vision import action
+
     options = [action.ActionOption('open_lesson', '', 'vo', (174, 1023), hp_cost=61),
                action.ActionOption('open_lesson', '', 'da', (357, 1023), hp_cost=8)]
     state = action.ActionSelectState(None, 2, 34, 34, 310, dict(vo=240, da=409, vi=326), {}, {}, 30, None, options)
     monkeypatch.setattr(action, '_cost_by_heart', lambda *_: 61)
-    monkeypatch.setattr(hiro_module('vision.digits'), 'read_int',
+    monkeypatch.setattr(digits, 'read_int',
                         lambda _, box, align: {(219, 928, 248, 952): glyph}[box] if align else None)
     actual = execution._action_parameters(None, state)
     assert [o.hp_cost for o in actual.options] == [expected, 8]
@@ -181,8 +230,6 @@ def _args(*, up=1):
 
 
 def test_receipt_projection_only_after_delivery_and_uses_actual_instance(active):
-    ledger = hiro_module('loop.events')
-    contracts = hiro_module('contracts')
     produce = dict(deck=[dict(card_id=CARD, upgrade=0), dict(card_id=CARD, upgrade=1)])
     state = contracts.GameState(mode='produce', produce=produce)
     original = ledger.events_from_step
@@ -218,7 +265,7 @@ def test_receipt_projection_only_after_delivery_and_uses_actual_instance(active)
 
 
 def test_report_actual_without_promoting_partial_to_success(active):
-    c = hiro_module('contracts')
+    c = contracts
     events = []
     s = NS(emit=events.append, state=NS(produce=dict(deck=[dict(card_id=CARD, upgrade=1)])))
     d = c.Decision(c.Action(c.ActionKind.CUSTOMIZE_CARD, _args()), plugin=PROFILE)
@@ -237,14 +284,20 @@ def test_report_actual_without_promoting_partial_to_success(active):
 
 
 def test_live_prices_checked_per_level_and_scope_restored(monkeypatch, active):
-    sg = hiro_module('produce.special_guidance')
     raw = lambda cost: [{}, {'price': cost}]  # noqa: E731
     monkeypatch.setattr(sg, 'menu_items', raw)
-    monkeypatch.setattr(sg, 'customize', lambda *a, **kw: [bool(sg.menu_items(x)) for x in (40, 40, 90)])
+    monkeypatch.setattr(sg, 'SpecialGuidanceLayout', partial(sg.SpecialGuidanceLayout, menu_items=raw))
+    monkeypatch.setattr(sg, 'customize', lambda *a, layout=None, **kw: [
+        bool((layout.menu_items if layout else sg.menu_items)(x)) for x in (40, 40, 90)])
     active.guidance = _args()
+
+    def visit(core, obs, *, entered, customize, leave):
+        assert customize(0, 1, levels=3) == [True, True, False]
+        assert customize(0, 1, levels=3) == [True, True, True]
+
+    monkeypatch.setattr(HifCore, '_special_guidance', visit)
     with execution.guidance(active):
-        assert sg.customize(0, 1, levels=3) == [True, True, False]
-        assert sg.customize(0, 1, levels=3) == [True, True, True]
+        object.__new__(_CampaignCore)._special_guidance(None)
     assert sg.menu_items is raw
 
 
@@ -252,9 +305,7 @@ def test_live_prices_checked_per_level_and_scope_restored(monkeypatch, active):
 def test_strict_guidance_requires_current_target_and_explicit_exit(monkeypatch, active, case):
     from agent.route.chinai77_strict import ChinaiAcceptanceError
 
-    sg = hiro_module('produce.special_guidance')
-    contracts = hiro_module('contracts')
-    cls = hiro_module('produce.hif').HifCore
+    cls = _CampaignCore
     core = object.__new__(cls)
     page = 'SPECIAL_GUIDANCE'
     end = contracts.Action(contracts.ActionKind.CUSTOMIZE_END)
@@ -314,13 +365,12 @@ def test_strict_guidance_requires_current_target_and_explicit_exit(monkeypatch, 
     assert cls._special_guidance is original
 
 
-@pytest.mark.parametrize('case', ['direct', 'after_confirm', 'wrong', 'cancel', 'unread', 'stale'])
+@pytest.mark.parametrize('case', ['direct', 'after_confirm', 'wrong', 'cancel', 'unread', 'stale',
+                                  'late_grid', 'confirmed_after_retry'])
 def test_change_cells_go_through_hiro_buy_and_actual_change_receipt(monkeypatch, active, case):
-    iv = hiro_module('produce.interval')
-    shop = hiro_module('produce.shop')
-    ops = hiro_module('produce.card_ops')
-    contracts = hiro_module('contracts')
-    ledger = hiro_module('loop.events')
+    from agent.production.vision import deck
+    from agent.production.produce import shop
+
     old = 'p_card-01-men-2_011'
     slot = 2 if case == 'direct' else 3
     cell = [445 if slot == 2 else 605, 560]
@@ -338,9 +388,12 @@ def test_change_cells_go_through_hiro_buy_and_actual_change_receipt(monkeypatch,
         if [x, y] == cell:
             pages.append('selected')
         elif (x, y) == shop.EXCHANGE_TAP:
-            pages.append('confirm' if case in ('after_confirm', 'wrong', 'unread') else 'grid')
+            pages.append('confirm' if case in ('after_confirm', 'wrong', 'unread', 'late_grid',
+                                              'confirmed_after_retry') else 'grid')
         elif (x, y) == shop.CONFIRM_TAP:
-            pages.append('unknown' if case == 'unread' else 'grid')
+            if case == 'confirmed_after_retry' and physical.count(list(shop.CONFIRM_TAP)) == 1:
+                return
+            pages.append('unknown' if case in ('unread', 'late_grid') else 'grid')
         elif (x, y) == shop.CANCEL_TAP:
             pages.append('back')
         else:
@@ -358,9 +411,19 @@ def test_change_cells_go_through_hiro_buy_and_actual_change_receipt(monkeypatch,
 
     monkeypatch.setattr(ops, 'LAST_CHANGED', None)
     monkeypatch.setattr(ops, 'change_stage2', change)
-    monkeypatch.setattr(ops.device, 'click', tap)
-    monkeypatch.setattr(hiro_module('vision.ui_templates'), 'tpl', lambda _: NS(exists=lambda im: im == 'grid'))
-    monkeypatch.setattr(hiro_module('vision.deck'), 'confirm_kind', lambda im: 'exchange' if im == 'confirm' else None)
+    def dispatch(x, y):
+        tap(x, y)
+        return len(physical)
+
+    rt.device = NS(tap=dispatch)
+    monkeypatch.setattr(ui_templates, 'tpl', lambda _: NS(exists=lambda im: im == 'grid'))
+
+    def confirm_kind(im, *, by_title=False):
+        # This fixture has only the exchange title. The card grid must never
+        # be accepted as a confirmation merely because the button is lit.
+        return 'exchange' if im == 'confirm' and by_title else None
+
+    monkeypatch.setattr(deck, 'confirm_kind', confirm_kind)
     monkeypatch.setattr(shop, 'cancel_reroll_dialog', lambda r: None)
     monkeypatch.setattr(shop, 'clear_comm_error', lambda r: None)
     monkeypatch.setattr(iv, '_clear_recover_dialog', lambda r, **kw: None)
@@ -370,17 +433,25 @@ def test_change_cells_go_through_hiro_buy_and_actual_change_receipt(monkeypatch,
     monkeypatch.setattr(shop, 'orange_lit', lambda *args: True)
     monkeypatch.setattr(shop, 'selected', lambda im, pos: im == 'selected')
 
-    def execute(a, pf):
-        return iv.execute_interval(a, pf, shoot=lambda: pages[-1], click=tap,
-            clock=rt.clock, sleep=rt.sleep, calib=False, ocr=lambda _: [],
-            confirm_reader=lambda im: dict(item=dict(card_id=old if case == 'wrong' else CARD)))
+    def shoot():
+        if case == 'late_grid' and pages[-1] == 'unknown' and clock[0] > shop.SKIP_EVERY + 1:
+            pages.append('grid')
+        return pages[-1]
 
-    result = route._hiro_interval_execution(rt, execute)(action, fields)
+    def execute(a, pf, *, runner):
+        return iv.execute_interval(a, pf, shoot=shoot, click=dispatch, runner=runner,
+            clock=rt.clock, sleep=rt.sleep, calib=False, ocr=lambda _: [],
+            confirm_reader=lambda im: dict(kind=confirm_kind(im, by_title=True),
+                                           item=dict(card_id=old if case == 'wrong' else CARD)))
+
+    with devices.bound(rt):
+        result = route._hiro_interval_execution(rt, execute)(action, fields)
     assert physical == result.taps
     assert physical.count(cell) == int(case != 'stale')
     assert list(shop.SKIP_TAP) not in physical
-    assert physical.count(list(shop.CONFIRM_TAP)) == int(case in ('after_confirm', 'unread'))
-    assert result.ok is (case in ('direct', 'after_confirm'))
+    assert physical.count(list(shop.CONFIRM_TAP)) == (2 if case == 'confirmed_after_retry' else
+                                                      int(case in ('after_confirm', 'unread', 'late_grid')))
+    assert result.ok is (case in ('direct', 'after_confirm', 'late_grid', 'confirmed_after_retry'))
     emitted = []
     execution.record_actual(NS(emit=emitted.append), NS(seq=55),
                             NS(plugin=PROFILE, action=action), result)
@@ -402,7 +473,7 @@ def test_change_cells_go_through_hiro_buy_and_actual_change_receipt(monkeypatch,
 
 @pytest.mark.parametrize('actual', [None, dict(card_id='other', upgrade=1), dict(card_id=CARD, upgrade=None)])
 def test_change_without_matching_receipt_never_credits_the_shelf(monkeypatch, actual):
-    monkeypatch.setattr(hiro_module('produce.card_ops'), 'LAST_CHANGED', actual)
+    monkeypatch.setattr(ops, 'LAST_CHANGED', actual)
     action = dict(kind='IntervalBuy', args=dict(service='change', remove_card_id=CARD, remove_upgrade=0,
                                               card_id='new', upgrade=0, price=50))
     result = execution.receipt_events('HIF_ROUND_INTERVAL', action, {}, [NS(kind='SHOP_BUY')], seq=42)
@@ -411,9 +482,8 @@ def test_change_without_matching_receipt_never_credits_the_shelf(monkeypatch, ac
 
 @pytest.mark.parametrize('level', [0, 1])
 def test_interval_receipt_edits_one_equivalent_card_and_preserves_solver_handle(level):
-    ledger = hiro_module('loop.events')
     deck = [dict(card_id=CARD, upgrade=level, customized=False) for _ in range(2)]
-    state = hiro_module('contracts').GameState(mode='produce', produce=dict(deck=deck))
+    state = contracts.GameState(mode='produce', produce=dict(deck=deck))
     args = dict(_args(up=level), service='customize', prices=[40], price=40, levels=1,
                 instance=15, deck_index=1, customized=False, matching_copies=2)
     action = dict(kind='IntervalBuy', args=args)
@@ -433,11 +503,10 @@ def test_interval_receipt_edits_one_equivalent_card_and_preserves_solver_handle(
 
 @pytest.mark.parametrize('case', ['ok', 'missing', 'unconfirmed', 'twins', 'marked', 'no_match', 'toast'])
 def test_interval_reuses_grid_and_confirmation_without_buying_wrong_slot(monkeypatch, active, case):
-    sg = hiro_module('produce.special_guidance')
-    iv = hiro_module('produce.interval')
-    vision = hiro_module('vision.customize')
-    shop = hiro_module('vision.shop')
-    c = hiro_module('contracts')
+    from agent.production.vision import shop
+    from agent.production.vision import customize as vision
+
+    c = contracts
     taps = []
     page = ['interval']
     boxes = {'interval': [('カスタマイズ', 1, (310, 905, 540, 940))],
@@ -468,8 +537,8 @@ def test_interval_reuses_grid_and_confirmation_without_buying_wrong_slot(monkeyp
 
     def customize(i, index, **kw):
         assert (i, index) == (5, 1) and kw['levels'] == 1
-        assert sg.menu_items(40)
-        return NS(ok=True, taps=[list(sg.EXEC_TAP)], waited_s=1)
+        assert kw['layout'].menu_items(40)
+        return NS(ok=True, taps=[list(kw['layout'].exec_tap)], waited_s=1)
     monkeypatch.setattr(iv, 'Run', Runner)
     monkeypatch.setattr(iv, 'on_interval', lambda image, _: image in ('interval', 'toast'))
     cards = [dict(card_id=CARD, index=2, upgrade=1), dict(card_id=CARD, index=5, upgrade=0, customized=False)]
@@ -486,6 +555,7 @@ def test_interval_reuses_grid_and_confirmation_without_buying_wrong_slot(monkeyp
         interval=dict(customize=dict(left=None if image == 'toast' else (1 if success else 2)))))
     monkeypatch.setattr(sg, 'customize', customize)
     monkeypatch.setattr(sg, 'menu_items', lambda price: [{}, dict(price=price)])
+    monkeypatch.setattr(sg, 'SpecialGuidanceLayout', partial(sg.SpecialGuidanceLayout, menu_items=sg.menu_items))
     args = dict(_args(up=0), service='customize', prices=[40], price=40, levels=1)
     if case in ('twins', 'marked', 'no_match'):
         args.update(matching_copies=2 if case == 'twins' else 1, customized=False)
@@ -515,9 +585,10 @@ def test_interval_reuses_grid_and_confirmation_without_buying_wrong_slot(monkeyp
 
 @pytest.mark.parametrize('case', ['billed', 'same_count', 'other_price', 'other_deck', 'not_submitted', 'later'])
 def test_interval_paid_recovery_records_only_the_observed_edit(monkeypatch, case):
+    from agent.production.vision import pages
     from agent.route.chinai77_state import ChinaiState
 
-    ct = hiro_module('contracts')
+    ct = contracts
     page = 'HIF_ROUND_INTERVAL'
     args = dict(_args(), service='customize', prices=[40], price=40, levels=1, instance=13,
                 deck_index=0, customized=False, matching_copies=2)
@@ -528,8 +599,8 @@ def test_interval_paid_recovery_records_only_the_observed_edit(monkeypatch, case
     before = dict(interval=dict(customize=dict(left=2)), produce_point=116)
     after = dict(interval=dict(customize=dict(left=2 if case == 'same_count' else 1)),
                  produce_point=46 if case == 'other_price' else 76)
-    monkeypatch.setattr(hiro_module('produce.interval'), 'on_interval', lambda *_: True)
-    monkeypatch.setattr(hiro_module('vision.pages'), 'read_interval', lambda _: after)
+    monkeypatch.setattr(iv, 'on_interval', lambda *_: True)
+    monkeypatch.setattr(pages, 'read_interval', lambda _: after)
     step = NS(seq=252, state=NS(page_fields=before), observation=NS(page=NS(name=page)),
               execution=NS(action=action, taps=taps, ok=False),
               events=[NS(kind='UNMODELED_CHANGE', args=dict(field='produce.deck'))])
@@ -565,7 +636,7 @@ def test_interval_paid_recovery_records_only_the_observed_edit(monkeypatch, case
 def test_interval_reuses_only_unique_active_card_for_another_paid_level(monkeypatch):
     args = dict(_args(), customized=True, matching_copies=1, continuing=True, price=70, levels=1)
     cards = [dict(card_id=None, in_progress=True), dict(card_id=CARD, upgrade=1, customized=False)]
-    monkeypatch.setattr(hiro_module('vision.cards'), 'card_version', lambda *_: NS(name='テスト+'))
+    monkeypatch.setattr(card_vision, 'card_version', lambda *_: NS(name='テスト+'))
     assert not execution._interval_target_rows(cards, dict(args, continuing=False))
     assert execution._interval_target_rows(cards, args) == [cards[0]]
     assert cards[0]['name'] == 'テスト+' and cards[0]['card_id'] is None
@@ -579,33 +650,33 @@ def test_interval_reuses_only_unique_active_card_for_another_paid_level(monkeypa
 
 
 def test_interval_popup_menu_and_direct_receipt_do_not_repeat_confirmation(monkeypatch):
-    sg = hiro_module('produce.special_guidance')
     original = (sg.CUSTOMIZE_TAP, sg.EXEC_TAP, sg.menu_items, sg._exec_confirm)
     boxes = [('スポットライト+', 1, (185, 105, 455, 145)), ('カスタマイズメニュー', 1, (190, 811, 400, 846)),
              ('一覧にもどる', 1, (105, 1145, 260, 1178)), ('あと2回', 1, (305, 875, 430, 901)),
              ('40', 1, (347, 950, 385, 980))]
     toast = [('スポットライト+をカスタマイズしました', 1, (103, 975, 685, 1050))]
     monkeypatch.setattr(sg, '_wait', lambda r, check: (check(toast, None), None, toast))
-    with execution._interval_layout(sg, (521, 1159)):
-        assert sg.CUSTOMIZE_TAP == (521, 1159) and sg.EXEC_TAP == (501, 1160)
-        assert sg.on_menu(boxes) and sg._name_in(boxes, 'スポットライト', (150, 150, 720, 520))
-        preview = [('カスタマイズメニュー', 1, (261, 388, 455, 410)), ('もどる', 1, (195, 1141, 285, 1177)),
-                   ('カスタマイズ可能スキルカードあと2枚', 1, (179, 1079, 540, 1101))]
-        assert sg.on_grid(preview) and not sg.on_menu(preview)
-        row = sg.menu_items(boxes)[1]
-        assert row['price'] == 40 and row['left'] == 2 and row['center'][1] == 929
-        icons = [('②', 1, (290, 958, 320, 981)), ('2', 1, (290, 958, 320, 981))]
-        assert sg.menu_items(icons + boxes)[1]['price'] == 40
-        assert sg.menu_items(icons)[1]['price'] is None
-        assert sg.menu_items([('40', 1, (347, 981, 385, 1005))])[1]['price'] == 40
-        assert sg._exec_confirm(None, 1)
+    layout = execution._interval_layout(sg, (521, 1159))
+    assert layout.customize_tap == (521, 1159) and layout.exec_tap == (501, 1160)
+    assert layout.on_menu(boxes) and layout.name_in(boxes, 'スポットライト', (150, 150, 720, 520))
+    preview = [('カスタマイズメニュー', 1, (261, 388, 455, 410)), ('もどる', 1, (195, 1141, 285, 1177)),
+               ('カスタマイズ可能スキルカードあと2枚', 1, (179, 1079, 540, 1101))]
+    assert sg.on_grid(preview) and not layout.on_menu(preview)
+    row = layout.menu_items(boxes)[1]
+    assert row['price'] == 40 and row['left'] == 2 and row['center'][1] == 929
+    icons = [('②', 1, (290, 958, 320, 981)), ('2', 1, (290, 958, 320, 981))]
+    assert layout.menu_items(icons + boxes)[1]['price'] == 40
+    assert layout.menu_items(icons)[1]['price'] is None
+    assert layout.menu_items([('40', 1, (347, 981, 385, 1005))])[1]['price'] == 40
+    assert layout.exec_confirm(None, 1)
     assert (sg.CUSTOMIZE_TAP, sg.EXEC_TAP, sg.menu_items, sg._exec_confirm) == original
     assert execution._customization_submitted(sg, [[287, 626], [521, 1159], [364, 929], [501, 1160]])
     assert not execution._customization_submitted(sg, [[287, 626], [501, 1160]])
 
 
 def test_interrupted_interval_menu_returns_to_shelf_without_executing(monkeypatch):
-    iv = hiro_module('produce.interval')
+    from agent.production.produce import ops as actions
+
     taps = []
     menu = [('一覧に戻る', 1, (110, 1140, 310, 1180)), ('実行する', 1, (435, 1143, 600, 1176))]
     grid = [('もどる', 1, (195, 1141, 285, 1177)), ('×終了', 1, (586, 1061, 701, 1105)),
@@ -613,7 +684,7 @@ def test_interrupted_interval_menu_returns_to_shelf_without_executing(monkeypatc
     frames = iter([grid, [('インターバル', 1, (15, 25, 197, 80))]])
     monkeypatch.setattr(iv.device, 'screenshot', lambda: next(frames))
     monkeypatch.setattr(iv.device, 'click', lambda x, y: taps.append((x, y)))
-    monkeypatch.setattr(hiro_module('produce.ops'), 'ocr_boxes', lambda im: im)
+    monkeypatch.setattr(actions, 'ocr_boxes', lambda im: im)
     advisor = NS(interval_custom=False)
     rt = NS(clock=lambda: 0, sleep=lambda t: pytest.fail('unexpected wait'))
     assert not execution._return_from_interval_menu(rt, advisor, menu + [('実行確認', 1, (5, 8, 275, 45))])
@@ -624,12 +695,15 @@ def test_interrupted_interval_menu_returns_to_shelf_without_executing(monkeypatc
 
 @pytest.mark.parametrize('case', ['open', 'submitted', 'settled', 'other', 'spent', 'shelf'])
 def test_resume_open_interval_grid_uses_only_unbilled_chinai_proposal(monkeypatch, tmp_path, active, case):
+    from agent.production.vision import deck
+    from agent.production.produce import ops as actions
+
     page = 'HIF_ROUND_INTERVAL'
     (tmp_path / 'steps.jsonl').touch()
     active.trace = NS(dir=tmp_path)
     active.interval_custom = False
     active.strict = True
-    c = hiro_module('contracts')
+    c = contracts
     action = c.Action(c.ActionKind.INTERVAL_BUY, dict(_args(), service='customize', matching_copies=2, customized=False))
     decision = c.Decision(action, plugin=PROFILE if case != 'other' else 'hiro')
     taps = [[457, 939]]
@@ -637,16 +711,16 @@ def test_resume_open_interval_grid_uses_only_unbilled_chinai_proposal(monkeypatc
         taps.extend([[287, 626], [521, 1159], [497, 1083]])
     if case == 'shelf':
         taps = [[287, 626], [521, 1158], [230, 1160], [240, 1159]]
-    monkeypatch.setattr(hiro_module('produce.interval'), 'on_interval', lambda *_: case in ('submitted', 'shelf'))
+    monkeypatch.setattr(iv, 'on_interval', lambda *_: case in ('submitted', 'shelf'))
     step = NS(decision=decision, observation=NS(page=NS(name=page)),
               execution=NS(action=action, ok=case == 'settled', taps=taps,
                            page_after=page if case in ('shelf', 'submitted') else None),
               state=NS(page_fields=dict(interval=dict(customize=dict(left=2)))))
-    monkeypatch.setattr(hiro_module('contracts.trace'), 'read_steps', lambda root: [step])
+    monkeypatch.setattr(contracts, 'read_steps', lambda root: [step])
     left = 1 if case == 'spent' else 2
     boxes = [('×終了', 1, (586, 1061, 701, 1105)), (f'カスタマイズ可能スキルカードあと{left}枚', 1, (179, 1079, 540, 1101)),
              ('もどる', 1, (195, 1141, 285, 1177)), ('カスタマイズ', 1, (434, 1143, 609, 1176))]
-    monkeypatch.setattr(hiro_module('produce.ops'), 'ocr_boxes', lambda img: boxes)
+    monkeypatch.setattr(actions, 'ocr_boxes', lambda img: boxes)
     calls = []
 
     def read(img, region, geometry):
@@ -657,11 +731,11 @@ def test_resume_open_interval_grid_uses_only_unbilled_chinai_proposal(monkeypatc
         grid, enter = opened
         assert proposed == action and fields == step.state.page_fields
         assert enter == (521, 1159) and [row['index'] for row in grid['cards']] == [1, 3]
-        assert execution._interval_back(hiro_module('produce.special_guidance'), boxes) == (240, 1159)
+        assert execution._interval_back(sg, boxes) == (240, 1159)
         calls.append('customize')
         return NS(ok=True)
 
-    monkeypatch.setattr(hiro_module('vision.deck'), 'read_card_grid', read)
+    monkeypatch.setattr(deck, 'read_card_grid', read)
     monkeypatch.setattr(execution, 'customize_interval', finish)
     rt = NS(screen=NS(shot=lambda: NS(img='live')),
             session=NS(observe=lambda **kw: kw['scene'],
@@ -674,8 +748,7 @@ def test_resume_open_interval_grid_uses_only_unbilled_chinai_proposal(monkeypatc
 
 @pytest.mark.parametrize('chosen', [True, False])
 def test_only_explicit_chinai_end_suppresses_automatic_heal(active, chosen):
-    iv = hiro_module('produce.interval')
-    c = hiro_module('contracts')
+    c = contracts
     calls = []
     core = NS(deciders=NS(interval_target_hp=30), profile=NS())
     def decide(pf):
@@ -697,7 +770,7 @@ def test_only_explicit_chinai_end_suppresses_automatic_heal(active, chosen):
 def test_acceptance_uses_each_shop_decision_once_and_rejects_unplanned_cleanup(active, page, buy, end):
     from agent.route.chinai77_strict import ChinaiAcceptanceError, shop_action
 
-    c = hiro_module('contracts')
+    c = contracts
     sent = []
     action = c.Action(c.ActionKind[buy], {'slot': 2})
 
@@ -726,18 +799,25 @@ def test_acceptance_uses_each_shop_decision_once_and_rejects_unplanned_cleanup(a
 
 
 def test_consult_purchase_dispatches_both_dialogs_instead_of_tapping_through(monkeypatch):
-    from hiro_interval_stub import frame, offline_runtime
+    from unittest.mock import Mock
 
-    rt, _ = offline_runtime([])
-    shop = hiro_module('produce.shop')
-    c = hiro_module('contracts')
+    from agent.production.vision import pages
+    from agent.production.produce import shop
+    from agent.production.runtime import loop
+    from agent.production.vision.classify import PageHit
+
+    now = [0.]
+    rt = loop.Runtime(NS(name='offline', tap=Mock(return_value=1)), classify=lambda img: PageHit(img.page, 'offline', fields={}),
+                      clock=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay))
+    c = contracts
     visited = []
     def handle(runtime, image, hit):
         visited.append(hit.name)
-        return hiro_module('runtime.loop').DONE
+        return loop.DONE
     rt.handlers = dict.fromkeys(('PDRINK_MAX', 'PDRINK_MAX_CONFIRM'), handle)
-    monkeypatch.setattr(hiro_module('vision.pages'), 'dialog_header', lambda img: (1, 2))
-    sequence = iter([frame('PDRINK_MAX'), frame('PDRINK_MAX_CONFIRM'), frame('CONSULT', idle=True)])
+    monkeypatch.setattr(pages, 'dialog_header', lambda img: (1, 2))
+    sequence = iter([NS(page='PDRINK_MAX', idle=False), NS(page='PDRINK_MAX_CONFIRM', idle=False),
+                     NS(page='CONSULT', idle=True)])
     action = c.Action(c.ActionKind.SHOP_BUY, {'index': 6})
     runner = route._hiro_purchase_runner(rt, shop.Run)
     run = runner(action, 'CONSULT', lambda: next(sequence), rt.raw_device.tap, rt.clock, rt.sleep)

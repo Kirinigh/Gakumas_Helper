@@ -8,7 +8,9 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from agent.live_decision import hiro_runtime, idol_road_maa
+from agent.live_decision import idol_road_maa
+from agent.production.runtime import guard
+from agent.production.runtime.frame import Frame
 from agent.live_decision.idol_road_navigation import tower_exam_menu, tower_exam_retry, sample_retry_target
 
 
@@ -19,8 +21,6 @@ class RetryScreen(SimpleNamespace):
 
 @pytest.fixture
 def battle():
-    if not hiro_runtime.hiro_runtime_root().is_dir():
-        pytest.skip("requires the pinned Hiro runtime")
     image = np.zeros((1280, 720, 3), np.uint8)
     image[640:700, 30:690] = (0, 160, 255)
     image[656:672, 66:150] = 255
@@ -195,8 +195,7 @@ def test_sample_retry_checks_cost_and_selection_on_fresh_frame(battle, monkeypat
         frame[1030:1044, 76:89] = 255
         frame[1030:1044, 382:396] = (0, 122, 255)
     data = dict(kind="retry_confirm", title="再挑戦確認", body="ステージを再挑戦しますか？進行中のデータは破棄されます")
-    frame_class = hiro_runtime.hiro_module("runtime.frame").Frame
-    monkeypatch.setattr(frame_class, "dialog", property(lambda self: data))
+    monkeypatch.setattr(Frame, "dialog", property(lambda self: data))
     battle.algorithm = "recorded"
     battle.target.return_value = (388, 1142, 173, 40)
     battle.capture = lambda: frame
@@ -261,8 +260,8 @@ def test_sample_retry_uses_the_same_layout_crop_before_dispatch(battle, monkeypa
     sheet = [*labels, radio]
     layout = list(labels)
     dialog = dict(kind="retry_confirm", title="再挑戦確認", body="ステージを再挑戦しますか？進行中のデータは破棄されます")
-    monkeypatch.setattr(hiro_runtime.hiro_module("runtime.frame").Frame, "dialog", property(lambda _: dialog))
-    monkeypatch.setattr(hiro_runtime.hiro_module("runtime.guard"), "word_at", lambda *_: "")
+    monkeypatch.setattr(Frame, "dialog", property(lambda _: dialog))
+    monkeypatch.setattr(guard, "word_at", lambda *_: "")
     battle.algorithm = "recorded"
     battle.capture = lambda: frame
     battle.target.return_value = (388, 1142, 173, 40)

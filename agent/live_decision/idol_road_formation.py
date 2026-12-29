@@ -7,6 +7,8 @@ The caller supplies Maa OCR and the existing card-art recognizer.
 import re
 import csv
 import json
+import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 from functools import lru_cache
 from collections import defaultdict
@@ -26,7 +28,7 @@ from agent.p_item_recognition.identity import (
 from agent.arena_winrate.badge_reference import BadgeReferenceGallery
 
 from .item_hud import rank_icons, load_hud_references
-from .hiro_runtime import hiro_module, hiro_route_file
+from .hiro_runtime import hiro_route_file
 from .high_score.contracts import PlanType
 
 _PLANS = {
@@ -64,6 +66,7 @@ class FormationOverview:
     next_page: tuple[int, int] | None
     previous_page: tuple[int, int] | None
     recommended_plan: PlanType | None = None
+    season_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,13 +103,26 @@ def read_formation_overview(rows):
     if page is None or not (formation_header or any(text == '挑戦する' and y >= 1000 for text, _, y in boxes)):
         return None
     number, cx, cy = page
-    layer = _only(int(match[1]) for text, _, _ in boxes if (match := re.fullmatch(r'STAGE\s*(\d+)', text)))
-    heading = _only(y for text, x, y in boxes if text == 'おすすめ効果' and 35 <= x <= 215 and 935 <= y <= 980)
+    layers = {int(match[1]) for text, _, _ in boxes if (match := re.fullmatch(r'STAGE\s*(\d+)', text))}
+    # The left header can split into "STAGE" and "14". The equally high
+    # number above ターン belongs to the turn counter, never the floor.
+    for text, x, y in boxes:
+        if text == 'STAGE' and x < 150 and 30 <= y <= 90:
+            layers.update(int(value) for value, nx, ny in boxes
+                          if x < nx < 200 and abs(ny - y) <= 15 and re.fullmatch(r'[1-9][0-9]?', value))
+    layer = _only(layers)
+    # Four memories move the main memory's effect up by one row (y≈888).
+    # Bind the value to its caption, not to the height of a specific layout.
+    heading = _only(y for text, x, y in boxes if text == 'おすすめ効果' and 35 <= x <= 215 and 870 <= y <= 980)
     recommended_plan = _only(_RECOMMENDED_PLANS[text] for text, x, y in boxes
                              if heading is not None and 55 <= x <= 215 and 15 <= y - heading <= 62
                              and text in _RECOMMENDED_PLANS)
+    # Report only the visible caption. TowerReset has multiple entries per
+    # floor, so neither a score nor the largest reset number identifies it.
+    season = _only(label for text, x, y in boxes if x < 215 and 125 <= y <= 175
+                   and re.fullmatch(r'今シーズン|第\d+シーズン|シーズン\d+', label := ''.join(text.split())))
     if number == 2:
-        return FormationOverview(layer, None, None, None, None, None, number, None, (cx - 97, cy), recommended_plan)
+        return FormationOverview(layer, None, None, None, None, None, number, None, (cx - 97, cy), recommended_plan, season)
 
     def number_beside(label, label_y, number_y):
         return _only(int(value) for text, x, y in boxes if text == label and label_y[0] <= y <= label_y[1]
@@ -119,7 +135,8 @@ def read_formation_overview(rows):
     multipliers = tuple(value for _, value in rows_by_height) if len(rows_by_height) == 3 else None
     idol = _only(text for text, x, y in boxes if 180 <= x <= 400 and 390 <= y <= 425)
     title = _only(text for text, x, y in boxes if 180 <= x <= 330 and 360 <= y < 390)
-    return FormationOverview(layer, idol, title, turns, multipliers, stamina, number, (cx + 97, cy), None, recommended_plan)
+    return FormationOverview(layer, idol, title, turns, multipliers, stamina, number, (cx + 97, cy), None,
+                             recommended_plan, season)
 
 
 def _card_row_top(image, expected, first_x=154, *, through=10, verify_height=False):
@@ -235,7 +252,7 @@ def read_formation_deck(image, identify, *, with_fourth=False, after_scroll=Fals
 
 @lru_cache(maxsize=1)
 def _formation_memory_icon_library(directory, size):
-    items = hiro_module('vision.items')
+    from agent.production.vision import items
     folder = hiro_route_file(Path('assets/pack/icons/pitem/index.json')).parent
     library = items.IconLibrary.load(folder, size)
     if not library.keys:
@@ -372,12 +389,16 @@ def _formation_item_catalog(directory, metadata, plan):
 
 @lru_cache(maxsize=3)
 def _memory_item_ids(directory, plan, forms):
-    master = hiro_module('bench_bridge.tower').master()
+    from agent.production.bench_bridge import tower as bench_bridge_tower
+
+    master = bench_bridge_tower.master()
     return stage_item_aliases(directory, forms, plan, master.rows('ProduceItem'), _PLANS)
 
 
 def local_formation_items(directory, metadata, plan, item_ids):
     """Retain local counter keys and translate old numeric saves with the same catalog."""
+    from agent.production.bench_bridge import tower as bench_bridge_tower
+
     if not item_ids:
         return
     _, aliases = _formation_item_catalog(directory, metadata, plan)
@@ -393,7 +414,7 @@ def local_formation_items(directory, metadata, plan, item_ids):
             # Official saves can predate the local artwork index. Check the
             # plan against the master before retaining such an unindexed key.
             if key.startswith('pitem_') and not key.startswith('pitem_tower_') and key not in known:
-                master = hiro_module('bench_bridge.tower').master()
+                master = bench_bridge_tower.master()
                 if not any(row['id'] == key and stage_item_compatible(row, plan, _PLANS)
                            for row in master.rows('ProduceItem')):
                     raise ValueError(f'idol_road_formation_item_identity_unread:{key}')
@@ -445,6 +466,50 @@ def read_formation_items(image, directory, metadata, plan, *, fixed_items=None):
     return tuple(result)
 
 
+def _classified_cards():
+    path = resolve_runtime_path('assets/data/skill_card_classification.json', 'data/skill_card_classification.json')
+    if path.is_file():
+        return [row for row in json.loads(path.read_text(encoding='utf-8-sig'))['cards'] if row['internal_id']]
+    return None
+
+
+def _gallery_forms(rows, master):
+    """Use the same art and grade check for formation aliases and hand lookups."""
+    official = defaultdict(set)
+    for row in master:
+        official[row['id'], row['upgradeCount']].add(row['assetId'])
+    for row in rows:
+        wire, asset, plus = row.get('internal_id'), row.get('asset_id'), row.get('upgraded')
+        if wire and asset and type(plus) is bool and official[wire, int(plus)] == {asset}:
+            yield str(row['business_id']), wire, wire + ('+' if plus else ''), row['plan']
+
+
+@lru_cache(maxsize=1)
+def _hand_gallery_aliases():
+    # Reuse the already loaded native master. Reading a hand needs no arena model.
+    from .high_score.gkms_master_forms import _by_name
+
+    rows = _classified_cards()
+    if not rows:
+        return {}
+    indexed, _ = _by_name(True)
+    master = (row for versions in indexed.values() for row in versions)
+    by_card, by_form = defaultdict(set), defaultdict(set)
+    for cid, _, form, plan in _gallery_forms(rows, master):
+        by_card[cid].add((form, plan))
+        by_form[form].add(cid)
+    return {cid: pair for cid, pairs in by_card.items()
+            if (pair := _only(pairs)) is not None and len(by_form[pair[0]]) == 1}
+
+
+def gallery_hand_id(cid, cards, plan):
+    """Translate an accepted numeric result only when this catalog uses the native form."""
+    if cid in cards or not cid.isdecimal():
+        return cid
+    form, source_plan = _hand_gallery_aliases().get(cid, (None, None))
+    return form if source_plan in (plan, 'free') and form in cards else cid
+
+
 class FormationThumbnailMatcher:
     """Use the arena's card-art evidence on a single observed formation frame."""
 
@@ -479,6 +544,8 @@ class FormationThumbnailMatcher:
 
     def identify_deck_family(self, cell):
         """Use the full gallery for identity. Hiro reads the grade from the original cell."""
+        from agent.production import master as _master
+
         height, width = cell.shape[:2]
         base = self._identify(cell, (0, 0, width, height), self.cards.keys(), upgraded=False)
         if base is None:
@@ -489,25 +556,17 @@ class FormationThumbnailMatcher:
         # The source-tree CSV carries the localized name instead of the packaged crosswalk.
         plan_type = next((wire for wire, plan in _PLANS.items() if plan.value.lower() == row['plan']),
                          'ProducePlanType_Common' if row['plan'] == 'free' else None)
-        return _only(card._id for card in hiro_module('master').cards() if not card.upgrade_count
+        return _only(card._id for card in _master.cards() if not card.upgrade_count
                      and card.name == row['name'] and card.plan_type == plan_type)
 
     def native_card_aliases(self, missing, cards, plan, master):
         """Join gallery forms to the official IDs used by Hiro's battle catalog."""
         families = {row['internal_id'] for cid in missing if cid.isdecimal()
                     and (row := self.cards.get(int(cid))) and row.get('internal_id')}
-        official = defaultdict(set)
-        for row in master:
-            if row['id'] in families:
-                official[row['id'], row['upgradeCount']].add(row['assetId'])
         aliases = defaultdict(set)
-        for cid, row in self.cards.items():
-            wire, asset = row.get('internal_id'), row.get('asset_id')
-            grade = int(row['upgraded'])
-            key = f'{wire}+' if grade else wire
-            if (wire in families and asset and official[wire, grade] == {asset}
-                    and row['plan'] in (plan.value.lower(), 'free') and key in cards and str(cid) not in cards):
-                aliases[key].add(str(cid))
+        for cid, wire, key, kind in _gallery_forms(self.cards.values(), master):
+            if wire in families and kind in (plan.value.lower(), 'free') and key in cards and cid not in cards:
+                aliases[key].add(cid)
         return {key: cid for key, ids in aliases.items() if (cid := _only(ids)) is not None}
 
     def _identify(self, image, box, scope, *, upgraded=None, possible=None):
@@ -539,12 +598,8 @@ def load_formation_thumbnail_matcher():
         'assets/' + base + 'arena_badge_reference', base + 'arena_badge_reference'))
     embedding = EmbeddingCardRecognizer.load(resolve_runtime_path(
         'assets/' + base + 'arena_card', base + 'arena_card'))
-    classification = resolve_runtime_path('assets/data/skill_card_classification.json',
-                                          'data/skill_card_classification.json')
-    if classification.is_file():
-        cards = [row for row in json.loads(classification.read_text(encoding='utf-8-sig'))['cards']
-                 if row['internal_id']]
-    else:
+    cards = _classified_cards()
+    if cards is None:
         catalog = resolve_runtime_path('assets/data/skill_cards.csv', 'data/skill_cards.csv')
         with catalog.open(encoding='utf-8-sig', newline='') as stream:
             cards = [dict(business_id=int(row['id']), name=row['name'], plan=row['plan'],
@@ -579,6 +634,44 @@ def resolve_formation_idol(overview, *, characters, idol_cards, initial_decks):
     card = find_idol_card(overview.idol_name, overview.card_title, characters=characters, idol_cards=idol_cards,
                           allow_truncated_title=True)
     return formation_idol_from_card(card, initial_decks)
+
+
+def recover_formation_card(overview, main_wire, *, characters, idol_cards, produce_cards):
+    """A main-memory origin can repair a garbled title, never a different idol."""
+    name = ''.join((overview.idol_name or '').split())
+    code = _only(row['id'] for row in characters
+                 if name and ''.join((row['lastName'] + row['firstName']).split()) == name)
+    if code is None:
+        return None, None
+    choices = {row['id']: row['name'] for row in idol_cards if row['characterId'] == code}
+    title = (overview.card_title or '').strip()
+    exact = {cid for cid, value in choices.items() if title and title == value}
+    if len(exact) == 1:
+        return exact.pop(), 'title'
+    if main_wire:
+        base = main_wire.split('+', 1)[0]
+        origins = {row['originIdolCardId'] for row in produce_cards
+                   if row['id'] == base and row.get('originIdolCardId') in choices}
+        if origins:
+            return _only(origins), 'main-memory'
+    if not title:
+        return None, None
+
+    def key(value):
+        folded = unicodedata.normalize('NFKC', value).casefold().translate(str.maketrans('i1|0', 'lllo'))
+        return ''.join(folded.split())
+
+    # Retain the pinned title similarity and separation thresholds. Never
+    # compare across characters or give weight to an unseen support memory.
+    observed = key(title)
+    normalized = {cid: key(value) for cid, value in choices.items()}
+    exact = {cid for cid, value in normalized.items() if observed == value}
+    if exact:
+        return _only(exact), 'normalized-title'
+    scores = sorted((SequenceMatcher(None, observed, value).ratio(), cid) for cid, value in normalized.items())
+    if scores and scores[-1][0] >= .85 and (len(scores) == 1 or scores[-1][0] - scores[-2][0] >= .05):
+        return scores[-1][1], 'normalized-title'
+    return None, None
 
 
 def formation_idol_from_card(card, initial_decks):

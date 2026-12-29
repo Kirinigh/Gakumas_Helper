@@ -30,7 +30,8 @@ def rules():
 @pytest.mark.parametrize('case', ['all-evidence', 'already-base', 'missing-opening-proof', 'wrong-opening-proof',
                                  'insufficient-copies', 'two-tracked-candidates', 'unconfirmed',
                                  'estimated', 'wrong-stamina', 'gauge-confirmed', 'gauge-stale', 'gauge-wrong',
-                                 'gauge-impossible-cumulative', 'unproved-tracked-copy', 'proved-tracked-copy'])
+                                 'gauge-impossible-cumulative', 'unproved-tracked-copy', 'proved-tracked-copy',
+                                 'cost-reduced', 'cost-unmatched', 'cost-ambiguous'])
 def test_confirmed_mixed_lesson_draw_commits_only_proven_cards_and_effects(rules, case):
     plan, idol = PlanType.ANOMALY, 'i_card-atbm-3-015'
     loadout = SimpleNamespace(idol=SimpleNamespace(plan=plan, idol_card_id=idol), exam_type=0,
@@ -40,11 +41,25 @@ def test_confirmed_mixed_lesson_draw_commits_only_proven_cards_and_effects(rules
     known_draw = ('745' if case == 'already-base' else '746', '1', '368')
     if case == 'two-tracked-candidates':
         known_draw += ('745',)
+    if case.startswith('cost-'):
+        known_draw += ('1',)
     before = TowerFrame('before', 6, 'dance', 0, 30, 0, hand, (), (0, 1, 2), statuses=(('full_power', 4),))
     opening = tower_opening(rules.kernel, loadout, before, (*hand, *known_draw), native=True, partial_deck=True)
     session = rules.open(opening, loadout, None, [2], item_uses={}, statuses=before.statuses)
     session.exam = {'produce': 'produce-003', 'idol': idol, 'plan': 4, 'step': 5, 'lesson': True}
     session.unread_formation_cards = None
+    costs = None
+    if case.startswith('cost-'):
+        from gakumas_exam.master import E
+        from gakumas_exam.native import master_path
+
+        # Of two otherwise identical copies only the second has a reduced cost.
+        state = json.loads(session.native.export_json())
+        for row in state['cards']:
+            if row['guid'] == 'formation:6' or case == 'cost-ambiguous' and row['guid'] == 'formation:4':
+                row['grow_after'] = [dict(effectType=E('ProduceCardGrowEffectType')['CostReduce'], value=1)]
+        session.native = type(session.native)(master_path(rules.master), json.dumps(state))
+        costs = {2: -2 if case == 'cost-unmatched' else -1}
     if case.startswith('gauge-') and case != 'gauge-impossible-cumulative':
         from gakumas_exam.native import master_path
 
@@ -80,16 +95,17 @@ def test_confirmed_mixed_lesson_draw_commits_only_proven_cards_and_effects(rules
         gauge = ('stale' if case == 'gauge-stale' else post.frame_id, 6 if case == 'gauge-wrong' else 5)
     played = session.observe_frame(opening, action, post, previous_frame=before, confirmed_card=case != 'unconfirmed',
                                   confirmed_draw_copies=counts, confirmed_support_draw=frozenset((0, 1)),
-                                  confirmed_opening_bases=proof, confirmed_full_power=gauge)
+                                  confirmed_opening_bases=proof, confirmed_full_power=gauge,
+                                  confirmed_draw_cost_growth=costs)
     assert session.native.export_json() == committed
-    if case not in ('all-evidence', 'already-base', 'gauge-confirmed', 'proved-tracked-copy'):
+    if case not in ('all-evidence', 'already-base', 'gauge-confirmed', 'proved-tracked-copy', 'cost-reduced'):
         assert played is None and session.candidate is None
         return
 
     assert played is not None
     box.observe_transition(opening.state, action, played)
     first, second, third = session.native.zone('hand')
-    assert (first, third) == ('formation:3', 'formation:4')
+    assert (first, third) == ('formation:3', 'formation:6' if case == 'cost-reduced' else 'formation:4')
     assert second not in {*prior_hand, *prior_deck}
     assert session.native.zone('deck') == [guid for guid in prior_deck if guid not in (first, third)]
     assert session.native.zone('grave') == list(prior_hand[1:])

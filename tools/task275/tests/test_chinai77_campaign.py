@@ -8,8 +8,9 @@ from pathlib import Path
 import pytest
 
 from agent.route import chinai77 as campaign
+from agent.production import contracts
+from agent.production.brain import deciders, plugin_gate
 from agent.route.chinai77_policy import IDOL, PROFILE, MenuPolicy, resource_root
-from agent.live_decision.hiro_runtime import hiro_module
 
 
 @pytest.fixture(scope='module')
@@ -47,7 +48,7 @@ def _opening(advisor):
     memories = [dict(card_id=cid, upgrade=1, timing=timing, abilities=[]) for cid, timing in (
         ('p_card-01-men-1_025', 'start'), ('p_card-01-act-2_059', 'start'), ('p_card-01-act-2_001', 'mid'))]
     advisor.tracker.bind_formation(dict(supports=support, memories=memories))
-    state = hiro_module('contracts').GameState(mode='produce', produce=dict(
+    state = contracts.GameState(mode='produce', produce=dict(
         mode='produce-007', step=1, stamina=40, max_stamina=40, produce_point=230, star=30,
         params=dict(Vo=275, Da=355, Vi=255), growth_permil=dict(Vo=1230, Da=1603, Vi=1484),
         drink_capacity=4, drinks=[]))
@@ -55,9 +56,9 @@ def _opening(advisor):
     state.page_fields = {'complete': True, 'options': [
         dict(option=o) for o in ('special_guidance', 'rest', 'shop', 'gift')]}
     if advisor.hif8:
+        from agent.production.vision import memory_icons as icons
         from agent.route.chinai77_roster import issued
 
-        icons = hiro_module('vision.memory_icons')
         entries = [dict(card=m, timing=m['timing'], abilities=[], customized=False) for m in memories]
         seen = [dict(slot=i, card=icons.card_key(m['card_id']), known=True) for i, m in enumerate(memories)]
         form = issued(advisor.tracker, support, entries, seen + [dict(slot=3, empty=True)], [], icons)
@@ -182,11 +183,8 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
             return
         assert mode == 'qualify'
         state = _opening(advisor)
-        from agent.route.hiro_cultivation import _replace
-
-        deciders = hiro_module('brain.deciders')
         invalid = deciders._invalid_decision
-        with _replace(hiro_module('brain.plugin_gate'), 'produce_decide', advisor.produce_decide):
+        with plugin_gate.bind(produce_decide=advisor.produce_decide):
             engine = deciders.ProduceDeciders(NS(idol_id=IDOL, playbook=None))
             decision = engine.decide('ACTION_SELECT', state)
         assert decision and decision.plugin == PROFILE, advisor.details['issues']
@@ -194,7 +192,7 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
         state.page_fields['complete'] = False
         if strict:
             from agent.route.chinai77_strict import ChinaiAcceptanceError
-            with _replace(hiro_module('brain.plugin_gate'), 'produce_decide', advisor.produce_decide):
+            with plugin_gate.bind(produce_decide=advisor.produce_decide):
                 with pytest.raises(ChinaiAcceptanceError, match='ACTION_SELECT'):
                     engine.decide('ACTION_SELECT', state)
             assert writes[-1]['chinai77']['unresolved']['area'] == 'ACTION_SELECT'

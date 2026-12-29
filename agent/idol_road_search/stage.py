@@ -5,8 +5,6 @@ from functools import lru_cache
 from collections import Counter
 from dataclasses import dataclass
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 EFFECTS = {
     "ExamParameterBuff": ("exam_parameter_buff", 2),
     "ExamLessonBuff": ("exam_lesson_buff", 10),
@@ -70,7 +68,9 @@ def read_parameters(rows):
 
 @lru_cache(maxsize=1)
 def catalog():
-    return StageCatalog(hiro_module("bench_bridge.tower"))
+    from agent.production.bench_bridge import tower as bench_bridge_tower
+
+    return StageCatalog(bench_bridge_tower)
 
 
 class StageCatalog:

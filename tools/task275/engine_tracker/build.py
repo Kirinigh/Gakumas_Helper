@@ -298,7 +298,7 @@ def pack_hif_master(master, worker: Path, output: Path) -> None:
     """Reuse the tower worker's table list and packer, excluding tower-only timer rewrites."""
     if output.exists():
         raise FileExistsError(output)
-    if master.cat.info.get("commit") != "928da0de728506cac1e90deeffd4e0f9aa56fa27":
+    if master.cat.info.get("commit") != "0ba551c6c3f80abbc17ff046393c5a7461cf4167":
         raise ValueError("unexpected master")
     tables = json.loads(subprocess.check_output([str(worker), "tables"]))
     output.parent.mkdir(parents=True, exist_ok=True)

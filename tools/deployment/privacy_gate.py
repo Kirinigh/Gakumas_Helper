@@ -6,6 +6,7 @@ import io
 import os
 import re
 import stat
+import hashlib
 import zipfile
 from pathlib import Path
 from collections.abc import Callable, Collection
@@ -153,6 +154,26 @@ def _check_private_path(relative: Path, *, allow_arena_engine_config: bool) -> N
         raise PrivacyGateError(f"candidate contains a private runtime file: {relative.as_posix()}")
 
 
+# Six previously published blobs refer to the .NET SDK. A three-part
+# version triggered the private-network rule. Scope this distinction to
+# the historical object and path, never a text prefix or file type alone.
+HISTORICAL_SDK_BLOBS = {
+    "ASSET_PROVENANCE.md": {
+        "ef2ba51f9df88279d8636bae4b7a0b31c1b7f250", "12ff630d6fe2c8491d3bb168b24de743820c2520",
+        "004f4f4fa00e544d6bad4cd9c58392e3abc823b0", "e87fbe0c81726a1a5c29e0900ca0bd8f1e0c2873",
+    },
+    "tools/deployment/mfa/IdolRoad/README.md": {"e5c425e7f1227e320432e4bbb6cbc21e75a45000"},
+    "tools/idol_road/build_ui.py": {"46b4153b153f9e3f055ceff82bd090bd4107f74b"},
+}
+
+
+def _reviewed_sdk_pin(relative: Path, payload: bytes) -> bool:
+    ids = HISTORICAL_SDK_BLOBS.get(relative.as_posix())
+    if not ids:
+        return False
+    return hashlib.sha1(f"blob {len(payload)}\0".encode("ascii") + payload).hexdigest() in ids
+
+
 def _scan_bytes(
     relative: Path,
     payload: bytes,
@@ -161,6 +182,7 @@ def _scan_bytes(
     scan_personal_text: bool,
     allowed_emails: Collection[str],
     compressed_image_payload: bool = False,
+    reviewed_sdk_pin: bool = False,
 ) -> None:
     if any(marker in payload for marker in machine_markers):
         raise PrivacyGateError(f"candidate contains a local machine path or profile marker: {relative.as_posix()}")
@@ -190,7 +212,7 @@ def _scan_bytes(
                     relative,
                     match.group(0)[payload_slice].decode("ascii"),
                     allowed_emails,
-                    email_pattern=email_pattern,
+                    email_pattern=email_pattern, reviewed_sdk_pin=reviewed_sdk_pin,
                 )
 
 
@@ -200,6 +222,7 @@ def _scan_personal_text(
     allowed_emails: Collection[str],
     *,
     email_pattern: re.Pattern[str] = EMAIL_PATTERN,
+    reviewed_sdk_pin: bool = False,
 ) -> None:
     allowed = {email.casefold() for email in allowed_emails}
     for match in email_pattern.finditer(text):
@@ -207,6 +230,10 @@ def _scan_personal_text(
             raise PrivacyGateError(f"project text contains email address: {relative.as_posix()}")
     for label, pattern in PERSONAL_TEXT_PATTERNS:
         if pattern.search(text):
+            if reviewed_sdk_pin and label == "private network address" and all(
+                match[0] == "10.0." "400" for match in pattern.finditer(text)
+            ):
+                continue
             raise PrivacyGateError(f"project text contains {label}: {relative.as_posix()}")
     username = os.environ.get("USERNAME", "").strip()
     if len(username) >= 4 and username.casefold() not in GENERIC_LOCAL_ACCOUNT_NAMES:
@@ -435,6 +462,7 @@ def validate_tree(
     allowed_emails: Collection[str] = (),
     allow_arena_engine_config: bool = True,
     allowed_embedded_archives: Collection[str] = (),
+    reviewed_source_history: bool = False,
 ) -> dict[str, int]:
     """Validate the exact files present below ``root`` and return scan counts."""
 
@@ -459,6 +487,7 @@ def validate_tree(
         files += 1
         bytes_scanned += len(payload)
         is_project_path = project_path_predicate(relative)
+        sdk_pin = reviewed_source_history and _reviewed_sdk_pin(relative, payload)
         is_project_image = is_project_path and path.suffix.casefold() in IMAGE_SUFFIXES
         if is_project_image:
             _validate_image_metadata(path, relative)
@@ -468,7 +497,7 @@ def validate_tree(
             markers,
             scan_personal_text=is_project_path and path.suffix.casefold() != ".npz",
             allowed_emails=allowed_emails,
-            compressed_image_payload=is_project_image,
+            compressed_image_payload=is_project_image, reviewed_sdk_pin=sdk_pin,
         )
         _scan_archive(
             path,
@@ -483,7 +512,7 @@ def validate_tree(
                 text = payload.decode("utf-8")
             except UnicodeDecodeError as error:
                 raise PrivacyGateError(f"project text is not valid UTF-8: {relative.as_posix()}") from error
-            _scan_personal_text(relative, text, allowed_emails)
+            _scan_personal_text(relative, text, allowed_emails, reviewed_sdk_pin=sdk_pin)
         if is_project_path:
             _validate_embedded_png_metadata(path, relative)
     return {"files_scanned": files, "bytes_scanned": bytes_scanned}

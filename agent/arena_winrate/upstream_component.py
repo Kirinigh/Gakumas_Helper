@@ -69,6 +69,7 @@ from .season_supplement import (
     _check_stages,
     save_supplement,
     released_58_rows,
+    formal_58_effects,
     next_contest_rows,
 )
 from .p_item_text_component import (
@@ -78,6 +79,7 @@ from .p_item_text_component import (
     choose_reference,
     read_p_item_rows,
     coverage_warnings,
+    lost_reference_ids,
     bundle_reference_path,
     packaged_reference_path,
 )
@@ -405,6 +407,8 @@ class _BundleInfo:
     host_revision: str | None = None
     reference_warnings: tuple[str, ...] = ()
     text_revision: str | None = None
+    # The active pointer must always reference the original, immutable directory.
+    formal_view: SeasonView | None = None
 
 
 @dataclass(frozen=True)
@@ -938,6 +942,9 @@ class ArenaComponentManager:
         self._text_inputs: tuple[dict | None, dict | None, tuple[str, ...]] | None = None
         self._lock = threading.Lock()
         self._checks: dict[Path, _CheckOutcome] = {}
+        self._task_lock = threading.Lock()
+        self._task_local: tuple[Path, _CheckOutcome] | None = None
+        self._refresh: threading.Thread | None = None
         self._validated_embedding_pair: tuple[Any, ...] | None = None
 
     def _validate_shared_card_embeddings(self) -> None:
@@ -1113,7 +1120,7 @@ class ArenaComponentManager:
                 ),
             ))
             season = fallback.bundle.catalog.resolve(target)
-            if fallback.formal_season != target or season.preview:
+            if fallback.formal_season != target or season.preview or formal_58_effects(season):
                 raise ArenaComponentError(f"no validated formal rules for packaged season {target}")
             if fallback.view is None:
                 # A packaged view already loaded its engine. Native rows need the same check.
@@ -1137,31 +1144,82 @@ class ArenaComponentManager:
         bound = bundle_reference_path(active.path)
         if bound is not None:
             reference = load_reference(bundle_reference_path(packaged.path) or self.text_reference_path)
-            selected = choose_reference(
-                read_p_item_rows(packaged.path), active=load_reference(bound), packaged=reference, published=None,
-            )
+            rows = read_p_item_rows(packaged.path)
+            selected = choose_reference(rows, active=load_reference(bound), packaged=reference, published=None)
             if selected != reference:
                 raise ArenaPItemCoverageError("packaged RIS would discard active P-item text bindings")
+            self._retain_text_coverage(active, rows, reference)
         return warnings + coverage_warnings(packaged.path, self.text_reference_path)
+
+    def _local_bundle(
+        self, baseline: Path, active: _BundleInfo | None, packaged: _BundleInfo | None = None,
+        *, validate_references: bool = True,
+    ) -> _BundleInfo:
+        # An independently updated S58 preview can survive a host update. Prefer
+        # the complete shipped release without changing the active pointer.
+        if (active is not None and self.include_packaged_seasons and active.latest_season == 58
+                and all(s.preview for s in active.catalog.resolve(58).stages)):
+            try:
+                shipped = packaged or _inspect_bundle(baseline)
+                current = shipped.catalog.resolve(58)
+                if (shipped.host_revision in (None, self.host_revision) and not current.preview
+                        and current.stage_ids == active.catalog.resolve(58).stage_ids):
+                    warnings = self._packaged_reference_warnings(shipped, active)
+                    return self._verify_formal_pair(replace(shipped, reference_warnings=warnings))
+            except (ArenaComponentError, OSError, ValueError) as error:
+                _log_component_failure("local_formal_pair", error, active_commit=active.commit)
+        chosen = active or packaged or _inspect_bundle(baseline)
+        if validate_references and self._uses_default_validator:
+            warnings = _validate_component_reference_coverage(
+                chosen.path, enforce_p_item_reverse_compatibility=False,
+            )
+            return replace(chosen, reference_warnings=warnings)
+        return chosen
+
+    def _retain_text_coverage(self, active: _BundleInfo, rows: Sequence[Mapping], reference: Mapping) -> None:
+        lost = lost_reference_ids(active.path, self.text_reference_path, rows, reference)
+        if lost:
+            # Reject just this candidate. The current catalog with its own text
+            # is still usable, unlike a proven incompatible image gallery.
+            raise ArenaComponentError(f"RIS update would lose verified P-item text for {lost}")
+
+    def _verify_formal_pair(self, candidate: _BundleInfo) -> _BundleInfo:
+        """Probe a known translation before displacing a working engine and text pair."""
+        if (self.include_packaged_seasons and 58 in candidate.catalog.seasons
+                and formal_58_effects(candidate.catalog.resolve(58))):
+            try:
+                view = build_view(
+                    candidate.path, self.cache_root, released_58_rows(), 58, timeout=4.0, packaged=True,
+                )
+            except Exception as error:
+                raise ArenaComponentError("RIS cannot apply the verified season 58 rules") from error
+            return replace(candidate, formal_view=view)
+        return candidate
 
     def _with_packaged_season(self, outcome: _CheckOutcome) -> _CheckOutcome:
         """Select live game rules without changing any RIS identity or remote observation."""
         base = outcome.bundle
-        if (not self.include_packaged_seasons or base.latest_season < 57 or outcome.p_item_coverage_update_failed
-                or (outcome.remote_latest_season or 0) > base.latest_season):
+        if not self.include_packaged_seasons or base.latest_season < 57:
+            return outcome
+        season = base.catalog.resolve(58) if 58 in base.catalog.seasons else None
+        needs_translation = season is not None and bool(formal_58_effects(season))
+        if not needs_translation and (
+            outcome.p_item_coverage_update_failed or (outcome.remote_latest_season or 0) > base.latest_season
+        ):
             return outcome
         # A later preview may be selected explicitly but must not displace a formal season.
         formal = max((n for n in base.catalog.seasons if n >= 58 and not base.catalog.resolve(n).preview),
                      default=58)
         outcome = replace(outcome, formal_season=formal)
-        if 58 in base.catalog.seasons:
-            # Never replace an official release, or combine mixed formal/preview data.
-            if not all(stage.preview for stage in base.catalog.resolve(58).stages):
+        if not needs_translation:
+            if season is not None and not all(stage.preview for stage in season.stages):
                 return outcome
-        if 57 not in base.catalog.seasons or base.catalog.resolve(57).preview:
-            return outcome
+            if 57 not in base.catalog.seasons or base.catalog.resolve(57).preview:
+                return outcome
         try:
-            view = build_view(base.path, self.cache_root, released_58_rows(), 58, timeout=4.0, packaged=True)
+            view = base.formal_view or build_view(
+                base.path, self.cache_root, released_58_rows(), 58, timeout=4.0, packaged=True,
+            )
         except Exception as error:
             _log_component_failure("packaged_season", error, season=58)
             # Keep explicit historical replay available but never run "latest" on 57.
@@ -1170,9 +1228,10 @@ class ArenaComponentManager:
 
     def _with_season_supplement(
         self, outcome: _CheckOutcome, pending: Future[bytes] | None, budget: _UpdateBudget, selection: str | int,
+        *, cached_only: bool = False,
     ) -> _CheckOutcome:
         base = outcome.bundle
-        if (pending is None or outcome.p_item_coverage_update_failed
+        if ((pending is None and not cached_only) or outcome.p_item_coverage_update_failed
                 or (outcome.remote_latest_season or 0) > base.latest_season
                 or base.catalog.resolve().preview or not budget.remaining()):
             return outcome
@@ -1180,22 +1239,24 @@ class ArenaComponentManager:
         if outcome.formal_season is not None and number <= outcome.formal_season:
             return outcome
         cache = self.cache_root / "unoeins-contest.csv"
-        cached = False
+        cached = cached_only
         try:
-            try:
-                # The backup HTTP deadline starts with the original update, not
-                # after it. Never hold up a newly published original season.
-                available = budget.remaining()
-                left = max(0.0, SEASON_FETCH_SECONDS - (budget.timeout - available))
-                if outcome.view is not None or (type(selection) is int and selection < base.latest_season):
-                    left = 0.0
-                data = pending.result(timeout=min(available, left))
-            except Exception as error:
-                _log_component_failure("season_source", error)
+            if pending is not None and not cached_only:
+                try:
+                    # The backup HTTP deadline starts with the original update, not
+                    # after it. Never hold up a newly published original season.
+                    available = budget.remaining()
+                    left = max(0.0, SEASON_FETCH_SECONDS - (budget.timeout - available))
+                    if outcome.view is not None or (type(selection) is int and selection < base.latest_season):
+                        left = 0.0
+                    data = pending.result(timeout=min(available, left))
+                except Exception as error:
+                    _log_component_failure("season_source", error)
+                    cached = True
+            if cached:
                 if not cache.is_file():
                     return outcome
                 data = cache.read_bytes()
-                cached = True
             rows = next_contest_rows(data, number)
             if not rows:
                 return outcome
@@ -1233,11 +1294,77 @@ class ArenaComponentManager:
 
     def begin_task(self) -> None:
         """While borrowing a season, give RIS one chance to reclaim it at the next task."""
-        with self._lock:
-            self._checks = {
-                path: check for path, check in self._checks.items()
-                if check.view is None or check.failure is not None
-            }
+        with self._task_lock:
+            if self._refresh is not None:
+                # Never join an updater here. Keep the verified view while it is
+                # running and consume the completed check on the next task.
+                if not self._refresh.is_alive():
+                    self._task_local = self._refresh = None
+                return
+            self._task_local = None
+            with self._lock:
+                self._checks = {
+                    path: check for path, check in self._checks.items()
+                    if check.view is None or not check.view.season.supplemental or check.failure is not None
+                }
+
+    def resolve_task(
+        self, baseline_bundle: Path, selection: str | int, *, on_checked: Callable[[_BundleInfo], None] | None = None,
+    ) -> ArenaComponentResolution:
+        """Pin a local catalog for the entire task. Publish RIS updates to subsequent tasks."""
+        baseline = baseline_bundle.resolve()
+        with self._task_lock:
+            if self._task_local is not None and self._task_local[0] == baseline:
+                try:
+                    return _resolve_selection(self._task_local[1], selection)
+                except ArenaComponentError:
+                    # A different, genuinely missing selection needs the completed update.
+                    return self.resolve(baseline, selection)
+            if baseline in self._checks:
+                return self.resolve_local(baseline, selection)
+            try:
+                with self._lock:
+                    self._validate_shared_card_embeddings()
+                    packaged = self._prepare_packaged_refresh()
+                    if packaged is not None:
+                        self._bounded_check(baseline, _UpdateBudget(self.update_timeout_seconds), packaged=packaged)
+                    active = self._local_bundle(baseline, self._load_active())
+                    local = self._with_packaged_season(_CheckOutcome(
+                        bundle=active, remote_commit=None, remote_latest_season=None,
+                        status="local_pinned", update_activated=False, warnings=active.reference_warnings,
+                    ))
+                    if (self.season_fetch is not None and type(selection) is int
+                            and selection == local.bundle.catalog.resolve().season + 1):
+                        # Only an explicitly selected, locally missing season can
+                        # borrow these rows. A cached preview must not advance daily.
+                        local = self._with_season_supplement(
+                            local, None, _UpdateBudget(self.update_timeout_seconds), selection, cached_only=True,
+                        )
+                    result = _resolve_selection(local, selection)
+            except ArenaRecognitionPairError:
+                raise
+            except ArenaComponentError:
+                # No valid local data for this request. Keep the ordinary
+                # deadline, complete-bundle fallback and missing-season checks.
+                return self.resolve(baseline, selection, announce_check=True)
+
+            def refresh():
+                try:
+                    self.resolve(baseline, selection)
+                    outcome = self._checks.get(baseline)
+                    if on_checked is not None and outcome is not None and outcome.pending_packaged is None:
+                        on_checked((outcome.packaged_fallback or outcome).bundle)
+                except Exception as error:
+                    _log_component_failure("background_refresh", error, component=baseline)
+
+            self._task_local = (baseline, local)
+            self._refresh = threading.Thread(target=refresh, name="Arena RIS refresh", daemon=True)
+            try:
+                self._refresh.start()
+            except RuntimeError as error:
+                self._refresh = None
+                _log_component_failure("background_start", error, component=baseline)
+            return result
 
     def reset_failed_checks(self) -> None:
         """Explicit maintenance reset; ordinary arena tasks never call this."""
@@ -1254,7 +1381,7 @@ class ArenaComponentManager:
             if baseline in self._checks:
                 outcome = self._checked_outcome(baseline, selection)
             else:
-                info = self._load_active() or _inspect_bundle(baseline)
+                info = self._local_bundle(baseline, self._load_active(), validate_references=False)
                 outcome = _CheckOutcome(
                     bundle=info,
                     remote_commit=None,
@@ -1515,19 +1642,10 @@ class ArenaComponentManager:
                 status="local_check_failed_using_active", update_activated=False,
                 warnings=("RIS 随包资源不可用，继续使用已启用的本地组件。",), failure=error,
             )
-        if active is None:
-            active = baseline
-        active_reference_warnings = (
-            _validate_component_reference_coverage(
-                active.path,
-                enforce_p_item_reverse_compatibility=False,
-            )
-            if self._uses_default_validator
-            else active.reference_warnings
-        )
+        active = self._local_bundle(baseline_bundle, active, baseline)
         self._verify_update_gallery(budget)
-        budget.active = replace(active, reference_warnings=active_reference_warnings)
-        warnings = list(active_reference_warnings)
+        budget.active = active
+        warnings = list(active.reference_warnings)
         try:
             budget.check()
             remote_commit = (
@@ -1611,10 +1729,17 @@ class ArenaComponentManager:
                 rows = self.source.fetch_p_item_rows(remote_commit)
                 budget.check()
                 text_reference, text_warnings = self._select_text(rows, active)
+                if text_reference is not None:
+                    self._retain_text_coverage(active, rows, text_reference)
             installed = self._install(
                 remote_commit, baseline_bundle, expected_latest_season=remote_latest,
                 text_reference=text_reference, activate=False,
             )
+            if text_reference is not None:
+                actual = read_p_item_rows(installed.path)
+                if actual != rows:
+                    self._retain_text_coverage(active, actual, text_reference)
+            installed = self._verify_formal_pair(installed)
             if self._manages_text:
                 text_warnings += tuple(message for message in installed.reference_warnings
                                        if message.startswith("P道具正文"))
@@ -2197,7 +2322,8 @@ def _resolve_selection(outcome: _CheckOutcome, selection: str | int) -> ArenaCom
     try:
         requested = outcome.formal_season if selection == "latest" and outcome.formal_season else selection
         season = outcome.bundle.catalog.resolve(requested)
-        if outcome.formal_season is not None and season.season == 58 and season.preview:
+        if (outcome.formal_season is not None and season.season == 58
+                and (season.preview or formal_58_effects(season))):
             raise StageCatalogError("no validated formal rules for the selected season")
     except StageCatalogError as error:
         raise ArenaComponentError(f"active arena component cannot resolve the selected season: {error}") from error
@@ -2288,6 +2414,19 @@ def resolve_arena_component(
     else:
         result = _DEFAULT_MANAGER.resolve(baseline, selection, check_updates=False)
     if is_default:
+        outcome = _DEFAULT_MANAGER._checks.get(baseline)
+        if outcome is not None and outcome.pending_packaged is None:
+            _sync_default_season_ui((outcome.packaged_fallback or outcome).bundle)
+    return result
+
+
+def resolve_task_component(bundle_dir: Path, selection: str | int) -> ArenaComponentResolution:
+    """Normal scoring uses the installed catalog without a foreground network check."""
+    baseline = bundle_dir.resolve()
+    if baseline != DEFAULT_BUNDLE_DIR.resolve():
+        return resolve_arena_component(bundle_dir, selection)
+    result = _DEFAULT_MANAGER.resolve_task(baseline, selection, on_checked=_sync_default_season_ui)
+    if result.status != "local_pinned":
         outcome = _DEFAULT_MANAGER._checks.get(baseline)
         if outcome is not None and outcome.pending_packaged is None:
             _sync_default_season_ui((outcome.packaged_fallback or outcome).bundle)

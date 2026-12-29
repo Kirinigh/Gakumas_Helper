@@ -1,0 +1,575 @@
+diff --git a/src/hiro/vision/card_art.py b/src/hiro/vision/card_art.py
+--- a/src/hiro/vision/card_art.py
++++ b/src/hiro/vision/card_art.py
+@@ -9,7 +9,7 @@
+ import os
+ from functools import lru_cache
+
+-from hiro.vision import assets
++from hiro.vision import assets, prebuilt_card_art
+ from hiro.vision.hand_slots import CARD_OFFSET, CARD_SCALE
+
+ import cv2
+@@ -33,6 +33,9 @@
+ def _index() -> tuple[list[str], np.ndarray]:
+     root = assets.card_art_dir()
+     if root is None:
++        packed = prebuilt_card_art.gray("hand")
++        if packed is not None:
++            return packed
+         return [], np.zeros((0, 1), np.float32)  # 没有卡面素材：卡面匹配关闭，只按卡名认
+     folder = str(root)
+     stamp = f"{len(os.listdir(folder))}-{int(os.path.getmtime(folder))}-{QUERY_SIZE}"
+diff --git a/src/hiro/vision/card_db.py b/src/hiro/vision/card_db.py
+--- a/src/hiro/vision/card_db.py
++++ b/src/hiro/vision/card_db.py
+@@ -63,13 +63,56 @@
+     return h.hexdigest()
+
+
++def _merge_supplemental_vectors(compiled, files):
++    keys, owner, vectors = compiled
++    stock = set(keys)
++    additions = {}
++    for f in files:
++        if f.stem in stock:
++            continue
++        detected = descriptors(cv2.imread(str(f), cv2.IMREAD_COLOR))
++        if len(detected):
++            additions[f.stem] = detected
++    if not additions:
++        return compiled
++    counts = np.bincount(owner, minlength=len(keys))
++    rows = dict(zip(keys, np.split(vectors, np.cumsum(counts)[:-1]), strict=True))
++    rows.update(additions)
++    labels = tuple(sorted(rows, key=Path))
++    chunks = [rows[name] for name in labels]
++    owners = np.repeat(np.arange(len(chunks), dtype=np.int32), [len(chunk) for chunk in chunks])
++    return labels, owners, np.concatenate(chunks)
++
++
+ @cache
+ def _db() -> tuple[tuple[str, ...], np.ndarray, object]:
+     """(keys, 每个描述子属于第几张图, faiss 索引)。"""
++    from hiro.vision.prebuilt_raw_cards import load_sift
++
+     import faiss
+
+     d = _card_dir()
+     files = sorted(d.glob("*.png")) if d is not None and d.is_dir() else []
++    compiled = load_sift(NFEATURES, d)
++    if compiled is not None:
++        keys, owner, vecs = _merge_supplemental_vectors(compiled, files)
++    else:
++        keys, owner, vecs = _raw_vectors(files)
++    if not keys:
++        return (), np.zeros(0, np.int32), None
++    vecs = np.ascontiguousarray(vecs, dtype=np.float32)
++    if len(vecs) < IVF_MIN:
++        index = faiss.IndexFlatL2(128)
++    else:
++        index = faiss.IndexIVFFlat(faiss.IndexFlatL2(128), 128, NLIST)
++        sample = vecs[np.random.default_rng(0).choice(len(vecs), min(len(vecs), NLIST * 100), replace=False)]
++        index.train(sample)  # 固定抽样，每次建出来的簇一样（约 6 秒，进程内只建一次）
++        index.nprobe = NPROBE
++    index.add(vecs)
++    return keys, owner, index
++
++
++def _raw_vectors(files):
+     sig = _signature(files)
+     if CACHE.exists():
+         z = np.load(CACHE, allow_pickle=False)
+@@ -91,18 +134,7 @@
+         keys, owner, vecs = tuple(ks), np.concatenate(owners), np.concatenate(chunks)
+         CACHE.parent.mkdir(parents=True, exist_ok=True)
+         np.savez(CACHE, sig=sig, keys=np.array(keys), owner=owner, vecs=vecs)
+-    if not keys:
+-        return (), np.zeros(0, np.int32), None
+-    vecs = np.ascontiguousarray(vecs, dtype=np.float32)
+-    if len(vecs) < IVF_MIN:
+-        index = faiss.IndexFlatL2(128)
+-    else:
+-        index = faiss.IndexIVFFlat(faiss.IndexFlatL2(128), 128, NLIST)
+-        sample = vecs[np.random.default_rng(0).choice(len(vecs), min(len(vecs), NLIST * 100), replace=False)]
+-        index.train(sample)  # 固定抽样，每次建出来的簇一样（约 6 秒，进程内只建一次）
+-        index.nprobe = NPROBE
+-    index.add(vecs)
+-    return keys, owner, index
++    return keys, owner if keys else None, vecs if keys else None
+
+
+ _MEMO: dict[bytes, list[Hit]] = {}
+diff --git a/src/hiro/vision/prebuilt_card_art.py b/src/hiro/vision/prebuilt_card_art.py
+new file mode 100644
+--- /dev/null
++++ b/src/hiro/vision/prebuilt_card_art.py
+@@ -0,0 +1,184 @@
++"""Read the verified stock card indexes and overlay locally supplied new card art."""
++
++from __future__ import annotations
++
++import json
++import logging
++from hashlib import file_digest
++from pathlib import Path
++from zipfile import BadZipFile
++
++from hiro.vision import assets
++
++import cv2
++import numpy as np
++
++ROOT = Path(__file__).resolve().parents[3]
++PACK = "assets/pack/card-index-v1"
++FEATURES = f"{PACK}/features.npz"
++RENDER = f"{PACK}/rendered-memory.npz"
++MASTER = "vendor/gakumas-player/data/master/current.json"
++logger = logging.getLogger(__name__)
++
++
++def _manifest():
++    raw = json.loads((ROOT / "runtime-manifest.json").read_bytes())
++    if not isinstance(raw, dict) or not isinstance(raw.get("files"), dict):
++        raise ValueError("invalid mounted runtime manifest")
++    return raw
++
++
++def installed() -> bool:
++    """The index-only installation must not accept an unbound working-directory cache."""
++    if (ROOT / FEATURES).is_file():
++        return True
++    try:
++        return FEATURES in _manifest()["files"]
++    except (OSError, KeyError, TypeError, ValueError):
++        return False
++
++
++def _digest(path: Path) -> str:
++    with path.open("rb") as stream:
++        return file_digest(stream, "sha256").hexdigest()
++
++
++def _matches(manifest, relative: str) -> bool:
++    expected = manifest["files"].get(relative)
++    if not isinstance(expected, str):
++        return False
++    path = ROOT / relative
++    return path.resolve().is_relative_to(ROOT) and _digest(path) == expected
++
++
++def _load(key: str | None) -> tuple[list[str], np.ndarray | None] | None:
++    if not installed():
++        return None
++    try:
++        select = getattr(assets.source(), "prebuilt_card_art_root", None)
++        if select is None or select() != ROOT:
++            return None
++        manifest = _manifest()
++        revisions = manifest["source_revisions"]
++        if not _matches(manifest, FEATURES):
++            raise ValueError("feature archive digest mismatch")
++        with np.load(ROOT / FEATURES, allow_pickle=False) as pack:
++            if (
++                str(pack["hiro"]) != ROOT.name
++                or str(pack["hiro"]) != revisions["hiro"]
++                or str(pack["master"]) != revisions["master"]
++                or str(pack["opencv"]) != cv2.__version__
++                or str(pack["master_pointer_sha256"]) != _digest(ROOT / MASTER)
++            ):
++                raise ValueError("feature archive snapshot mismatch")
++            names = pack["names"]
++            if names.ndim != 1 or names.dtype.kind != "U" or names.size == 0:
++                raise ValueError("invalid feature archive labels")
++            labels = names.tolist()
++            if labels != sorted(set(labels)):
++                raise ValueError("invalid logical card ordering")
++            if key is None:
++                return labels, None
++            rows, values = pack["rows"], pack[key]
++            shape = {"hand": (28 * 74,), "enchant": (24 * 24,), "memory": (24 * 24, 3)}[key]
++            if (
++                rows.dtype != np.uint16
++                or rows.shape != names.shape
++                or values.shape[1:] != shape
++                or values.dtype != np.uint8
++                or int(rows.max()) >= len(values)
++            ):
++                raise ValueError("invalid feature archive dimensions")
++            return labels, values[rows]
++    except (OSError, KeyError, TypeError, ValueError, BadZipFile) as exc:
++        logger.warning("Hiro stock card index unavailable: %s", exc)
++        return None
++
++
++def extra_paths(stock_names: list[str] | None = None) -> list[Path]:
++    """Keep the packaged illustration for duplicate names, as the full gallery did."""
++    find_extra = getattr(assets.source(), "game_data_extra", None)
++    if find_extra is None:
++        return []
++    try:
++        folder = find_extra("skill_cards")
++        if folder is None:
++            return []
++        if stock_names is None:
++            packed = _load(None)
++            if packed is None:
++                return []
++            stock_names = packed[0]
++        known = set(stock_names)
++        return [path for path in sorted(folder.glob("*.png")) if path.is_file() and path.stem not in known]
++    except OSError as exc:
++        logger.warning("Hiro extra card art unavailable: %s", exc)
++        return []
++
++
++def merge(names, rows, extra_names, extra_rows):
++    if not extra_names:
++        return names, rows
++    labels = names + extra_names
++    order = sorted(range(len(labels)), key=labels.__getitem__)
++    return [labels[i] for i in order], np.concatenate((rows, np.stack(extra_rows)))[order]
++
++
++def _with_extra(key, names, rows, paths):
++    from hiro.vision import card_art, hand_slots, memory_icons, status
++
++    extra_names, extra_rows = [], []
++    for path in paths:
++        image = cv2.imread(str(path))
++        if image is None:
++            continue
++        h, w = image.shape[:2]
++        if key == "hand":
++            crop_h = int(hand_slots.CARD_OFFSET[1] / hand_slots.CARD_SCALE)
++            crop_w = int(hand_slots.CARD_OFFSET[0] / hand_slots.CARD_SCALE)
++            row = card_art._normalize(image[h - crop_h :, w // 2 - crop_w : w // 2])
++        elif key == "enchant":
++            side = min(h, w)
++            square = image[(h - side) // 2 : (h + side) // 2, (w - side) // 2 : (w + side) // 2]
++            row = status._norm(status._inner(square))
++        else:
++            row = memory_icons._art_feat(image, 0.0)
++        extra_names.append(path.stem)
++        extra_rows.append(row)
++    return merge(names, rows, extra_names, extra_rows)
++
++
++def gray(key: str) -> tuple[list[str], np.ndarray] | None:
++    """Restore the same FP32 vector and logical ordering as the original loader."""
++    packed = _load(key)
++    if packed is None:
++        return None
++    names, gray_pixels = packed
++    rows = []
++    for values in gray_pixels:
++        row = values.reshape((74, 28) if key == "hand" else (24, 24)).astype(np.float32)
++        row -= row.mean()
++        rows.append((row / (np.linalg.norm(row) + 1e-6)).ravel())
++    return _with_extra(key, names, np.stack(rows), extra_paths(names))
++
++
++def art() -> tuple[list[str], np.ndarray] | None:
++    packed = _load("memory")
++    if packed is None:
++        return None
++    names, pixels = packed
++    keep = [i for i, name in enumerate(names) if "_mid-" not in name]
++    paths = [path for path in extra_paths(names) if "_mid-" not in path.name]
++    return _with_extra("memory", [names[i] for i in keep], pixels[keep].astype(np.float32), paths)
++
++
++def render_archive() -> Path | None:
++    sprites = assets.sprites_dir()
++    if sprites is None or sprites.resolve() != ROOT / "assets/pack/sprites" or _load(None) is None:
++        return None
++    try:
++        if _matches(_manifest(), RENDER):
++            return ROOT / RENDER
++    except (OSError, KeyError, TypeError, ValueError) as exc:
++        logger.warning("Hiro stock rendered card index unavailable: %s", exc)
++    return None
+diff --git a/src/hiro/vision/prebuilt_raw_cards.py b/src/hiro/vision/prebuilt_raw_cards.py
+new file mode 100644
+--- /dev/null
++++ b/src/hiro/vision/prebuilt_raw_cards.py
+@@ -0,0 +1,117 @@
++"""Read the candidate's preprocessed stock card gallery when original PNGs are absent."""
++
++import json
++from hashlib import file_digest
++from pathlib import Path
++
++from hiro import plugins
++
++import cv2
++import numpy as np
++
++RUNTIME = Path(__file__).resolve().parents[3]
++STOCK_DATA = RUNTIME / "resources" / "game_data"
++
++
++def _mounted_index(kind, raw_dir):
++    source = plugins.get("asset_source")
++    directory = getattr(source, "kaa", None)
++    if directory is None or Path(directory).resolve() != STOCK_DATA:
++        return None
++    stock = STOCK_DATA / "skill_cards"
++    if stock.is_dir() and any(stock.iterdir()):
++        return None
++    if raw_dir is not None:
++        extra_dir = getattr(source, "game_data_extra", None)
++        extra = extra_dir("skill_cards") if extra_dir is not None else None
++        if extra is None or Path(extra).resolve() != Path(raw_dir).resolve():
++            return None
++    return _bundle(kind)
++
++
++def _bundle(kind):
++    path = STOCK_DATA / "skill_card_indices" / f"{kind}.npz"
++    manifest_path = RUNTIME / "runtime-manifest.json"
++    if not path.exists() and not manifest_path.is_file():
++        return None
++    manifest = json.loads(manifest_path.read_bytes())
++    expected = manifest["files"].get(path.relative_to(RUNTIME).as_posix())
++    if expected is None and not path.is_file():
++        return None
++    if not isinstance(expected, str) or path.resolve() != path:
++        raise ValueError("Hiro precomputed gallery path is not bound to the mounted runtime")
++    with path.open("rb") as stream:
++        if file_digest(stream, "sha256").hexdigest() != expected:
++            raise ValueError("Hiro precomputed gallery digest mismatch")
++    return path
++
++
++def _manifest(archive):
++    version = (STOCK_DATA / "images-version.txt").read_text(encoding="utf-8").strip()
++    names = list(archive["names"].tolist())
++    rows = archive["rows"]
++    if (
++        int(archive["schema"]) != 1 or str(archive["image_version"]) != version
++        or str(archive["opencv"]) != cv2.__version__
++        or not names or names != sorted(set(names))
++        or rows.shape != (len(names),) or rows.dtype != np.uint16
++    ):
++        raise ValueError("Hiro precomputed card gallery does not match the packaged images")
++    return names, rows.astype(np.intp)
++
++
++def load_sift(nfeatures, raw_dir=None):
++    path = _mounted_index("sift", raw_dir)
++    if path is None:
++        return None
++    with np.load(path, allow_pickle=False) as archive:
++        names, rows = _manifest(archive)
++        offsets, compact = archive["offsets"], archive["vectors"]
++        if (
++            int(archive["nfeatures"]) != nfeatures or compact.dtype != np.uint8
++            or compact.ndim != 2 or compact.shape[1] != 128
++            or offsets.ndim != 1 or offsets.dtype != np.uint32 or len(offsets) < 2
++            or np.max(rows) >= len(offsets) - 1 or int(offsets[0]) != 0
++            or int(offsets[-1]) != len(compact) or np.any(offsets[1:] <= offsets[:-1])
++        ):
++            raise ValueError("Hiro precomputed SIFT vectors are invalid")
++        counts = (offsets[rows + 1] - offsets[rows]).astype(np.int64)
++        vectors = np.empty((int(counts.sum()), 128), dtype=np.float32)
++        cursor = 0
++        for row, count in zip(rows, counts, strict=True):
++            limit = cursor + int(count)
++            vectors[cursor:limit] = compact[offsets[row]:offsets[row + 1]]
++            cursor = limit
++    owner = np.repeat(np.arange(len(names), dtype=np.int32), counts)
++    return tuple(names), owner, vectors
++
++
++def _normalise(gray):
++    values = gray.astype(np.float32)
++    values -= values.mean()
++    return (values / (np.linalg.norm(values) + 1e-6)).ravel()
++
++
++def load_grid(size, raw_dir=None):
++    path = _mounted_index("grid", raw_dir)
++    if path is None:
++        return None
++    with np.load(path, allow_pickle=False) as archive:
++        names, rows = _manifest(archive)
++        gray = archive["gray"]
++        if gray.dtype != np.uint8 or gray.ndim != 3 or gray.shape[1:] != (size, size) or np.max(rows) >= len(gray):
++            raise ValueError("Hiro precomputed card grid is invalid")
++        matrices = np.stack([_normalise(image) for image in gray])
++    return names, matrices[rows]
++
++
++def stock_skill_names(original_dir):
++    """Logical stock filenames for the standalone Hiro supplement updater."""
++    if Path(original_dir).resolve() != STOCK_DATA / "skill_cards":
++        return set()
++    path = _bundle("grid")
++    if path is None:
++        return set()
++    with np.load(path, allow_pickle=False) as archive:
++        names, _ = _manifest(archive)
++    return {f"{name}.png" for name in names}
+diff --git a/src/hiro/vision/deck.py b/src/hiro/vision/deck.py
+--- a/src/hiro/vision/deck.py
++++ b/src/hiro/vision/deck.py
+@@ -1103,9 +1103,25 @@
+ def _grid_art_index() -> tuple[list[str], np.ndarray]:
+     """KAA 卡格缩略图库（游戏数据 skill_cards/*.png，正方形图标）→ (base asset_id 列表, 归一化矩阵)。角色专属变体各占一行、同一个 base。"""
+     from hiro import plugins
++    from hiro.vision.prebuilt_raw_cards import load_grid
+
+     src = plugins.get("asset_source")
+     d = src.game_data("skill_cards") if src is not None and hasattr(src, "game_data") else None
++    compiled = load_grid(GRID_ART_SIZE, d)
++    if compiled is not None:
++        names, matrix = compiled
++        if d is not None and d.is_dir():
++            rows = dict(zip(names, matrix, strict=True))
++            for path in d.glob("*.png"):
++                if path.stem in rows:
++                    continue
++                image = cv2.imread(str(path))
++                if image is not None:
++                    rows[path.stem] = _grid_norm(image)
++            if len(rows) > len(names):
++                names = sorted(rows)
++                matrix = np.stack([rows[name] for name in names])
++        return [base_asset(name) for name in names], matrix
+     folder = str(d) if d is not None else ""
+     if not os.path.isdir(folder):
+         return [], np.zeros((0, GRID_ART_SIZE * GRID_ART_SIZE), np.float32)
+diff --git a/src/hiro/vision/status.py b/src/hiro/vision/status.py
+--- a/src/hiro/vision/status.py
++++ b/src/hiro/vision/status.py
+@@ -15,7 +15,7 @@
+ from functools import lru_cache
+
+ from hiro import master
+-from hiro.vision import assets, layout
++from hiro.vision import assets, layout, prebuilt_card_art
+ from hiro.vision.digits import read_dddd, read_leading_int
+ from hiro.vision.ocr import ocr
+ from hiro.vision.region_cache import RegionCache, cached
+@@ -163,6 +163,9 @@
+ def _card_index() -> tuple[list[str], np.ndarray]:
+     folder = assets.card_art_dir()
+     if folder is None:
++        packed = prebuilt_card_art.gray("enchant")
++        if packed is not None:
++            return packed
+         return [], np.zeros((0, 1), np.float32)
+     keys, rows = [], []
+     for png in sorted(folder.glob("*.png")):
+diff --git a/src/hiro/vision/memory_icons.py b/src/hiro/vision/memory_icons.py
+--- a/src/hiro/vision/memory_icons.py
++++ b/src/hiro/vision/memory_icons.py
+@@ -75,10 +75,14 @@
+ @lru_cache(maxsize=1)
+ def _art_index() -> tuple[list[str], list[str], np.ndarray]:
+     """退路：卡面目录的整张插画（四边不裁），24×24 Lab。按目录文件数 / 修改时间缓存到 cache/。没有卡面目录时为空。"""
+-    from hiro.vision import assets
++    from hiro.vision import assets, prebuilt_card_art
+
+     root = assets.card_art_dir()
+     if root is None:
++        packed = prebuilt_card_art.art()
++        if packed is not None:
++            names, matrix = packed
++            return names, [card_key(n) or n for n in names], matrix
+         return [], [], np.zeros((0, SIZE_ART * SIZE_ART, 3), np.float32)
+     folder = str(root)
+     files = sorted(n for n in os.listdir(folder) if n.endswith(".png") and "_mid-" not in n)
+diff --git a/src/hiro/vision/card_icon_render.py b/src/hiro/vision/card_icon_render.py
+--- a/src/hiro/vision/card_icon_render.py
++++ b/src/hiro/vision/card_icon_render.py
+@@ -231,6 +231,8 @@
+             old = str(data["stamp"]) if "stamp" in data.files else None
+     except Exception:  # noqa: BLE001  读不出来（坏了）：当没有，重建。截断的 npz 抛 zipfile.BadZipFile，不是 OSError / ValueError（#491 review）
+         return False
++    if stamp is not None and stamp.startswith("indexed:"):
++        return old == stamp
+     return old is None or stamp is None or old == stamp
+
+
+@@ -240,7 +242,18 @@
+     手动 build 的旧库没有 stamp 字段：照用，不重建。
+     12-08 起服务一开就在后台建（hiro.cli.service._warm_card_icons），建的时候拿着锁：任务撞上正在建时等它建完再用，不重复建。"""
+     out = Path(out)
++    from hiro.vision import prebuilt_card_art
++
+     stamp = card_dir_stamp()
++    stock = None
++    if stamp is None and prebuilt_card_art.installed():
++        stock = prebuilt_card_art.render_archive()
++        if stock is None:
++            return None
++        extras = prebuilt_card_art.extra_paths()
++        if not extras:
++            return stock
++        stamp = f"indexed:{prebuilt_card_art._digest(stock)}:{png_stamp(extras[0].parent)}"
+     if _fresh(out, stamp):
+         return out
+     if stamp is None:
+@@ -277,13 +290,7 @@
+             tmp.unlink()
+
+
+-def build(out: Path = CACHE, stamp: str | None = None) -> int:
+-    """卡面目录的每张卡 → 渲染图标，存 out（names, imgs[, stamp]）。返回张数。"""
+-    from hiro.vision import assets
+-
+-    cards, sprites = assets.card_art_dir(), assets.sprites_dir()
+-    if cards is None:
+-        raise SystemExit("没有卡面目录（KAA 公开数据 skill_cards/ 或 HIRO_USER_ASSETS/cards/）")
++def _render_cards(paths, sprites):
+     missing = [
+         n
+         for n in SPRITES
+@@ -293,17 +300,41 @@
+         raise SystemExit(f"素材目录 sprites/ 缺精灵图 {missing}：先运行 python tools/assets/export_card_sprites.py")
+     meta = _rarity_category()
+     names, imgs = [], []
+-    for png in sorted(Path(cards).glob("*.png")):
++    for png in paths:
+         base = png.stem
+         while base not in meta and "-" in base.removeprefix("img_general_skillcard_"):
+             base = base.rsplit("-", 1)[0]
+         rc = meta.get(base) or _from_name(png.stem)
+         if rc is None or rc[1] not in CATEGORY:
+             continue
++        image = cv2.imread(str(png))
++        if image is None:
++            continue
+         names.append(png.stem)
+-        imgs.append(render(cv2.imread(str(png)), rc[0], rc[1], sprites))
++        imgs.append(render(image, rc[0], rc[1], sprites))
++    return names, imgs
++
++
++def build(out: Path = CACHE, stamp: str | None = None) -> int:
++    """卡面目录或固定索引 → 渲染图标，存 out（names, imgs[, stamp]）。返回张数。"""
++    from hiro.vision import assets, prebuilt_card_art
++
++    cards, sprites = assets.card_art_dir(), assets.sprites_dir()
++    if cards is None:
++        stock = prebuilt_card_art.render_archive()
++        if stock is None:
++            raise SystemExit("没有卡面目录（KAA 公开数据 skill_cards/ 或 HIRO_USER_ASSETS/cards/）")
++        with np.load(stock, allow_pickle=False) as data:
++            names, images = data["names"].tolist(), data["imgs"]
++        extras = prebuilt_card_art.extra_paths()
++        if not extras and stock.resolve() == Path(out).resolve():
++            return len(names)
++        names, images = prebuilt_card_art.merge(names, images, *_render_cards(extras, sprites))
++    else:
++        names, images = _render_cards(sorted(Path(cards).glob("*.png")), sprites)
++        images = np.stack(images)
+     if stamp is None:
+-        _save(out, names=np.array(names), imgs=np.stack(imgs))
++        _save(out, names=np.array(names), imgs=images)
+     else:
+-        _save(out, names=np.array(names), imgs=np.stack(imgs), stamp=np.array(stamp))
++        _save(out, names=np.array(names), imgs=images, stamp=np.array(stamp))
+     return len(names)

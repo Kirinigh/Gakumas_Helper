@@ -33,6 +33,7 @@ class RunDisplay:
     enabled: bool = False
     background_shown: bool = False
     season_shown: bool = False
+    gka_timed_out: bool = False
     daily_formal_component: ArenaComponentResolution | None = None
     gallery_fallback_kinds: set[str] = field(default_factory=set)
     reserved_starts: set[str] = field(default_factory=set)
@@ -100,9 +101,9 @@ class ArenaTaskLog:
                 state.season_shown = True
             status = "RIS预览" if season.preview else "RIS正式"
             if getattr(season, "packaged", False) is True:
-                status = "游戏正式期，随包舞台，RIS 计算"
+                status = "游戏正式期，随包舞台"
             elif getattr(season, "supplemental", False) is True:
-                status = "unoeins 预览，回合分配待核实，RIS 试算" if season.preview else "unoeins 舞台，RIS 计算"
+                status = "unoeins 预览，回合分配待核实，RIS 试算" if season.preview else "unoeins 舞台"
             if preparation:
                 logger.info(f"已确认下一期准备页，本次重算自动使用第{season.season}期（{status}）。")
                 return
@@ -274,10 +275,11 @@ def report_action_failure(message, logger):
     return decorate
 
 
-def opponent_rates_message(decision):
+def opponent_rates_message(decision, *, engine=None):
     rates = "，".join(f"{int(row['position']) + 1} 号 {float(row['win_rate']) * 100:.2f}%" for row in decision.estimates)
     selected = decision.selected_position
-    message = f"对手预测胜率：{rates}"
+    label = {"gka": "GKArenaTool", "ris": "RIS"}.get(engine)
+    message = (f"{label} " if label else "") + f"对手预测胜率：{rates}"
     if selected is not None:
         message += f"；选择 {selected + 1} 号"
         if decision.decision_rule == HIGHEST_WIN_RATE_FALLBACK_RULE:

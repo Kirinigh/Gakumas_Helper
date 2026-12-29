@@ -21,7 +21,7 @@ from agent.live_decision.high_score.tower_gnrpa import load_native_tower
 ])
 def test_late_hard_forecast_needs_exact_future_master_row(remaining, turn, horizon, condition, icon, verified):
     load_native_tower()
-    from hiro.search.exam_env import _master
+    from agent.production.search.exam_env import _master
 
     battle = object.__new__(cultivation.CultivationMaaExam)
     battle.entry = SimpleNamespace(produce='produce-003')

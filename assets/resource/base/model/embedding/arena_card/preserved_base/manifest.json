@@ -20,10 +20,11 @@
       "72762BF61E609526C71CA7C012F53B7312E57582F0443D3F1E14A4B4C3D329DC",
       "FAF06670AE7EE19444B5C0DE9CC9342DF08020B36288F8ACCB3375463B4A0397",
       "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172",
-      "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1"
+      "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
+      "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4"
     ],
-    "base_dataset_manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
-    "base_gallery_sha256": "5B597ABC6951C301DC8D13C24A649E8255AA73C2D524EC745141AD348BA3017C",
+    "base_dataset_manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4",
+    "base_gallery_sha256": "3FD36791FA53DCA93F39783E90E4CB06DB01815DCE669DBC2F81759F90861C0D",
     "cache_key_fields": [
       "model_sha256",
       "preprocess_contract",
@@ -37,22 +38,22 @@
     "pillow_version": "12.3.0",
     "preprocess_contract": "task075-raw-art-focus-96-lanczos-64-bilinear-rgb-v1",
     "python_version": "3.12.7",
-    "regenerated_embedding_row_count": 2,
-    "reused_embedding_row_count": 4387,
+    "regenerated_embedding_row_count": 8,
+    "reused_embedding_row_count": 4389,
     "reused_extension_embedding_class_names": [],
     "tool_contract": "task095-card-embedding-gallery-v1",
     "zlib_runtime_version": "1.3.1"
   },
   "component": "arena_custom_card_embedding",
   "gallery": {
-    "bytes": 5056011,
-    "class_table_bytes": 61910,
+    "bytes": 5071021,
+    "class_table_bytes": 61990,
     "class_table_path": "arena_card_embedding_classes.json",
-    "class_table_sha256": "6C35FEC057327AE5F12A98BF554C749E9A336A92F4968C97A0FC9C23F087EDE0",
+    "class_table_sha256": "CB58E7FDAB5BBB3E5F414378E21CD56EC1EB1D1E01AD77E937908E1C07E8F336",
     "distance": "cosine_similarity",
     "embedding_dim": 128,
     "path": "arena_card_embedding_gallery.npz",
-    "sha256": "3FD36791FA53DCA93F39783E90E4CB06DB01815DCE669DBC2F81759F90861C0D"
+    "sha256": "57F3AE1404B425D2E17B1FCF51D671CA957F9EFBB422465CA00CA8CF2EDD71D6"
   },
   "model": {
     "bytes": 441780,
@@ -67,14 +68,14 @@
   },
   "promotion": {
     "artifact_bindings": {
-      "class_table_sha256": "6C35FEC057327AE5F12A98BF554C749E9A336A92F4968C97A0FC9C23F087EDE0",
-      "gallery_sha256": "3FD36791FA53DCA93F39783E90E4CB06DB01815DCE669DBC2F81759F90861C0D",
-      "manifest_sha256": "89C7CAA70D22EAD1CAE8E2FC9104F91D1D8B3A1EFC0F1299A5AC28BDA9A5480F",
+      "class_table_sha256": "CB58E7FDAB5BBB3E5F414378E21CD56EC1EB1D1E01AD77E937908E1C07E8F336",
+      "gallery_sha256": "57F3AE1404B425D2E17B1FCF51D671CA957F9EFBB422465CA00CA8CF2EDD71D6",
+      "manifest_sha256": "4DB23402D6EE525435F72085CC016974E7FDFDD5D6A7EE5004A5EAF2CF77EF2B",
       "model_sha256": "2D19B2BB64980094BC41725C6B586755D47AFA41D005877649BF26656A0F8404"
     },
     "fixed_rendered_policy": "DIAGNOSTIC_ONLY",
-    "offline_evaluation_sha256": "01EE2AC787BCB2543A37B390003AFB83E7BC41722AA101A7ED7E30497E0AADA2",
-    "pending_manifest_sha256": "89C7CAA70D22EAD1CAE8E2FC9104F91D1D8B3A1EFC0F1299A5AC28BDA9A5480F",
+    "offline_evaluation_sha256": "BF06CD0E032BC8648CD08D4F678ED25D583C6DF5A9A9AA69B124602410CF9E76",
+    "pending_manifest_sha256": "4DB23402D6EE525435F72085CC016974E7FDFDD5D6A7EE5004A5EAF2CF77EF2B",
     "tool_contract": "task095-card-embedding-gallery-promotion-v1"
   },
   "runtime": {
@@ -87,8 +88,8 @@
   },
   "schema_version": 1,
   "source": {
-    "business_card_id_count": 943,
-    "business_card_id_set_sha256": "E4F87E6A65247DC134052AECFE6175A6CBF4B486C997675F65DC8CA944025C1B",
+    "business_card_id_count": 951,
+    "business_card_id_set_sha256": "8CF04BA5F1C6DB7FD49ABB3100D65A9E5987209D5C103D0AB739317C32AC0780",
     "business_card_ids": [
       1,
       2,
@@ -1031,79 +1032,147 @@
       939,
       940,
       941,
+      946,
+      947,
+      948,
+      949,
       950,
-      951
+      951,
+      952,
+      953,
+      954,
+      955
     ],
-    "dataset_id": "task095-skill-card-extension-pc-705100-0112-950-951-20261226",
+    "dataset_id": "task095-skill-card-extension-pc-705100-0112-946-949-952-955-20261227",
     "dataset_manifest_mode": "EXTENSION",
-    "dataset_manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4",
-    "dataset_revision": "pc-705100-0112-950-951-20261226",
-    "extension_business_card_id_count": 2,
+    "dataset_manifest_sha256": "D42512DE854DB193C33133310AA998896F94601248C3E8076F0473C65363B975",
+    "dataset_revision": "pc-705100-0112-946-949-952-955-20261227",
+    "extension_business_card_id_count": 8,
     "extension_business_card_ids": [
-      950,
-      951
+      946,
+      947,
+      948,
+      949,
+      952,
+      953,
+      954,
+      955
     ],
-    "image_class_count": 4389,
+    "image_class_count": 4397,
     "source_domain": "OFFICIAL_RAW_CARD_ART",
     "training_target": "official raw card art only",
-    "visual_identity_count": 484
+    "visual_identity_count": 488
   },
   "validation": {
     "gates": {
       "candidate": {
-        "class_table_sha256": "6C35FEC057327AE5F12A98BF554C749E9A336A92F4968C97A0FC9C23F087EDE0",
-        "gallery_sha256": "3FD36791FA53DCA93F39783E90E4CB06DB01815DCE669DBC2F81759F90861C0D",
-        "manifest_sha256": "89C7CAA70D22EAD1CAE8E2FC9104F91D1D8B3A1EFC0F1299A5AC28BDA9A5480F",
+        "class_table_sha256": "CB58E7FDAB5BBB3E5F414378E21CD56EC1EB1D1E01AD77E937908E1C07E8F336",
+        "gallery_sha256": "57F3AE1404B425D2E17B1FCF51D671CA957F9EFBB422465CA00CA8CF2EDD71D6",
+        "manifest_sha256": "4DB23402D6EE525435F72085CC016974E7FDFDD5D6A7EE5004A5EAF2CF77EF2B",
         "model_sha256": "2D19B2BB64980094BC41725C6B586755D47AFA41D005877649BF26656A0F8404"
       },
       "extension": {
         "business_ids": [
-          950,
-          951
+          946,
+          947,
+          948,
+          949,
+          952,
+          953,
+          954,
+          955
         ],
-        "query_count": 2,
-        "visual_group_count": 1
+        "query_count": 8,
+        "visual_group_count": 4
       },
       "fixed_rendered_diagnostic": {
         "acceptance_role": "DIAGNOSTIC_ONLY",
         "historical_full": {
           "exact_id_correct": 3441,
-          "query_count": 4387,
-          "upgrade_correct": 3971,
-          "upgrade_query_count": 4178,
+          "query_count": 4389,
+          "upgrade_correct": 3973,
+          "upgrade_query_count": 4180,
           "visual_top1_correct": 3441,
-          "visual_top5_correct": 4091
+          "visual_top5_correct": 4093
         },
         "historical_tail": {
           "business_ids": [
+            936,
+            937,
+            938,
+            939,
             940,
-            941
+            941,
+            950,
+            951
           ],
-          "exact_id_correct": 2,
-          "query_count": 2,
-          "upgrade_correct": 2,
-          "upgrade_query_count": 2,
-          "visual_top1_correct": 2,
-          "visual_top5_correct": 2
+          "exact_id_correct": 6,
+          "query_count": 8,
+          "upgrade_correct": 8,
+          "upgrade_query_count": 8,
+          "visual_top1_correct": 6,
+          "visual_top5_correct": 8
         },
         "new": {
-          "exact_id_correct": 2,
+          "exact_id_correct": 5,
           "queries": [
             {
-              "business_id": 950,
-              "exact_id_correct": true,
-              "expected_group": "p_card-01-ido-3_340",
+              "business_id": 946,
+              "exact_id_correct": false,
+              "expected_group": "p_card-01-ido-3_207",
               "predicted_upgraded": false,
-              "resolved_business_id": 950,
-              "top1_group": "p_card-01-ido-3_340",
-              "top1_margin": 0.04036295413970947,
-              "top1_similarity": 0.7640541195869446,
+              "resolved_business_id": 634,
+              "top1_group": "p_card-03-ido-3_116",
+              "top1_margin": 0.0010972023010253906,
+              "top1_similarity": 0.7543003559112549,
               "top5_groups": [
-                "p_card-01-ido-3_340",
+                "p_card-03-ido-3_116",
+                "p_card-01-ido-3_207",
                 "p_card-03-ido-3_206",
-                "p_card-03-ido-3_238",
-                "p_card-02-ido-3_236",
-                "p_card-01-ido-3_108"
+                "p_card-02-ido-3_216",
+                "p_card-02-ido-3_069"
+              ],
+              "upgrade_applicable": true,
+              "upgrade_correct": true,
+              "visual_top1_correct": false,
+              "visual_top5_correct": true
+            },
+            {
+              "business_id": 947,
+              "exact_id_correct": false,
+              "expected_group": "p_card-01-ido-3_207",
+              "predicted_upgraded": true,
+              "resolved_business_id": 635,
+              "top1_group": "p_card-03-ido-3_116",
+              "top1_margin": 0.03361910581588745,
+              "top1_similarity": 0.7196871638298035,
+              "top5_groups": [
+                "p_card-03-ido-3_116",
+                "p_card-01-ido-3_207",
+                "p_card-02-ido-3_069",
+                "p_card-02-ido-3_212",
+                "p_card-03-sup-3_196"
+              ],
+              "upgrade_applicable": true,
+              "upgrade_correct": true,
+              "visual_top1_correct": false,
+              "visual_top5_correct": true
+            },
+            {
+              "business_id": 948,
+              "exact_id_correct": true,
+              "expected_group": "p_card-01-ido-3_220",
+              "predicted_upgraded": false,
+              "resolved_business_id": 948,
+              "top1_group": "p_card-01-ido-3_220",
+              "top1_margin": 0.19044774770736694,
+              "top1_similarity": 0.9062598347663879,
+              "top5_groups": [
+                "p_card-01-ido-3_220",
+                "p_card-03-ido-3_234",
+                "p_card-02-ido-3_021",
+                "p_card-03-sup-3_252",
+                "p_card-01-ido-3_168"
               ],
               "upgrade_applicable": true,
               "upgrade_correct": true,
@@ -1111,20 +1180,104 @@
               "visual_top5_correct": true
             },
             {
-              "business_id": 951,
+              "business_id": 949,
               "exact_id_correct": true,
-              "expected_group": "p_card-01-ido-3_340",
+              "expected_group": "p_card-01-ido-3_220",
               "predicted_upgraded": true,
-              "resolved_business_id": 951,
-              "top1_group": "p_card-01-ido-3_340",
-              "top1_margin": 0.03850841522216797,
-              "top1_similarity": 0.7303855419158936,
+              "resolved_business_id": 949,
+              "top1_group": "p_card-01-ido-3_220",
+              "top1_margin": 0.12671828269958496,
+              "top1_similarity": 0.8675122261047363,
               "top5_groups": [
-                "p_card-01-ido-3_340",
-                "p_card-03-ido-3_206",
-                "p_card-03-ido-3_116",
+                "p_card-01-ido-3_220",
+                "p_card-02-ido-3_021",
+                "p_card-01-ido-3_168",
                 "p_card-02-ido-3_236",
-                "p_card-01-ido-3_108"
+                "p_card-03-ido-3_116"
+              ],
+              "upgrade_applicable": true,
+              "upgrade_correct": true,
+              "visual_top1_correct": true,
+              "visual_top5_correct": true
+            },
+            {
+              "business_id": 952,
+              "exact_id_correct": true,
+              "expected_group": "p_card-02-ido-3_199",
+              "predicted_upgraded": false,
+              "resolved_business_id": 952,
+              "top1_group": "p_card-02-ido-3_199",
+              "top1_margin": 0.11630195379257202,
+              "top1_similarity": 0.759236216545105,
+              "top5_groups": [
+                "p_card-02-ido-3_199",
+                "p_card-02-act-2_062",
+                "p_card-01-act-3_010",
+                "p_card-00-men-2_012",
+                "p_card-02-men-3_040"
+              ],
+              "upgrade_applicable": true,
+              "upgrade_correct": true,
+              "visual_top1_correct": true,
+              "visual_top5_correct": true
+            },
+            {
+              "business_id": 953,
+              "exact_id_correct": false,
+              "expected_group": "p_card-02-ido-3_199",
+              "predicted_upgraded": true,
+              "resolved_business_id": 399,
+              "top1_group": "p_card-02-act-2_062",
+              "top1_margin": 0.0400998592376709,
+              "top1_similarity": 0.7060734629631042,
+              "top5_groups": [
+                "p_card-02-act-2_062",
+                "p_card-02-ido-3_199",
+                "p_card-02-men-3_040",
+                "p_card-01-act-3_010",
+                "p_card-00-men-2_012"
+              ],
+              "upgrade_applicable": true,
+              "upgrade_correct": true,
+              "visual_top1_correct": false,
+              "visual_top5_correct": true
+            },
+            {
+              "business_id": 954,
+              "exact_id_correct": true,
+              "expected_group": "p_card-02-ido-3_212",
+              "predicted_upgraded": false,
+              "resolved_business_id": 954,
+              "top1_group": "p_card-02-ido-3_212",
+              "top1_margin": 0.06683337688446045,
+              "top1_similarity": 0.6657354831695557,
+              "top5_groups": [
+                "p_card-02-ido-3_212",
+                "p_card-03-ido-3_129",
+                "p_card-02-ido-3_068",
+                "p_card-00-men-3_012",
+                "p_card-01-act-2_059"
+              ],
+              "upgrade_applicable": true,
+              "upgrade_correct": true,
+              "visual_top1_correct": true,
+              "visual_top5_correct": true
+            },
+            {
+              "business_id": 955,
+              "exact_id_correct": true,
+              "expected_group": "p_card-02-ido-3_212",
+              "predicted_upgraded": true,
+              "resolved_business_id": 955,
+              "top1_group": "p_card-02-ido-3_212",
+              "top1_margin": 0.009666264057159424,
+              "top1_similarity": 0.609409511089325,
+              "top5_groups": [
+                "p_card-02-ido-3_212",
+                "p_card-03-ido-3_129",
+                "p_card-02-ido-3_068",
+                "p_card-01-ido-3_066",
+                "p_card-01-act-2_059"
               ],
               "upgrade_applicable": true,
               "upgrade_correct": true,
@@ -1132,40 +1285,46 @@
               "visual_top5_correct": true
             }
           ],
-          "query_count": 2,
-          "upgrade_correct": 2,
-          "upgrade_query_count": 2,
-          "visual_top1_correct": 2,
-          "visual_top5_correct": 2
+          "query_count": 8,
+          "upgrade_correct": 8,
+          "upgrade_query_count": 8,
+          "visual_top1_correct": 5,
+          "visual_top5_correct": 8
         },
         "note": "card-art acceptance uses official raw-art augmentation and frozen DMM ROI evidence; fixed renders remain diagnostic and upgrade-marker sources"
       },
       "inheritance": {
         "array_count": 6,
-        "row_count": 4387,
+        "row_count": 4389,
         "status": "BITWISE_EQUAL"
       },
       "new_visual_group_separation": {
-        "minimum_margin": 0.3086933493614197,
+        "minimum_margin": 0.1296471357345581,
         "required_minimum_margin": 0.01,
         "status": "PASS"
       },
       "raw_art": {
-        "query_count": 1,
+        "query_count": 4,
         "status": "PASS",
-        "top1_correct": 1,
-        "top5_correct": 1
+        "top1_correct": 4,
+        "top5_correct": 4
       },
       "real_dmm_samples": {
         "business_ids": [
-          950,
-          951
+          946,
+          947,
+          948,
+          949,
+          952,
+          953,
+          954,
+          955
         ],
         "status": "PENDING"
       }
     },
     "note": "authoritative offline gates passed; real DMM samples remain explicitly pending",
-    "offline_evaluation_sha256": "01EE2AC787BCB2543A37B390003AFB83E7BC41722AA101A7ED7E30497E0AADA2",
+    "offline_evaluation_sha256": "BF06CD0E032BC8648CD08D4F678ED25D583C6DF5A9A9AA69B124602410CF9E76",
     "state": "READY_WITH_REAL_SAMPLES_PENDING"
   }
 }

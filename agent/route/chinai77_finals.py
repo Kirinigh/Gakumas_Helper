@@ -8,7 +8,7 @@ from decimal import Decimal
 import cv2
 import numpy as np
 
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.production.vision import ocr
 
 from .chinai77_state import _BADGE
 from .chinai77_state_master import MAIN, text_key
@@ -17,13 +17,15 @@ _READ_ERRORS = (ValueError, KeyError, IndexError, StopIteration, TypeError, Impo
 
 
 def _texts(image):
-    return [(text_key(row.text), *row.rect.center) for row in hiro_module('vision.ocr').screen_texts(image)]
+    return [(text_key(row.text), *row.rect.center) for row in ocr.screen_texts(image)]
 
 
 def _excluded(image, top, plan):
+    from agent.production.vision.deck import match_grid_card
+
     from .hiro_exam_deck import exam_deck_card_reader
 
-    reader = exam_deck_card_reader(hiro_module('vision.deck').match_grid_card, plan)
+    reader = exam_deck_card_reader(match_grid_card, plan)
     if top < 0 or top + 85 > 1045:
         raise ValueError('missing excluded-card row')
     ids = []
@@ -40,8 +42,9 @@ def _excluded(image, top, plan):
 
 def read_team(image, plan):
     """Hiro's deck/support templates on the smaller tiles of 編成."""
+    from agent.production.vision import support_screens as team
+
     rows = _texts(image)
-    team = hiro_module('vision.support_screens')
     anchor, = [y for label, _, y in rows if '発動中効果' in label]
     top = anchor - 409
     if top < 10:
@@ -78,8 +81,9 @@ def read_team(image, plan):
 
 def read_events(image):
     """Each complete orange row identifies its own card; the pages can overlap."""
-    support = hiro_module('vision.support')
-    screens = hiro_module('vision.support_screens')
+    from agent.production.vision import support
+    from agent.production.vision import support_screens as screens
+
     _, _, index = support._library()
     strip = cv2.inRange(image[:1040, 205:295], (15, 112, 233), (133, 217, 255))
     result = {}
@@ -120,15 +124,16 @@ def _support_items(tracker, team, fired):
 
 
 def _counter(image, x, y):
-    labels = hiro_module('vision.ocr').ocr(image[y+10:y+44, x+12:x+44], scale=4)
+    labels = ocr.ocr(image[y+10:y+44, x+12:x+44], scale=4)
     value, = (int(text_key(s)) for s, _ in labels if text_key(s).isdecimal())
     return value
 
 
 def _custom_item(tracker, image, x, y):
     """Use Hiro for the plush, decoration and bag, then the idol's own plan."""
-    custom = hiro_module('vision.pitem_custom')
-    picker = hiro_module('vision.pitem_select')
+    from agent.production.vision import pitem_custom as custom
+    from agent.production.vision import pitem_select as picker
+
     roi = image[y-34:y+34, x-34:x+34].copy()
     tiles = np.zeros_like(image)
     tiles[770:980, 42:252] = cv2.resize(roi, (210, 210))
@@ -194,9 +199,11 @@ def selected_facts(tracker, *, basic, formation, events, abilities, inventory, o
 
 def account_memories(rt, skin):
     """Use only the active account's existing inventory, without a new scan."""
+    from agent.production.runtime import nav
+
     from .hiro_formation import _memory_style, _inventory_root, _inventory_store, formation_account
 
-    if not (_inventory_root() / 'hiro.db').is_file() or not hiro_module('runtime.nav').at_home(rt.screen.shot()):
+    if not (_inventory_root() / 'hiro.db').is_file() or not nav.at_home(rt.screen.shot()):
         return None
     with _inventory_store(formation_account(rt)) as store:
         return store.memories_for_plan(_memory_style(skin)) if store is not None else None
@@ -217,6 +224,8 @@ def _tab(frame):
 
 
 def _scroll_pages(rt, frame, tab):
+    from agent.production.produce.formation_menu import WAIT_GAP
+
     frames = [frame.img]
     # Stop when the thumb reaches the bottom or there is no progress. Keep
     # the last overlapping page for matching the ability rows to their art.
@@ -225,7 +234,7 @@ def _scroll_pages(rt, frame, tab):
         if not len(before) or before[-1] >= 960:
             break
         rt.device.swipe(355, 904, 355, 95, duration=1.1)
-        rt.sleep(hiro_module('produce.formation_menu').WAIT_GAP)
+        rt.sleep(WAIT_GAP)
         frame = rt.screen.shot()
         if _tab(frame) != tab:
             break
@@ -238,8 +247,9 @@ def _scroll_pages(rt, frame, tab):
 
 def collect_selected(rt, advisor, inventory):
     """Use only the already-selected memory; Hiro owns selection, AP and start."""
-    opening = hiro_module('runtime.opening')
-    menu = hiro_module('produce.formation_menu')
+    from agent.production.produce import formation_menu as menu
+    from agent.production.runtime import opening
+
     frame = rt.screen.shot()
     target = [row.rect.center for row in frame.texts if '詳細' in row.text
               and 450 <= row.rect.center.x < 570 and 540 <= row.rect.center.y <= 610]

@@ -8,20 +8,17 @@ class OcrRows(NamedTuple):
     best: object = None
 
 
-def _simd_node_rows(context, image, node, override, *, accept, all_results, prefer_gpu):
-    get_node_data = getattr(context, "get_node_data", None)
-    if not callable(get_node_data):
-        return None
-    recognition = (get_node_data(node) or {}).get("recognition", {})
-    if not isinstance(recognition, dict) or recognition.get("type") != "OCR":
-        return None
-    params = {**recognition.get("param", {}), **override}
+def read_simd_node(image, options, *, accept=bool, all_results=False, prefer_gpu=False):
+    """Apply Maa's JOCR defaults to both pipeline and Python requests."""
+    params = dict(options)
     if params.pop("recognition", "OCR") != "OCR":
         return None
     if (params.pop("model", "") or params.pop("color_filter", "")
             or any(params.pop("roi_offset", ()))):
         return None
     index = params.pop("index", 0)
+    if type(index) is not int:
+        return None
     roi = params.get("roi")
     if roi in (None, [0, 0, 0, 0], (0, 0, 0, 0)):
         params.pop("roi", None)
@@ -35,10 +32,25 @@ def _simd_node_rows(context, image, node, override, *, accept, all_results, pref
         if params.get("expected") not in (".+", [".+"]):
             return None
         params.update(expected=[], threshold=0)
+    else:
+        # JOCR selects its filtered result by horizontal order. Unfiltered
+        # screen readers retain their existing reading order.
+        params.setdefault("order_by", "Horizontal")
     from agent.live_decision.simd_ocr import read_optional_simd_ocr
 
     rows = read_optional_simd_ocr(image, params, index=index, accept=accept, prefer_gpu=prefer_gpu)
     return OcrRows(rows, rows[index]) if rows else None
+
+
+def _simd_node_rows(context, image, node, override, *, accept, all_results, prefer_gpu):
+    get_node_data = getattr(context, "get_node_data", None)
+    if not callable(get_node_data):
+        return None
+    recognition = (get_node_data(node) or {}).get("recognition", {})
+    if not isinstance(recognition, dict) or recognition.get("type") != "OCR":
+        return None
+    options = {**recognition.get("param", {}), **override}
+    return read_simd_node(image, options, accept=accept, all_results=all_results, prefer_gpu=prefer_gpu)
 
 
 def _native_node_rows(context, image, node, override, all_results):

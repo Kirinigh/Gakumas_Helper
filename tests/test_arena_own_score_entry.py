@@ -28,7 +28,7 @@ def _action_namespace():
         node
         for node in tree.body
         if getattr(node, "name", None)
-        in {"_resolved_own_score_params", "_failure_location", "ArenaOwnScoreRecalculate"}
+        in {"_resolved_own_score_params", "_failure_location", "_arena_scoring", "ArenaOwnScoreRecalculate"}
     ]
     for node in body:
         if isinstance(node, ast.ClassDef):
@@ -42,6 +42,7 @@ def _action_namespace():
         "Mapping": Mapping,
         "json": json,
         "ArenaRuntimeConfig": ArenaRuntimeConfig,
+        "DualArenaAdapter": type("DualArenaAdapter", (), {}),
         "logger": Mock(),
         "user_logger": Mock(),
         "arena_task_log": ArenaTaskLog(),
@@ -52,7 +53,8 @@ def _action_namespace():
     ):
         namespace[name] = type(name, (Exception,), {})
     for name in (
-        "resolve_arena_component", "reset_failed_arena_component_checks", "SubprocessArenaAdapter", "OwnScoreCacheStore",
+        "resolve_task_component", "resolve_arena_component", "reset_failed_arena_component_checks",
+        "arena_adapter", "OwnScoreCacheStore",
         "reset_prepared_own_score_cache", "MaaArenaReaderBackend", "ArenaLineupReader",
         "ArenaOwnScoreService", "_log_cost_customization_fallbacks",
         "_log_own_score_evaluation", "own_score_user_status", "_publish_status",
@@ -61,9 +63,9 @@ def _action_namespace():
     ):
         namespace[name] = Mock()
     namespace["_stop_with_error"].return_value = False
-    namespace["resolve_arena_component"].return_value = SimpleNamespace(
+    namespace["resolve_task_component"].return_value = SimpleNamespace(
         bundle_dir="fixed-test-bundle", status="active", commit="a" * 40,
-        season=SimpleNamespace(season=51, preview=False), warnings=(),
+        season=SimpleNamespace(season=51, preview=False), warnings=(), season_view=None,
     )
     module = ast.fix_missing_locations(ast.Module(body=body, type_ignores=[]))
     exec(compile(module, str(path), "exec"), namespace)
@@ -77,7 +79,7 @@ class OwnContext:
 
     def get_node_data(self, name):
         self.requested.append(name)
-        assert name in {"ArenaOwnScoreRun", "ChallengeSeasonConfig"}
+        assert name in {"ArenaOwnScoreRun", "ChallengeSeasonConfig", "ChallengeEngineConfig"}
         return self.nodes.get(name)
 
 
@@ -85,6 +87,26 @@ def _context():
     nodes = _load("assets/resource/base/pipeline/ArenaOwnScore.json")
     nodes["ChallengeSeasonConfig"] = {"attach": {"season": 51}}
     return OwnContext(nodes)
+
+
+@pytest.mark.parametrize("engine", ["ris", "gka"])
+def test_own_score_task_preserves_defaults_and_forwards_only_its_engine(engine):
+    interface = _load("assets/interface.json")
+    task = next(t for t in interface["task"] if t["name"] == "arena_recalculate_own_score")
+    assert task["entry"] == "ArenaOwnScore" and task["default_check"] is False
+    assert sorted(task["option"]) == sorted(["竞技场期数", "竞技场模拟引擎", "arena_recalculate_own_score_parameters"])
+    params = interface["option"]["arena_recalculate_own_score_parameters"]
+    assert {v["name"]: v["default"] for v in params["inputs"]} == {
+        "arena_own_score_simulations": "2000", "arena_own_score_timeout_seconds": "300",
+    }
+    assert set(params["pipeline_override"]) == {"ArenaOwnScoreRun"}
+    context = _context()
+    cases = interface["option"]["竞技场模拟引擎"]["cases"]
+    context.nodes.update(next(c for c in cases if c["name"] == engine)["pipeline_override"])
+    resolve = _action_namespace()["_resolved_own_score_params"]
+    config = ArenaRuntimeConfig.from_mapping(resolve(context))
+    assert config.engine == engine and config.season == 51
+    assert config.simulations == 2000 and config.timeout_seconds == 300
 
 
 def test_own_task_routes_are_statically_disconnected_from_challenge():
@@ -154,10 +176,11 @@ def test_own_action_calls_own_service_and_terminates_for_every_business_result(s
     reader.last_read_metrics_summary.return_value = read_metrics
     result = namespace["ArenaOwnScoreRecalculate"]().run(context, object())
     assert result is (status == "calculated")
-    assert context.requested == ["ArenaOwnScoreRun", "ChallengeSeasonConfig"]
+    assert context.requested == ["ArenaOwnScoreRun", "ChallengeSeasonConfig", "ChallengeEngineConfig"]
+    assert namespace["arena_adapter"].call_args.args[0].engine == "gka"
     backend = namespace["MaaArenaReaderBackend"]
     backend.assert_called_once_with(
-        context, namespace["resolve_arena_component"].return_value.season, "fixed-test-bundle",
+        context, namespace["resolve_task_component"].return_value.season, "fixed-test-bundle",
         standalone_own_score=True, resolve_own_preparation_season=ANY,
     )
     # No known_grade is injected: read_own retains its fresh Grade-first contract.
@@ -183,13 +206,13 @@ def test_own_action_rejects_mode_and_grade_injection_before_component_or_read(in
     context = _context()
     context.nodes["ArenaOwnScoreRun"]["attach"].update(injected)
     assert namespace["ArenaOwnScoreRecalculate"]().run(context, object()) is False
-    namespace["resolve_arena_component"].assert_not_called()
+    namespace["resolve_task_component"].assert_not_called()
     namespace["ArenaOwnScoreService"].assert_not_called()
 
 
 def test_own_action_component_failure_stops_before_reader():
     namespace = _action_namespace()
-    namespace["resolve_arena_component"].side_effect = namespace["ArenaComponentError"]("offline")
+    namespace["resolve_task_component"].side_effect = namespace["ArenaComponentError"]("offline")
     assert namespace["ArenaOwnScoreRecalculate"]().run(_context(), object()) is False
     namespace["ArenaOwnScoreService"].assert_not_called()
     namespace["_stop_with_error"].assert_called_once()
@@ -201,11 +224,11 @@ def test_own_recalculation_reports_confirmed_regular_season_before_member_read()
     namespace = _action_namespace()
     context = _context()
     context.nodes["ChallengeSeasonConfig"] = {"attach": {"season": "latest"}}
-    namespace["resolve_arena_component"].return_value.season = SimpleNamespace(season=52, preview=True)
+    namespace["resolve_task_component"].return_value.season = SimpleNamespace(season=52, preview=True)
 
     def first_read(*_args, **_kwargs):
         reader = namespace["ArenaLineupReader"]
-        reader.call_args.kwargs["report_own_season"](namespace["resolve_arena_component"].return_value.season, False)
+        reader.call_args.kwargs["report_own_season"](namespace["resolve_task_component"].return_value.season, False)
         namespace["user_logger"].warning.assert_called_once()
         assert "第52期（RIS预览，latest）" in namespace["user_logger"].warning.call_args.args[0]
         raise namespace["ArenaReaderError"]("first member read failed")
@@ -214,14 +237,45 @@ def test_own_recalculation_reports_confirmed_regular_season_before_member_read()
     service.calculate.side_effect = first_read
     assert not namespace["ArenaOwnScoreRecalculate"]().run(context, None)
     namespace["MaaArenaReaderBackend"].assert_called_once()
-    namespace["resolve_arena_component"].assert_called_once()
+    namespace["resolve_task_component"].assert_called_once()
     namespace["user_logger"].warning.assert_called_once()
+
+
+def test_confirmed_preparation_missing_local_preview_can_use_new_complete_catalog():
+    env = _action_namespace()
+    local = env["resolve_task_component"].return_value
+    local.status = "local_pinned"
+    upcoming = SimpleNamespace(season=52, preview=True)
+    checked = SimpleNamespace(bundle_dir="new-complete", status="updated", commit="b" * 40,
+                              season=upcoming, warnings=(), season_view=None)
+    env["resolve_arena_component"].return_value = checked
+    env["ArenaLineupReader"].return_value.last_read_metrics_summary.return_value = {}
+    svc = env["ArenaOwnScoreService"].return_value
+    failed = SimpleNamespace(
+        status="incomplete_input", error="preview unavailable", error_detail=None,
+        provider_error_code="arena_own_preparation_season_unconfirmed",
+    )
+
+    def attempt(reader, **kwargs):
+        if svc.calculate.call_count == 1:
+            return failed
+        backend = env["MaaArenaReaderBackend"]
+        assert backend.call_args.args[2] == checked.bundle_dir
+        assert backend.call_args.kwargs["resolve_own_preparation_season"]() is upcoming
+        assert env["arena_adapter"].call_args.args[1].bundle_dir == checked.bundle_dir
+        env["ArenaLineupReader"].call_args.kwargs["report_own_season"](upcoming, True)
+        return SimpleNamespace(status="calculated", summary_error_detail=None, error_detail=None, error=None)
+
+    svc.calculate.side_effect = attempt
+    assert env["ArenaOwnScoreRecalculate"]().run(_context(), None)
+    assert svc.calculate.call_count == 2
+    env["resolve_arena_component"].assert_called_once()
 
 
 def test_own_recalculation_resolves_only_the_pinned_component_for_preparation():
     namespace = _action_namespace()
     context = _context()
-    resolver = namespace["resolve_arena_component"]
+    resolver = namespace["resolve_task_component"]
     current = resolver.return_value
     preview = SimpleNamespace(season=52, preview=True)
     resolver.side_effect = [current, SimpleNamespace(**{**vars(current), "season": preview})]

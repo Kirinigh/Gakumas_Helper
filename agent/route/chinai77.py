@@ -6,13 +6,33 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from agent.route.chinai77_policy import IDOL, PROFILE, MenuPolicy, resource_root
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.live_decision.live_core.chinai import ChinaiExamPlan
 
 _active = ContextVar('gkh_chinai77', default=None)
 
 
 def current_campaign():
     return _active.get()
+
+
+@contextmanager
+def shelf_scope(advisor, page):
+    """Attribute only this visit's receipts to its shelf, even on a resumable stop."""
+    previous = advisor.shelf
+    advisor.shelf = page
+    try:
+        yield
+    finally:
+        advisor.shelf = previous
+
+
+def _master():
+    from agent.production.paths import prepare_rules
+
+    prepare_rules()
+    from gakumas_exam.master import Master
+
+    return Master()
 
 
 def prepare(*, full, idol, qualifier, finals, settings):
@@ -27,10 +47,7 @@ def prepare(*, full, idol, qualifier, finals, settings):
         from .hif_package_menu import PackageMenu
 
         package = load_package(settings.get('hif_package_id'), idol)
-        hiro_module('sim')
-        from gakumas_exam.master import Master
-
-        tracker = ChinaiState(Master(), idol=idol, history=True)
+        tracker = ChinaiState(_master(), idol=idol, history=True)
         return Campaign(PackageMenu(package), tracker, account_settings(settings), package=package)
     # A standalone final starts from the actual selected memory. It has no
     # qualifier policy or access to a different cultivation's observations.
@@ -76,10 +93,7 @@ def prepare(*, full, idol, qualifier, finals, settings):
         raise ValueError('缺少 ChinAI 77 资源。请先准备本地求解器、规则主表和菜单模型。') from exc
     from agent.route.chinai77_state import ChinaiState
 
-    hiro_module('sim')
-    from gakumas_exam.master import Master
-
-    return Campaign(policy, ChinaiState(Master()), account, opening=opening, strict=strict,
+    return Campaign(policy, ChinaiState(_master()), account, opening=opening, strict=strict,
                     hybrid=engine == 'hybrid', hif8=menu == 'hif8')
 
 
@@ -101,22 +115,26 @@ def account_settings(settings):
 
 
 class Campaign:
-    def __init__(self, policy, tracker, account, *, opening=None, strict=False, hybrid=False, hif8=False, package=None):
+    def __init__(self, policy, tracker, account, *, opening=None, strict=False, hybrid=False, hif8=False,
+                 worker_factory=None, package=None):
         self.policy = policy
         self.tracker = tracker
         self.account = account
         self.opening = opening
-        self.hybrid = hybrid
+        self.worker_factory = worker_factory
+        plan = ChinaiExamPlan.for_actor(opening, hybrid=hybrid, strict=strict or hif8 or package is not None)
+        self.hybrid = plan.engine == 'hybrid'
         self.hif8 = hif8
         self.package = package
         self.package_mode = package is not None
         self.idol = package.idol if self.package_mode else IDOL
         self.exam_provider = None
         self.item_icons = []
-        self.strict = strict or hif8 or self.package_mode
+        self.strict = plan.strict
         self.planned = {}
         self.battle = None
         self.change = None
+        self.change_controls = ()
         self.guidance = None
         self.wappen_left = None
         self.interval_custom = True
@@ -129,13 +147,14 @@ class Campaign:
         self.details = {}
         self.persist = None
 
+    def shelf_scope(self, page):
+        return shelf_scope(self, page)
+
     @property
     def engine(self):
         if self.package_mode:
             return 'package'
-        if getattr(self.opening, 'version', None) == 'v3':
-            return 'v3'
-        return 'hybrid' if self.hybrid else 'v2' if self.opening is not None else 'solver'
+        return ChinaiExamPlan.for_actor(self.opening, hybrid=self.hybrid).engine
 
     @contextmanager
     def bind(self, report, previous, persist):
@@ -277,8 +296,12 @@ class Campaign:
     def begin_segment(self, segment, *, trace=None):
         self._initial_item = None
         self.planned.clear()
+        self.guidance = self.wappen_left = None
+        self.item_icons = []
+        self.interval_end = False
         self.trace = trace
         if self.segment != segment:
+            self.close_battle()
             self.details.pop('briefing', None)
             self.tracker.begin_trace()
             self.change = None
@@ -309,7 +332,8 @@ class Campaign:
 
     def observe(self, step):
         page = step.observation.page.name
-        if (self.hif8 or self.package_mode) and step.execution is not None:
+        package_mode = getattr(self, 'package_mode', False)
+        if (getattr(self, 'hif8', False) or package_mode) and step.execution is not None:
             self.policy.note_execution(step, self.segment)
         if page == 'SKILL_CARD_CHANGE_1' and step.execution is not None:
             decision = step.decision
@@ -334,7 +358,7 @@ class Campaign:
             self.tracker.observe(step, interval=self.shelf == 'HIF_ROUND_INTERVAL')
         except (KeyError, ValueError, TypeError, AttributeError, IndexError) as error:
             # A failed projection must never retry a submitted game action.
-            if self.package_mode:
+            if package_mode:
                 self.blocked('receipt', error)
             self.issue('receipt', error)
         self.save(flush=bool(step.events or step.execution is not None))
@@ -362,7 +386,11 @@ class Campaign:
                 if self.package_mode:
                     self.blocked(label, error)
                 self.issue(label, error)
-        drinks = hiro_module('state.finals_context').CONTEXT.get('drinks') if label == 'r1' else None
+        drinks = None
+        if label == 'r1':
+            from agent.production.state import finals_context
+
+            drinks = finals_context.CONTEXT.get('drinks')
         try:
             extra = {}
             if self.package_mode:
@@ -423,7 +451,9 @@ class Campaign:
                               'chinai_change': change, 'chinai_shelf': self.shelf, 'chinai_strict': self.strict},
                               tracker=self.tracker, policy=self.policy, on_decline=reasons.append)
             if decision is not None:
-                allowed = hiro_module('brain.plugin_gate').ALLOWED_KINDS.get(page, ())
+                from agent.production.brain.plugin_gate import ALLOWED_KINDS
+
+                allowed = ALLOWED_KINDS.get(page, ())
                 if page == 'CONSULT' and decision.action.kind.value == 'DiscardDrink':
                     from .consult_discard import validate_proposal
 
@@ -451,7 +481,9 @@ class Campaign:
                     proposals = self.policy.data.setdefault('proposals', dict(model=0, continuation=0))
                     proposals[kind] += 1
                 if self.strict:
-                    self.planned[page] = decision.action
+                    # Hiro actions carry mutable arguments. Keep the approved
+                    # target separate from any edits made by page handlers.
+                    self.planned[page] = deepcopy(decision.action)
                 return decision, None
         except Exception as error:
             # Only proposal generation runs here. Do not catch execution errors.
@@ -527,6 +559,7 @@ class Campaign:
         self.battle = Chinai77Battle(session, root, report=record, opening=self.opening,
                                     strict=self.strict, hybrid=self.hybrid, progress=progress,
                                     resources=inputs.get('resources'), screen_percent=screen,
+                                    worker_factory=self.worker_factory,
                                     persist=lambda: self.save(flush=True), **extra)
         return self.battle
 

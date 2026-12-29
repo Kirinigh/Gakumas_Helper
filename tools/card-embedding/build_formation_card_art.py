@@ -1,7 +1,12 @@
-"""Build local tower UI test thumbnails from pinned GKH art, never a player's data.
+"""Build tower UI thumbnails from pinned sources, never a player's data.
 
 Use --catalog <catalog.tables> --classification <skill_card_classification.json>
 --dataset <dir> ... --output <new card-art dir>. @file takes one argument per line.
+For the matching tower master, one extra --dataset may contain the pinned
+KAA manifest.json (saved verbatim as dataset_manifest.json) and skill_cards.zip
+from https://github.com/kotonebot/kaa-game-data/releases/tag/data-<master>.
+Keep every classifier-bound GKH dataset in the arguments. The extra source
+appears last in the build report with source_type=formation_display_only.
 Use --verify to compare an existing directory without writing it. The JSON printed
 to stdout is for the build review only. These inputs do not grant distribution rights.
 """
@@ -17,6 +22,13 @@ from pathlib import Path
 from collections import Counter
 
 from PIL import Image, features
+
+# The project pins the public sprite release to the very same tower master.
+# This supplements previews alone. It does not extend the skill classifier.
+SPRITE_MASTER = "0ba551c6c3f80abbc17ff046393c5a7461cf4167"
+SPRITE_MANIFEST = "21aec019ac0a8518c37baf8d4fcbca41c125ca9d2c8cc554d9dfe62f9e34da53"
+SPRITE_ARCHIVE = "b6a4d9d8cae0916e20904c8626864f39e1c3f757a602e6412af1f40271a045d3"
+SPRITE_DATASET = "kaa-game-data/skill_cards@" + SPRITE_MASTER
 
 
 def checked(data: bytes, expected: str, label: str) -> bytes:
@@ -146,13 +158,89 @@ def required_names(roles, cards, bindings):
     return names
 
 
-def thumbnail(raw, row):
-    with Image.open(io.BytesIO(raw), formats=["WEBP"]) as image:
+def _display_bindings(roles, cards, bindings, art):
+    """Extend the display lookup only for the new tower and master-only refinements."""
+    display = bindings.copy()
+    missing = set()
+    refinements = {}
+    for row in cards:
+        card, grade, asset = row["id"], row["upgradeCount"], row["assetId"]
+        if type(grade) is not int or grade < 0:
+            raise ValueError(f"Invalid display grade: {card}, {grade}")
+        key = card, min(grade, 1)
+        bound = bindings.get(key)
+        if bound is None:
+            if not (
+                row.get("libraryHidden") is True
+                and row.get("isRefine") is True
+                and row["isCharacterAsset"] is False
+                and grade in (0, 1)
+                and re.fullmatch(r"p_card-01-ref-[123]_[0-9]{3}", card)
+                and asset == "img_general_skillcard_" + card.removeprefix("p_card-01-")
+                and asset not in art
+                and (card, 0) not in bindings
+                and (card, 1) not in bindings
+            ):
+                raise ValueError(f"Unbound card cannot use display sprites: {card}, {grade}")
+            display[key] = (asset, False, {asset})
+            refinements.setdefault(asset, set()).add(grade)
+            missing.add(asset)
+        elif bound[1] and "hkne" in roles:
+            variant = asset + "-hkne"
+            if variant not in bound[2]:
+                if variant in art:
+                    raise ValueError(f"Conflicting GKH variant: {variant}")
+                display[key] = (bound[0], True, bound[2] | {variant})
+                missing.add(variant)
+    # This reuses the ordinary ID, grade, asset and suffix checks for every
+    # definition. No missing primary source may be borrowed from the archive.
+    names = required_names(roles, cards, display)
+    if missing != names - art.keys() or not missing:
+        raise ValueError("Unexpected display-only coverage")
+    if any(grades != {0, 1} for grades in refinements.values()):
+        raise ValueError("Incomplete hidden refinement pair")
+    return names, missing, set(refinements)
+
+
+def _read_sprites(root, revision, names, missing):
+    if revision != SPRITE_MASTER:
+        raise ValueError("Display sprite release does not match this catalog")
+    manifest_path = root / "dataset_manifest.json"
+    archive_path = root / "skill_cards.zip"
+    if manifest_path.is_symlink() or archive_path.is_symlink():
+        raise ValueError("Unexpected display sprite link")
+    meta = json.loads(checked(manifest_path.read_bytes(), SPRITE_MANIFEST, "display sprite manifest"))
+    required = {name + ".png" for name in names}
+    members = {key.removeprefix("skill_cards/"): value for key, value in meta["files"].items() if key.startswith("skill_cards/")}
+    if meta["version"] != revision or members.keys() != required:
+        raise ValueError("Display sprite manifest differs from full tower inventory")
+    extra = {}
+    with archive_path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != SPRITE_ARCHIVE.lower():
+            raise ValueError("Display sprite archive SHA-256 mismatch")
+        stream.seek(0)
+        with zipfile.ZipFile(stream) as archive:
+            files = archive.namelist()
+            if len(files) != len(required) or set(files) != required:
+                raise ValueError("Unexpected display sprite file list")
+            for name in sorted(missing):
+                path = name + ".png"
+                data = archive.read(path)
+                row = members[path]
+                if len(data) != row["size"] or hashlib.md5(data, usedforsecurity=False).hexdigest() != row["md5"]:
+                    raise ValueError(f"Display sprite differs from manifest: {name}")
+                extra[name] = data
+    return extra
+
+
+def thumbnail(raw, row, *, sprite=False):
+    modes = ("RGBA", "RGB") if sprite else (row["mode"],)
+    with Image.open(io.BytesIO(raw), formats=["PNG" if sprite else "WEBP"]) as image:
         if (
             image.size != (row["width"], row["height"])
             or image.width != image.height
             or image.width < 72
-            or image.mode != row["mode"]
+            or image.mode not in modes
             or image.is_animated
         ):
             raise ValueError(f"Invalid illustration: {row['asset_name']}")
@@ -165,19 +253,27 @@ def thumbnail(raw, row):
     return png.getvalue()
 
 
-def render(names, art):
+def render(names, art, sprites=None):
     files, originals, aliases = {}, {}, {}
+    sprites = sprites or {}
     selected = Counter()
     for name in sorted(names):
-        dataset, path, row = art[name]
-        raw = checked(path.read_bytes(), row["sha256"], name)
+        if name in sprites:
+            if name in art:
+                raise ValueError(f"Cannot replace a primary GKH illustration: {name}")
+            dataset, raw = SPRITE_DATASET, sprites[name]
+            row = {"width": 256, "height": 256, "asset_name": name}
+            digest = hashlib.sha256(raw).hexdigest()
+        else:
+            dataset, path, row = art[name]
+            raw = checked(path.read_bytes(), row["sha256"], name)
+            digest = row["sha256"].lower()
         selected[dataset] += 1
         # Share only verified identical source bytes. Keep each logical name.
-        digest = row["sha256"].lower()
         if digest in originals:
             aliases[name] = originals[digest]
         else:
-            files[name + ".png"] = thumbnail(raw, row)
+            files[name + ".png"] = thumbnail(raw, row, sprite=name in sprites)
             originals[digest] = name
     if aliases:
         files["aliases.json"] = (json.dumps(aliases, sort_keys=True, indent=2) + "\n").encode("utf-8")
@@ -216,9 +312,36 @@ def build(catalog, classification, datasets, output, verify=False):
         raise FileExistsError(f"Use a new directory or --verify: {output}")
     revision, roles, cards = catalog_rows(catalog)
     index = json.loads(classification.read_bytes())
-    bindings, art, reports = art_names(index, datasets)
-    names = required_names(roles, cards, bindings)
-    files, selected, alias_count = render(names, art)
+    primary, supplements = [], []
+    for root in datasets:
+        if (root / "skill_cards.zip").is_file() and "dataset_id" not in json.loads((root / "dataset_manifest.json").read_bytes()):
+            supplements.append(root)
+        else:
+            primary.append(root)
+    if len(supplements) > 1:
+        raise ValueError("Duplicate display sprite archive")
+    bindings, art, reports = art_names(index, primary)
+    sprites = {}
+    if supplements:
+        names, missing, refinements = _display_bindings(roles, cards, bindings, art)
+        sprites = _read_sprites(supplements[0], revision, names, missing)
+        # Report the separate, unapproved display source last. It must never
+        # acquire classifier trust or inherit an older gallery's approval.
+        reports.append(
+            {
+                "dataset": SPRITE_DATASET,
+                "source_type": "formation_display_only",
+                "manifest_sha256": SPRITE_MANIFEST,
+                "archive_sha256": SPRITE_ARCHIVE,
+                "art_names": len(names),
+                "role_variants": len(sprites) - len(refinements),
+                "hidden_refinements": len(refinements),
+                "redistribution": None,
+            }
+        )
+    else:
+        names = required_names(roles, cards, bindings)
+    files, selected, alias_count = render(names, art, sprites)
     for report in reports:
         report["selected_names"] = selected[report["dataset"]]
     result = {
@@ -245,7 +368,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@", allow_abbrev=False)
     parser.add_argument("--catalog", required=True, type=Path, help="Tower runtime's packed catalog.tables")
     parser.add_argument("--classification", required=True, type=Path, help="GKH skill_card_classification.json")
-    parser.add_argument("--dataset", required=True, action="append", type=Path, help="Repeat for each frozen GKH dataset directory")
+    parser.add_argument(
+        "--dataset",
+        required=True,
+        action="append",
+        type=Path,
+        help="Repeat for all GKH datasets and the optional pinned display archive directory",
+    )
     parser.add_argument("--output", required=True, type=Path, help="Isolated data/idol_road/card-art directory")
     parser.add_argument("--verify", action="store_true", help="Recompute and compare all file names and bytes without writing")
     args = parser.parse_args()

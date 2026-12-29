@@ -193,27 +193,30 @@ def test_partial_formation_write_is_rolled_back_if_tracker_cannot_bind_the_memor
 @pytest.mark.parametrize('condition', ['verified', 'missing-final', 'empty-rental', 'other-idol'])
 def test_package_preflight_uses_the_final_hiro_views_and_keeps_default_rental_order(monkeypatch, condition):
     from agent.route import chinai77_formation
+    from agent.production.vision import ocr, memory_icons
+    from agent.production.vision import support_screens as screens
+    from agent.production.produce import formation_steps as formation
+    from agent.production.runtime import opening as step
 
     tracker, team, inventory, seen, _, icons = roster()
-    support = dict(view='step2', slots=team[:5], rental=dict(empty=False, tile=team[-1]))
-    final = deepcopy(support)
-    if condition == 'missing-final':
-        final = None
-    if condition == 'empty-rental':
-        final['rental'] = dict(empty=True, tile=None)
-    screens = NS(read_support_formation=lambda img: final if img == 'final' else support)
-    icons.read_step3_icons = lambda *_a, **_kw: seen
-    step = NS(_tap_next_once=lambda *_: True)
-    formation = NS(check_support=lambda *_: None)
-    modules = {
-        'produce.formation_steps': formation,
-        'vision.support_screens': screens,
-        'vision.memory_icons': icons,
-        'vision.ocr': NS(screen_texts=lambda _: []),
-        'produce.rental': NS(_tap_and_decide=lambda *_: True),
-        'runtime.opening': step,
-    }
-    monkeypatch.setattr(chinai77_formation, 'hiro_module', modules.__getitem__)
+    tiles = dict(zip([*screens.STEP2_TILES, screens.STEP2_RENTAL], team, strict=True))
+
+    def labels(img, boxes):
+        if img == 'final' and condition == 'missing-final':
+            return []
+        texts = [('サポート選択', (0, 0, 100, 40))]
+        if img == 'final' and condition == 'empty-rental':
+            texts.append(('レンタルのみ', (470, 880, 510, 915)))
+        return texts
+
+    # Feed the two existing reads below their observation hooks so the test
+    # exercises the real opening context and the final four physical slots.
+    monkeypatch.setattr(screens, '_texts', labels)
+    monkeypatch.setattr(screens, 'read_tile', lambda img, x, y: tiles[x, y])
+    monkeypatch.setattr(memory_icons, 'card_key', icons.card_key)
+    monkeypatch.setattr(memory_icons, '_read_slot', lambda img, box, expect: seen[memory_icons.STEP3_ICONS.index(box)])
+    monkeypatch.setattr(ocr, 'screen_texts', lambda _: [])
+    monkeypatch.setattr(step, '_tap_next_once', lambda *_: True)
     confirmed = []
 
     def check(form):
@@ -227,9 +230,9 @@ def test_package_preflight_uses_the_final_hiro_views_and_keeps_default_rental_or
                  save=lambda **kw: None, blocked=stop, issue=lambda *a: None)
     plan = dict(memory=dict(cards=['gift-b', 'gift-a']), support=dict(method='chinai77'))
     with chinai77_formation.watch_formation(advisor, plan):
-        formation.check_support('before')
-        step._tap_next_once(None, NS(img='final'), None, None, 2)
-        step._tap_next_once(None, NS(img='memories'), None, None, 3)
+        formation.check_support('before', plan)
+        step._advance_formation(None, NS(img='final'), object(), 2)
+        step._advance_formation(None, NS(img='memories'), object(), 3)
         if condition == 'verified':
             advisor.formation['verify']()
             assert len(confirmed) == 1 and confirmed[0]['memory_enchants'] == ['effect']
@@ -243,20 +246,19 @@ def test_package_preflight_uses_the_final_hiro_views_and_keeps_default_rental_or
 @pytest.mark.parametrize('package', [False, True])
 def test_package_respects_the_selected_formation_instead_of_using_another_idol_reference(monkeypatch, package):
     from agent.route import chinai77, hiro_formation, chinai77_lineup
+    from agent.production.brain import formation_plan
+    from agent.production.produce import formation_menu
+    from agent.production.runtime import nav
 
     advisor = NS(package_mode=package)
     original = dict(main_attr='Vi', support=dict(method='planned'))
     store = NS(latest_raw=lambda _: dict(complete=True, cards={}))
-    modules = {
-        'produce.formation_menu': NS(Menu=lambda _: None, run=lambda *a, **kw: {}),
-        'produce.memory_picker': NS(),
-        'vision.support_screens': NS(read_support_formation=None, read_support_list=None),
-        'runtime.nav': NS(goto_home=lambda _: None),
-        'brain.formation_plan': NS(build=lambda *a, **kw: deepcopy(original)),
-    }
+    monkeypatch.setattr(formation_menu, 'Menu', lambda _: None)
+    monkeypatch.setattr(formation_menu, 'run', lambda *a, **kw: {})
+    monkeypatch.setattr(nav, 'goto_home', lambda _: None)
+    monkeypatch.setattr(formation_plan, 'build', lambda *a, **kw: deepcopy(original))
     monkeypatch.setattr(chinai77, 'current_campaign', lambda: advisor)
     monkeypatch.setattr(chinai77_lineup, 'apply_reference', lambda p, *_: p['support'].update(method='reference'))
-    monkeypatch.setattr(hiro_formation, 'hiro_module', modules.__getitem__)
     monkeypatch.setattr(hiro_formation, '_formation_device', lambda _: None)
     monkeypatch.setattr(hiro_formation, 'formation_account', lambda _: None)
     monkeypatch.setattr(hiro_formation, '_inventory_store', lambda _: nullcontext(store))

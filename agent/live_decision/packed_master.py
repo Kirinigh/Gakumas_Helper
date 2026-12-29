@@ -127,6 +127,10 @@ def master_directory(runtime, revision):
         _publish(root / pointer["database"], lambda path: _restore(packed, path, pointer), lambda path: _valid(path, expected))
         for name in ("build.json", "manifest.json", "source-files.json", "current.json"):
             relative = Path(name) if name == "current.json" else Path(revision) / name
+            # The release assembler accepts snapshots without a build report.
+            # The pointer, provenance and actual database remain mandatory.
+            if name == "build.json" and not (original / relative).exists():
+                continue
             data = (original / relative).read_bytes()
             if name == "manifest.json" and hashlib.sha256(data).hexdigest() != pointer["manifest_sha256"]:
                 raise ValueError("Incorrect packaged master manifest")

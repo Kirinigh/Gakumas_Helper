@@ -6,7 +6,7 @@ from maa.pipeline import JOCR
 from maa.agent.agent_server import AgentServer
 from maa.custom_recognition import CustomRecognition
 
-from agent.live_decision.simd_ocr import read_optional_simd_ocr
+from agent.live_decision.ocr_nodes import read_simd_node
 from agent.live_decision.maa_cpu_ocr import read_native_cpu_ocr
 
 
@@ -17,17 +17,17 @@ class LiveSimdOCR(CustomRecognition):
         x, y, width, height = argv.roi
         roi = [x, y, width, height]
         full_frame = (x, y, width, height) == (0, 0, argv.image.shape[1], argv.image.shape[0])
-        index = options.get("index", 0)
-        worker_params = {"order_by": "Horizontal", **options}
-        worker_params.pop("index", None)
-        if not full_frame:
-            worker_params["roi"] = roi
+        # A resolved outer crop takes precedence. When it is the whole
+        # frame, keep any explicit inner ROI on the fallback path too.
+        inner = options.pop("roi", None)
+        if full_frame and inner is not None:
+            roi = inner
+        worker_params = options if full_frame and inner is None else {**options, "roi": roi}
         # Existing text predicates can reject a GPU misread on the same frame.
         # Free text and numeric readers keep the more accurate CPU path by default.
-        rows = read_optional_simd_ocr(argv.image, worker_params, prefer_gpu=bool(options.get("expected")),
-                                      index=index)
-        if rows:
-            row = rows[index]
+        result = read_simd_node(argv.image, worker_params, prefer_gpu=bool(options.get("expected")))
+        if result is not None:
+            row = result.best
             return self.AnalyzeResult(box=list(row.box), detail={
                 "backend": "simd", "text": row.text, "score": row.score,
             })

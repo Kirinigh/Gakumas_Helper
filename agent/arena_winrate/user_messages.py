@@ -271,9 +271,10 @@ def own_score_user_status(
                 f"但任务页缓存摘要刷新失败：{describe_arena_error(evaluation.summary_warning)}",
                 "warning",
             )
+        engine = "GKArenaTool" if (evaluation.parallelism or {}).get("engine") == "gka" else "RIS"
         return ArenaUserStatus(
-            "竞技场己方总分重算完成：三舞台分数缓存已更新"
-            f"（模拟 {simulations} 次，读取尝试 {evaluation.attempts} 次）",
+            "竞技场己方总分重算完成，三舞台分数缓存已更新"
+            f"（{engine} 模拟 {simulations} 次，读取尝试 {evaluation.attempts} 次）",
             "info",
         )
 

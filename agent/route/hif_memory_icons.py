@@ -73,7 +73,7 @@ def realign(image, row, icons):
         views = []
         for dx, dy in _OFFSETS:
             crop = image[top+dy:bottom+dy, left+dx:right+dx]
-            views.append(icons._lab(cv2.resize(crop, mask.shape, interpolation=cv2.INTER_AREA))[mask])
+            views.append(icons._lab(crop, icons.ICON)[mask])
         match = _winner(np.stack(views), keys, features, limit, margin)
         if match is None:
             return None

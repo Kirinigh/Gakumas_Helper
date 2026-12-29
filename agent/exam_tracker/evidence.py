@@ -162,18 +162,23 @@ class Replay:
         snapshot._events = self._events.copy()
         return snapshot
 
-    def refresh(self, frame: dict):
-        """Re-read the current position without appending a phantom input."""
+    def refresh(self, frame: dict) -> bool:
+        """Replace the current position only when its public evidence changed."""
         if self._closed:
             raise ValueError("exam already finished")
         view = _public(frame)
         if any(view["exam"][k] != self._initial["exam"][k] for k in ("produce", "idol", "plan", "step", "permil")):
             raise ValueError("different exam or multipliers")
         if not self._events:
+            if self._initial == view:
+                return False
             self._initial = view
         else:
             last = next(reversed(self._events))
+            if self._events[last]["after"] == view:
+                return False
             self._events[last] = dict(self._events[last], after=view)
+        return True
 
     def committed(self, exam: Exam, receipt: tuple[str, int], actions: list, after: dict):
         if not self.exam.run or not self.exam.attempt or exam != self.exam:
@@ -249,7 +254,7 @@ class Replay:
         return result
 
 
-def track(binary: Path, master: Path, request: dict, *, worker=False) -> dict:
+def track(binary: Path, master: Path, request: dict, *, worker=False, runner=None) -> dict:
     """Return private diagnostics only. The response is never fed to V3."""
     wire = {k: request[k] for k in ("mode", "loadout", "initial", "events", "pool") if k in request}
     data = json.dumps(wire, allow_nan=False, separators=(",", ":")).encode() + b"\n"
@@ -262,7 +267,7 @@ def track(binary: Path, master: Path, request: dict, *, worker=False) -> dict:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
             stderr=subprocess.DEVNULL,
         )
-    run = subprocess.run([str(binary), str(master)], input=data, stdout=subprocess.PIPE, check=True, **options)
+    run = (runner or subprocess.run)([str(binary), str(master)], input=data, stdout=subprocess.PIPE, check=True, **options)
     result = json.loads(run.stdout)
     if "candidate" in result:
         result["binding"] = deepcopy(request["binding"])

@@ -3,6 +3,7 @@
 import json
 import shutil
 import zipfile
+from hashlib import sha256
 from pathlib import Path
 
 import cv2
@@ -10,6 +11,8 @@ import numpy as np
 import pytest
 
 from tools.deployment import privacy_gate
+from tools.deployment import hiro_master_build_input as master
+from tools.deployment import hiro_cultivation_build_input as cultivation
 from agent.live_decision import item_hud, drink_icons, hiro_runtime, packed_master
 from agent.route.qualifier_support import SupportGallery
 from tools.deployment.compact_runtime import icons, support_features
@@ -19,6 +22,66 @@ def art():
     image = np.random.default_rng(12).integers(0, 256, (103, 131, 4), np.uint8)
     image[8:-9, 9:-10, 3] = 255
     return image
+
+
+def test_packaged_native_export_includes_the_same_random_pools_as_hiro(tmp_path):
+    revision = hiro_runtime.HIRO_MASTER_REVISION
+    name = f'native-master/{hiro_runtime.HIRO_NATIVE_MASTER}'
+    assert name in master.master_paths(revision)
+    assert f'native-master/master-{revision}.json' not in master.master_paths(revision)
+    # A cached export from a previous Hiro can have the same master revision.
+    for path in (master.MASTER_ROOT / 'current.json', master.MASTER_ROOT / revision / 'manifest.json', name):
+        dest = tmp_path / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(dict(commit=revision, database=f'{revision}/catalog.sqlite',
+                                        tables={'ProduceCard': [{}]}, rules={})), encoding='utf-8')
+    with pytest.raises(master.BuildError, match='tables and rules'):
+        master._check_master_pair(tmp_path, revision, {})
+
+
+def test_fixed_native_export_matches_the_upstream_cache_name_and_rows():
+    runtime = hiro_runtime.hiro_runtime_root()
+    if not runtime.is_dir():
+        pytest.skip('requires the pinned Hiro runtime')
+    hiro_runtime.hiro_module('sim')
+    from gakumas_exam import native
+
+    filename = f'master-{hiro_runtime.HIRO_MASTER_REVISION}-{native.EXPORT}.json'
+    assert filename == hiro_runtime.HIRO_NATIVE_MASTER
+    path = runtime / 'native-master' / filename
+    assert path.is_file()
+    catalog = hiro_runtime.hiro_module('search.exam_env')._master()
+    assert Path(native.master_path(catalog)) == path
+    tables = json.loads(path.read_bytes())['tables']
+    assert tables['ProduceCardPool'] == list(catalog.table('ProduceCardPool'))
+    assert {s['produceCardPoolId'] for s in tables['ProduceCardSearch'] if s.get('produceCardPoolId')} <= {
+        pool['id'] for pool in tables['ProduceCardPool']}
+    assert all(s['fixMoveCardDeckRandomPositionEnable'] for s in tables['ExamSetting'])
+
+
+def test_hiro_schedule_compares_the_declared_tables_with_the_packaged_master(tmp_path):
+    revision = 'c' * 40
+    manifest = {"source_revisions": {"master": revision}}
+    calendar, wiki, drinks = cultivation.HIF_RUNTIME_DATA
+    files = {wiki: b"[]\n", drinks: b'{"by_class":{"item":1}}'}
+    schedule = {"master_commit": "a" * 40, "provenance": {"calendar_source_sha256": sha256(files[wiki]).hexdigest()}}
+    files[calendar] = json.dumps(schedule).encode()
+    with pytest.raises(cultivation.HiroCultivationBuildError, match="different packaged master"):
+        cultivation._validate_pair(files, manifest, tmp_path)
+    tables = {"Produce": b"lesson\n", "ProduceSetting": b"options\n", "ProduceStepOpenLesson": b"rewards\n"}
+    folder = tmp_path / "vendor/gakumas-player/data/master" / revision
+    folder.mkdir(parents=True)
+    with zipfile.ZipFile(folder / "catalog.tables", "w") as archive:
+        for table, content in tables.items():
+            archive.writestr(f"tables/{table}.jsonl", content)
+    schedule["master_tables"] = {name: sha256(data).hexdigest() for name, data in tables.items()}
+    files[calendar] = json.dumps(schedule).encode()
+    cultivation._validate_pair(files, manifest, tmp_path)
+    schedule["master_commit"] = revision
+    schedule["master_tables"]["ProduceStepOpenLesson"] = sha256(b"changed reward").hexdigest()
+    files[calendar] = json.dumps(schedule).encode()
+    with pytest.raises(cultivation.HiroCultivationBuildError, match="master tables do not match"):
+        cultivation._validate_pair(files, manifest, tmp_path)
 
 
 def test_support_qualification_keeps_index_order(tmp_path):
@@ -35,6 +98,22 @@ def test_support_qualification_keeps_index_order(tmp_path):
     compact = SupportGallery(tmp_path)
     assert compact.cards == full.cards
     assert compact.matrix.tobytes() == full.matrix.tobytes()
+
+
+def test_support_badge_is_masked_at_source_resolution(tmp_path):
+    original = art()
+    source = tmp_path / "support.png"
+    source.write_bytes(cv2.imencode(".png", original)[1].tobytes())
+    destination = tmp_path / "support_features.npz"
+    support_features([source], destination)
+    top = original[:int(original.shape[0] * .55), :, :3].copy()
+    with np.load(destination, allow_pickle=False) as bank:
+        assert tuple(bank["badge_blank"]) == (.55, .4)
+        for name in ("hiro", "masked"):
+            if name == "masked":
+                top[:int(top.shape[0] * .4), int(top.shape[1] * .55):] = 128
+            scaled = cv2.resize(top, (64, 20), interpolation=cv2.INTER_AREA)
+            np.testing.assert_array_equal(bank[name][0], cv2.cvtColor(scaled, cv2.COLOR_BGR2GRAY))
 
 
 def test_hud_masks_match_after_compaction(tmp_path):

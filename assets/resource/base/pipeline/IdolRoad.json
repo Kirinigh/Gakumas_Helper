@@ -638,6 +638,10 @@
       "objective": "score"
     }
   },
+  "IdolRoadTrackerSettings": {
+    "enabled": false,
+    "attach": {}
+  },
   "IdolRoadSearchSettings": {
     "enabled": false,
     "recognition": "DirectHit",

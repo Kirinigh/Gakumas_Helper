@@ -652,24 +652,23 @@ def test_route_final_guard_runs_after_fresh_scope_but_before_sdk(product, monkey
 @pytest.mark.parametrize('outer', ['scope', 'adapter'])
 def test_guarded_capture_preserves_both_wrapper_orders_and_frame_time(product, monkeypatch, outer):
     import numpy as np
-    from live_decision import hiro_runtime
     from live_decision import hif_capture_adapter as capture
+
+    from agent.production.devices import base as geometry
 
     p = product
     reads, guards = [], []
     raw_image = np.zeros((1280, 718, 3), dtype=np.uint8)
-    # The public source distribution uses an external geometry dependency.
-    # Test guard ordering and timestamps with a synthetic padded screen.
+    # Inject the padded screen at the current capture adapter's geometry boundary.
+    frames = []
+
     class Screen:
         def frame(self, image):
             assert image is raw_image
+            frames.append(geometry.__name__)
             return np.pad(image, ((0, 0), (1, 1), (0, 0)))
 
-    def geometry(name):
-        assert name == 'devices.base'
-        return SimpleNamespace(LogicalScreen=Screen, DeviceUnavailable=RuntimeError)
-
-    monkeypatch.setattr(hiro_runtime, 'hiro_module', geometry)
+    monkeypatch.setattr(geometry, 'LogicalScreen', Screen)
     job = SimpleNamespace(succeeded=True, get=lambda: raw_image)
     job.wait = lambda: job
     p.context.tasker.controller.post_screencap = lambda: (p.actions.append('capture'), job)[1]
@@ -693,6 +692,7 @@ def test_guarded_capture_preserves_both_wrapper_orders_and_frame_time(product, m
     ticks = iter((10., 20.))
     monkeypatch.setattr(capture.time, 'perf_counter', lambda: next(ticks))
     image = context.tasker.controller.capture_with_guard(guard).wait().get()
+    assert frames == ['agent.production.devices.base']
     assert image.shape == (1280, 720, 3) and p.actions == ['capture']
     assert capture.captured_at(context.tasker.controller, image) == 20.
     assert len(guards) == 1

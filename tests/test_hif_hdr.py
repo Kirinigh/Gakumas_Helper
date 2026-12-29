@@ -53,16 +53,19 @@ def test_only_explicit_local_registration_with_matching_digest(monkeypatch, tmp_
     monkeypatch.setattr(hdr.subprocess, 'Popen', forbidden)
     cfg = tmp_path / 'config/hif-display.json'
     cfg.parent.mkdir()
+    assert not hdr.registered()
     with pytest.raises(ValueError, match='登记'):
         hdr.configured_tool()
     path = tmp_path / 'ffmpeg-fixture.exe'
     path.write_bytes(b'inert data')
     doc = {'version': 1, 'ffmpeg': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
     cfg.write_text(json.dumps(doc))
+    assert hdr.registered()
     assert hdr.configured_tool() == path
     for changes in [dict(args=['-h']), dict(ffmpeg=path.name), dict(version=True), dict(sha256='0'*64),
                     dict(ffmpeg='//server/tool/ffmpeg.exe'), dict(ffmpeg='test\0ffmpeg.exe'), dict(ffmpeg=[])]:
         cfg.write_text(json.dumps(doc | changes))
+        assert hdr.registered()  # Invalid registration must not select Maa as an alternate source.
         with pytest.raises(ValueError):
             hdr.configured_tool()
     cfg.write_text('{"version": 1,' + json.dumps(doc)[1:])
@@ -331,11 +334,8 @@ def test_reader_drains_one_inert_pipe_and_terminates_its_own_child(monkeypatch, 
 
 
 def test_guarded_exam_adapter_keeps_frame_provenance_and_native_click(session):
-    from agent.live_decision.hiro_runtime import hiro_runtime_root
     from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
-    if not (hiro_runtime_root() / 'src/hiro/devices/base.py').is_file():
-        pytest.skip('requires optional Hiro screen mapping')
     with session.bind() as proxy:
         exam = adapt_hif_context(session.ctx).tasker.controller
         assert exam.set_screenshot_target_long_side(1280) is True

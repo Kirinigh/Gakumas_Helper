@@ -213,7 +213,7 @@ def test_opening_briefing_avoids_rule77_even_when_panel_is_complete(worker, monk
     host = SimpleNamespace(label='qualify-1', entry=SimpleNamespace(), opening_panel=dict(
         permil=dict(zip(('Vo', 'Da', 'Vi'), RATES, strict=True))),
         session=SimpleNamespace(state=SimpleNamespace(produce={}, sources={}, seq=1)))
-    monkeypatch.setattr(chinai77_briefing, 'hiro_module', lambda _: SimpleNamespace(Source=Mock()))
+    monkeypatch.setattr(chinai77_briefing, 'Source', Mock())
     monkeypatch.setattr(battle, '_Worker', lambda *_: pytest.fail('old rule for briefing'))
     chinai77_briefing.opening_inputs(host, advisor)
     assert host.opening_bonus == RATES

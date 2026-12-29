@@ -152,6 +152,28 @@ def released_58_rows() -> list[dict]:
     ]
 
 
+def formal_58_effects(season: ContestSeasonDefinition) -> dict[int, str]:
+    """Translate only the two known RIS expressions on the verified live schedule."""
+    if season.season != 58 or season.preview:
+        return {}
+    approved = ContestStageCatalog.from_rows(released_58_rows()).resolve(58)
+    overrides = {}
+    for row, target in zip(season.stages, approved.stages, strict=True):
+        if (row.stage_id, row.plan, row.criteria, row.turn_counts, row.first_turns) != (
+            target.stage_id, target.plan, target.criteria, target.turn_counts, target.first_turns,
+        ):
+            return {}
+        if row.stage_number == 1:
+            original = "at:cardUsed { if:cardSourceType==pIdol { concentrationMultiplier+=0.5; ttl:3 }; limit:4 }"
+        elif row.stage_number == 3:
+            original = _FULL_POWER_RULE
+        else:
+            continue
+        if row.effects.split() == original.split():
+            overrides[row.stage_id] = target.effects
+    return overrides
+
+
 def _check_stages(path: Path, season: ContestSeasonDefinition, timeout: float) -> bool:
     """Verify all three stages. Ask the installed RIS how it counts the S58 transition."""
     third = season.stages[2]
@@ -202,18 +224,26 @@ def build_view(base: Path, root: Path, rows: list[dict], season: int, *, timeout
     """Do not edit the activated bundle, its manifest or its source CSV, even via hard links."""
     primary = json.loads((base / CATALOG_RELATIVE_PATH).read_text(encoding="utf-8"))
     source = "gkh" if packaged else "unoeins"
+    corrections = {}
     if packaged:
         if season != 58 or rows != released_58_rows():
             raise StageCatalogError("unexpected packaged season")
-        # A pre-launch RIS S58 may coexist with the confirmed game schedule.
-        # Supersede only a complete preview, never an official RIS release.
+        # Replace a complete preview. Official data keeps all original fields,
+        # except explicitly recognized incompatible effects in this private view.
         prior = [row for row in primary if row["type"] == "contest" and row["season"] == 58]
         if prior:
             seen = ContestStageCatalog.from_rows(prior).resolve(58)
             if not all(stage.preview for stage in seen.stages):
-                raise StageCatalogError("cannot supersede a non-preview contest stage")
+                corrections = formal_58_effects(seen)
+                if not corrections or any(row.get("round") or row.get("linkTurnCounts") for row in prior):
+                    raise StageCatalogError("cannot supersede a non-preview contest stage")
             primary = [row for row in primary if row not in prior]
     definition = validate_season(rows, season, {row["id"] for row in primary}, source=source)
+    if corrections:
+        rows = [
+            dict(row, effects=corrections[row["id"]], seasonSource="gkh") if row["id"] in corrections else row
+            for row in prior
+        ]
     third = definition.stages[2]
     if season == 58 and third.plan == "anomaly" and third.effects.split() == _FULL_POWER_RULE.split():
         rows = [dict(row, effects=_FULL_POWER_GROUP) if row["stage"] == 3 else row for row in rows]
@@ -236,10 +266,13 @@ def build_view(base: Path, root: Path, rows: list[dict], season: int, *, timeout
         for key in ("files", "csv_data", "production_handoff", "promotion", "component_update"):
             manifest.pop(key, None)
         manifest["season_supplement"] = {"source": source, "season": season}
+        if corrections:
+            manifest["season_supplement"]["adjusted_stage_ids"] = sorted(corrections)
         (view.path / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
         if _check_stages(view.path, definition, timeout):
             effective = [
-                dict(row, effects=_FULL_POWER_GROUP.replace("fullPowerTimes>=2", "fullPowerTimes>=1"))
+                dict(row, effects=_FULL_POWER_GROUP.replace("fullPowerTimes>=2", "fullPowerTimes>=1"),
+                     seasonSource=source)
                 if row["stage"] == 3 else row for row in rows
             ]
             merged = primary + effective

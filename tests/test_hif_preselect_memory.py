@@ -1,5 +1,6 @@
 """Synthetic saved-set inspection. No account, OCR service or real client."""
 from types import SimpleNamespace as NS
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -8,6 +9,9 @@ import pytest
 from agent.route import hif_preselect
 from agent.route import chinai77_formation as formation
 from agent.route import hif_preselect_memory as reader
+from agent.production.vision import memory_icons, support_screens
+from agent.production.produce import prep_steps
+from agent.production.runtime import opening
 
 SLOTS = ((152, 770), (478, 770), (152, 901), (478, 901))
 ICONS = ((261, 744, 348, 831), (587, 744, 674, 831), (261, 875, 348, 962), (587, 875, 674, 962))
@@ -102,11 +106,12 @@ class Game:
         return NS(img=image, boxes=boxes, has_dialog=self.fault == 'dialog', step=None)
 
     def modules(self):
-        def advance(rt, _frame, _indicator, _match, step):
+        advance_once = opening._tap_next_once
+
+        def advance(rt, frame, indicator, match, step):
             if step == 3:
-                rt.device.tap(*ADVANCE)
-            else:
-                self.advanced.append(step)
+                return advance_once(rt, frame, indicator, match, step)
+            self.advanced.append(step)
             return True
 
         def page_one(_):
@@ -145,13 +150,11 @@ class Game:
         support = dict(view='step2', slots=team[:5], rental=dict(tile=team[5]))
         return {
             'produce.memory_picker': picker,
-            'produce.prep_steps': NS(box=lambda _: NS(xywh=(66, 651, 73, 35)), screen_texts=counter),
+            'vision.ocr': NS(screen_texts=counter),
             'produce.formation_check': NS(memory_set_number=lambda texts: int(texts[0][0][:-3])
                                           if texts[0][0].endswith('/20') and texts[0][0][:-3].isdigit() else None),
             'produce.formation_writer': NS(STEP3_SLOTS=SLOTS),
-            'produce.formation_steps': NS(check_memory_set=lambda *_a, **_kw: None, check_support=lambda _: None),
             'produce.ops': NS(find_text=find_text, roi_diff=roi_diff, ROI_DIFF_THRESHOLD=12),
-            'produce.rental': NS(_tap_and_decide=lambda *_: True),
             'runtime.nav': NS(find=lambda f, name, **kwargs: NS(rect=NS(center=ADVANCE))
                               if f.step == 3 and name in (reader.STEP, reader.NEXT) else None),
             'runtime.opening': NS(_tap_next_once=advance),
@@ -160,8 +163,9 @@ class Game:
             'vision.memory': NS(_customized=lambda _: False,
                                 read_ability_page=lambda *_: dict(ability=None, ability_truncated=False, stats=[])),
             'vision.deck': NS(card_from_name=lambda name: _card(name) if name != '?' else None),
-            'vision.ui_templates': NS(primary_button_enabled=lambda *_: self.fault != 'disabled-next'),
-            'vision.support_screens': NS(read_support_formation=lambda _: support),
+            'vision.ui_templates': NS(box=lambda _: NS(xywh=(66, 651, 73, 35)),
+                                      primary_button_enabled=lambda *_: self.fault != 'disabled-next'),
+            'vision.support_screens': NS(read_support_formation=lambda _img, **kw: support),
         }
 
     def advisor(self, cached=None):
@@ -186,24 +190,31 @@ def game(monkeypatch):
     game.modules = game.modules()
     for module in (reader, formation, hif_preselect):
         monkeypatch.setattr(module, 'hiro_module', game.modules.__getitem__)
+    monkeypatch.setattr(support_screens, 'read_support_formation', game.modules['vision.support_screens'].read_support_formation)
+    monkeypatch.setattr(memory_icons, 'card_key', game.modules['vision.memory_icons'].card_key)
+    monkeypatch.setattr(opening, '_tap_next_once', game.modules['runtime.opening']._tap_next_once)
+    monkeypatch.setattr(opening.nav, 'find', game.modules['runtime.nav'].find)
+    monkeypatch.setattr(opening, '_select_set', lambda *_: lambda: game.image)
     return game
 
 
 def run(game, cached=None, before_next=None):
     advisor = game.advisor(cached)
-    steps = game.modules['produce.formation_steps']
-    opening = game.modules['runtime.opening']
-    original = steps.check_memory_set
+    original = opening._handlers.get()
+
+    def drive(advance, timeout, label):
+        if before_next:
+            before_next()
+        advance(game.shot())
+
+    game.drive = drive
     try:
         with formation.watch_formation(advisor, None, rt=game):
-            opening._tap_next_once(game, NS(img='support'), None, None, 2)
-            steps.check_memory_set(game.image, None, 14)
-            if before_next:
-                before_next()
-            opening._tap_next_once(game, game.shot(), reader.STEP, None, 3)
+            opening._advance_formation(game, NS(img='support'), NS(), 2)
+            opening.step3(game, set_no=14)
             advisor.formation['verify']()
     finally:
-        assert steps.check_memory_set is original
+        assert opening._handlers.get() is original
         assert 'verify' not in advisor.formation
 
 
@@ -215,6 +226,30 @@ def test_missing_db_reads_only_initial_selection_and_rechecks_before_next(game):
     assert [row['produce_card']['id'] for row in roster['memories']] == [f'card{i}' for i in range(4)]
     assert [row['produce_card_phase_type'] for row in roster['memories']] == [1, 2, 1, 2]
     assert roster['memories'][2]['abilities'] == [dict(id='effect-id', level=1)]
+
+
+def test_debounced_step3_does_not_claim_an_unsent_receipt_or_repeat_a_confirmed_next(game):
+    advisor = game.advisor([_cached(i) for i in range(4)])
+
+    def drive(advance, timeout, label):
+        game._next_tap_at = {3: game.clock()}
+        advance(game.shot())
+        assert game.advanced == [2]
+        with pytest.raises(ValueError, match='未完成第 3 步最终回忆核对'):
+            advisor.formation['verify']()
+        assert not game.confirmed
+        game._next_tap_at[3] -= 5
+        advance(game.shot())
+        game._next_tap_at.clear()
+        advance(game.shot())
+        assert game.advanced == [2, 3]
+
+    game.drive = drive
+    with formation.watch_formation(advisor, None, rt=game):
+        opening._advance_formation(game, NS(img='support'), NS(), 2)
+        opening.step3(game, set_no=14)
+        advisor.formation['verify']()
+    assert len(game.confirmed) == 1 and not game.taps
 
 
 def test_reuses_only_complete_unique_inventory_and_skips_empty(game):
@@ -417,14 +452,9 @@ class Sets(Game):
         self.log = self.events.append
         self.distance, self.delay, self.pending = 1, False, 0
         self.tap_sequences = []
-        self.prep = NS(box=lambda name: NS(xywh=(66, 651, 73, 35)), screen_texts=self.texts,
-                       select_set=lambda *a, **kw: 'original', SETTLE_S=.6,
-                       point={'Produce.PointProducePrevSet': LEFT, 'Produce.PointProduceNextSet': RIGHT}.__getitem__)
-        self.opening = NS(step2=self.step, step3=self.step)
-
-    def step(self, runtime, *, set_no, **kwargs):
-        return self.prep.select_set(set_no, shoot=lambda: runtime.screen.shot().img, tap=runtime.device.tap,
-                                    clock=runtime.clock, sleep=runtime.sleep)
+        self.templates = NS(box=lambda name: NS(xywh=(66, 651, 73, 35)),
+                            point={'Produce.PointProducePrevSet': LEFT, 'Produce.PointProduceNextSet': RIGHT}.__getitem__)
+        self.original = Mock(return_value=True)
 
     def _capture(self):
         if self.transitions:
@@ -473,22 +503,25 @@ class Sets(Game):
 @pytest.fixture
 def sets(monkeypatch):
     rt = Sets()
-    modules = {'produce.prep_steps': rt.prep, 'runtime.opening': rt.opening,
+    modules = {'vision.ui_templates': rt.templates, 'vision.ocr': NS(screen_texts=rt.texts),
                'runtime.nav': NS(find=rt.find), 'runtime.loop': NS(ResumeBlocked=RuntimeError)}
     for module in (reader, hif_preselect):
         monkeypatch.setattr(module, 'hiro_module', modules.__getitem__)
+    monkeypatch.setattr(opening, '_wait_step', lambda *_: None)
+    monkeypatch.setattr(prep_steps, 'select_set', rt.original)
+    original = opening._handlers.get()
     yield rt
-    assert rt.opening.step2 == rt.step and rt.opening.step3 == rt.step
-    assert rt.prep.select_set() == 'original'
+    assert opening._handlers.get() is original and prep_steps.select_set is rt.original
 
 
 def test_saved_support_then_memory_watch_each_arrow_in_both_directions(sets):
     sets.number, sets.delay = 11, True
     with reader.guard_saved_sets(sets):
-        assert sets.opening.step2(sets, set_no=9, plan=None)
-        assert sets.number == 9 and sets.prep.select_set() == 'original'
+        assert opening._select_set(sets, 2, 9)
+        assert sets.number == 9 and prep_steps.select_set is sets.original
         sets.headings = ['3']
-        assert sets.opening.step3(sets, set_no=14, plan=None)
+        assert opening._select_set(sets, 3, 14)
+    sets.original.assert_not_called()
     assert sets.taps == [LEFT] * 2 + [RIGHT] * 5
     assert all(b - a >= 3 for a, b in zip(sets.tap_sequences, sets.tap_sequences[1:]))
     assert sets.number == 14
@@ -498,7 +531,7 @@ def test_saved_support_then_memory_watch_each_arrow_in_both_directions(sets):
 def test_saved_sets_never_wrap_or_tap_the_current_number(sets, start, target):
     sets.number = start
     with reader.guard_saved_sets(sets):
-        assert sets.opening.step2(sets, set_no=target)
+        assert opening._select_set(sets, 2, target)
     assert sets.number == target and len(sets.taps) == abs(target - start)
     assert sets.sequence >= 2 + 2 * len(sets.taps)
 
@@ -506,8 +539,11 @@ def test_saved_sets_never_wrap_or_tap_the_current_number(sets, start, target):
 def test_fullwidth_number_and_other_runtime_are_handled_separately(sets):
     sets.text = ['１４', '／', '２０']
     with reader.guard_saved_sets(sets):
-        assert sets.opening.step2(sets, set_no=14)
-        assert sets.opening.step2(Sets(), set_no=9) == 'original'
+        assert opening._select_set(sets, 2, 14)
+        other = Sets()
+        assert opening._select_set(other, 2, 9)
+        assert sets.original.call_count == 1 and sets.original.call_args.args == (9,)
+        assert sets.original.call_args.kwargs['tap'] == other.device.tap
     assert not sets.taps
 
 
@@ -516,14 +552,14 @@ def test_fullwidth_number_and_other_runtime_are_handled_separately(sets):
 def test_saved_sets_do_not_guess_malformed_numbers(sets, parts):
     sets.text = parts
     with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
-        sets.opening.step2(sets, set_no=9)
+        opening._select_set(sets, 2, 9)
     assert not sets.taps
 
 
 @pytest.mark.parametrize('target', [0, 21, -1, 920, '9', True, None])
 def test_saved_sets_reject_an_invalid_target(sets, target):
     with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
-        sets.opening.step2(sets, set_no=target)
+        opening._select_set(sets, 2, target)
     assert not sets.taps
 
 
@@ -542,7 +578,7 @@ def test_saved_sets_invalid_or_changed_view_is_not_clicked(sets, fault):
     if fault == 'dispatch-dialog':
         sets.refresh_on = LEFT
     with pytest.raises(RuntimeError, match='HIF 编成：') as exc, reader.guard_saved_sets(sets):
-        sets.opening.step2(sets, set_no=9)
+        opening._select_set(sets, 2, 9)
     assert not sets.taps and 'untrusted' not in str(exc.value)
 
 
@@ -550,7 +586,7 @@ def test_saved_sets_invalid_or_changed_view_is_not_clicked(sets, fault):
 def test_saved_sets_stop_after_one_unconfirmed_arrow(sets, distance, fault):
     sets.distance, sets.fault = distance, fault
     with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
-        sets.opening.step2(sets, set_no=9)
+        opening._select_set(sets, 2, 9)
     assert sets.taps == [LEFT]
 
 
@@ -559,7 +595,7 @@ def test_saved_sets_stop_after_one_unconfirmed_arrow(sets, distance, fault):
 def test_memory_entry_waits_for_two_fresh_good_frames_after_a_transition(sets, initial, code):
     sets.transitions = [['3'], initial, ['3'], ['3']]
     with reader.guard_saved_sets(sets):
-        assert sets.opening.step3(sets, set_no=15)
+        assert opening._select_set(sets, 3, 15)
     assert sets.taps == [RIGHT] and sets.tap_sequences == [4]
     assert [(row['frame'], row['evidence'], row['phase']) for row in sets.events] == [
         (2, code, 'entry'), (4, 'set_ready', 'entry')]
@@ -570,7 +606,7 @@ def test_memory_entry_waits_for_two_fresh_good_frames_after_a_transition(sets, i
 def test_memory_entry_timeout_reports_the_actual_heading_problem_without_clicks(sets, initial, reason):
     sets.headings = initial
     with pytest.raises(RuntimeError, match=f'HIF 编成：等待编成第 3 步超时，.*{reason}'), reader.guard_saved_sets(sets):
-        sets.opening.step3(sets, set_no=9)
+        opening._select_set(sets, 3, 9)
     assert not sets.taps and 2 <= sets.sequence <= 8
     assert sets.events[-1]['evidence'] == 'set_timeout'
     assert all(row['event'] == 'hif_preselect_view' and row['expected_step'] == 3 for row in sets.events)
@@ -583,7 +619,7 @@ def test_memory_entry_timeout_reports_the_actual_heading_problem_without_clicks(
 def test_unexpected_page_or_alert_during_memory_entry_stops_immediately(sets, headings, fault, code):
     sets.transitions, sets.fault = [headings, ['3']], fault
     with pytest.raises(RuntimeError, match='HIF 编成：'), reader.guard_saved_sets(sets):
-        sets.opening.step3(sets, set_no=9)
+        opening._select_set(sets, 3, 9)
     assert sets.sequence == 1 and not sets.taps and sets.events[-1]['evidence'] == code
 
 
@@ -598,7 +634,7 @@ def test_heading_transition_does_not_allow_an_earlier_set_number_to_be_forgotten
 
     sets._capture = moved
     with pytest.raises(RuntimeError, match='套组编号未稳定'), reader.guard_saved_sets(sets):
-        sets.opening.step3(sets, set_no=9)
+        opening._select_set(sets, 3, 9)
     assert sets.sequence == 3 and not sets.taps
     assert sets.events[-1]['evidence'] == 'set_number_changed'
 
@@ -606,7 +642,7 @@ def test_heading_transition_does_not_allow_an_earlier_set_number_to_be_forgotten
 def test_unknown_memory_set_number_is_not_retried_or_logged_as_ocr_text(sets):
     sets.transitions, sets.text = [['2'], ['3'], ['3']], ['920-untrusted']
     with pytest.raises(RuntimeError, match='未能确认左侧套组编号') as exc, reader.guard_saved_sets(sets):
-        sets.opening.step3(sets, set_no=9)
+        opening._select_set(sets, 3, 9)
     assert sets.sequence == 2 and not sets.taps
     assert 'untrusted' not in str(exc.value) + str(sets.events)
     assert sets.events[-1]['evidence'] == 'set_number_unreadable'
@@ -615,7 +651,7 @@ def test_unknown_memory_set_number_is_not_retried_or_logged_as_ocr_text(sets):
 def test_missing_heading_after_a_memory_set_tap_cannot_restart_entry_wait(sets):
     sets.transitions = [['3'], ['3'], [], ['3'], ['3']]
     with pytest.raises(RuntimeError, match='未识别到回忆页标题'), reader.guard_saved_sets(sets):
-        sets.opening.step3(sets, set_no=9)
+        opening._select_set(sets, 3, 9)
     assert sets.sequence == 3 and sets.taps == [LEFT]
     assert sets.events[-1]['phase'] == 'turn'
 
@@ -624,7 +660,7 @@ def test_concurrent_page_turn_reports_only_the_expected_and_observed_groups(sets
     sets.headings = ['3']
     sets.number, sets.distance = 4, 9
     with pytest.raises(RuntimeError, match='预期第 5 组，读到第 13 组'), reader.guard_saved_sets(sets):
-        sets.opening.step3(sets, set_no=14)
+        opening._select_set(sets, 3, 14)
     assert sets.taps == [RIGHT] and sets.events[-1]['evidence'] == 'set_unexpected_number'
 
 
@@ -738,6 +774,6 @@ def test_guard_refresh_during_memory_dispatch_cannot_restart_entry_wait(sets):
 
     sets.device.tap = refresh
     with pytest.raises(RuntimeError, match='仍显示支援页标题'), reader.guard_saved_sets(sets):
-        sets.opening.step3(sets, set_no=9)
+        opening._select_set(sets, 3, 9)
     assert sets.sequence == 3 and not sets.taps
     assert sets.events[-1]['phase'] == 'dispatch'

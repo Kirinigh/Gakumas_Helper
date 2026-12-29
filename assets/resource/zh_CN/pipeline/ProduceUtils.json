@@ -12,5 +12,12 @@
     "attach": {
       "language": "zh-CN"
     }
+  },
+  "ProduceDrinkNoButton": {
+    "recognition": {
+      "param": {
+        "template": "produce/drink_keep.png"
+      }
+    }
   }
 }

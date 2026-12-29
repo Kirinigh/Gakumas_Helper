@@ -56,7 +56,7 @@ def reader(monkeypatch):
     battle.formation_ocr = lambda image: image
     battle.poll = poll
     monkeypatch.setattr(tower, 'time', SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(tower, 'hiro_module', lambda _: SimpleNamespace(STABLE_GAP=.4))
+    monkeypatch.setattr(tower, 'STABLE_GAP', .4)
     monkeypatch.setattr(navigation, 'tower_game_day', lambda: clock.day)
     monkeypatch.setattr(tower, 'read_formation_overview', overview)
     monkeypatch.setattr(tower, 'tower_entry_header', lambda im: bool(im[1, 1, 0]) or None)

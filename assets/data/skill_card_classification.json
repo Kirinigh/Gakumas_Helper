@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
-  "revision": "task095-temporary-placeholder-959-v1",
+  "revision": "task095-temporary-placeholder-979-v1",
   "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
   "classification_rule": "game_facets_v1_all_legend_other",
   "runtime_filtering_enabled": false,
   "sources": {
-    "catalog_revision": "9a022b037cc90df9001e46d0d06e730412d674a1",
-    "catalog_sha256": "743DD107A11DF580986CF877A33FF8299B88485A3E1DA7D01D02D9C05A8BFF5E",
-    "decoded_master_sha256": "3E794ED6D91BD17D1C4811E6DFF1CDCE71A736AB57F329166BF8DD929215DBF3",
+    "catalog_revision": "b226d4f6faeddf897c63855c92736521ea3a0b3a",
+    "catalog_sha256": "C242347C12267E396132472D593097A5D52B2F29B3C201AA7799543AC165CBBF",
+    "decoded_master_sha256": "2EF489EDA603E33BF5CC0E19F70DF18FCB72E841F1ECF03EC606B3F8FDA6AEE9",
     "datasets": [
       {
         "dataset_id": "task075-authoritative-705100:0036",
@@ -68,6 +68,10 @@
       {
         "dataset_id": "task095-skill-card-extension-pc-705100-0112-950-951-20261226",
         "manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4"
+      },
+      {
+        "dataset_id": "task095-skill-card-extension-pc-705100-0112-946-949-952-955-20261227",
+        "manifest_sha256": "D42512DE854DB193C33133310AA998896F94601248C3E8076F0473C65363B975"
       }
     ],
     "temporary_placeholder_catalog": {
@@ -21969,152 +21973,92 @@
       "business_id": 946,
       "name": "叶えた夢は、いまも",
       "upgraded": false,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-01-ido-3_207",
+      "asset_id": "img_general_skillcard_ido-3_207",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 173,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:946",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hume-3-020",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
       "business_id": 947,
       "name": "叶えた夢は、いまも+",
       "upgraded": true,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-01-ido-3_207",
+      "asset_id": "img_general_skillcard_ido-3_207",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 173,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:946",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hume-3-020",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
       "business_id": 948,
       "name": "皆さんを夢中に",
       "upgraded": false,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-01-ido-3_220",
+      "asset_id": "img_general_skillcard_ido-3_220",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 173,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:948",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hume-3-020",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
       "business_id": 949,
       "name": "皆さんを夢中に+",
       "upgraded": true,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-01-ido-3_220",
+      "asset_id": "img_general_skillcard_ido-3_220",
       "plan": "sense",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 173,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:948",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan1",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-hume-3-020",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
@@ -22167,152 +22111,92 @@
       "business_id": 952,
       "name": "夢みたいな現実",
       "upgraded": false,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-02-ido-3_199",
+      "asset_id": "img_general_skillcard_ido-3_199",
       "plan": "logic",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 174,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:952",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan2",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-fktn-3-018",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
       "business_id": 953,
       "name": "夢みたいな現実+",
       "upgraded": true,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-02-ido-3_199",
+      "asset_id": "img_general_skillcard_ido-3_199",
       "plan": "logic",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 174,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:952",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan2",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-fktn-3-018",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
       "business_id": 954,
       "name": "伝われ～～～っ！",
       "upgraded": false,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-02-ido-3_212",
+      "asset_id": "img_general_skillcard_ido-3_212",
       "plan": "logic",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 174,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:954",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan2",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-fktn-3-018",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
       "business_id": 955,
       "name": "伝われ～～～っ！+",
       "upgraded": true,
-      "internal_id": null,
-      "asset_id": null,
+      "internal_id": "p_card-02-ido-3_212",
+      "asset_id": "img_general_skillcard_ido-3_212",
       "plan": "logic",
-      "rarity": "SSR",
       "kind": "p_idol",
+      "rarity": "SSR",
       "source": {
         "catalog_source_type": "pIdol",
         "catalog_p_idol_id": 174,
         "catalog_rarity": "SSR",
         "card_type": "mental",
-        "official_plan": null,
-        "official_rarity": null,
-        "originIdolCardId": null,
-        "originSupportCardId": null,
-        "originPrimaStellaIdolCardId": null,
-        "originCharacterId": null,
-        "kind_basis": "catalog_source_for_temporary_placeholder",
-        "temporary_placeholder": {
-          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
-          "reference_enabled": false,
-          "rule_version": "temporary-placeholder-reference-v1",
-          "provisional_family_id": "provisional:954",
-          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
-          "catalog": {
-            "repository": "https://github.com/gakumas-tools/gakumas-tools",
-            "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
-            "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
-          },
-          "official_identity_status": "UNKNOWN_PENDING",
-          "decoded_master_sha256": null,
-          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
-        }
+        "official_plan": "ProducePlanType_Plan2",
+        "official_rarity": "ProduceCardRarity_Ssr",
+        "originIdolCardId": "i_card-fktn-3-018",
+        "originSupportCardId": "",
+        "originPrimaStellaIdolCardId": "",
+        "originCharacterId": "",
+        "kind_basis": "official_idol_origin"
       }
     },
     {
@@ -22460,6 +22344,766 @@
             "repository": "https://github.com/gakumas-tools/gakumas-tools",
             "revision": "40910be471e5a91f8bb16fda45cacf017fd441cd",
             "sha256": "0147A32C15AAD00D1E9AF6EF35F8ABD3859248250B2047A439C936DD615140B6"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 960,
+      "name": "表現力α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:960",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 961,
+      "name": "表現力α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:960",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 962,
+      "name": "判断力α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:962",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 963,
+      "name": "判断力α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:962",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 964,
+      "name": "応用力α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:964",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 965,
+      "name": "応用力α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:964",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 966,
+      "name": "適応力α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:966",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 967,
+      "name": "適応力α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:966",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 968,
+      "name": "完成度α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:968",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 969,
+      "name": "完成度α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "active",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:968",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 970,
+      "name": "習熟度α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:970",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 971,
+      "name": "習熟度α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:970",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 972,
+      "name": "洗練度α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:972",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 973,
+      "name": "洗練度α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:972",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 974,
+      "name": "主体性α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:974",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 975,
+      "name": "主体性α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:974",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 976,
+      "name": "柔軟性α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:976",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 977,
+      "name": "柔軟性α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:976",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 978,
+      "name": "積極性α",
+      "upgraded": false,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:978",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
+          },
+          "official_identity_status": "UNKNOWN_PENDING",
+          "decoded_master_sha256": null,
+          "gameplay_effects_status": "NOT_VALIDATED_BY_PLACEHOLDER_UPDATE"
+        }
+      }
+    },
+    {
+      "business_id": 979,
+      "name": "積極性α+",
+      "upgraded": true,
+      "internal_id": null,
+      "asset_id": null,
+      "plan": "sense",
+      "rarity": "SR",
+      "kind": "other",
+      "source": {
+        "catalog_source_type": "tops",
+        "catalog_p_idol_id": null,
+        "catalog_rarity": "SR",
+        "card_type": "mental",
+        "official_plan": null,
+        "official_rarity": null,
+        "originIdolCardId": null,
+        "originSupportCardId": null,
+        "originPrimaStellaIdolCardId": null,
+        "originCharacterId": null,
+        "kind_basis": "catalog_source_for_temporary_placeholder",
+        "temporary_placeholder": {
+          "status": "USER_AUTHORIZED_TEMPORARY_PLACEHOLDERS_REAL_SAMPLES_PENDING",
+          "reference_enabled": false,
+          "rule_version": "temporary-placeholder-reference-v1",
+          "provisional_family_id": "provisional:978",
+          "image_sha256": "5F3F4AA46A01B9E23728B657467C3D03524AFE0E899654F713E7FB1B496A644C",
+          "catalog": {
+            "repository": "https://github.com/gakumas-tools/gakumas-tools",
+            "revision": "39426117ac1d472f1b712c0632a47d3736c4200f",
+            "sha256": "68460FBF0A5A818AA50BF9122719A1A2863846BB7B326C220D4D9A5A77DC1AF9"
           },
           "official_identity_status": "UNKNOWN_PENDING",
           "decoded_master_sha256": null,
@@ -22848,7 +23492,27 @@
         948,
         949,
         950,
-        951
+        951,
+        960,
+        961,
+        962,
+        963,
+        964,
+        965,
+        966,
+        967,
+        968,
+        969,
+        970,
+        971,
+        972,
+        973,
+        974,
+        975,
+        976,
+        977,
+        978,
+        979
       ],
       "logic": [
         9,
@@ -24404,7 +25068,27 @@
         906,
         907,
         908,
-        935
+        935,
+        960,
+        961,
+        962,
+        963,
+        964,
+        965,
+        966,
+        967,
+        968,
+        969,
+        970,
+        971,
+        972,
+        973,
+        974,
+        975,
+        976,
+        977,
+        978,
+        979
       ]
     },
     "rarity": {
@@ -25136,7 +25820,27 @@
         907,
         908,
         925,
-        926
+        926,
+        960,
+        961,
+        962,
+        963,
+        964,
+        965,
+        966,
+        967,
+        968,
+        969,
+        970,
+        971,
+        972,
+        973,
+        974,
+        975,
+        976,
+        977,
+        978,
+        979
       ],
       "R": [
         24,
@@ -25382,7 +26086,7 @@
   "counts": {
     "plan": {
       "free": 65,
-      "sense": 311,
+      "sense": 331,
       "logic": 325,
       "anomaly": 258
     },
@@ -25390,12 +26094,12 @@
       "p_idol": 382,
       "support": 120,
       "basic": 68,
-      "other": 389
+      "other": 409
     },
     "rarity": {
       "L": 28,
       "SSR": 478,
-      "SR": 218,
+      "SR": 238,
       "R": 154,
       "N": 81
     }
@@ -25403,32 +26107,32 @@
   "gallery_coverage": [
     {
       "component": "skill-base",
-      "manifest_sha256": "FB6E90735A8435E19521E04D765E5A2A440B200301C0C0F21133FB55D9BC3305",
-      "gallery_sha256": "3248E69D4EA412718548B9662B25E09EA68D5B5DEE04C527DBFE80D0BC262DC0",
-      "row_count": 4405,
-      "business_id_count": 959,
-      "enabled_business_id_count": 943,
-      "temporary_placeholder_business_id_count": 16,
+      "manifest_sha256": "DC2914B6A4775A3C9C545580686F57B6A74BFC618C9F2D025D36405A0ECB30DB",
+      "gallery_sha256": "824D0AB08CA4B0A3F9DC0206A3959495EE002F59C0A116A161B1D34368CC91DD",
+      "row_count": 4425,
+      "business_id_count": 979,
+      "enabled_business_id_count": 951,
+      "temporary_placeholder_business_id_count": 28,
       "join_key": "business_id"
     },
     {
       "component": "skill-arena",
-      "manifest_sha256": "C7014FF04732DDB8D4BDADA58F40DA516CEA3948EBAB53C17AB9D5213340E7BE",
-      "gallery_sha256": "9E768996B111E339CF045CC4CA99403994F8F85EECE4522926FF697AAE3EFF59",
-      "row_count": 8581,
-      "business_id_count": 959,
-      "enabled_business_id_count": 943,
-      "temporary_placeholder_business_id_count": 16,
+      "manifest_sha256": "7302A40212738DF98B12C36BE38182D509FA85CF4C0824B8830BE208ACDE8674",
+      "gallery_sha256": "B8FA48C8C4D730DAA546D9D26AB4AC92569757C925D100407E96D3CD2BB13020",
+      "row_count": 8601,
+      "business_id_count": 979,
+      "enabled_business_id_count": 951,
+      "temporary_placeholder_business_id_count": 28,
       "join_key": "business_id"
     },
     {
       "component": "badge-reference",
-      "manifest_sha256": "92611DFEBE03485E0CBF5371114C8E4B015528626053DD2AEFA4B36D5E4058FD",
-      "gallery_sha256": "7E1EE232188A2A6FD4CD7CA862024C4AC660911609E631C69CF44FA1984CE6ED",
-      "row_count": 3638,
-      "business_id_count": 959,
-      "enabled_business_id_count": 943,
-      "temporary_placeholder_business_id_count": 16,
+      "manifest_sha256": "4367197778A883EA58AEFC83CDE88B0E3540C61ACB79B2BB45F492EA5992C75F",
+      "gallery_sha256": "8B4A6ADE9E96DAEC477FE5E75A0A084A7A51B0AD1B335C3EC98013A9E9BD36D4",
+      "row_count": 3658,
+      "business_id_count": 979,
+      "enabled_business_id_count": 951,
+      "temporary_placeholder_business_id_count": 28,
       "join_key": "business_id"
     }
   ]

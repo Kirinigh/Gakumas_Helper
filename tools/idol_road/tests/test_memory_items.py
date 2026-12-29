@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from agent.live_decision import idol_road_formation as formation
+from agent.production.bench_bridge import tower
 from agent.live_decision.high_score.contracts import PlanType
 
 
@@ -41,7 +42,7 @@ def test_tower_memory_catalog_matches_all_compatible_master_forms(plan):
     icons = _data('hif_item_icons')
     metadata = formation.formation_item_metadata(_data('p_items.csv'))
     forms, aliases = formation._formation_item_catalog(icons, metadata, plan)
-    master = formation.hiro_module('bench_bridge.tower').master()
+    master = tower.master()
     official = {row['id']: row for row in master.rows('ProduceItem')}
     _, crosswalk = formation.load_hud_references(icons, frozenset(forms), (44,))
     expected = {key for key, (kind, _) in forms.items() if kind in ('free', plan.value.lower())}
@@ -85,7 +86,7 @@ def test_tower_memory_rejects_unproven_or_conflicting_aliases(monkeypatch, tmp_p
     ids = (first,) if second == 'unknown' else (first, other)
     master = SimpleNamespace(rows=lambda _table: [
         {'id': k, 'assetId': asset, 'planType': 'ProducePlanType_Plan1', 'isUpgraded': False} for k in ids])
-    monkeypatch.setattr(formation, 'hiro_module', lambda _: SimpleNamespace(master=lambda: master))
+    monkeypatch.setattr(tower, 'master', lambda: master)
     monkeypatch.setattr(formation, 'load_hud_references', lambda *_: ({}, {asset: keys}))
     monkeypatch.setattr(formation, '_formation_item_asset', lambda *_a, **_kw: asset)
     frame = np.full((1280, 720, 3), 220, np.uint8)

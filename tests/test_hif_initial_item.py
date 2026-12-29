@@ -6,21 +6,27 @@ from types import SimpleNamespace as NS
 import pytest
 
 from agent.route import chinai77, hiro_cultivation
-from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root
 
 
 def forbidden(*args, **kwargs):
     pytest.fail("initial item resolution must not invoke an exam or a device")
 
 
+def start_segment(tmp_path, idol, mode, actor):
+    trace = hiro_cultivation._Trace(tmp_path, mode, lambda _: None, None)
+    actor.begin_segment(mode, trace=trace)
+    runtime = NS(clock=lambda: 0., sleep=forbidden, screen=NS(frame=None), classify=forbidden)
+    _, core = hiro_cultivation._new_runtime(
+        runtime, trace, mode=mode, difficulty="pro" if mode in ("hajime", "nia") else None,
+        skin=idol.replace("i_card-", "i_card-skin-"), main_attr="Da", play_exam=forbidden, fallback=forbidden,
+        log=lambda _: None, retry=False, reward_policy="hiro",
+    )
+    return core.s
+
+
 @pytest.fixture(scope="module")
 def master():
-    if not (hiro_runtime_root() / "vendor/gakumas-player/data/master/current.json").is_file():
-        pytest.skip("requires the pinned offline catalogue")
-    hiro_module("sim")
-    from gakumas_exam.master import Master
-
-    db = Master()
+    db = chinai77._master()
     yield db
     db.catalog.db.close()
 
@@ -29,27 +35,19 @@ def master():
 def open_segment(tmp_path, master):
     from agent.route.chinai77_state import ChinaiState
 
-    def create(*, rank=None, prior=None, idol=chinai77.IDOL, package=True, mode="qualify"):
+    def create(*, rank=None, prior=None, idol=chinai77.IDOL, package=True, mode="qualify", skin_idol=None):
         tracker = ChinaiState(master, idol=idol, history=True)
         if rank is not None:
             tracker.update(potential_rank=rank)
         actor = chinai77.Campaign(None, tracker, {}, package=NS(idol=idol) if package else None)
-        trace = hiro_cultivation._Trace(tmp_path, mode, lambda _: None, None)
         if prior is not None:
             state = dict(mode="produce", produce=dict(step=1, items=prior))
             (tmp_path / "steps.jsonl").write_text(json.dumps(dict(seq=7, state=state)) + "\n", encoding="utf-8")
-        actor.begin_segment(mode, trace=trace)
-        runtime = NS(clock=lambda: 0., sleep=forbidden, screen=NS(frame=None), classify=forbidden)
         token = chinai77._active.set(actor if package else None)
         try:
-            _, core = hiro_cultivation._new_runtime(
-                runtime, trace, mode=mode, difficulty=None, skin=idol.replace("i_card-", "i_card-skin-"),
-                main_attr="Da", play_exam=forbidden, fallback=forbidden, log=lambda _: None,
-                retry=False, reward_policy="hiro",
-            )
+            return actor, start_segment(tmp_path, skin_idol or idol, mode, actor)
         finally:
             chinai77._active.reset(token)
-        return actor, core.s
 
     return create
 
@@ -116,3 +114,54 @@ def test_confirmed_roster_can_supply_rank_and_failed_preflight_cannot(open_segme
 def test_ordinary_hif_host_keeps_the_original_inference(open_segment):
     actor, session = open_segment(rank=2, package=False)
     assert session.state.produce["items"] == [actor.tracker.idol["beforeProduceItemId"]]
+
+
+@pytest.mark.parametrize("mode", ["hajime", "nia"])
+def test_other_modes_ignore_an_outer_campaign(open_segment, mode):
+    actor, session = open_segment(mode=mode, rank=2)
+    assert session.state.produce["items"] == [actor.tracker.own_item(0)]
+
+
+def test_main_uses_its_own_runtime_idol(open_segment, master):
+    actor, session = open_segment(mode="main", rank=2)
+    assert session.state.produce["items"] == [actor.tracker.own_item(2)]
+    other = "i_card-hrnm-3-017"
+    actor, session = open_segment(mode="main", rank=2, skin_idol=other)
+    assert session.state.produce["items"] == [master.catalog.one("IdolCard", other)["beforeProduceItemId"]]
+
+
+@pytest.mark.parametrize("resuming", [False, True])
+def test_legacy_entry_only_reconciles_a_new_opening(monkeypatch, master, resuming):
+    from contextlib import nullcontext
+
+    from test_live_core_routes import Device
+
+    from agent.production.runtime import loop
+    from agent.route.chinai77_state import ChinaiState
+
+    actor = chinai77.Campaign(None, ChinaiState(master), {})
+    device = Device()
+    rt = loop.Runtime(device, forbidden, interrupts=(), sleep=forbidden)
+    seen = []
+
+    def enter(runtime):
+        assert runtime.session.state.produce["items"] == [actor.tracker.own_item(0)]
+        actor.tracker.update(potential_rank=2)
+        return "resume" if resuming else None
+
+    def first_menu(runtime, mode, log):
+        seen.append(runtime.session.state.produce["items"])
+
+    monkeypatch.setattr(hiro_cultivation, "hiro_maa_route", lambda *a, **kw: nullcontext(rt))
+    monkeypatch.setattr(hiro_cultivation, "_run_cultivation_steps", first_menu)
+    monkeypatch.setattr(hiro_cultivation, "_resume_native_exam_page", lambda *a: True)
+    token = chinai77._active.set(actor)
+    try:
+        hiro_cultivation.run_hiro_cultivation(
+            device, forbidden, mode="qualify", skin=actor.idol, enter=enter,
+            play_exam=forbidden, log=lambda _: None,
+        )
+    finally:
+        chinai77._active.reset(token)
+    assert seen == [[actor.tracker.own_item(0 if resuming else 2)]]
+    assert not device.taps

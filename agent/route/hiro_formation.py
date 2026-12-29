@@ -1,16 +1,18 @@
-"""Hiro's inventory, formation planner and writer on the active Maa task."""
+"""Account-scoped formation planning on the active Maa task.
 
-from types import SimpleNamespace
+List geometry, inventory fields and slot ownership follow matto49/hiro-gakumas-hero
+df0d2ae9 tools/support_inventory.py, tool_device.py and cli/cmd_run.py
+(AGPL-3.0-or-later). Scanning always uses the caller's device.
+"""
+
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from functools import cache
 from contextlib import ExitStack, closing, contextmanager
 from collections import Counter
-from importlib.util import find_spec, module_from_spec, spec_from_file_location
 
-from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root
+from agent.production.store import Store, bind_store
+from agent.production.state.idol_locks import remember_profile
 
-from .hiro_cultivation import _replace, _hiro_memory_indexes
 from .hiro_inventory_account import formation_account
 
 FORMATION_KINDS = ('support', 'memory')
@@ -21,86 +23,116 @@ def auto_formation_selected(context):
     return (node.get('attach') or {}).get('auto') is True
 
 
-def _formation_file(relative):
-    return hiro_runtime_root() / relative
+def formation_request(options):
+    """Only automatic parts may opt into overwriting an existing preset."""
+    what = tuple(kind for kind in FORMATION_KINDS if options.get(f'auto_{kind}') is not False)
+    consent = {}
+    for kind in what:
+        value = options.get(f'overwrite_{kind}', 0)
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if type(value) is not int or not 0 <= value <= 20:
+            raise ValueError('允许覆盖的编成编号必须为 1–20。')
+        if value:
+            consent[kind] = value
+    return what, consent
 
 
-@cache
+def check_formation_plan(plan, *, skin, produce, what, slots, main_attr):
+    """Validate the same plan before writing and when continuing an interrupted opening."""
+    idol = (plan.get('idol') or {}).get('idol_card_id')
+    if idol is not None and idol != skin.replace('i_card-skin-', 'i_card-'):
+        raise ValueError('编成方案的偶像卡与当前选择不一致。')
+    if plan.get('mode', produce) != produce:
+        raise ValueError('编成方案与当前培育模式不一致。')
+    if main_attr is not None and plan.get('main_attr') != main_attr:
+        raise ValueError('编成方案改变了手动指定的主属性。')
+    for kind in FORMATION_KINDS:
+        if (kind in what) != (kind in plan):
+            raise ValueError(f'{kind} 自动编成开关与已生成的方案不一致。')
+        if kind in what and kind in slots and plan[kind].get('set', slots[kind]) != slots[kind]:
+            raise ValueError(f'{kind} 编成方案与允许写入的编号不一致。')
+
+
+def finals_memory_cells(image, picker):
+    """Use the normal grid reader on the shorter finals list, without changing the shared geometry."""
+    import numpy as np
+
+    top, bottom = 433, 840
+    shift = picker.GRID_Y[0] - top
+    # Keep the original pixels and pitch. Mask the details and floating sort controls.
+    grid = np.full_like(image, 255)
+    grid[top + shift:bottom + shift] = image[top:bottom]
+    cells = {}
+    for cell in picker.grid_cells(grid):
+        x, y, w, h = cell['rect']
+        if y + h >= bottom + shift:
+            continue  # A row clipped by the sort controls cannot be selected.
+        cx, cy = cell['center']
+        cells[cell['row'], cell['col']] = dict(cell, rect=(x, y - shift, w, h), center=(cx, cy - shift))
+    return cells
+
+
+class _SupportList:
+    LIST_SWIPE = (360, 960, 360, 685)
+    LIST_SETTLE = 1.2
+    LIST_HOLD_S = .3
+    LIST_MAX_SCREENS = 40
+    CONTROL_RETRIES = 3
+
+    @staticmethod
+    def aggregate_list(pages):
+        cards, unknown = {}, []
+        for index, page in enumerate(pages):
+            for tile in page['cards']:
+                if tile['partial']:
+                    continue
+                identity = tile.get('support_card_id')
+                if not identity:
+                    unknown.append(dict(screen=index, page=page.get('page'), level=tile.get('level'),
+                                        breaks=tile.get('breaks'), attr=tile.get('attr')))
+                    continue
+                if identity not in cards:
+                    fields = ('support_card_id', 'name', 'type', 'attr', 'rarity', 'level', 'breaks', 'new')
+                    cards[identity] = dict({key: tile.get(key) for key in fields}, seen_in=['list'])
+                else:
+                    for key in ('level', 'breaks'):
+                        if cards[identity][key] is None:
+                            cards[identity][key] = tile.get(key)
+        return dict(cards=cards, unknown=unknown, screens=len(pages))
+
+
 def _support_inventory_tool():
-    path = _formation_file(Path('tools/support_inventory.py'))
-    if not path.is_file():
-        raise ValueError('自动编成缺少固定 Hiro 支援卡库存扫描脚本。')
-    spec = spec_from_file_location('_gkh_pinned_hiro_support_inventory', path)
-    tool = module_from_spec(spec)
-    spec.loader.exec_module(tool)
-    tool.print = lambda *_args, **_kwargs: None
-    return tool
+    return _SupportList()
 
 
 @contextmanager
 def formation_assets(*, what=FORMATION_KINDS):
     with ExitStack() as scope:
         if 'support' in what:
-            assets = hiro_module('vision.assets')
-            support = hiro_module('vision.support')
-            index = _formation_file(Path('assets/pack/support/index.json'))
-            pack = index.parents[1]
-            prepared = pack / 'support/support_features.npz'
-            if not index.is_file() or not (prepared.is_file() or any((pack / 'support').glob('*.png'))):
+            from agent.production.paths import resource
+            from agent.production.vision import support
+
+            folder = resource('assets/pack/support')
+            if not (folder / 'index.json').is_file() or not (
+                    (folder / 'support_features.npz').is_file() or any(folder.glob('*.png'))):
                 raise ValueError('自动编成缺少 Hiro 支援卡图，可改用游戏内保存的套组。')
-            scope.enter_context(_replace(assets, 'support_dir', lambda: pack / 'support'))
-            support._library.cache_clear()
-            scope.callback(support._library.cache_clear)
+            scope.enter_context(support.inventory_gallery(folder))
         directory = None
         if 'memory' in what:
             directory = Path(scope.enter_context(TemporaryDirectory(prefix='gkh-hiro-formation-')))
-            # The packaged reader can use prebuilt memory indexes without the original card art.
-            scope.enter_context(_hiro_memory_indexes())
         yield directory
 
 
 def _wait_support_page(dev, read):
-    menu = hiro_module('produce.formation_menu')
+    from agent.production.produce import formation_menu as menu
+
     for _ in range(menu.WAIT_TRIES):
         page = read(dev.shoot())
         if page is not None:
             return page
         dev.sleep(menu.WAIT_GAP)
     raise ValueError('未到达预期的支援卡库存页。')
-
-
-@contextmanager
-def _support_level_reader(screens):
-    if find_spec('ddddocr') is not None:
-        yield
-        return
-    digits = hiro_module('vision.digits')
-    read_tile = screens.read_tile
-
-    def recover_tile(image, *args, **kwargs):
-        card = read_tile(image, *args, **kwargs)
-        x, y, *_ = card['rect']
-        if _support_level_read(card):
-            # Without ddddocr the original breakthrough read assumes two digits.
-            return card if card['level'] >= 10 else dict(card, breaks=screens._breaks(image, x, y, True))
-        with _replace(digits, 'read_dddd', digits.read_int):
-            one_digit = screens._one_digit(image, x, y)
-
-        def glyph_vote(frame, box):
-            # The pinned single-digit path asks its numeric OCR about both
-            # widths. Our glyph reader gets one vote, plus an independent OCR.
-            if one_digit and box[2] != x + screens.LEVEL_X2_ONE_DIGIT:
-                return None
-            return digits.read_int(frame, box)
-
-        with _replace(digits, 'read_dddd', glyph_vote):
-            level = screens._level(image, x, y, one_digit)
-        if level is None or (level < 10) != one_digit:
-            return card
-        return dict(card, level=level, breaks=screens._breaks(image, x, y, one_digit))
-
-    with _replace(screens, 'read_tile', recover_tile):
-        yield
 
 
 def _support_level_read(card):
@@ -329,43 +361,63 @@ def _support_scan_diagnostics(pages, inventory, status, limit, *, rereads, recov
                 duplicate_observations=duplicates - len(seen), issues=issues), levels, breaks
 
 
+def _support_pages(dev, read, tool):
+    """Scan the current Maa list. Never open a second device or move a page with no cancel control."""
+    from agent.production.produce.ops import dispatch
+
+    pages, seen = [], set()
+    idle = rereads = recovered = 0
+
+    def observe():
+        for attempt in range(tool.CONTROL_RETRIES + 1):
+            if attempt:
+                dev.sleep(1.)
+            page = read(dev.shoot())
+            if page and (page.get('controls') or {}).get('cancel'):
+                return page
+        return None
+
+    _wait_support_page(dev, read)
+    page = observe()
+    while page and len(pages) < tool.LIST_MAX_SCREENS:
+        page = observe()
+        if not page:
+            break
+        if any(not card['partial'] and (not card.get('support_card_id') or not _support_level_read(card))
+               for card in page['cards']):
+            rereads += 1
+            fresh = read(dev.shoot())
+            if not fresh or (fresh.get('controls') or {}).get('cancel') != page['controls']['cancel']:
+                page = None
+                break
+            page, repaired = _merge_support_viewport(page, fresh)
+            recovered += repaired
+        pages.append(page)
+        ids = {c['support_card_id'] for c in page['cards'] if not c['partial'] and c.get('support_card_id')}
+        idle = 0 if ids - seen else idle + 1
+        seen.update(ids)
+        if idle >= 2 or len(pages) == tool.LIST_MAX_SCREENS:
+            break
+        dev.swipe(*tool.LIST_SWIPE, duration=1., hold=tool.LIST_HOLD_S)
+        dev.sleep(tool.LIST_SETTLE)
+    if page is not None:
+        dispatch(dev.click, page['controls']['cancel'])
+    return pages, {'completed': page is not None}, rereads, recovered
+
+
 def scan_support_inventory(dev):
-    """Bind the upstream read-only scan to the active Maa screen and clock."""
-    screens = hiro_module('vision.support_screens')
-    read = screens.read_support_list
+    """Keep the pinned reader and aggregation rules on the caller's active Maa device."""
+    from agent.production.vision import support
+    from agent.production.vision import support_screens as screens
+
     tool = _support_inventory_tool()
-    device = SimpleNamespace(screenshot=dev.shoot, tap=dev.click, swipe=dev.swipe)
-    status = {}
-    validated = False
-    rereads = recovered = 0
-
-    def read_with_recheck(image):
-        nonlocal validated, rereads, recovered
-        page = read(image)
-        if not page or not (page.get('controls') or {}).get('cancel'):
-            return page
-        if not validated:  # The fixed scanner uses its first read to validate entry only.
-            validated = True
-            return page
-        if not any(not card['partial'] and (not card.get('support_card_id') or not _support_level_read(card))
-                   for card in page['cards']):
-            return page
-        rereads += 1
-        page, repaired = _merge_support_viewport(page, read(dev.shoot()))
-        recovered += repaired
-        return page
-
-    with _support_level_reader(screens), ExitStack() as scope:
-        _wait_support_page(dev, read)
-        scope.enter_context(_replace(hiro_module('tool_device'), 'open_tool_device', lambda *_a, **_kw: device))
-        scope.enter_context(_replace(tool, 'time', SimpleNamespace(sleep=dev.sleep)))
-        scope.enter_context(_replace(screens, 'read_support_list', read_with_recheck))
-        pages = tool.list_scan(_status=status)
-        inventory = tool.aggregate_list(pages)
+    with screens.inventory_levels():
+        pages, status, rereads, recovered = _support_pages(dev, screens.read_support_list, tool)
+    inventory = tool.aggregate_list(pages)
     diagnostics, conflicting_levels, supported_breaks = _support_scan_diagnostics(
         pages, inventory, status, tool.LIST_MAX_SCREENS, rereads=rereads, recovered=recovered,
     )
-    min_score = hiro_module('vision.support').MIN_SCORE
+    min_score = support.MIN_SCORE
     aligned, filled, stationary_tail = _merge_adjacent_support_viewports(pages, screens, min_score)
     if filled:
         stop, duplicate_observations = diagnostics['stop'], diagnostics['duplicate_observations']
@@ -397,7 +449,8 @@ def scan_support_inventory(dev):
 
 
 def _usable_support_cache(supports):
-    if supports is None or supports.get('unknown') or supports.get('unread_levels'):
+    if (not supports or not supports.get('cards') or supports.get('unknown') or supports.get('unread_levels')
+            or supports.get('source') == 'formations' or supports.get('scan_finished') is False):
         return False
     complete = supports.get('complete')
     if complete is not None:
@@ -405,9 +458,21 @@ def _usable_support_cache(supports):
     # Older Maa list scans had no complete flag. An unread row, a formation-only
     # scan or reaching Hiro's screen cap still provides evidence of missing coverage.
     screens = supports.get('screens')
-    return supports.get('source') != 'formations' and (
-        type(screens) is not int or 0 < screens < _support_inventory_tool().LIST_MAX_SCREENS
-    )
+    return type(screens) is not int or 0 < screens < _support_inventory_tool().LIST_MAX_SCREENS
+
+
+def _own_full_slots(root, mode, kind, rows):
+    """Only reuse occupied slots with a matching per-account write record."""
+    from agent.production.brain import formation_plan
+
+    occupied = {int(r['set']) for r in rows if r.get('mode', mode) == mode and r['kind'] == kind}
+    owned = set(formation_plan.recorded_slots(root, mode, kind))
+    for path in [*(root / 'plans' / mode).glob('*.json'), root / 'formation-plan.json']:
+        plan = formation_plan.load(path) or {}
+        write = (plan.get('written') or {}).get(mode) or {}
+        if kind in (write.get('what') or ()) and (slot := write.get(f'{kind}_set')) in occupied:
+            owned.add(slot)
+    return sorted(occupied & owned)
 
 
 def _qualifier_slots(dev, rt, read_formation, consent, *, mode='hif', previous_slots=None, what=FORMATION_KINDS):
@@ -415,79 +480,92 @@ def _qualifier_slots(dev, rt, read_formation, consent, *, mode='hif', previous_s
     slots = {kind: consent[kind] for kind in what if kind in consent}
     blank_only = []
     if kinds:
-        survey = hiro_module('produce.formation_survey').survey(dev, mode, kinds=kinds,
-            read_formation=read_formation, stop_at_blank=True)
+        from agent.production.produce import formation_survey
+        from agent.production.runtime import nav
+
+        survey = formation_survey.survey(dev, mode, kinds=kinds, read_formation=read_formation, stop_at_blank=True)
+        if survey.get('mode', mode) != mode:
+            raise ValueError('编成调查与当前培育模式不一致。')
         for kind in kinds:
-            empty = [row['set'] for row in survey['sets'] if row['kind'] == kind and row['filled'] == 0]
+            current = [row for row in survey['sets'] if row['kind'] == kind and row.get('mode', mode) == mode]
+            empty = [row['set'] for row in current if row['filled'] == 0]
             if empty:
                 slots[kind] = min(empty)
                 blank_only.append(kind)
                 continue
             if previous_slots is not None:
-                rows = [row for row in survey['sets'] if row['filled'] not in (None, 0)]
-                written = hiro_module('cli.cmd_run').own_full_slots(previous_slots, mode, kind, rows)
+                rows = [row for row in current if row['filled'] not in (None, 0)]
+                written = _own_full_slots(previous_slots, mode, kind, rows)
                 if written:
                     slots[kind] = written[0]
                     continue
-            hiro_module('runtime.nav').goto_home(rt)
+            nav.goto_home(rt)
             raise ValueError(f'{kind} 编成没有可用空位。请腾出空位或在任务中指定允许覆盖的编号。')
     return slots, tuple(blank_only)
 
 
 def _inventory_root():
-    from utils.local_data import DEFAULT_RUNTIME_ROOT
+    from agent.production.paths import user_root
 
-    return DEFAULT_RUNTIME_ROOT / 'hiro-formation'
+    return user_root() / 'hiro-formation'
 
 
 @contextmanager
 def _inventory_store(account):
+    remember_profile(account)
     if account is None:
-        yield None
+        with bind_store(None):
+            yield None
         return
-    store = hiro_module('cli.store').Store(_inventory_root() / 'hiro.db')
+    store = Store(_inventory_root() / 'hiro.db')
     with closing(store.db):
         store.switch_account(account)
-        # Reads and writes stay on the account read for this task.
-        with _replace(store, 'current_account', lambda: account):
+        with store.bound():
             yield store
 
 
 def _memory_style(skin):
-    planner = hiro_module('brain.formation_plan')
-    guides = hiro_module('brain.guides')
+    from agent.production.brain import guides
+    from agent.production.brain import formation_plan as planner
+
     return guides.PLAN_OF.get(planner.idol_info(skin)['plan'])
 
 
 def _save_inventory(store, kind, inventory):
-    info = hiro_module('cli.cmd_info')
-    with _replace(info, 'open_store', lambda: store):
-        info.import_inventory(kind, inventory, 'maa')
+    store.import_inventory(kind, inventory, 'maa')
 
 
 def _formation_device(rt):
-    writer = hiro_module('produce.formation_writer')
+    from agent.production.produce import formation_writer as writer
+    from agent.production.produce.ops import ocr_boxes
 
-    def swipe(x1, y1, x2, y2, duration=None, *, hold=0.):
-        rt.device.swipe(x1, y1, x2, y2, duration=duration or .3, hold=hold)
+    def swipe(x1, y1, x2, y2, duration=None, hold=0.):
+        # The inventory reader uses keywords. Both the picker and its filter pass hold positionally.
+        return rt.device.swipe(x1, y1, x2, y2, duration=.3 if duration is None else duration, hold=hold)
 
     return writer.Device(shoot=lambda: rt.screen.shot().img, click=rt.device.tap, swipe=swipe,
-                         sleep=rt.sleep, ocr=hiro_module('produce.ops').ocr_boxes)
+                         sleep=rt.sleep, ocr=ocr_boxes)
 
 
 def _scan_whole_memories(menu, picker, make_picker, dev, directory, mode, number):
-    module = hiro_module('produce.formation_menu')
+    from agent.production.produce import formation_menu as module
+    from agent.production.produce.ops import dispatch
+
     menu.open()
     menu.ensure_mode(mode)
     menu.ensure_tab('memory')
     menu.ensure_set(number)
-    dev.click(*module.MEMORY_TILES[0])
+    dispatch(dev.click, module.MEMORY_TILES[0])
     chosen = make_picker()
     for _ in range(module.WAIT_TRIES):
         if picker.picker_open(dev.ocr(dev.shoot())):
             break
         dev.sleep(module.WAIT_GAP)
+    else:
+        raise ValueError('未确认打开回忆选择页，未开始全量扫描。')
     memories = picker.scan(chosen, directory / 'memory-inventory.json')
+    if chosen.formation_may_have_changed or getattr(chosen, 'left_picker', False):
+        raise ValueError('回忆选择页意外关闭，未提交自动编成。')
     menu.wait_menu(why='回忆扫描后返回编成')
     return memories
 
@@ -509,20 +587,22 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
     main_attr = None if auto_main_attr else formation['main_attr']
     if not what:
         if auto_main_attr:
-            planner = hiro_module('brain.formation_plan')
+            from agent.production.brain import formation_plan as planner
+
             main_attr = planner.idol_info(skin, None, produce)['default_main']
         plan = {'main_attr': main_attr}
         report.update(formation_plan=plan, formation_changes={})
         return plan
 
-    menu_module = hiro_module('produce.formation_menu')
-    picker = hiro_module('produce.memory_picker')
-    screens = hiro_module('vision.support_screens')
-    nav = hiro_module('runtime.nav')
-    dev = _formation_device(rt)
-
     from agent.route.chinai77 import current_campaign
+    from agent.production.brain import formation_plan as planner
+    from agent.production.vision import support_screens as screens
+    from agent.production.produce import memory_picker as picker
+    from agent.production.produce import formation_menu as menu_module
+    from agent.production.runtime import nav
+    from agent.production.produce.ops import dispatch
 
+    dev = _formation_device(rt)
     advisor = current_campaign() if mode == 'hif' else None
 
     def make_picker():
@@ -553,7 +633,7 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
                 menu.ensure_tab('support')
                 menu.ensure_set(slots['support'])
                 x, y = screens.FORMATION_TILES[0]
-                dev.click(x + screens.TILE_W // 2, y + 59)
+                dispatch(dev.click, (x + screens.TILE_W // 2, y + 59))
                 inventory['support_source'] = 'scan'
                 supports = scan_support_inventory(dev)
                 inventory['support_complete'] = supports['complete']
@@ -583,7 +663,9 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
                 keys = None
                 if refresh == 'cache' and not (memories and memories.get('complete')):
                     refresh = 'incremental'
-                    keys = hiro_module('state.memory_slices').slices_for_plan(style)
+                    from agent.production.state.memory_slices import slices_for_plan
+
+                    keys = slices_for_plan(style)
                 elif refresh == 'cache' and deferred_memory is not None and options.get('scan_before_start') is True:
                     refresh = 'before-start'
                 if refresh != 'cache':
@@ -612,7 +694,6 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
             if not memories or not memories.get('complete'):
                 raise ValueError('回忆库存扫描未完成，未提交自动编成。')
             inventory.update(memories=len(memories['entries']), memory_complete=True)
-    planner = hiro_module('brain.formation_plan')
     plan = planner.build(skin, support_inventory=supports,
         memory_inventory=memories,
         support_set=slots.get('support'), memory_set=slots.get('memory'),
@@ -627,10 +708,11 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
     for kind in FORMATION_KINDS:
         if kind not in what:
             plan.pop(kind, None)
+    check_formation_plan(plan, skin=skin, produce=produce, what=what, slots=slots, main_attr=main_attr)
     report['formation_plan'] = plan
     with ExitStack() as matching:
         if advisor is not None and 'memory' in what:
-            from agent.route.chinai77_formation import match_memory_banners
+            from agent.production.produce.formation_writer import match_memory_banners
 
             matching.enter_context(match_memory_banners())
         changes = menu_module.run(dev, plan, mode, what=what, make_picker=make_picker,

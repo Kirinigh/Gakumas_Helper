@@ -256,6 +256,11 @@ def test_restored_v3_drink_requires_a_complete_panel_before_selecting(runtime, c
     menu = session.pending_choice(box.request, drink)
     visible, image = ['25', None], object()
     boxes = panel.CHOICE_BOXES[:2]
+    button = (310, 1130, 100, 44)
+    # This image carries no pixels. Exercise the separate panel reader as
+    # well as the button locator, including a lost panel after the first tap.
+    controls = None
+    monkeypatch.setattr(panel, 'battle_choice_buttons', lambda frame: controls if frame is image else None)
     monkeypatch.setattr(panel, 'low_move_layout', lambda _: False)
     monkeypatch.setattr(panel, 'hif_choice_grid', lambda *args, **kw: boxes)
     monkeypatch.setattr(panel, '_choice_selected_slot', lambda *_: 0)
@@ -266,15 +271,21 @@ def test_restored_v3_drink_requires_a_complete_panel_before_selecting(runtime, c
 
     def execute():
         return panel.execute_native_choice(view, image, menu, ActionKind.MOVE_CARD,
-                                           confirm=lambda _: (310, 1130, 100, 44))
+                                           confirm=lambda _: button)
 
     with pytest.raises(ChinaiAcceptanceError, match='incomplete'):
         execute()
     view.click.assert_not_called()
     assert calls == [None]
     visible[1] = '27'
+    with pytest.raises(ValueError, match='idol_road_native_choice_slot_changed'):
+        execute()
+    assert view.click.call_count == 1 and view.click.call_args.args == (panel._center(boxes[0]),)
+    assert pending['choice_progress']['steps']['preview-0']['job'] == 41
+    controls = None, button
     receipt = execute()
     assert receipt.job_id == 42 and execute() == receipt
+    assert view.click.call_args.args == (panel._center(button),)
     assert len(calls) == 2 and view.click.call_count == 2
     pending['choices'] = [asdict(receipt)]
     campaign.battle.dispatched(saved)

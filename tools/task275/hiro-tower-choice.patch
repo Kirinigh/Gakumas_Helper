@@ -1,0 +1,101 @@
+--- a/src/exam.rs
++++ b/src/exam.rs
+@@ -204,6 +204,17 @@
+     pub unimplemented: u64,
+     /// settle_from_save：费用已付，consume_card_cost 不再扣
+     pub skip_cost: bool,
++    pub(crate) live_choices: Option<LiveChoices>,
++}
++
++pub(crate) type ChoiceCard = (String, String, i64, Option<String>);
++pub(crate) type ChoicePrompt = (String, i64, i64, usize, usize, Vec<ChoiceCard>);
++
++#[derive(Clone, Default)]
++pub(crate) struct LiveChoices {
++    pub answers: VecDeque<(String, Vec<String>)>,
++    pub pending: Option<ChoicePrompt>,
++    pub invalid: bool,
+ }
+
+ #[derive(Clone, Copy, PartialEq, Debug)]
+@@ -231,6 +242,7 @@
+             setting,
+             sk,
+             rng: NativeRandom::new(1),
++            live_choices: None,
+             status: StatusCollection::default(),
+             cards: vec![],
+             hand: vec![],
+--- a/src/effects.rs
++++ b/src/effects.rs
+@@ -176,6 +176,42 @@
+
+     fn pick(&mut self, e: &EffectRow, ctx: Option<Ctx>) -> Vec<CardId> {
+         let s = if e.search != NONE { self.search(e.search) } else { None };
++        if e.pick_range == crate::enums::range::Select && self.live_choices.is_some() {
++            let cards = self.get_search_card_list(s.as_deref(), ctx);
++            let choices: Vec<crate::exam::ChoiceCard> = cards.iter().map(|&i| {
++                let card = &self.cards[i];
++                (card.guid.to_string(), crate::sym::name(card.card_id), card.upgrade(),
++                 self.zone_of(i).map(|zone| format!("{zone:?}")))
++            }).collect();
++            let live = self.live_choices.as_mut().unwrap();
++            if cards.is_empty() || live.invalid || live.pending.is_some() {
++                return vec![];
++            }
++            let id = crate::sym::name(e.id);
++            let min = (e.pick_min.max(0) as usize).min(cards.len());
++            let max = if e.pick_max > 0 { e.pick_max as usize } else { cards.len() };
++            if let Some((effect, picked)) = live.answers.pop_front() {
++                if effect != id || picked.len() < min || picked.len() > max {
++                    live.invalid = true;
++                    return vec![];
++                }
++                let mut selected = Vec::with_capacity(picked.len());
++                for guid in picked {
++                    if let Some(index) = choices.iter().position(|key| key.0 == guid) {
++                        let card = cards[index];
++                        if !selected.contains(&card) {
++                            selected.push(card);
++                            continue;
++                        }
++                    }
++                    live.invalid = true;
++                    return vec![];
++                }
++                return selected;
++            }
++            live.pending = Some((id, e.effect_type, e.move_pos, min, max, choices));
++            return vec![];
++        }
+         self.pick_search_cards(s.as_deref(), e.pick_range, e.pick_min, e.pick_max, ctx)
+     }
+
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -120,6 +120,25 @@
+         }
+         fn advance(&mut self) {
+             self.ex.advance();
++        }
++        /// On a trial copy only, supply the selections received by the host so far.
++        fn begin_live_choices(&mut self, answers: Vec<(String, Vec<String>)>) {
++            self.ex.live_choices = Some(crate::exam::LiveChoices { answers: answers.into(), ..Default::default() });
++        }
++        fn pending_choice(&self) -> PyResult<Option<crate::exam::ChoicePrompt>> {
++            let Some(live) = self.ex.live_choices.as_ref() else { return Ok(None) };
++            if live.invalid {
++                return Err(pyo3::exceptions::PyValueError::new_err("invalid native live choice receipt"));
++            }
++            Ok(live.pending.clone())
++        }
++        fn finish_live_choices(&mut self) -> PyResult<()> {
++            if let Some(live) = self.ex.live_choices.take() {
++                if live.invalid || live.pending.is_some() || !live.answers.is_empty() {
++                    return Err(pyo3::exceptions::PyValueError::new_err("unresolved native live choice"));
++                }
++            }
++            Ok(())
+         }
+         fn legal_actions<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+             self.ex

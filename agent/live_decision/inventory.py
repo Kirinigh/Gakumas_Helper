@@ -1179,10 +1179,10 @@ def recognize_inventory_button(context, frame, client_size=(720, 1280)):
             return targets, image, templates, enlarged
 
 
-def _inventory_ocr(context, image, node, **params):
+def _inventory_ocr(context, image, node, *, accept=bool, **params):
     from .simd_ocr import read_optional_simd_ocr
 
-    if rows := read_optional_simd_ocr(image, params):
+    if (rows := read_optional_simd_ocr(image, params)) and accept(rows):
         return rows
     hit = context.run_recognition(node, image, pipeline_override={node: {
         "recognition": "OCR", "expected": ".+", **params,

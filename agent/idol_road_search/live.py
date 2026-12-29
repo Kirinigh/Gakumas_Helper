@@ -4,11 +4,13 @@ from dataclasses import asdict, dataclass
 
 from agent.live_decision.idol_road_maa import _center
 from agent.live_decision.hiro_maa_device import hiro_maa_vision
+from agent.live_decision.live_core.choices import covers_point
 from agent.live_decision.idol_road_formation import read_formation_overview
 
 from .engine import Route
 from .playback import ATTRS, Playback
 from .seedlock import Observation, MoreEvidence, confirm, check_opening
+from .navigation import result_page
 
 
 @dataclass
@@ -36,7 +38,12 @@ class Session:
 
     def _save(self, phase, **state):
         self.check()
-        self.store.checkpoint(self.deck, self.day, dict(phase=phase, **state))
+        self._bind(dict(phase=phase, **state))
+        self.store.checkpoint(self.deck, self.day, self.current)
+
+    def _bind(self, state):
+        self.current = state
+        self.player.inputs.bind(state, lambda: self.store.checkpoint(self.deck, self.day, state))
 
     def _formation_page(self, image):
         overview = read_formation_overview(self.battle.formation_ocr(image))
@@ -44,7 +51,7 @@ class Session:
             return overview
         return None
 
-    def _challenge(self):
+    def _challenge(self, play=None):
         def ready(image):
             button = self.battle.target("IdolRoadStart", image)
             if button and self._formation_page(image):
@@ -52,8 +59,12 @@ class Session:
             return None
 
         point = self.battle.poll(ready, "tower-challenge")
-        self.check()
-        self.battle.click(point, purpose="tower-enter-challenge")
+        if play is not None:
+            self._save("play", **play)
+        def same_challenge(image):
+            return covers_point(self.battle.target("IdolRoadStart", image), point) and self._formation_page(image)
+
+        self.player.inputs.tap("challenge", point, "tower-enter-challenge", revalidate=same_challenge)
 
     def _read_sample(self, previous, waiting):
         number = len(previous) + 1 if waiting else max(1, len(previous))
@@ -96,26 +107,49 @@ class Session:
             self.player.skip(screen)
             waiting = True
 
-    def _finish_sample(self, seed, turns_done, *, rebuild):
+    def _finish_sample(self, seed, turns_done, *, rebuild, route=None):
         destination = "返回编成设置" if rebuild else "同编成再挑战"
         self.report(f"采样结束，从回合菜单选择再挑战，{destination}")
         expected = self.engine.sample_frame(seed, turns_done)
         self.player.wait("核对采样局", expected=[expected])
         self.check()
-        self._save("retry", seed=seed)
-        self.battle.retry_from_exam(expected.remaining, rebuild=rebuild, check=self.check)
+        self._save("retry", seed=seed, rebuild=rebuild, route=route.encode() if route else None)
+        inputs = self.player.inputs
+        with inputs.observe("retry"):
+            result = self.battle.retry_from_exam(expected.remaining, rebuild=rebuild, check=self.check)
+        inputs.pending["retry_job"] = inputs.retry_receipt(rebuild, result)
+        inputs.save()
         if rebuild:
             # Wait for the configuration page but never press its challenge button.
             self.battle.poll(self._formation_page, "tower-return-to-formation", duration=35.)
             self.check()
-            self.store.complete_sample(self.deck, self.day, seed)
+            self.store.complete_sample(self.deck, self.day, seed, checkpoint=self.current)
             self.report(f"已返回第 {self.deck.document['layer']} 层编成页，开始离线搜索")
+
+    def _resume_retry(self, page, seed, plan):
+        state = self.current
+        pending = self.player.inputs.pending
+        if pending.get("sending") or not (pending.get("retry_job") or pending.get("taps")):
+            raise ValueError("再挑战进度无法唯一确认，请核对当前游戏页面")
+        self.player.inputs.retry_receipt(state.get("rebuild"), pending.get("retry_job"))
+        if state.get("rebuild") is True and page == "formation" and self.options.mode == "search":
+            self.store.complete_sample(self.deck, self.day, seed, checkpoint=state)
+            self.check()
+            plan()
+            self.check()
+            return
+        if (state.get("rebuild") is False and page == "exam" and self.options.mode in ("play", "auto")
+                and state.get("route")):
+            self._perform(seed, Route.decode(state["route"]))
+            return
+        raise ValueError("再挑战进度与当前页面不符，未重复确认")
 
     def _perform(self, seed, route, *, offset=0, in_flight=False, resume_choice=False):
         self.engine.verify(seed, route)
         self.report(f"执行已保存的 {route.score:,} 分路线，共 {len(route.moves)} 步")
         exam = self.engine.open(seed)
-        if not 0 <= offset <= len(route.moves):
+        if (type(offset) is not int or not 0 <= offset <= len(route.moves)
+                or type(in_flight) is not bool or (in_flight and offset == len(route.moves))):
             raise ValueError("已保存的步骤编号无效")
         for move in route.moves[:offset]:
             exam, _ = self.engine.advance(exam, move)
@@ -129,15 +163,20 @@ class Session:
             if in_flight:
                 # Only accept an unambiguous successor. Never click an
                 # operation again when its previous receipt is missing.
-                if after.ended:
-                    raise ValueError("最后一步已发出，请核对游戏结算")
                 expected = after.frame
-                if expected == before:
-                    raise ValueError("无法确定上次操作是否生效")
                 if resume_choice:
-                    self.player.resume_choice(exam, menus, move.choices)
+                    if result := self.player.resume_choice(exam, menus, move.choices):
+                        return self._settle(seed, route, result)
                     resume_choice = False
-                screen = self.player.wait("恢复已发出的操作", expected=[expected])
+                    if after.ended:
+                        break
+                if after.ended:
+                    if self.player.inputs.pending.get("taps"):
+                        break
+                    raise ValueError("最后一步已发出，请核对游戏结算")
+                screen = self.player.wait("恢复已发出的操作", expected=[expected], feedback_from=before)
+                if not hasattr(screen, "observation"):
+                    return self._settle(seed, route, screen)
                 exam = after
                 in_flight = False
                 self._save("play", seed=seed, route=snapshot, offset=index + 1, in_flight=False)
@@ -152,40 +191,110 @@ class Session:
             elif label == "drink":
                 label = f"使用饮料 {move.token[1] + 1}"
             self.report(f"第 {index + 1}/{len(route.moves)} 步，T{before.turn} {label}")
-            self._save("play", seed=seed, route=snapshot, offset=index, in_flight=True)
-            self.player.dispatch(exam, move, menus, screen)
+
+            def ready(offset=index):
+                self._save("play", seed=seed, route=snapshot, offset=offset, in_flight=True)
+
+            if result := self.player.dispatch(exam, move, menus, screen, on_ready=ready):
+                return self._settle(seed, route, result)
             exam = after
             if not exam.ended:
                 expected = exam.frame
-                screen = self.player.wait(f"第 {index + 1} 步反馈", expected=[expected])
+                screen = self.player.wait(f"第 {index + 1} 步反馈", expected=[expected], feedback_from=before)
+                if not hasattr(screen, "observation"):
+                    return self._settle(seed, route, screen)
                 self._save("play", seed=seed, route=snapshot, offset=index + 1, in_flight=False)
-        result = self.player.wait("正式局结算", settlement=True)
+        self._settle(seed, route, self.player.wait("正式局结算", settlement=True))
+
+    def _settle(self, seed, route, result):
         if result.score is None:
             raise ValueError("无法读取实机终分")
+        self._save("settling", seed=seed, route=route.encode(), score=result.score, rank=getattr(result, "rank", None),
+                   failed=result.failed)
         settlement = Settlement()
-        self.battle.settle_hiro_tower(result, settlement)
-        self.store.finish(self.deck, self.day, seed, route, result.score, settlement.stars)
-        self.report(f"第 {self.deck.document['layer']} 层完成，预计 {route.score:,}，实机 {result.score:,}，{settlement.stars} 星")
-        if result.score != route.score:
-            raise ValueError("实机终分与路线不一致，已单独记录")
+        with self.player.inputs.observe("settlement"):
+            self.battle.settle_hiro_tower(result, settlement)
+        self._finish(seed, route, settlement.stars)
+
+    def _finish(self, seed, route, stars):
+        if type(stars) is not int or not 0 <= stars <= 3:
+            raise ValueError("未确认本层实机星数")
+        rank = self.current["rank"]
+        if stars and (self.current["failed"] or rank is not None and rank > 3):
+            raise ValueError("失败名次与通关星数冲突，保留原结算记录")
+        score = self.current["score"]
+        self.store.finish(self.deck, self.day, seed, route, score, stars, checkpoint=self.current)
+        self.report(f"第 {self.deck.document['layer']} 层完成，预计 {route.score:,}，实机 {score:,}，"
+                    f"分差 {score - route.score:+,}，{stars} 星")
+
+    def _resume_result(self, page, seed, route):
+        self.engine.verify(seed, route)
+        state = self.current
+        if state["phase"] == "settling":
+            pending = self.player.inputs.pending
+            if page == "clear":
+                # The first receipt is the ranking. The second page can only add stars.
+                if (state["failed"] is not False or type(state["rank"]) is not int
+                        or not 1 <= state["rank"] <= 3):
+                    raise ValueError("已记录的名次未证明通关，不能合并本页星数")
+                if not any(tap.get("phase") == "settlement" and tap.get("purpose") == "tower-ranking-next"
+                           and tap.get("run") and type(tap.get("job")) is int and tap["job"] > 0
+                           for tap in pending.get("taps", ())):
+                    raise ValueError("缺少本局从名次页进入通关页的回执，未合并星数")
+
+                def clear(image):
+                    seen = result_page(self.battle, image)
+                    if not seen:
+                        return None
+                    kind, data = seen
+                    if kind == "ranking":
+                        if (data.failed or data.rank not in (None, state["rank"])
+                                or data.score not in (None, state["score"])):
+                            raise ValueError("重读名次与本局结算冲突，未合并星数")
+                        return None
+                    if data[0] != self.deck.document["layer"] or data[1] not in (1, 2, 3):
+                        raise ValueError("通关页楼层或星数与本局不符")
+                    return data
+
+                _, stars = self.battle.poll(clear, "tower-resume-clear")
+                return self._finish(seed, route, stars)
+            if page != "ranking" or pending.get("sending") or pending.get("taps"):
+                raise ValueError("结算页正在切换，未重复确认")
+        elif (page != "ranking" or state["in_flight"] is not True or type(state["offset"]) is not int
+              or not 0 <= state["offset"] < len(route.moves)):
+            raise ValueError("当前结算页没有对应的实机分数或出牌记录")
+        result = self.player.wait("恢复正式局结算", settlement=True)
+        if state["phase"] == "settling" and (result.score, getattr(result, "rank", None), result.failed) != (
+                state["score"], state["rank"], state["failed"]):
+            raise ValueError("重读结算与已登记的实机结果不符")
+        self._settle(seed, route, result)
 
     def run(self, page, resume, plan):
         with hiro_maa_vision(self.battle.ocr):
             self._run(page, resume or {}, plan)
 
     def _run(self, page, resume, plan):
+        self.player._check_host()
         phase = resume.get("phase")
         seed = self.store.seed(self.deck, self.day)
         if phase and phase != "sample" and (seed is None or resume["seed"] != seed):
             raise ValueError("当前考试的种子与记录不一致")
-        if phase == "play":
+        if phase:
+            self._bind(resume)
+        if phase in ("play", "settling"):
             if self.options.mode not in ("auto", "play"):
                 raise ValueError("存在未完成的正式局，不能重新采样")
+            if phase == "settling" or page in ("ranking", "clear"):
+                return self._resume_result(page, seed, Route.decode(resume["route"]))
+            if page not in ("exam", "choice"):
+                raise ValueError("上次挑战尚未确认，未重新进场")
             self._perform(seed, Route.decode(resume["route"]), offset=resume["offset"],
                           in_flight=resume["in_flight"], resume_choice=page == "choice")
             return
         if phase == "retry":
-            raise ValueError("再挑战进度无法唯一确认，请核对当前游戏页面")
+            return self._resume_retry(page, seed, plan)
+        if phase and page == "formation" and self.player.inputs.pending:
+            raise ValueError("上次采样输入尚未确认，未重新进场")
         mode = self.options.mode
         if mode == "play" and phase == "sample" and not self.options.relock:
             raise ValueError("上次采样尚未完成，仅重放不会继续采样")
@@ -220,9 +329,14 @@ class Session:
         self.check()
         if seed is None or self.store.seed(self.deck, self.day) != seed:
             raise ValueError("正式挑战前今日种子发生变化")
+        if route is None:
+            raise ValueError("没有可重放的已验证路线")
+        self.engine.verify(seed, route)
+        play = dict(seed=seed, route=route.encode(), offset=0, in_flight=False)
         if turns_done is not None:
-            self._finish_sample(seed, turns_done, rebuild=False)
-        elif page == "formation":
-            self._challenge()
-        self._save("play", seed=seed, route=route.encode(), offset=0, in_flight=False)
+            self._finish_sample(seed, turns_done, rebuild=False, route=route)
+        if page == "formation" and turns_done is None:
+            self._challenge(play)
+        else:
+            self._save("play", **play)
         self._perform(seed, route)

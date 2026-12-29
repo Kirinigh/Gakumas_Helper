@@ -118,6 +118,9 @@ class ProduceRunHiroCultivation(CustomAction):
 
         from agent.route.hiro_hif import _read_ocr
         from agent.route.hiro_exam import play_cultivation_exam
+        from agent.production.runtime import hajime as runtime_hajime
+        from agent.production.runtime import nia_sample as runtime_nia_sample
+        from agent.route.battle_policy import cultivation_algorithm
         from agent.route.hiro_cultivation import (
             nia_fallback,
             _capture_sink,
@@ -126,7 +129,7 @@ class ProduceRunHiroCultivation(CustomAction):
             selected_reward_policy,
             selected_hajime_final_rank,
         )
-        from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
+        from agent.live_decision.hiro_runtime import hiro_route_file
         from agent.live_decision.hiro_maa_device import HiroMaaDevice
 
         from .produce import _cultivation_option, _cultivation_entries
@@ -134,9 +137,9 @@ class ProduceRunHiroCultivation(CustomAction):
         try:
             task, settings = _cultivation_option(context, argv)
             entry = _cultivation_entries[task]
-            algorithm = settings['algorithm']
-            hajime = hiro_module('runtime.hajime').MODES
-            nia = hiro_module('runtime.nia_sample').MODES
+            algorithm = cultivation_algorithm(settings['algorithm'])
+            hajime = runtime_hajime.MODES
+            nia = runtime_nia_sample.MODES
             mode, difficulty = next((mode, difficulty) for mode, choices in (('hajime', hajime), ('nia', nia))
                 for difficulty, produce in choices.items() if produce == entry.produce)
             if mode == 'nia':
@@ -202,7 +205,10 @@ class ProduceRunHiroCampaign(CustomAction):
             elif data['event'] in ('hif_preselect', 'hif_rental'):
                 logger.info(data['message'])
             elif data['event'] == 'hif_window_capture':
-                logger.info(f"已启用游戏窗口浮点取图，白点 {data['white']:.2f}。")
+                if data.get('source') == 'maa':
+                    logger.info('本次 HIF 使用 Maa 窗口取图。')
+                else:
+                    logger.info(f"已启用游戏窗口浮点取图，白点 {data['white']:.2f}。")
             _report_cultivation(data)
 
         try:

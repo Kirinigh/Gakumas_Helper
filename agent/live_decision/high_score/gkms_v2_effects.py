@@ -61,6 +61,13 @@ class V2EffectState:
         if (not isinstance(rows, dict) or set(rows) != {'cost', 'replay'}
                 or any(row is not None and not isinstance(row, (tuple, list)) for row in rows.values())):
             raise ValueError('v2_effect_cache_invalid')
+        # A partial row cannot recover an effect's target or lifetime. In
+        # particular JSON true is not a play count of one.
+        for name, width in (('cost', 3), ('replay', 4)):
+            row = rows[name]
+            if row and (len(row) != width or not isinstance(row[0], str) or not row[0]
+                        or any(type(value) is not int for value in row[1:])):
+                raise ValueError('v2_effect_cache_invalid')
         value = cls(*(None if rows[key] is None else tuple(rows[key]) for key in ('cost', 'replay')))
         if not value.matches(state):
             raise ValueError('v2_effect_cache_disagrees_with_state')
@@ -147,10 +154,10 @@ class CatalogV2EffectState(V2EffectState):
         cost, replay = self.cost, self.replay
         return ((cost is None and state.nullify_cost_cards > 0
                  or cost == () and state.nullify_cost_cards == 0
-                 or bool(cost) and cost[2] == state.nullify_cost_cards > 0)
+                 or bool(cost) and len(cost) == 3 and cost[2] == state.nullify_cost_cards > 0)
                 and (replay is None and state.double_card_effects_remaining > 0
                      or replay == () and state.double_card_effects_remaining == 0
-                     or bool(replay) and replay[2] == state.double_card_effects_remaining > 0))
+                     or bool(replay) and len(replay) == 4 and replay[2] == state.double_card_effects_remaining > 0))
 
     def advance(self, before, action, after, events, sources):
         cards = {card.instance_id: card for card in before.deck.all_cards + after.deck.all_cards}

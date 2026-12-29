@@ -3,7 +3,8 @@
 from collections import Counter
 from dataclasses import replace
 
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.production import contracts
+from agent.production.vision import ocr, digits, observe
 
 from .chinai77_state import ChinaiState
 from .hiro_exam_deck import exam_deck_card_reader
@@ -30,7 +31,6 @@ def _params(image, *, compact):
     """HIF shows either a large bonus panel or a compact post-grant HUD."""
     if image is None:
         return None
-    digits, ocr = hiro_module('vision.digits'), hiro_module('vision.ocr')
     x, pitch, y, width = (214, 160, 333, 50) if compact else (159, 224, 646, 68)
     params = {}
     for attr in ('Vo', 'Da', 'Vi'):
@@ -59,7 +59,6 @@ def _reward_chain(session, state):
     result = next((e for e in reversed(state.ledger) if e.kind == 'EXAM_RESULT'), None)
     if not result or not result.confirmed or not result.args.get('passed'):
         return None
-    observe = hiro_module('vision.observe')
     day = observe.SELECTION_EXAM_STEPS.get(result.args.get('exam'))
     if not day or state.produce.get('mode') != observe.SELECTION or state.produce.get('step') not in (day - 1, day):
         return None
@@ -111,7 +110,7 @@ def _bonus_view(state, chain):
         # Hiro retains the preceding action day through the exam. The first
         # bonus already contains mid-term memories and the completed score.
         produce['step'] = day
-        sources['produce.step'] = hiro_module('contracts').Source('infer', result.seq)
+        sources['produce.step'] = contracts.Source('infer', result.seq)
         status['produce.step'] = 'verified'
         reviewed.add('produce.step')
 
@@ -121,7 +120,7 @@ def _bonus_view(state, chain):
         if not paths or (sources.get(path) and sources[path].seq >= seq):
             return
         produce[key] = value
-        sources[path] = hiro_module('contracts').Source('screen', seq)
+        sources[path] = contracts.Source('screen', seq)
         status.update(dict.fromkeys(paths, 'observed'))
         reviewed.update(paths)
 
@@ -143,7 +142,7 @@ def _bonus_view(state, chain):
         value = star.fields.get('star')
         if value is None and type(shown := star.fields.get('star_shown')) is int:
             image = _frame(star)
-            if image is not None and hiro_module('vision.digits').read_number(image, (341, 778, 482, 838)) == shown:
+            if image is not None and digits.read_number(image, (341, 778, 482, 838)) == shown:
                 value = shown
         if type(value) is int:
             read('star', value, star.seq)
@@ -155,10 +154,14 @@ def _header(state, page, image):
     """A preceding action may have spent stamina, paid points or granted a drink."""
     if page in ('ACTION_SELECT', 'CONSULT'):
         return {}  # Hiro extracts the header and bar on these pages itself.
-    observed = hiro_module('vision.pages').read_hud_resources(image)
+    from agent.production.vision import pages
+
+    observed = pages.read_hud_resources(image)
     if page != 'SELECT_DRINK':
         # SELECT_DRINK has its own held list with physical slot numbers.
-        bar = hiro_module('vision.items').read_bar_drinks(image)
+        from agent.production.vision import items
+
+        bar = items.read_bar_drinks(image)
         if bar.get('drink_capacity') and bar.get('drinks') is not None:
             observed.update(bar)
     fields = {}
@@ -219,8 +222,6 @@ def _supported_upgrades(session, rows, guessed):
 
 
 def _review(session, tracker, image):
-    from .hiro_cultivation import _replace
-
     state = session.state
     status = state.field_status.get(_DECK)
     stale = status in ('pending', 'unknown') or (_DECK in state.pending_review and status not in ('verified', 'observed'))
@@ -244,17 +245,17 @@ def _review(session, tracker, image):
         if not proof:
             return
     else:
-        deck = hiro_module('vision.deck')
+        from agent.production.vision import deck
+        from agent.production.produce import deck_review
+        from agent.production.devices.active import device
+
         if deck.find_deck_button(image) is None:
             return
-        device = hiro_module('devices.active').device
-        review = hiro_module('produce.deck_review')
-        hif = hiro_module('produce.hif')
         reader = exam_deck_card_reader(deck.match_grid_card, tracker.idol['planType'])
-        with _replace(deck, 'match_grid_card', reader):
-            result = review.review_deck(
+        with deck.readers(match=reader):
+            result = deck_review.review_deck(
                 shoot=device.screenshot, click=device.click, swipe=device.swipe,
-                ocr_texts=lambda frame: [(box.text, tuple(box.rect.center)) for box in hif.screen_texts(frame)])
+                ocr_texts=lambda frame: [(box.text, tuple(box.rect.center)) for box in ocr.screen_texts(frame)])
         if not result['opened']:
             return
         if not result['closed']:
@@ -277,7 +278,6 @@ def _review(session, tracker, image):
 
 
 def _store_review(session, state, rows, source, proof=None):
-    contracts = hiro_module('contracts')
     args = dict(deck=rows, deck_size=len(rows), source=source)
     if proof:
         args['upgrade_receipts'] = proof
@@ -295,7 +295,8 @@ def _lesson_options(image, options):
     """Read the white secondary-stat pill below each HIF lesson's main icon."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return options
-    action = hiro_module('vision.action')
+    from agent.production.vision import action
+
     result = []
     for row in options:
         center = row.get('center')
@@ -346,7 +347,7 @@ def review_menu(core, advisor, page, state):
     _review(session, advisor.tracker, session.img)
     current = session.state
     if fields:
-        source = hiro_module('contracts').Source('screen', state.seq)
+        source = contracts.Source('screen', state.seq)
         current.produce.update(fields)
         current.page_fields.update(fields)
         for key in fields:

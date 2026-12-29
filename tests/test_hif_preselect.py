@@ -72,8 +72,8 @@ class Rig:
                            step1=unexpected, select_idol=unexpected,
                            step1_next_disabled=lambda img: img.enabled is False,
                            _tap_step1_next=lambda rt, frame: self.tap_match(rt, find(frame, guard._NEXT)))
-        self.selector = Obj(card_names=lambda skin: ('青い空', '山田花子') if skin == SKIN else None,
-                            sibling_titles=lambda _: {'朝日'}, _all_charas=lambda: {'山田花子', '山田次郎'})
+        self.selector = Obj(_identity=lambda skin: (
+            ('青い空', '山田花子'), {'朝日'}, {'山田花子', '山田次郎'}) if skin == SKIN else None)
         modules = {
             'runtime.opening': self.opening, 'runtime.loop': Obj(ResumeBlocked=Blocked),
             'produce.idol_select': self.selector,
@@ -121,12 +121,9 @@ class Rig:
 
     def run(self, *frames, mode='qualify', skin=SKIN, scope='hif'):
         self.queue.extend(frames)
-        o = self.opening
-        with guard.guard_preselected(o, self, SKIN, log=self.events.append):
-            assert o.enter_produce(self, new=True) == 'new'
-            o.select_hif(self)
-            assert o.choose_mode(self, mode) is True
-            o.step1(self, skin, scope=scope)
+        with guard.guard_preselected(self.opening, self, SKIN, log=self.events.append):
+            assert guard.native_opening._hif(self, mode, None, None) is True
+            guard.native_opening._handlers.get().step1(self, skin, scope=scope)
 
 
 @pytest.fixture
@@ -344,7 +341,7 @@ def test_unexpected_route_or_skin_cannot_continue(rt, change):
 
 
 def test_missing_catalog_or_stale_frame_stops_before_navigation(rt):
-    rt.selector.card_names = lambda skin: None
+    rt.selector._identity = lambda skin: None
     with pytest.raises(Blocked, match='主表'):
         rt.run(HOME, HIF)
     assert rt.entered == 0

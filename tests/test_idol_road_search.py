@@ -396,8 +396,7 @@ def test_target_layer_does_not_skip_a_three_star_floor(monkeypatch):
     from agent.live_decision import idol_road_maa
     from agent.live_decision.idol_road_navigation import FloorOverview
 
-    constants = SimpleNamespace(STABLE_GAP=0, NAV_PX0=200, NAV_MAX_MOVES=2)
-    monkeypatch.setattr(idol_road_maa, "hiro_module", lambda _: constants)
+    monkeypatch.setattr(idol_road_maa, "STABLE_GAP", 0)
     read = Mock(return_value=FloorOverview(24, 3, (442, 952)))
     monkeypatch.setattr(idol_road_maa, "read_floor_overview", read)
 

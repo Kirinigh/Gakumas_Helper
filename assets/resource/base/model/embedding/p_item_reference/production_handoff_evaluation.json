@@ -1,39 +1,41 @@
 {
   "artifact": {
     "path": "p_item_rendered_reference_gallery.npz",
-    "sha256": "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B"
+    "sha256": "489D974ADE03F224AC0700E7742F0F9586B964AB8B7C4ED42B94FEA1F8D95CA7"
   },
-  "candidate_manifest_sha256": "C1724CD52D22B1E4E7F902E434925CD694809874FD50A474A4A58BFDACEC7202",
+  "candidate_manifest_sha256": "8C9AC11C72829C9DA2E9BF27FC51F35C3B21FDF6298FAA70655BF24B08D517FF",
   "component": "p_item_reference",
   "privacy": "PUBLIC_SAFE_AGGREGATE_ONLY",
   "promotion_evidence": {
-    "base_gallery_sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF",
-    "catalog_git_blob_sha1": "9B7A80B5E6D93F9281230FEEAB66372115CE5210",
-    "catalog_sha256": "C81B6D278320BCF170DD64DB89F8B8BA5A82DB865AA07F62075E26319290C722",
-    "production_source_evidence_sha256": "B520D7F3AC249FC13A61250ED992E589DA5518C0483CDDE7E22483A826FBC54F",
-    "published_ui_reference_count": 2,
-    "source_icon_count": 466,
-    "source_icons_sha256": "B7F1611CC477D2E83A2CBF5A63A2384ECD142C2B4DF9079E63E486203F1BFC96",
-    "source_pixel_match_count": 466
+    "base_gallery_sha256": "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B",
+    "catalog_git_blob_sha1": "DA814B762713256B5EBCB2CB6B0E89337BF84F19",
+    "catalog_sha256": "1E651B273947EB4495D0E9D9814BDC88D8C5DCC29DC76C3BA389969F43152E10",
+    "production_source_evidence_sha256": "BC97B8DE74138AC0765B44A478A9CEAD70A4F009A308E0FFD381CD89DE789D48",
+    "published_ui_reference_count": 4,
+    "source_icon_count": 470,
+    "source_icons_sha256": "3DB3B7D45DFEBF581588CB93D15FCFF0C1BF7EAC5C3F105F34EE70D9DF65117D",
+    "source_pixel_match_count": 470
   },
   "schema_version": 1,
   "status": "PASS",
   "tool_contract": "task095-static-reference-production-promotion-v1",
   "validation": {
     "array_count": 3,
-    "base_gallery_sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF",
-    "business_id_count": 466,
+    "base_gallery_sha256": "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B",
+    "business_id_count": 470,
     "changed_business_ids": [
-      530,
-      531
+      534,
+      535,
+      536,
+      537
     ],
-    "decoded_png_count": 466,
+    "decoded_png_count": 470,
     "independent_live_holdout": "PENDING",
-    "metadata_free_png_count": 466,
+    "metadata_free_png_count": 470,
     "self_ranking": {
-      "minimum_top1_margin": 0.039414,
-      "passed": 2,
-      "sample_count": 2
+      "minimum_top1_margin": 0.032694,
+      "passed": 4,
+      "sample_count": 4
     }
   }
 }

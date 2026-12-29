@@ -41,8 +41,8 @@ def campaign(runtime):
 
 def _opening(runtime, produce, phase, campaign, *, partial=False, model=None, drinks=(), draw=('5', '3', '7', '1', '13'),
              hand=('1', '7', '13')):
-    from hiro.search.exam_env import audition_row
-    from hiro.bench_bridge.screen import exam_fields
+    from agent.production.search.exam_env import audition_row
+    from agent.production.bench_bridge.screen import exam_fields
 
     _, kernel, tables = runtime
     row = audition_row(IDOL, produce, phase, None)

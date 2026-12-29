@@ -15,7 +15,6 @@ import numpy as np
 from agent.live_decision.hiro_runtime import hiro_module
 
 from .hif_preselect import _shot, _dispatch_once
-from .hiro_cultivation import _replace
 
 STEP = 'Produce.TextStepIndicator3'
 NEXT = 'Produce.Step3.ButtonNext'
@@ -87,8 +86,13 @@ def _count_text(rows, *, allow_icon=False):
     return None
 
 
-def _cropped_count(frame, prep, roi):
-    return _count_text([(row.rect.x1, row.text, row.conf) for row in prep.screen_texts(frame.img, roi)])
+def _count_box():
+    return hiro_module('vision.ui_templates').box('Produce.BoxSetCountIndicator').xywh
+
+
+def _cropped_count(frame, roi):
+    rows = hiro_module('vision.ocr').screen_texts(frame.img, roi)
+    return _count_text([(row.rect.x1, row.text, row.conf) for row in rows])
 
 
 def _whole_count(frame, roi):
@@ -98,12 +102,12 @@ def _whole_count(frame, roi):
     return _count_text(whole, allow_icon=True)
 
 
-def _saved_number(rt, frame, step, prep, phase):
+def _saved_number(rt, frame, step, phase):
     _check_heading(rt, frame, step, phase)
     # This is the opening's count box, not the formation menu's bottom row.
     # Keep the slash and denominator. Never parse "920" as a page number.
-    roi = prep.box('Produce.BoxSetCountIndicator').xywh
-    number = _cropped_count(frame, prep, roi)
+    roi = _count_box()
+    number = _cropped_count(frame, roi)
     if number is None:
         _set_view(rt, step, phase, 'set_number_unreadable', [str(step)])
         raise MemoryReadError('未能确认左侧套组编号和「/20」。')
@@ -123,7 +127,7 @@ def _saved_number(rt, frame, step, prep, phase):
     return number
 
 
-def _enter_memory_set(rt, prep):
+def _enter_memory_set(rt):
     """Observe only. Require two consecutive, identical, fully verified reads."""
     deadline = rt.clock() + _STEP3_WAIT
     number, consecutive = None, 0
@@ -132,7 +136,7 @@ def _enter_memory_set(rt, prep):
         if rt.clock() >= deadline:
             break
         try:
-            current = _saved_number(rt, _shot(rt), 3, prep, 'entry')
+            current = _saved_number(rt, _shot(rt), 3, 'entry')
         except _Step3Transition as error:
             reason, consecutive = str(error), 0
         else:
@@ -153,9 +157,9 @@ def _enter_memory_set(rt, prep):
     raise MemoryReadError('等待编成第 3 步超时，' + reason)
 
 
-def _select_saved_set(rt, step, target, prep):
+def _select_saved_set(rt, step, target):
     def read():
-        return _saved_number(rt, _shot(rt), step, prep, 'turn' if step == 3 else 'support')
+        return _saved_number(rt, _shot(rt), step, 'turn' if step == 3 else 'support')
 
     def confirm(expected):
         rt.sleep(.25)
@@ -163,20 +167,21 @@ def _select_saved_set(rt, step, target, prep):
             raise MemoryReadError('套组编号未稳定，已停止翻页。')
 
     if step == 3:
-        number = _enter_memory_set(rt, prep)
+        number = _enter_memory_set(rt)
     else:
         number = read()
         confirm(number)
     direction = 1 if target > number else -1
     while number != target:
-        point = tuple(prep.point('Produce.PointProduceNextSet' if direction > 0 else 'Produce.PointProducePrevSet'))
+        name = 'Produce.PointProduceNextSet' if direction > 0 else 'Produce.PointProducePrevSet'
+        point = tuple(hiro_module('vision.ui_templates').point(name))
         x, y = point
         if not (800 <= y <= 855 and (680 <= x < 720 if direction > 0 else 0 <= x <= 40)):
             raise MemoryReadError('未确认正确的套组翻页箭头。')
         # A guard refresh may show another page, even after two good reads.
-        _dispatch_once(rt, point, lambda current: _saved_number(rt, current, step, prep, 'dispatch') == number,
+        _dispatch_once(rt, point, lambda current: _saved_number(rt, current, step, 'dispatch') == number,
                        lambda: rt.device.tap(*point))
-        rt.sleep(prep.SETTLE_S)
+        rt.sleep(.6)
         for _ in range(3):
             actual = read()
             if actual != number:
@@ -196,34 +201,22 @@ def _select_saved_set(rt, step, target, prep):
 @contextmanager
 def guard_saved_sets(rt):
     """Limit the guarded selector to this opening's support and memory steps."""
-    opening = hiro_module('runtime.opening')
-    prep = hiro_module('produce.prep_steps')
+    from agent.production.runtime import opening
+
     blocked = hiro_module('runtime.loop').ResumeBlocked
 
-    def bind(step, original):
-        def guarded(runtime, *, set_no, **kwargs):
-            if runtime is not rt:
-                return original(runtime, set_no=set_no, **kwargs)
-            used = False
+    def select(runtime, step, index, original):
+        if runtime is not rt:
+            return original()
+        if step not in (2, 3) or type(index) is not int or not 1 <= index <= 20:
+            raise blocked('HIF 编成：套组编号或翻页请求无效。')
+        try:
+            return _select_saved_set(rt, step, index)
+        except READ_FAILURES as error:
+            reason = str(error) if isinstance(error, MemoryReadError) else '未能确认套组画面，已停止。'
+            raise blocked('HIF 编成：' + reason) from None
 
-            def select(index, *, shoot, tap, sleep, clock):
-                nonlocal used
-                if (used or tap != rt.device.tap or type(index) is not int or type(set_no) is not int
-                        or index != set_no or not 1 <= index <= 20):
-                    raise blocked('HIF 编成：套组编号或翻页请求无效。')
-                used = True
-                try:
-                    return _select_saved_set(rt, step, index, prep)
-                except READ_FAILURES as error:
-                    reason = str(error) if isinstance(error, MemoryReadError) else '未能确认套组画面，已停止。'
-                    raise blocked('HIF 编成：' + reason) from None
-
-            with _replace(prep, 'select_set', select):
-                return original(runtime, set_no=set_no, **kwargs)
-        return guarded
-
-    with (_replace(opening, 'step2', bind(2, opening.step2)),
-          _replace(opening, 'step3', bind(3, opening.step3))):
+    with opening.bind(select_set=select):
         yield
 
 
@@ -278,10 +271,9 @@ def _slots(frame, set_no, *, rt=None):
         raise MemoryReadError('未确认第 3 步回忆编成页及「次へ」')
     check = hiro_module('produce.formation_check')
     numbers = {check.memory_set_number([(text, box)]) for text, _, box in frame.boxes} - {None}
-    prep = hiro_module('produce.prep_steps')
-    roi = prep.box('Produce.BoxSetCountIndicator').xywh
+    roi = _count_box()
     if (type(set_no) is not int or not 1 <= set_no <= 20 or numbers - {set_no}
-            or _whole_count(frame, roi) != set_no or _cropped_count(frame, prep, roi) != set_no):
+            or _whole_count(frame, roi) != set_no or _cropped_count(frame, roi) != set_no):
         raise MemoryReadError('回忆套组号不明或与配置不符')
     icons = hiro_module('vision.memory_icons')
     seen = list(icons.read_step3_icons(frame.img))
@@ -329,8 +321,7 @@ def confirm_step3(frame, set_no, reference, *, rt=None):
 def preview_memories(frame):
     """Check the visible group only, without visiting the picker or authorizing a start."""
     try:
-        prep = hiro_module('produce.prep_steps')
-        number = _whole_count(frame, prep.box('Produce.BoxSetCountIndicator').xywh)
+        number = _whole_count(frame, _count_box())
         rows = _slots(frame, number)
     except READ_FAILURES as error:
         reason = str(error) if isinstance(error, MemoryReadError) else '无法读取当前回忆页。'
@@ -347,10 +338,11 @@ def preview_memories(frame):
 @contextmanager
 def guard_step3_next(rt, frame, set_no, reference):
     """Keep Hiro's debounce, checking the frame *after* any guard refresh."""
+    from agent.production.runtime import opening
+
     verified = confirm_step3(frame, set_no, reference, rt=rt)
     receipt = []
     point = tuple(_overview(frame).rect.center)
-    tap = rt.device.tap
 
     def unchanged(current):
         nonlocal verified
@@ -358,13 +350,15 @@ def guard_step3_next(rt, frame, set_no, reference):
             verified = confirm_step3(current, set_no, reference, rt=rt)
         return tuple(_overview(current).rect.center) == point
 
-    def checked(x, y):
+    def checked(runtime, match):
+        if runtime is not rt:
+            return opening.nav.tap_match(runtime, match)
         if receipt:
             raise MemoryReadError('回忆页「次へ」已经提交，不重复操作。')
-        _dispatch_once(rt, point, unchanged, lambda: tap(x, y))
+        _dispatch_once(rt, point, unchanged, lambda: opening.nav.tap_match(rt, match))
         receipt.extend(verified)
 
-    with _replace(rt.device, 'tap', checked):
+    with opening.bind(next_dispatch=checked):
         yield receipt
 
 
@@ -529,7 +523,7 @@ def _custom_icon_matches(icons, memory, crop, read, expected):
             | (xs * scale + dx >= x1 + right * (x2 - x1)))
     if not len(keep) or keep.mean() < .70:
         return False
-    query = icons._lab(cv2.resize(crop, mask.shape, interpolation=cv2.INTER_AREA))[mask][keep]
+    query = icons._lab(crop, icons.ICON)[mask][keep]
     distance = np.linalg.norm(templates[:, keep] - query[None], axis=2).mean(axis=1)
     same = np.asarray(keys) == expected
     if not same.any() or same.all() or not np.isfinite(distance).all():

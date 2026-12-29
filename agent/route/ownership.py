@@ -116,9 +116,12 @@ def _verify_terminal_source(record, receipt, source, runtime):
     handoff = record['handoff']
     live, opening, round_context = handoff.get('live_context') or {}, report.get('handoff_opening') or {}, report.get('round_context') or {}
     expected = (record['run_id'], handoff['handoff_id'], live.get('run_id'), live.get('revision'), handoff['round_number'])
+    # Python mapping equality treats False as a real zero score and True as revision 1.
+    # Compare the receipt as written to the existing report, including JSON value types.
+    reported = json.dumps(report.get('terminal_settlement'), sort_keys=True, allow_nan=False)
     if (report.get('id') != source or report.get('status') != 'TERMINAL_VERIFIED'
             or report.get('live_return') is not True or report.get('transaction_closed') is not True
-            or report.get('handoff_return_prepared') is not True or report.get('terminal_settlement') != receipt
+            or report.get('handoff_return_prepared') is not True or reported != json.dumps(receipt, sort_keys=True, allow_nan=False)
             or report.get('handoff_ownership_revision') != record['ownership']['revision']
             or report.get('endpoints', {}).get('game', {}).get('pid') != record['ownership']['game_pid']
             or tuple(opening.get(key) for key in ('route_run_id', 'handoff_id', 'live_run_id', 'live_revision', 'round_number')) != expected
@@ -285,7 +288,6 @@ class HifInputSession:
 
     def publish_handoff(self, handoff):
         from .hif import active_hif_role
-
         from .deck_history import record_exam_deck
 
         if (not self.authorise_input() or self.owner != 'task600'
@@ -335,6 +337,7 @@ class HifInputSession:
         live = handoff.get('live_context')
         if (not isinstance(terminal_receipt, dict) or terminal_receipt.get('accepted') is not True
                 or terminal_receipt.get('terminal') is not True
+                or type(terminal_receipt.get('round_number')) is not int or type(terminal_receipt.get('revision')) is not int
                 or terminal_receipt.get('round_number') != handoff['round_number']
                 or not isinstance(live, dict)
                 or terminal_receipt.get('run_id') != live['run_id']

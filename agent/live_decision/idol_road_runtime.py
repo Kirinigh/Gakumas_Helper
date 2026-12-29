@@ -1,6 +1,6 @@
 """Tower rule state, bound to Maa's visible hand, choices and resources."""
 from collections import Counter
-from dataclasses import replace, dataclass
+from dataclasses import field, replace, dataclass
 
 from .idol_road_status import PRIMARY_STATUS_FIELDS, VisibleStatus
 from .high_score.kernel import RuleEvent
@@ -42,6 +42,7 @@ class TowerFrame:
     explicit_upgrade_slots: frozenset[int] = frozenset()
     estimated_upgrade_slots: frozenset[int] = frozenset()
     rejected_score: int | None = None
+    stance: dict | None = field(default=None, compare=False, repr=False)
 
 
 def _observed_fields(frame):
@@ -100,7 +101,7 @@ def _turn_fields(attributes, multipliers):
 
 
 def tower_opening(kernel, loadout, frame, deck_ids, *, status=None, item_uses=None, timeline=None, native=False,
-                  partial_deck=False):
+                  partial_deck=False, held=()):
     """Build the first request from the visible formation and opening HUD."""
     info = loadout.overview
     if (info.turns != frame.turns or info.max_stamina is None or info.multiplier_permils is None
@@ -111,12 +112,14 @@ def tower_opening(kernel, loadout, frame, deck_ids, *, status=None, item_uses=No
     slots = bind_tower_slots(refs, frame.hand)
     by_id = {card.instance_id: card for card in refs}
     hand = tuple(by_id[iid] for iid, _ in slots)
+    draw = tuple(card for card in refs if card not in hand)
+    held_cards = tuple(by_id[iid] for iid, _ in bind_tower_slots(draw, held))
     schedule = tower_schedule(frame.attribute, frame.turns, info.multiplier_permils, timeline=timeline)
     item_uses = item_uses or {}
     state_type = TowerCardState if isinstance(kernel, TowerCardKernel) else StrategyState
     state = state_type(turn=1, turns_remaining=frame.turns, score=frame.score, stamina=frame.stamina,
         max_stamina=info.max_stamina, genki=frame.genki, actions_remaining=1, hand_limit=5,
-        deck=DeckBelief(refs, hand, tuple(card for card in refs if card not in hand),
+        deck=DeckBelief(refs, hand, tuple(card for card in draw if card not in held_cards), held=held_cards,
                         knowledge=DeckKnowledge.UNKNOWN if partial_deck else DeckKnowledge.KNOWN_COMPOSITION),
         drinks=tuple(identifier for _, identifier in frame.drinks), items=tuple(item_uses),
         **_turn_fields(schedule, info.multiplier_permils), **{**(status or {}), **_observed_fields(frame)})

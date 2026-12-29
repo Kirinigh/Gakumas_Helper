@@ -19,6 +19,8 @@ except ModuleNotFoundError:  # Direct script execution from tools/deployment.
 
 RUNTIME_MANIFEST = "runtime-manifest.json"
 MASTER_ROOT = PurePosixPath("vendor/gakumas-player/data/master")
+# gakumas_exam.native.EXPORT changes with the table and omitted column lists.
+NATIVE_MASTER = "native-master/master-{revision}-c7a32ed6.json"
 
 
 def master_paths(revision: str) -> frozenset[str]:
@@ -28,7 +30,7 @@ def master_paths(revision: str) -> frozenset[str]:
     return frozenset({
         (MASTER_ROOT / "current.json").as_posix(),
         *((snapshot / name).as_posix() for name in ("build.json", "catalog.sqlite", "manifest.json", "source-files.json")),
-        f"native-master/master-{revision}.json",
+        NATIVE_MASTER.format(revision=revision),
     })
 
 
@@ -93,7 +95,7 @@ def _check_master_pair(root: Path, revision: str, hashes: dict[str, str]) -> Non
     source_manifest = snapshot / "manifest.json"
     pointer = _load_json(root / MASTER_ROOT / "current.json")
     provenance = _load_json(root / source_manifest)
-    native = _load_json(root / f"native-master/master-{revision}.json")
+    native = _load_json(root / NATIVE_MASTER.format(revision=revision))
     bindings = [pointer]
     build_report = snapshot / "build.json"
     if build_report.as_posix() in hashes:
@@ -102,7 +104,8 @@ def _check_master_pair(root: Path, revision: str, hashes: dict[str, str]) -> Non
         raise BuildError("Hiro master files disagree on the snapshot revision")
     if pointer.get("database") != f"{revision}/catalog.sqlite":
         raise BuildError("Hiro master pointer selects a different database")
-    if not isinstance(native.get("tables"), dict) or not native["tables"] or not isinstance(native.get("rules"), dict):
+    if (not isinstance(native.get("tables"), dict) or not native["tables"].get("ProduceCardPool")
+            or not isinstance(native.get("rules"), dict)):
         raise BuildError("Hiro native master does not contain its tables and rules")
     if db_path.as_posix() not in hashes:
         # Verify the actual reconstructed pages with the same Python runtime as the release.

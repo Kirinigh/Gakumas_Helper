@@ -42,14 +42,14 @@ def _ids(values, field):
 
 def overflow_rows(fields, inventory, capacity):
     """Use Hiro's bottle prefix and slot matching. Never invent an off-screen row."""
-    from agent.live_decision.hiro_runtime import hiro_module
+    from agent.production.brain.deciders import _resolve_held
 
     held = fields.get("held") or []
     if not held or (not fields.get("complete") and len(held) != capacity):
         return None
     if [r.get("index") for r in held] != list(range(len(held))):
         return None
-    resolved, _ = hiro_module("brain.deciders")._resolve_held(held, inventory)
+    resolved, _ = _resolve_held(held, inventory)
     if any(not r.get("drink_id") for r in resolved):
         return None
     return resolved
@@ -615,12 +615,12 @@ class ChinaiState(Rules):
         """Use Hiro's identity and replacement rules, including pitem_id(s)."""
         from types import SimpleNamespace
 
-        from agent.live_decision.hiro_runtime import hiro_module
+        from agent.production.loop.events import _apply_items
 
         items = [*self._facts.get("items", ()), *self._facts.get("citems", ())]
         state = SimpleNamespace(produce={"items": items}, sources={})
         event = SimpleNamespace(kind=kind, args=args, origin=origin, seq=seq)
-        hiro_module("loop.events")._apply_items(state, event)
+        _apply_items(state, event)
         current = state.produce["items"]
         if current != items:
             self.update(items=[k for k in current if not k.startswith("customize_pitem-")],

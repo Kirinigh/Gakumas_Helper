@@ -17,10 +17,10 @@ from pathlib import Path
 
 try:
     from tools.deployment.privacy_gate import validate_tree
-    from tools.deployment.public_pr_history import ADOPTIONS, PR_CONTRIBUTOR, verify_public_pr
+    from tools.deployment.public_pr_history import ADOPTIONS, Contribution, verify_public_pr
 except ModuleNotFoundError:
     from privacy_gate import validate_tree
-    from public_pr_history import ADOPTIONS, PR_CONTRIBUTOR, verify_public_pr
+    from public_pr_history import ADOPTIONS, Contribution, verify_public_pr
 
 TOOL_VERSION = "2.14.1"
 REPOSITORY = "https://github.com/Kirinigh/Gakumas_Helper"
@@ -45,10 +45,55 @@ def run(args: list[str], cwd: Path, *, raw: bool = False) -> str | bytes:
         and key not in {"GITHUB_REPO", "GITLAB_REPO", "GITEA_REPO", "OUTPUT"}
     }
     environment["GIT_NO_REPLACE_OBJECTS"] = "1"
+    environment["GIT_NO_LAZY_FETCH"] = "1"
+    environment["GIT_ALLOW_PROTOCOL"] = ""
     result = subprocess.check_output(
         args, cwd=cwd, env=environment, encoding=None if raw else "utf-8", timeout=120,
     )
     return result if raw else result.strip()
+
+
+def _acknowledgements(adopted, commits) -> tuple[str, list[dict]]:
+    """Credit authors of the adopted commits, not the person who clicked Merge."""
+    authors = {item["id"]: item["author"]["name"] for item in commits}
+    by_author: dict[str, list[tuple[int, str]]] = {}
+    rows = []
+    credited: set[str] = set()
+    for merge in adopted:
+        pr = ADOPTIONS[merge]
+        credits = []
+        for part in (Contribution(pr.contributor, pr.sources, pr.description), *pr.additional):
+            for key in part.sources:
+                require(key in pr.parents and key != merge and authors.get(key) == part.contributor,
+                        "Public PR contributor differs from verified attribution")
+                require(key not in credited, "Duplicate public PR contribution")
+                credited.add(key)
+            by_author.setdefault(part.contributor, []).append((pr.number, part.description))
+            credits.append({"contributor": part.contributor, "source_commits": list(part.sources)})
+        row = {"number": pr.number, "merge_revision": merge, **credits[0]}
+        if pr.additional:
+            row["additional_contributions"] = credits[1:]
+        rows.append(row)
+
+    linked: set[int] = set()
+
+    def reference(number: int) -> str:
+        if number in linked:
+            return f"PR #{number}"
+        linked.add(number)
+        return f"[PR #{number}]({REPOSITORY}/pull/{number})"
+
+    text = ""
+    for name, requests in by_author.items():
+        text += f"\n\n感谢 [{name}](https://github.com/{name})"
+        if len(requests) == 1:
+            number, description = requests[0]
+            text += f" 在 {reference(number)} 中贡献{description}。"
+        else:
+            text += " 在以下拉取请求中的贡献。\n"
+            for number, description in requests:
+                text += f"\n- {reference(number)} {description}"
+    return text, rows
 
 
 def generate(
@@ -64,6 +109,9 @@ def generate(
     require(not git("status", "--porcelain"), "Public source must be clean")
     require(git("rev-parse", "HEAD") == revision, "HEAD differs from frozen public SHA")
     require(git("rev-parse", "--is-shallow-repository") == "false", "Full public history required")
+    require(not git("for-each-ref", "--format=%(refname)", "refs/replace"), "Replace refs cannot provide public history")
+    for name in ("info/grafts", "objects/info/alternates", "shallow"):
+        require(not (source / git("rev-parse", "--git-path", name)).exists(), "Indirect public history is unsupported")
     base = git("rev-parse", "--verify", f"refs/tags/{previous_tag}^{{commit}}")
     git("merge-base", "--is-ancestor", base, revision)
     target = git("tag", "--list", version)
@@ -71,10 +119,12 @@ def generate(
         require(git("rev-parse", f"refs/tags/{version}^{{commit}}") == revision,
                 "Existing target tag differs from frozen public SHA")
     revision_range = f"{base}..{revision}"
-    rows = git("rev-list", "--reverse", "--topo-order", "--parents", revision_range).splitlines()
-    commits = [row.split()[0] for row in rows]
+    commits = git("rev-list", "--reverse", "--topo-order", revision_range).splitlines()
     require(bool(commits), "Release range is empty")
-    parents = {fields[0]: tuple(fields[1:]) for fields in (row.split() for row in rows)}
+    # An unreviewed merge cannot be hidden behind the previous tag.
+    history = git("rev-list", "--parents", revision).splitlines()
+    parents = {fields[0]: tuple(fields[1:]) for fields in (row.split() for row in history)}
+    require(sum(not edges for edges in parents.values()) == 1, "Full public history must have one root")
     public_pr = verify_public_pr(
         parents, repository=REPOSITORY,
         read_raw_commit=lambda commit: run(["git", "cat-file", "commit", commit], source, raw=True),
@@ -86,11 +136,10 @@ def generate(
     adopted = []
     for commit, parent in zip(first_parent, [base, *first_parent[:-1]], strict=True):
         if commit in ADOPTIONS:
-            number, authorship, graph, description = ADOPTIONS[commit]
             require(commit in public_pr and parents[commit][0] == parent,
                     "Public PR merge must continue the release's first-parent history")
-            expected.update(graph)
-            adopted.append((number, commit, authorship, description))
+            expected.update(ADOPTIONS[commit].parents)
+            adopted.append(commit)
         else:
             require(parents[commit] == (parent,), "Only the approved linear public history may generate notes")
     require(len(commits) == len(expected) and set(commits) == expected,
@@ -132,13 +181,8 @@ def generate(
         links = re.findall(re.escape(REPOSITORY) + r"/commit/([0-9a-f]{40})\)", body)
         require(len(links) == len(commits) and set(links) == set(commits),
                 "Rendered notes must link every public commit exactly once")
-        for number, _, authorship, description in adopted:
-            authors = {item["author"]["name"] for item in context[0]["commits"] if item["id"] in authorship}
-            require(authors == {PR_CONTRIBUTOR}, "Public PR contributor differs from verified attribution")
-            body += (
-                f"\n\n感谢 [{PR_CONTRIBUTOR}](https://github.com/{PR_CONTRIBUTOR}) 在 "
-                f"[PR #{number}]({REPOSITORY}/pull/{number}) 中贡献{description}。"
-            )
+        credits, requests = _acknowledgements(adopted, context[0]["commits"])
+        body += credits
         body += (
             f"\n\n### 完整比较\n\n"
             f"[{previous_tag} → {version}]({REPOSITORY}/compare/{previous_tag}...{version})\n\n"
@@ -159,12 +203,8 @@ def generate(
             "config_sha256": digest(CONFIG), "manifest_sha256": digest(manifest),
             "notes_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
         }
-        if adopted:
-            metadata["pull_requests"] = [
-                {"number": number, "contributor": PR_CONTRIBUTOR, "merge_revision": merge,
-                 "source_commits": list(authorship)}
-                for number, merge, authorship, _ in adopted
-            ]
+        if requests:
+            metadata["pull_requests"] = requests
         # Private git-cliff context (including author email) is never an output.
         public = root / "public"
         public.mkdir()

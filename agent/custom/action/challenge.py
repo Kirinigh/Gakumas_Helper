@@ -43,6 +43,7 @@ from arena_winrate.task_log import arena_task_log, diagnostic_logger, opponent_r
 from maa.agent.agent_server import AgentServer
 from arena_winrate._reader_io import read_screen_ocr
 from arena_winrate._screencap import ArenaCaptureError, capture_challenge_frame
+from arena_winrate.gka_adapter import DualArenaAdapter, arena_adapter
 from arena_winrate.progressive import ProgressiveArenaService
 from arena_winrate.action_probe import ActionProbe
 from arena_winrate.cancellation import (
@@ -60,7 +61,7 @@ from arena_winrate.challenge_flow import DEFAULT_CHALLENGE_RECORD_ROOT
 from arena_winrate.rating_strategy import RatingStrategy
 from arena_winrate._arena_page_flow import recovery_ocr_visible
 from arena_winrate._reader_resources import manifest_identity, reader_resource_pools
-from arena_winrate.upstream_component import reset_failed_arena_component_checks
+from arena_winrate.upstream_component import resolve_task_component, reset_failed_arena_component_checks
 from arena_winrate.cost_fallback_logging import (
     cost_customization_fallback_log_payloads,
 )
@@ -84,6 +85,7 @@ logger = diagnostic_logger(user_logger)
 _CHALLENGE_CONFIG_CARRIERS = (
     "ChallengeStrategyConfig",
     "ChallengeRatingStrategyConfig",
+    "ChallengeEngineConfig",
     "ChallengeSeasonConfig",
     "ChallengeGradeConfig",
     "ChallengeAutoRecalculateConfig",
@@ -198,8 +200,8 @@ def _resolved_challenge_params(context: Context) -> dict[str, object]:
     carrier_by_key: dict[str, str] = {}
     for carrier_name in _CHALLENGE_CONFIG_CARRIERS:
         carrier = context.get_node_data(carrier_name)
-        if carrier_name == "ChallengeRatingStrategyConfig" and carrier is None:
-            # Older resources have no Pt option. Keep their win-rate choice.
+        if carrier_name in ("ChallengeRatingStrategyConfig", "ChallengeEngineConfig") and carrier is None:
+            # Older resource sets have no Pt or engine option.
             continue
         if not isinstance(carrier, Mapping):
             raise ValueError(f"{carrier_name} node data is unavailable")
@@ -250,8 +252,11 @@ def _resolved_own_score_params(context: Context) -> dict[str, object]:
     for name, allowed in (
         ("ArenaOwnScoreRun", {"simulations", "timeout_seconds"}),
         ("ChallengeSeasonConfig", {"season"}),
+        ("ChallengeEngineConfig", {"engine"}),
     ):
         node = context.get_node_data(name)
+        if name == "ChallengeEngineConfig" and node is None:
+            continue
         attached = node.get("attach") if isinstance(node, Mapping) else None
         if isinstance(attached, str):
             attached = json.loads(attached)
@@ -274,8 +279,8 @@ class ArenaOwnScoreRecalculate(CustomAction):
             return _stop_with_error(context, "己方总分重算参数无效，已安全停止", error)
         try:
             reset_failed_arena_component_checks()
-            logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
-            component = resolve_arena_component(config.bundle_dir, config.season)
+            logger.info("正在解析本次任务的竞技场识别资料与赛程")
+            component = resolve_task_component(config.bundle_dir, config.season)
             season = component.season
             for warning in component.warnings:
                 logger.warning(warning)
@@ -285,8 +290,7 @@ class ArenaOwnScoreRecalculate(CustomAction):
             )
 
             def resolve_preparation_season():
-                # The default resolver reuses this Agent's first check here.
-                latest = resolve_arena_component(config.bundle_dir, "latest")
+                latest = resolve_task_component(config.bundle_dir, "latest")
                 if latest.bundle_dir != component.bundle_dir or latest.commit != component.commit:
                     raise ArenaComponentError("the RIS component changed during the own-score task")
                 if latest.season.preview:
@@ -303,24 +307,41 @@ class ArenaOwnScoreRecalculate(CustomAction):
                 arena_task_log.season_selected(
                     context, effective_season, config.season, user_logger, standalone=True, preparation=preparation,
                 )
-            adapter = SubprocessArenaAdapter.from_bundle(
-                component.bundle_dir,
-                timeout_seconds=config.timeout_seconds,
-                cancel_check=cancellation_for(context).check,
-                load_catalog=lambda: _own_score_cache_catalog(context, component.bundle_dir),
-            )
-            cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE, season_view=getattr(component, "season_view", None))
-            reset_prepared_own_score_cache(cache_store)
-            backend = MaaArenaReaderBackend(
-                context, season, component.bundle_dir, standalone_own_score=True,
-                resolve_own_preparation_season=resolve_preparation_season,
-            )
-            reader = ArenaLineupReader(backend, season, report_own_season=report_season)
-            evaluation = ArenaOwnScoreService(
-                adapter,
-                simulations=config.simulations,
-                cache_store=cache_store,
-            ).calculate(reader, before_cache_save=cancellation_for(context).check)
+
+            def calculate(selected, preview=None):
+                adapter, cache_store = _arena_scoring(context, config, selected)
+                reset_prepared_own_score_cache(cache_store)
+                backend = MaaArenaReaderBackend(
+                    context, selected.season, selected.bundle_dir, standalone_own_score=True,
+                    resolve_own_preparation_season=(
+                        resolve_preparation_season if preview is None else lambda: preview
+                    ),
+                )
+
+                def report(effective, preparation):
+                    if preview is not None and (not preparation or effective != preview):
+                        raise ArenaReaderError("arena_own_preparation_season_unconfirmed",
+                                               "preparation view changed during refresh", retry_whole_read=False)
+                    report_season(effective, preparation)
+
+                reader = ArenaLineupReader(backend, selected.season, report_own_season=report)
+                result = ArenaOwnScoreService(
+                    adapter, simulations=config.simulations, cache_store=cache_store,
+                ).calculate(reader, before_cache_save=cancellation_for(context).check)
+                return result, reader, backend
+
+            evaluation, reader, backend = calculate(component)
+            if (not reported_season and component.status == "local_pinned"
+                    and evaluation.status == "incomplete_input"
+                    and evaluation.provider_error_code == "arena_own_preparation_season_unconfirmed"):
+                # Only the preparation page can prove that a different season
+                # is required. No member has been opened at this point.
+                cancellation_for(context).check()
+                checked = resolve_arena_component(config.bundle_dir, "latest")
+                cancellation_for(context).check()
+                if checked.bundle_dir != component.bundle_dir or checked.commit != component.commit:
+                    upcoming = checked.season if checked.season.preview else _preparation_preview(checked)
+                    evaluation, reader, backend = calculate(checked, upcoming)
             logger.info(
                 json.dumps(
                     {
@@ -398,12 +419,29 @@ def _own_score_cache_catalog(context: Context, bundle_dir: str | Path) -> ArenaE
     return catalog
 
 
+def _arena_scoring(context, config, component):
+    store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE, season_view=component.season_view)
+
+    def fallback(detail):
+        logger.warning(f"GKArenaTool 不可用，本轮完整切换到 RIS：{detail}")
+        user_logger.warning("本轮 GKArenaTool 无法完成模拟，改用 RIS 计算整组分数，保留原引擎设置。")
+
+    adapter = arena_adapter(
+        config, component, store, cancel_check=cancellation_for(context).check,
+        load_catalog=lambda: _own_score_cache_catalog(context, component.bundle_dir), notify=fallback,
+        run_state=arena_task_log.current(context),
+    )
+    engine = "GKArenaTool" if isinstance(adapter, DualArenaAdapter) else "RIS"
+    logger.info(f"竞技场模拟引擎={engine}，用户选择={config.engine}，资料版本={component.commit[:12]}")
+    return adapter, store
+
+
 def _prepare_daily_own_score_cache(
     context: Context,
     *,
     season: ContestSeasonDefinition,
     bundle_dir: str | Path,
-    adapter: SubprocessArenaAdapter,
+    adapter: SubprocessArenaAdapter | DualArenaAdapter,
     cache_store: OwnScoreCacheStore,
     simulations: int,
     trigger: str,
@@ -913,7 +951,7 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
     if state is not None and state.daily_formal_component is not None:
         return state.daily_formal_component
 
-    component = resolve_arena_component(config.bundle_dir, config.season)
+    component = resolve_task_component(config.bundle_dir, config.season)
     # Keep the original remote metadata intact. Only fresh, complete non-preview
     # rows may extend the daily selection beyond the confirmed RIS season.
     view = getattr(component, "season_view", None)
@@ -922,8 +960,11 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
     if (formal is None and view is not None and not component.season_cached and not view.season.preview
             and target is not None and view.season.season == target + 1):
         target = view.season.season
-    current = (component.status in {"current", "updated", "text_updated"}
-               and component.remote_commit and component.remote_commit == component.commit)
+    current = (
+        (component.status in {"current", "updated", "text_updated"}
+         and component.remote_commit and component.remote_commit == component.commit)
+        or (component.status == "local_pinned" and formal is not None and not component.season_cached)
+    )
     if (
         state is None
         or not isinstance(config.season, int)
@@ -941,7 +982,7 @@ def _resolve_daily_challenge_component(context: Context, config: ArenaRuntimeCon
         return component
 
     # The second selection shares the first production check and activated bundle.
-    latest = resolve_arena_component(config.bundle_dir, target if view is not None else "latest")
+    latest = resolve_task_component(config.bundle_dir, target if view is not None else "latest")
     if (
         latest.bundle_dir != component.bundle_dir
         or latest.commit != component.commit
@@ -1038,7 +1079,7 @@ class ChallengePrepareOwnScore(CustomAction):
         except ValueError as error:
             return _stop_with_error(context, "每日挑战自动重算参数无效，已安全停止", error)
         try:
-            logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
+            logger.info("正在解析本次任务的竞技场识别资料与赛程")
             component = _resolve_daily_challenge_component(context, config)
             season = component.season
             arena_task_log.season_selected(context, season, config.season, user_logger)
@@ -1056,13 +1097,7 @@ class ChallengePrepareOwnScore(CustomAction):
             )
 
         try:
-            adapter = SubprocessArenaAdapter.from_bundle(
-                component.bundle_dir,
-                timeout_seconds=config.timeout_seconds,
-                cancel_check=cancellation_for(context).check,
-                load_catalog=lambda: _own_score_cache_catalog(context, component.bundle_dir),
-            )
-            cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE, season_view=getattr(component, "season_view", None))
+            adapter, cache_store = _arena_scoring(context, config, component)
             return bool(_prepare_daily_own_score_cache(
                 context,
                 season=season,
@@ -1231,10 +1266,10 @@ class ChallengeAuto(CustomAction):
                 f"超时={config.timeout_seconds}s, Grade覆盖={config.grade_override}"
             )
             try:
-                logger.info("正在解析竞技场组件；默认目录在本进程首次使用时会检查 RIS 生产版本")
+                logger.info("正在解析本次任务的竞技场识别资料与赛程")
                 component = (
                     _resolve_daily_challenge_component(context, config) if mode == "win_rate"
-                    else resolve_arena_component(config.bundle_dir, config.season)
+                    else resolve_task_component(config.bundle_dir, config.season)
                 )
                 season = component.season
                 arena_task_log.season_selected(
@@ -1265,13 +1300,7 @@ class ChallengeAuto(CustomAction):
                 )
             try:
                 contest_day = contest_day_key()
-                adapter = SubprocessArenaAdapter.from_bundle(
-                    component.bundle_dir,
-                    timeout_seconds=config.timeout_seconds,
-                    cancel_check=cancellation_for(context).check,
-                    load_catalog=lambda: _own_score_cache_catalog(context, component.bundle_dir),
-                )
-                cache_store = OwnScoreCacheStore(DEFAULT_OWN_SCORE_CACHE, season_view=getattr(component, "season_view", None))
+                adapter, cache_store = _arena_scoring(context, config, component)
                 if mode == "win_rate_recalculate_own":
                     backend = MaaArenaReaderBackend(context, season, component.bundle_dir)
                     reader = ArenaLineupReader(backend, season)
@@ -1531,10 +1560,11 @@ class ChallengeAuto(CustomAction):
                     backend.rating_strategy = policy
                 else:
                     policy = None
+            actual_engine = (evaluation.distribution_summary or {}).get("engine")
             if policy is None or not policy.needs_preclick:
                 if policy is not None:
                     user_logger.info(policy.message())
-                user_logger.info(opponent_rates_message(evaluation.decision))
+                user_logger.info(opponent_rates_message(evaluation.decision, engine=actual_engine))
             if contest_day_key() != contest_day:
                 return _stop_with_error(
                     context,
@@ -1569,7 +1599,7 @@ class ChallengeAuto(CustomAction):
                     # Keep the original win-rate choice if the two boards disagree.
                     decision = policy.confirm(decision, before)
                     user_logger.info(policy.message())
-                    user_logger.info(opponent_rates_message(decision))
+                    user_logger.info(opponent_rates_message(decision, engine=actual_engine))
                     if contest_day_key() != contest_day:
                         raise ArenaChallengeFlowError("contest day changed before opponent selection")
                 position = decision.selected_position

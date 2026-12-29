@@ -14,6 +14,8 @@ DEFAULT_SIMULATIONS = 2000
 DEFAULT_TIMEOUT_SECONDS = 300
 DEFAULT_SEASON_SELECTION = "latest"
 DEFAULT_RATING_STRATEGY = "first_qualified"
+DEFAULT_ENGINE = "gka"
+RIS_ENGINE = "ris"
 PT_AFTER_THREE = "pt_after_three"
 EXPECTED_PT_STRATEGY = "expected_pt"
 RATING_STRATEGIES = (DEFAULT_RATING_STRATEGY, PT_AFTER_THREE, EXPECTED_PT_STRATEGY)
@@ -93,6 +95,7 @@ class ArenaRuntimeConfig:
     bundle_dir: Path = DEFAULT_BUNDLE_DIR
     lower_threshold_percent: int | None = DEFAULT_LOWER_THRESHOLD_PERCENT
     rating_strategy: str = DEFAULT_RATING_STRATEGY
+    engine: str = DEFAULT_ENGINE
 
     @property
     def threshold(self) -> float | None:
@@ -104,6 +107,9 @@ class ArenaRuntimeConfig:
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "ArenaRuntimeConfig":
+        engine = value.get("engine", DEFAULT_ENGINE)
+        if engine not in (DEFAULT_ENGINE, RIS_ENGINE):
+            raise ValueError("竞技场模拟引擎无效")
         season = _season_selection(value.get("season", DEFAULT_SEASON_SELECTION))
         rating_strategy = value.get("rating_strategy", DEFAULT_RATING_STRATEGY)
         # Saved comparison-only settings chose the first qualified opponent.
@@ -142,6 +148,7 @@ class ArenaRuntimeConfig:
         if not bundle_dir.is_absolute():
             bundle_dir = PROJECT_ROOT / bundle_dir
         return cls(
+            engine=engine,
             season=season,
             grade_override=grade_override,
             threshold_percent=threshold_percent,

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 import json
+import sqlite3
 import tarfile
+import zipfile
 import argparse
 from hashlib import sha256
 from pathlib import Path
+from contextlib import closing
 
 
 class HiroCultivationBuildError(RuntimeError):
@@ -39,9 +42,32 @@ def _manifest(runtime: Path, revision: str) -> tuple[bytes, dict]:
     return raw, manifest
 
 
-def _validate_pair(files: dict[str, bytes], manifest: dict) -> None:
+def _calendar_tables(runtime: Path, revision: str, names: dict[str, str]) -> dict[str, str]:
+    snapshot = runtime / "vendor/gakumas-player/data/master" / revision
+    packed = snapshot / "catalog.tables"
+    if packed.is_file():
+        with zipfile.ZipFile(packed) as archive:
+            return {name: sha256(archive.read(f"tables/{name}.jsonl")).hexdigest() for name in names}
+    uri = (snapshot / "catalog.sqlite").resolve().as_uri() + "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        row = db.execute("SELECT value FROM metadata WHERE key='table_sha256'").fetchone()
+    if row is None:
+        raise HiroCultivationBuildError("Missing Hiro master table hashes")
+    hashes = json.loads(row[0])
+    return {name: hashes[name] for name in names}
+
+
+def _validate_pair(files: dict[str, bytes], manifest: dict, runtime: Path) -> None:
     calendar = json.loads(files[_CALENDAR])
-    if calendar["master_commit"] != manifest["source_revisions"]["master"]:
+    revision = manifest["source_revisions"]["master"]
+    # Hiro's check_master_tables binds schedules to the tables they use.
+    # The calendar's original master_commit can predate unrelated table updates.
+    if tables := calendar.get("master_tables"):
+        if not re.fullmatch("[0-9a-f]{40}", revision) or not isinstance(tables, dict):
+            raise HiroCultivationBuildError("Invalid Hiro calendar master reference")
+        if tables != _calendar_tables(runtime, revision, tables):
+            raise HiroCultivationBuildError("Hiro HIF calendar and packaged master tables do not match")
+    elif calendar["master_commit"] != revision:
         raise HiroCultivationBuildError("Hiro HIF calendar was generated for a different packaged master")
     source_digest = sha256(files[_CALENDAR_SOURCE].replace(b"\r\n", b"\n")).hexdigest()
     if source_digest != calendar["provenance"]["calendar_source_sha256"]:
@@ -66,10 +92,10 @@ def validate_hiro_cultivation_payload(candidate: Path, build: dict) -> None:
             data = files[name] = path.read_bytes()
             if manifest["files"].get(name) != sha256(data).hexdigest():
                 raise HiroCultivationBuildError(f"Hiro runtime manifest does not match {name}")
-        _validate_pair(files, manifest)
+        _validate_pair(files, manifest, runtime)
         if build["source"].get("hiro_runtime_manifest_sha256") != sha256(raw).hexdigest():
             raise HiroCultivationBuildError("build manifest does not match the Hiro runtime manifest")
-    except (OSError, KeyError, TypeError, ValueError) as error:
+    except (OSError, KeyError, TypeError, ValueError, sqlite3.Error, zipfile.BadZipFile) as error:
         raise HiroCultivationBuildError(f"cannot verify Hiro cultivation runtime data: {error}") from error
 
 
@@ -91,7 +117,7 @@ def stage_hiro_cultivation_data(candidate: Path, archive: Path) -> tuple[str, ..
                     raise HiroCultivationBuildError(f"Hiro source archive entry is not a regular file: {name}")
                 with upstream.extractfile(member) as stream:
                     files[name] = stream.read()
-        _validate_pair(files, manifest)
+        _validate_pair(files, manifest, runtime)
         critical = build.get("critical_files", {})
         prefix = runtime.relative_to(candidate)
         for name, data in files.items():
@@ -111,7 +137,7 @@ def stage_hiro_cultivation_data(candidate: Path, archive: Path) -> tuple[str, ..
             critical[relative] = digest.upper()
         build_path.write_bytes((json.dumps(build, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         validate_hiro_cultivation_payload(candidate, build)
-    except (OSError, KeyError, TypeError, ValueError, tarfile.TarError) as error:
+    except (OSError, KeyError, TypeError, ValueError, tarfile.TarError, sqlite3.Error, zipfile.BadZipFile) as error:
         raise HiroCultivationBuildError(f"cannot stage fixed Hiro cultivation data: {error}") from error
     return HIF_RUNTIME_DATA
 

@@ -1,0 +1,439 @@
+"""支援编成、ChinAI 参考队和可见租借行共用的估值。
+
+路线频次、权重、编成约束和报告字段依据 matto49/hiro-gakumas-hero
+df0d2ae9 brain/support_select.py (AGPL-3.0-or-later)。估值只在方案间比较。
+"""
+
+from __future__ import annotations
+
+import re
+from functools import cache, lru_cache
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import field, dataclass
+
+MAIN_COUNT = 4
+GUIDE_WEIGHT = 400.0
+RENTAL_LEVEL = 60
+REVERSE_MIN_GAIN = 100
+_LESSONS = 7
+_SP_BONUS = 45
+_AXES = {'Vo': 'Vocal', 'Da': 'Dance', 'Vi': 'Visual'}
+ATTR_OF = {f'SupportCardType_{name}': axis for axis, name in _AXES.items()}
+_COMMON = 'ProducePlanType_Common'
+_PLANS = {
+    alias: f'ProducePlanType_{kind}'
+    for kind, aliases in (
+        ('Plan1', ('センス', 'sense', 'plan1')), ('Plan2', ('ロジック', 'logic', 'plan2')),
+        ('Plan3', ('アノマリー', 'anomaly', 'plan3')), ('Common', ('フリー', 'free', 'common')),
+    )
+    for alias in aliases
+}
+
+
+def _norm_plan(v) -> str | None:
+    if not v:
+        return None
+    raw = str(v)
+    return raw if raw.startswith('ProducePlanType_') else _PLANS.get(raw.strip().lower(), '?' + raw)
+
+
+@dataclass(frozen=True)
+class _Criteria:
+    main: str = 'Da'
+    plan: str = _PLANS['logic']
+    count: int = MAIN_COUNT
+    guide: dict = field(default_factory=dict)
+
+
+_criteria = ContextVar('support_criteria', default=_Criteria())
+
+
+@contextmanager
+def using(main_attr=None, plan=None, main_count=None, guide=None):
+    """同一库存可在不同方案下试算，内层比较和租借评估不改外层设置。"""
+    current = _criteria.get()
+    token = _criteria.set(_Criteria(main_attr or current.main, _norm_plan(plan) or current.plan,
+                                    main_count or current.count, current.guide if guide is None else dict(guide)))
+    try:
+        yield
+    finally:
+        _criteria.reset(token)
+
+
+def normalize_inventory(inventory: dict) -> dict:
+    result = dict(inventory or {})
+    for key in ('cards', 'rentals'):
+        rows = result.get(key)
+        if isinstance(rows, dict):
+            result[key] = [dict({'support_card_id': cid}, **(row or {})) for cid, row in rows.items()]
+    return result
+
+
+def _catalog():
+    from agent.production.state.context import catalog
+
+    return catalog()
+
+
+def _mismatch(entry, master):
+    allowed = (_criteria.get().plan, _COMMON)
+    if master not in allowed:
+        return f'プラン不一致（master {master}）'
+    if _norm_plan(entry.get('plan')) not in (*allowed, None):
+        return f"プラン不一致（库存标 {entry.get('plan')}）"
+    if entry.get('plan_mismatch'):
+        return 'プラン不一致（识屏看到标记）'
+    return None
+
+
+def _lookup(entry):
+    try:
+        row = _catalog().one('SupportCard', entry.get('support_card_id'))
+        master = row['planType']
+    except (LookupError, RuntimeError, OSError):
+        return None, 'master 查不到这张卡，无法确认方案'
+    return row, _mismatch(entry, master)
+
+
+def plan_mismatch(entry: dict) -> str | None:
+    return _lookup(entry)[1]
+
+
+def virtual_rentals() -> list[dict]:
+    """仅供规划，开局时按实际租借行重新估值。"""
+    return [dict(support_card_id=row['id'], level=RENTAL_LEVEL, estimated=True)
+            for row in _catalog().rows('SupportCard')
+            if row.get('rarity') == 'SupportCardRarity_Ssr' and row.get('planType') in (_criteria.get().plan, _COMMON)]
+
+
+@dataclass
+class Slot:
+    card_id: str
+    level: int
+    limit_rank: str | None = None
+    rental: bool = False
+    rental_slot: int | None = None
+    name: str = ''
+    attr: str | None = None
+    skills: tuple = ()
+    events: tuple = ()
+    sp_rate: dict = field(default_factory=dict)
+
+
+@lru_cache(maxsize=2)
+def _event_index(master):
+    # 反复比较三种主属性时只遍历一遍同版支援事件，保留游戏表顺序。
+    index = {}
+    for row in master.rows('ProduceEventSupportCard'):
+        index.setdefault(row['supportCardId'], []).append((row['supportCardLevel'], row['produceStepEventDetailId']))
+    return index
+
+
+def _event(effect):
+    if match := re.search(r'produce_card-(p_card-[\w-]+?)-\d$', effect):
+        return 'card', match[1]
+    if match := re.search(r'(vocal|dance|visual)_addition-(\d+)_', effect):
+        return 'param', ATTR_OF['SupportCardType_' + match[1].title()], int(match[2])
+    if 'produce_item' in effect:
+        return 'pitem', effect
+    if 'produce_card_upgrade' in effect:
+        return ('upgrade',)
+    if match := re.search(r'produce_point_addition-(\d+)', effect):
+        return 'p', int(match[1])
+    return None
+
+
+@lru_cache(maxsize=1024)
+def _events(master, cid, level):
+    return tuple(event for unlock, key in _event_index(master).get(cid, ()) if unlock <= level
+                 for detail in master.by_id('ProduceStepEventDetail', key)
+                 for effect in detail.get('produceEffectIds') or () if (event := _event(effect)))
+
+
+@lru_cache(maxsize=2048)
+def _skills(cid, level, rank, plan):
+    from .formation import _support_skills
+
+    return tuple((s['effect_type'], s.get('value'), s.get('trigger_id'), s.get('limit'))
+                 for s in _support_skills(cid, level, rank, plan))
+
+
+def make_slot(entry: dict, rental: bool = False) -> Slot | None:
+    card, error = _lookup(entry)
+    if error:
+        return None
+    cid, level = entry['support_card_id'], int(entry.get('level') or 1)
+    rank = entry.get('limit_rank')
+    skills = _skills(cid, level, rank or None, _criteria.get().plan)
+    rates = {}
+    for kind, amount, _, _ in skills:
+        for axis, label in _AXES.items():
+            if kind in ('ProduceEffectType_LessonSpChangeRatePermilAddition',
+                        f'ProduceEffectType_Lesson{label}SpChangeRatePermilAddition'):
+                rates[axis] = rates.get(axis, 0) + amount
+    return Slot(cid, level, rank, rental, entry.get('slot'), card['name'], ATTR_OF.get(card['type']),
+                skills, _events(_catalog(), cid, level), rates)
+
+
+def event_card_value(card_id: str) -> float:
+    from agent.production.state import knowledge
+
+    if knowledge.is_conflict(card_id) or knowledge.small_deck_reject(card_id):
+        return -25.0
+    info = knowledge.YARUKI_CARDS.get(card_id) or {}
+    if card_id in knowledge.SMALL_DECK_CORE or info.get('must') or info.get('tier') in ('S', 'A'):
+        return 20.0
+    return 0.0
+
+
+# 选拔与本战的经验次数。带限定的触发要先于同名的宽泛触发。
+_FREQUENCY = {
+    'produce_start': 1, 'end_lesson_before_present-lesson': _LESSONS, 'end_lesson-lesson': _LESSONS,
+    'start_present': 3, 'end_step_event_activity': 2, 'end_step_event_school': 5, 'end_audition': 5,
+    'start_shop': 2, 'start_refresh': 4, 'customize_produce_card': 4, 'start_customize': 2,
+    'upgrade_produce_card-0000_0000-p_card_search-mental': 2, 'upgrade_produce_card': 4,
+    'delete_produce_card-0000_0000-p_card_search-mental': 1, 'delete_produce_card': 2,
+    'change_produce_card': 2, 'exam_card_play_aggressive': 6, 'exam_review': 1, 'exam_block': 2,
+    'p_card_search-ssr': 1, 'p_card_search-mental_skill': 7, 'p_card_search-active_skill': 7,
+    'get_produce_card': 14, 'get_produce_item': 3, 'buy_shop_item_produce_drink': 1, 'get_produce_drink': 20,
+}
+
+
+@cache
+def _frequency(trigger):
+    return next((value for marker, value in _FREQUENCY.items() if marker in trigger), 0)
+
+
+def _trigger_count(tid, sp):
+    for axis, label in _AXES.items():
+        key = 'lesson_' + label.lower()
+        if key in tid:
+            lessons = _LESSONS if axis == _criteria.get().main else 0
+            if key + '_sp' in tid:
+                return sp[axis]
+            return lessons - sp[axis] if key + '_normal' in tid else lessons
+    return sum(sp.values()) if 'end_lesson-lesson_sp' in tid else _frequency(tid)
+
+
+def guide_full_level(card_id: str) -> int | None:
+    parts = str(card_id).split('-', 2)
+    return {'1': 40, '2': 50, '3': 60}.get(parts[1]) if len(parts) == 3 else None
+
+
+def level_ratio(slot):
+    full = guide_full_level(slot.card_id)
+    return min(1.0, max(1, slot.level) / full) if full else 1.0
+
+
+def sp_counts(slots):
+    main = _criteria.get().main
+    rate = 0.25 + sum(slot.sp_rate.get(main, 0) for slot in slots) / 1000
+    return {axis: _LESSONS * min(1.0, rate) if main == axis else 0.0 for axis in _AXES}
+
+
+def _contributions(slot, sp):
+    settings = _criteria.get()
+    if share := settings.guide.get(slot.card_id):
+        ratio = level_ratio(slot)
+        suffix = f'（Lv{slot.level}/{guide_full_level(slot.card_id)}）' if ratio < 1 else ''
+        yield share * GUIDE_WEIGHT * ratio, f'攻略推荐 {share:.0%}{suffix}'
+    for effect, amount, trigger, cap in slot.skills:
+        kind = effect.removeprefix('ProduceEffectType_')
+        n = _trigger_count(trigger or '', sp)
+        if cap:
+            n = min(n, cap)
+        if match := re.fullmatch(r'(Vocal|Dance|Visual)(GrowthRate)?Addition', kind):
+            axis = ATTR_OF['SupportCardType_' + match[1]]
+            if match[2]:
+                base = 1100 if axis == settings.main else 450
+                yield amount / 1000 * base, f'{axis} 成长率 +{amount / 10:g}%'
+            else:
+                yield amount * n, f'{match[1]}+{amount}×{n:g}'
+        elif kind == 'SupportCardEventParameterAdditionValueUp':
+            base = sum(row[2] for row in slot.events if row[0] == 'param')
+            yield base * amount / 1000, f'事件属性 +{amount / 10:g}%'
+        elif kind == 'SupportCardProduceCardUpgradeProbabilityUp':
+            yield amount / 10 * 0.08, '考试手牌强化率'
+        elif kind == 'LessonPresentProducePointUp':
+            yield amount / 1000 * 40 * n * 0.4, f'课程 P +{amount / 10:g}%×{n:g}'
+        elif kind == 'ProducePointAdditionDisableTrigger':
+            yield amount * n * 0.4, f'P+{amount}×{n:g}'
+        elif kind == 'StaminaRecoverFix':
+            yield amount * n * 1.5, f'体力+{amount}×{n:g}'
+        elif kind == 'MaxStaminaAddition':
+            yield amount * 3.0, f'体力上限+{amount}'
+        elif kind == 'ShopProduceDrinkPriceDiscountMultiple':
+            yield 30.0, '饮料折扣'
+    for event in slot.events:
+        match event:
+            case ('param', axis, amount):
+                yield amount, f'事件 {axis}+{amount}'
+            case ('card', cid):
+                yield event_card_value(cid), f'事件送卡 {cid}'
+            case ('p', amount):
+                yield amount * 0.4, f'事件 P+{amount}'
+
+
+def card_value(slot: Slot, sp: dict) -> tuple[float, list[str]]:
+    value = 0.0
+    reasons = []
+    for delta, label in _contributions(slot, sp):
+        if delta:
+            value += delta
+            reasons.append(f'{label} {delta:+.0f}')
+    return value, reasons
+
+
+def formation_value(slots):
+    sp = sp_counts(slots)
+    return sum(card_value(slot, sp)[0] for slot in slots) + sum(sp.values()) * _SP_BONUS, sp
+
+
+def _describe(slot, sp):
+    value, reasons = card_value(slot, sp)
+    return dict(support_card_id=slot.card_id, name=slot.name, attr=slot.attr, level=slot.level, limit_rank=slot.limit_rank,
+                rental=slot.rental, rental_slot=slot.rental_slot, sp_rate=slot.sp_rate, value=round(value), why=reasons[:8])
+
+
+def summary(slots, value, sp):
+    return dict(value=round(value), counts={a: sum(s.attr == a for s in slots) for a in _AXES},
+                sp_lessons={axis: round(n, 1) for axis, n in sp.items()})
+
+
+def evaluate(cards: list[dict]) -> dict:
+    """按原顺序返回已核实的行，保留参考队的租借标记及排除原因。"""
+    rejected = []
+    slots = []
+    for row in cards:
+        if slot := make_slot(row, rental=bool(row.get('rental'))):
+            slots.append(slot)
+        else:
+            rejected.append(dict(support_card_id=row.get('support_card_id'), why=plan_mismatch(row)))
+    value, sp = formation_value(slots)
+    return dict(summary(slots, value, sp), valid=not rejected, plan_mismatch=rejected,
+                cards=[_describe(s, sp) for s in slots])
+
+
+def _legal(team, *, rental=False, any_attr=False):
+    settings = _criteria.get()
+    borrowed = sum(s.rental for s in team)
+    return (len({s.card_id for s in team}) == len(team) and int(rental) <= borrowed <= 1
+            and (any_attr or sum(s.attr == settings.main for s in team) == settings.count))
+
+
+def _best_team(pool, size):
+    """按单卡价值初排，再按整队的 SP 触发收益逐格试换，平局保留原顺序。"""
+    settings = _criteria.get()
+    empty = sp_counts([])
+
+    def priority(slot):
+        bonus = sum(slot.sp_rate.values()) / 1000 * _LESSONS * _SP_BONUS
+        return card_value(slot, empty)[0] + bonus
+
+    ranked = sorted(pool, key=priority, reverse=True)
+    first = next((s for s in ranked if s.rental), None) if size >= 6 else None
+    team = [first] if first else []
+    for match, target in ((True, settings.count), (False, size - settings.count)):
+        for card in ranked:
+            if sum((s.attr == settings.main) == match for s in team) >= target:
+                break
+            if (card.attr == settings.main) == match and _legal(team + [card], any_attr=True):
+                team.append(card)
+    if len(team) < size or not _legal(team, rental=bool(first)):
+        available = sum(s.attr == settings.main for s in pool)
+        return dict(error=f'凑不出 {settings.count}-{size - settings.count} 编成（主属性 {settings.main} {available} 张）',
+                    partial=[s.name for s in team])
+
+    value, sp = formation_value(team)
+    while True:
+        start = value
+        for index in range(size):
+            for card in pool:
+                if card in team:
+                    continue
+                trial = team.copy()
+                trial[index] = card
+                if _legal(trial, rental=bool(first)):
+                    score, counts = formation_value(trial)
+                    if score > value + 1e-6:
+                        team, value, sp = trial, score, counts
+        if start == value:
+            break
+
+    star = max(team, key=lambda s: card_value(s, sp)[0])
+    rest = [s for s in team if s is not star]
+    alternate = None
+    for card in ranked:
+        if card is not star and _legal(rest + [card], rental=bool(first)):
+            score, _ = formation_value(rest + [card])
+            alternate = dict(without=star.name, replace_with=card.name, value=round(score), gap=round(value - score))
+            break
+    return dict(summary(team, value, sp), main_attr=settings.main, runner_up=alternate,
+                own=[_describe(s, sp) for s in team if not s.rental],
+                rental=next((_describe(s, sp) for s in team if s.rental), None))
+
+
+def choose(inventory: dict, *, size=6) -> dict:
+    inv = normalize_inventory(inventory)
+    pool, excluded = [], []
+    for section in ('cards', 'rentals'):
+        rental = section == 'rentals'
+        for entry in inv.get(section) or ():
+            if slot := make_slot(entry, rental=rental):
+                pool.append(slot)
+            else:
+                excluded.append(dict(support_card_id=entry.get('support_card_id'), rental=rental, why=plan_mismatch(entry)))
+    result = _best_team(pool, size) if pool else {'error': '库存为空'}
+    if 'partial' not in result:
+        result['excluded'] = excluded
+    return result
+
+
+def choose_main(inventory: dict, *, plan=None, default_attr=None, size=6, main_count=None, min_gain=REVERSE_MIN_GAIN,
+                growth=None) -> dict:
+    choices, scores = {}, {}
+    for axis in _AXES:
+        with using(axis, plan, main_count):
+            result = choose(inventory, size=size)
+        scores[axis] = result.get('value', result.get('error'))
+        if 'error' not in result:
+            choices[axis] = result
+    if not choices:
+        return dict(error='三个属性都凑不出 4-2 编成', main_attr_candidates=scores)
+    best = pick = max(choices, key=scores.get)
+    why = f'主属性 {best}：价值最高'
+    if default_attr and default_attr not in choices:
+        why = f'默认主属性 {default_attr} 凑不出 4 张（{scores[default_attr]}），改用价值最高的 {best}'
+    elif default_attr and default_attr != best:
+        gain = scores[best] - scores[default_attr]
+        if gain < min_gain:
+            pick, why = default_attr, f'不逆练：{best} 当主属性只高 {gain}，不到门槛 {min_gain:g} [ep02]'
+        elif growth and (growth.get(best) or 0) < (growth.get(default_attr) or 0):
+            pick = default_attr
+            why = (f'不逆练：{best} 支援卡价值高 {gain}，但偶像 {best} 成长率 '
+                   f'{growth.get(best)} < {default_attr} {growth.get(default_attr)}')
+        else:
+            why = f'逆练 {best}：比默认 {default_attr} 高 {gain}（门槛 {min_gain:g} [ep02]）'
+    return dict(choices[pick], main_attr_candidates=scores, main_attr_why=why,
+                notes=[f'4 张集中在 {pick}，其余属性靠课程和考试补：稳妥线 一属性 2000 / 二属性 1400 / 三属性 1100 [ep08]'])
+
+
+def rental_scorer(own_entries: list[dict], main_attr=None, plan=None, *, any_attr=False):
+    """只评价已经读出身份与等级的租借行。推荐率和参考编成可以不按 4+2。"""
+    @cache
+    def score_card(cid, level):
+        with using(main_attr, plan):
+            candidate = make_slot(dict(support_card_id=cid, level=level), rental=True)
+            if candidate is None:
+                return None
+            team = [s for row in own_entries if (s := make_slot(row))]
+            team.append(candidate)
+            return formation_value(team)[0] if _legal(team, any_attr=any_attr) else None
+
+    def score(row):
+        card = row.get('card') or {}
+        cid, level = card.get('support_card_id'), card.get('level')
+        return score_card(cid, level) if cid and level else None
+
+    return score

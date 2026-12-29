@@ -13,7 +13,6 @@ from agent.route.customization import CustomizationCatalog
 from agent.utils.runtime_paths import resolve_runtime_path
 from agent.arena_winrate.catalog import ArenaCatalogError
 from agent.arena_winrate.card_cost import GenericCostReferenceGallery
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.live_decision.idol_road_maa import _data
 from agent.live_decision.idol_road_battle import IdolRoadLoadout
 from agent.arena_winrate.customization_badge import measure_customization_badge, stable_customization_badge_presence
@@ -117,7 +116,7 @@ def resolve_customizations(business_id, card, text, count, cost_values=None):
 
 
 def _badge_digit(image, box):
-    digits = hiro_module("vision.digits")
+    from agent.production.vision import digits
     x, y = box[:2]
     mask = cv2.inRange(image[y + 60:y + 78, x + 34:x + 48], (190, 215, 190), (255, 255, 255))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)

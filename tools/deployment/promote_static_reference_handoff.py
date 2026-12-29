@@ -178,6 +178,7 @@ P_ITEM_PRODUCTION_SOURCE_EVIDENCE_SHA256_ALLOWLIST = frozenset(
         "BD82FD05904AB242C0F631CCDB2568DEEE8837B14B5E3DB341DF09D5720F5F9E",
         "F3BD3CC3685F3FBEE1F96739110661705B1F2F997FF2353F83D11A4EA1B4B6B5",
         "B520D7F3AC249FC13A61250ED992E589DA5518C0483CDDE7E22483A826FBC54F",
+        "BC97B8DE74138AC0765B44A478A9CEAD70A4F009A308E0FFD381CD89DE789D48",
     }
 )
 P_ITEM_PRODUCTION_REVISION = "d476e78b1d3b9fb8eac61924e3869b647ca82ab2"
@@ -516,6 +517,33 @@ def _ordered_business_ids(
     return tuple(value)
 
 
+def validate_retained_p_item_pairs(
+    retained, *, stage_ids, source_ids, added, replaced, rows_by_id=None,
+) -> None:
+    """Only a verified blank pair may remain absent across a partial promotion."""
+    pending = _ordered_business_ids(retained, label="retained P-item gaps", allow_empty=False)
+    stage, source = set(stage_ids), set(source_ids)
+    if not added or replaced or set(pending) != stage - source or not set(added) <= stage & source:
+        raise StaticReferenceHandoffError("retained P-item gaps disagree with the gallery and stage catalog")
+    for group in (pending, added):
+        if len(group) % 2 or any(b != a + 1 for a, b in zip(group[::2], group[1::2])):
+            raise StaticReferenceHandoffError("retained P-item update must preserve complete pairs")
+        if rows_by_id is None:
+            continue
+        for a, b in zip(group[::2], group[1::2], strict=True):
+            normal, upgraded = rows_by_id[a], rows_by_id[b]
+            name = normal.get("name")
+            if (
+                normal.get("sourceType") != "pIdol" or normal.get("mode") != "stage"
+                or normal.get("upgraded") is not False or upgraded.get("upgraded") is not True
+                or not isinstance(name, str) or not name or name.endswith(("+", "＋"))
+                or upgraded.get("name") not in (name + "+", name + "＋")
+                or not normal.get("pIdolId")
+                or any(normal.get(k) != upgraded.get(k) for k in ("sourceType", "mode", "pIdolId", "plan", "rarity", "welfare"))
+            ):
+                raise StaticReferenceHandoffError("retained P-item update changed a normal/+ identity")
+
+
 def _validate_p_item_append_source_evidence(
     evidence: Mapping[str, Any],
 ) -> None:
@@ -641,6 +669,8 @@ def _validate_p_item_append_source_evidence(
         "revision",
         "stage_scope_contract",
     }
+    if evidence["schema_version"] == 3 and "retained_missing_business_ids" in catalog:
+        expected_catalog_keys.add("retained_missing_business_ids")
     if set(catalog) != expected_catalog_keys:
         raise StaticReferenceHandoffError(
             "P-item production/source evidence catalog contract is invalid"
@@ -656,6 +686,13 @@ def _validate_p_item_append_source_evidence(
         allow_empty=False,
     )
     changed = tuple(sorted((*added, *replaced)))
+    if "retained_missing_business_ids" in catalog:
+        validate_retained_p_item_pairs(
+            catalog["retained_missing_business_ids"], stage_ids=arena_stage_ids, source_ids=source_ids,
+            added=added, replaced=replaced,
+        )
+    elif not set(arena_stage_ids).issubset(source_ids):
+        raise StaticReferenceHandoffError("P-item production/source evidence catalog contract is invalid")
     catalog_revision = catalog.get("revision")
     if (
         catalog.get("repository")
@@ -663,7 +700,6 @@ def _validate_p_item_append_source_evidence(
         or catalog.get("path") != "packages/gakumas-data/json/p_items.json"
         or not _is_sha1(catalog_revision)
         or included != changed
-        or not set(arena_stage_ids).issubset(source_ids)
         or not set(changed).issubset(arena_stage_ids)
         or not isinstance(catalog.get("excluded_current_rows"), list)
         or not isinstance(catalog.get("stage_scope_contract"), str)
@@ -2121,9 +2157,12 @@ def _evaluate_p_item_external_evidence(
             "P-item arena-stage catalog inventory is stale"
         )
     source_ids = tuple(int(path.stem) for path in source_paths)
-    if declared_arena_stage_ids is not None and not set(arena_stage_ids).issubset(
-        source_ids
-    ):
+    if "retained_missing_business_ids" in catalog:
+        validate_retained_p_item_pairs(
+            catalog["retained_missing_business_ids"], stage_ids=arena_stage_ids, source_ids=source_ids,
+            added=base["added_business_ids"], replaced=base["replaced_business_ids"], rows_by_id=rows_by_id,
+        )
+    elif declared_arena_stage_ids is not None and not set(arena_stage_ids).issubset(source_ids):
         raise StaticReferenceHandoffError(
             "P-item source gallery omits arena-stage catalog IDs"
         )

@@ -6,6 +6,7 @@ import json
 from collections import Counter, deque, defaultdict
 
 from agent.route.chinai77_state_master import customizations
+from agent.live_decision.live_core.rules import native_drink_ids
 
 from .evidence import _HIF, face_key, public_card
 
@@ -296,7 +297,7 @@ def capture(host, native_session, request, observation, stage, *, proof=None) ->
     placed = [_placed(rules.master, sig) for sig in signatures]
     params = tuple((produce.get("params") or {}).get(k) for k in _AXES)
     permils = tuple(exam["permil"])
-    drinks = [rules.drink_forms[cid] for _, cid in request.drink_slots]
+    drinks = native_drink_ids(rules.drink_forms, request.drink_slots)
     if (entry.parameters is not None and tuple(entry.parameters) != params or tuple(native_session.multipliers) != permils
             or len(permils) != 3 or any(type(v) is not int or v <= 0 for v in (*params, *permils))
             or not 0 <= num["stamina"] <= num["max_stamina"] or num["max_stamina"] != entry.max_stamina

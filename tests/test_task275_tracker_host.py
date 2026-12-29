@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 import json
 from types import SimpleNamespace as Obj
 from threading import Event
-from dataclasses import replace, dataclass
+from dataclasses import replace
 
 import pytest
 
@@ -46,7 +47,10 @@ def _bridge(profile="produce-008"):
 
     def encode(raw, exam, legal, **kwargs):
         zones = {k: [card_spec(raw["cards"][i], None) for i in raw["zones"].get(k, ())] for k in ("hand", "deck", "grave", "lost", "hold")}
+        # #679 emits the complete v2 view itself. This fixture has no effects.
+        assert raw["status"]["effects"] == []
         return dict(
+            v="uiobs.v2", ench=[], timers=[], costs=[], pcount=[], played=[],
             exam=exam.copy(),
             num=dict(score=99, stamina=29, block=1, max_stamina=34, plays=0, playable=1),
             legal=list(map(list, legal)),
@@ -57,6 +61,7 @@ def _bridge(profile="produce-008"):
         )
 
     device = Obj(
+        drinks=["b", "b"],
         zone=lambda _: [card.instance_id for card in hand],
         export_json=lambda: json.dumps(raw),
         legal_actions=lambda: [("play", 0), ("play", 1), ("drink", 1), ("end",)],
@@ -178,6 +183,65 @@ def test_default_and_other_modes_do_not_attach(profile, mode, captured, monkeypa
     assert not captured
 
 
+@pytest.mark.parametrize("profile,node,label", [
+    ("produce-007", "ProduceHifTrackerSettings", "qualify-2"),
+    ("produce-008", "ProduceHifTrackerSettings", "r1"),
+    ("tower", "IdolRoadTrackerSettings", "tower-20"),
+])
+def test_task_override_reaches_the_worker_without_changing_the_policy_or_jobs(profile, node, label, captured, monkeypatch):
+    lines, requests, results = [], [], []
+    monkeypatch.setitem(sys.modules, "utils", Obj(logger=Obj(info=lines.append)))
+    monkeypatch.setattr(worker, "_write", results.append)
+    survey = worker.Worker()
+    monkeypatch.setattr(survey, "evaluate", lambda _: dict(status="closed", mode="verify", candidates=1,
+                                                          verified_before_result=True, observed_minus_model=0))
+    runs = []
+    for on in (False, True, False):
+        # An explicit task setting wins over the CLI environment on this task only.
+        monkeypatch.setenv("GKH_EXAM_TRACKER", "" if on else "shadow")
+        bridge, jobs = _bridge(profile)
+        bridge.host.context = Obj(get_node_data=lambda name: requests.append(name) or {"attach": {"shadow": on}})
+        with observe_exam(bridge, label, None):
+            assert (bridge.tracker is not None) == on
+            action = bridge.legal(bridge.box.request)[0]
+            _tap(bridge, action)
+            _accept(bridge, ExamResult(1, 517))
+        runs.append((action, jobs, bridge.settlement))
+    assert requests == [node] * 3
+    assert runs[0] == runs[1] == runs[2]
+    assert len(lines) == 1 and len(captured) == 2
+    assert captured[0].progress is captured[1].progress
+    survey.submit(captured[-1])
+    if (thread := survey.thread) is not None:
+        thread.join(5)
+    assert survey.thread is None
+    assert len(lines) == 2 and "候选 1 个" in lines[1] and "仅供参考" in lines[1]
+    assert results[0]["observed_score"] == 517 and "progress" not in results[0]
+
+
+def test_missing_task_node_keeps_the_environment_only_tracker_silent(captured, monkeypatch):
+    lines = []
+    monkeypatch.setitem(sys.modules, "utils", Obj(logger=Obj(info=lines.append)))
+    bridge, _ = _bridge()
+    bridge.host.context = Obj(get_node_data=lambda _: None)
+    with observe_exam(bridge, "r1", None):
+        bridge.legal(bridge.box.request)
+    assert captured[0].progress is None and not lines
+
+
+@pytest.mark.parametrize("fault", ["node", "logger"])
+def test_broken_task_setting_or_console_does_not_stop_dispatch(fault, captured, monkeypatch):
+    monkeypatch.delenv("GKH_EXAM_TRACKER", raising=False)
+    monkeypatch.setitem(sys.modules, "utils", Obj(logger=Obj(info=lambda _: 1 / 0)))
+    bridge, jobs = _bridge()
+    bridge.host.context = Obj(get_node_data=lambda _: 1 / 0 if fault == "node" else {"attach": {"shadow": True}})
+    with observe_exam(bridge, "r2", None):
+        _tap(bridge, bridge.legal(bridge.box.request)[0])
+        _accept(bridge, ExamResult(1, 229))
+    assert bool(captured) == (fault == "logger")
+    assert jobs == [(15, 20)] and bridge.settlement.score == 229
+
+
 @pytest.mark.parametrize("case", ["observer", "submit", "missing-job", "reused-job"])
 def test_diagnostic_failure_cannot_cancel_or_repeat_host_input(case, captured, monkeypatch):
     bridge, jobs = _bridge()
@@ -227,31 +291,43 @@ def test_restored_prompt_before_first_view_cannot_credit_an_old_job(captured):
 
 
 def test_rebound_before_tap_preserves_intent_and_actual_slot_without_mutating_previous_read(captured):
-    @dataclass
-    class Decision:
-        slot: int
-        action: str
+    from agent.live_decision.live_core.ports import NativePort
 
     bridge, jobs = _bridge()
     host = bridge.host
+    host.log = lambda _: None
     host.live_screen.observation = replace(host.live_screen.observation, hand=("8", "7"))
     host.action_feedback = lambda *args, **kwargs: None
     host.frame_id = "dispatch"
-    bridge.exam.PLAY_RESULT = {}
     host.live_screen.boxes = [(0, 0, 100, 120), (100, 0, 100, 120)]
-    with observe_exam(bridge, "r1", None):
+    bridge.box.request.state.turns_remaining = 9
+    port = NativePort(bridge, "r1", None, None)
+    image = object()
+    def read(frame, memory):
         action = bridge.legal(bridge.box.request)[0]
         assert action.source_slot == 1
-        bridge.box.pending_action = action
-        frame = Obj(screen=host.live_screen)
-        current = Obj(screen=Obj(boxes=host.live_screen.boxes, observation=replace(host.live_screen.observation, hand=("7", "8"))))
-        bridge.card_dispatch = (frame, action, current, 0)
+        return Obj(candidates={"play:1": action}), None
 
-        def execute(decision, fresh):
-            assert decision.action == "play:0" and fresh is current
-            bridge.tap(50, 60)
+    def choose(request, legal):
+        bridge.box.pending_action = legal[0]
+        return legal[0]
 
-        bridge.execute(execute, Decision(1, "play:1"), frame)
+    current = Obj(boxes=host.live_screen.boxes,
+                  observation=replace(host.live_screen.observation, hand=("7", "8")))
+    host.current_card_target = lambda *_: (current, 0, current.boxes[0])
+    port.capture = lambda: image
+    port.dialog_top = lambda _: None
+    bridge.read = read
+    bridge.box.choose = choose
+
+    def execute(fresh, point):
+        assert fresh.screen is current and point == (50, 60)
+        bridge.tap(*point, phase="card-open")
+        return True
+
+    port._execute = execute
+    with observe_exam(bridge, "r1", None):
+        assert port.dispatch(Obj(screen=host.live_screen, remaining=9), force_skip=False)
         _accept(bridge, ExamResult(1, 7000))
     (row,) = captured[-1].actions
     assert jobs == [(50, 60)] and row["instance_id"] == "copy-B"

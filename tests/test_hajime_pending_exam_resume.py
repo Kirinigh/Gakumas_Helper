@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from agent.route import hiro_exam, hiro_product
+from agent.production.loop.errors import ResumeBlocked
 from agent.live_decision.exam_loop import ExamSettlement
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.live_decision.cultivation_maa_exam import CultivationEntry
 
 
@@ -116,7 +116,7 @@ def test_pending_checkpoint_survives_fallback_until_verified_settlement(
         assert calls == [('restore', saved['label']), ('run', saved['label'])]
         assert not position.exists()
     else:
-        with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='cultivation_exam_pending_receipt_unresolved'):
+        with pytest.raises(ResumeBlocked, match='cultivation_exam_pending_receipt_unresolved'):
             play(runtime, saved['label'], session, None)
         assert calls == ([('restore', saved['label'])] if resume_exam else [])
         assert position.read_bytes() == original

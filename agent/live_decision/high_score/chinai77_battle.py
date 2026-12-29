@@ -14,6 +14,9 @@ from collections import Counter, defaultdict
 
 from agent.route.chinai77_policy import IDOL
 from agent.route.chinai77_state_master import customizations
+from agent.live_decision.live_core.rules import native_drink_ids, ordered_drink_slots
+from agent.live_decision.live_core.chinai import ChinaiExamPlan
+from agent.live_decision.live_core.policies import bind_native_token
 
 from .contracts import ActionKind, GameAction, DecisionKind, DeckKnowledge
 from .chinai77_opening import opening_frame, shared_top_token
@@ -115,8 +118,9 @@ def _bind_tokens(session, request, legal):
            and len(slots) == len(hand), 'unbound_hand')
     expected = {('play', i): GameAction(ActionKind.PLAY_CARD, guid, source_slot=slots[guid])
                 for i, guid in enumerate(hand)}
+    # Rust numbers every occupied physical slot, including unavailable bottles.
     expected.update({('drink', i): GameAction(ActionKind.USE_DRINK, drink_id=cid, source_slot=slot)
-                     for i, (slot, cid) in enumerate(request.drink_slots)})
+                     for i, (slot, cid) in enumerate(ordered_drink_slots(request.drink_slots))})
     expected[('end',)] = GameAction(ActionKind.END_TURN)
     bound = {key: action for key, action in session.actions.items() if action in legal}
     _check(bound and len(bound) == len(legal) and set(bound.values()) == set(legal)
@@ -125,9 +129,11 @@ def _bind_tokens(session, request, legal):
 
 
 def _proposal(session, bound, token):
-    token = tuple(token)
-    _check(token in bound and (len(token) == 1 or type(token[1]) is int)
-           and session.actions.get(token) == bound[token], 'proposal_not_visible')
+    try:
+        token = bind_native_token(token, bound)
+    except ValueError as error:
+        raise _Unavailable('proposal_not_visible') from error
+    _check(session.actions.get(token) == bound[token], 'proposal_not_visible')
     return bound[token]
 
 
@@ -344,7 +350,7 @@ def _position(session, request, bound, exam_provider=None):
     _check((exam['turn'], exam['limit'], num['score'], num['stamina'], num['max_stamina'], num['block'])
            == (state.turn, state.turn + state.turns_remaining - 1, state.score, state.stamina, state.max_stamina, state.genki),
            'inconsistent_resources')
-    _check(observation['drinks'] == [session.rules.drink_forms[cid] for _, cid in request.drink_slots],
+    _check(observation['drinks'] == native_drink_ids(getattr(session.rules, 'drink_forms', {}), request.drink_slots),
            'unbound_drink')
     _check(state.turn_attributes and len(state.turn_attributes) == state.turns_remaining
            and exam['types'][state.turn - 1] == _ATTRIBUTES.index(state.turn_attributes[0]) + 1, 'unknown_turn_type')
@@ -438,7 +444,7 @@ class Chinai77Battle:
 
     def __init__(self, session, solver_root, *, python_executable=None, report=None, opening=None, strict=False,
                  hybrid=False, progress=None, persist=None, resources=None, screen_percent=None, exam_provider=None,
-                 support_cards=None):
+                 support_cards=None, worker_factory=None):
         _check(exam_provider is None or (opening is None and not hybrid), 'mixed_exam_profiles')
         self.exam_provider = exam_provider
         self.support_cards = support_cards
@@ -447,27 +453,20 @@ class Chinai77Battle:
         self.python = python_executable
         self.report = report
         self.opening = opening
-        self.v3 = getattr(opening, 'version', None) == 'v3'
+        self.plan = ChinaiExamPlan.for_actor(opening, hybrid=hybrid, strict=strict or exam_provider is not None)
+        self.v3 = self.plan.engine == 'v3'
         self.screen_percent = screen_percent
-        self.strict = strict or self.v3 or exam_provider is not None
-        self.hybrid = hybrid and not self.v3
+        self.strict = self.plan.strict
+        self.hybrid = self.plan.engine == 'hybrid'
         self.progress = progress if progress is not None else {}
         self.resources = resources
         self.persist = persist
         self.choice_source = None
         self.restored_vinegar = None
+        self._worker_factory = worker_factory
         self._worker = None
         self._stopped = False
         self.last_report = None
-
-    def _solver(self):
-        # A registered provider lives for the entire campaign. Only the
-        # legacy subprocess belongs to this individual battle.
-        if self.exam_provider is not None:
-            return self.exam_provider
-        if self._worker is None:
-            self._worker = _Worker(self.root, self.python)
-        return self._worker
 
     def close(self):
         self._stopped = True
@@ -486,8 +485,7 @@ class Chinai77Battle:
         # DecisionBox calls this only after the rules accepted the actual
         # transition, including any separate target receipts. Proposals,
         # rejected taps and reobservations never advance the opening.
-        if not after.pending_choice:
-            self.progress.pop('retrieval', None)
+        self.plan.committed(self.progress, pending_choice=after.pending_choice)
         parts = self.progress.get('parts', [0, 0, 0])
         if self.exam_provider is not None:
             # The rules commit the accepted native snapshot before this callback.
@@ -506,10 +504,6 @@ class Chinai77Battle:
         self.progress['settled'] = dict(turn=before.turn, kind=action.kind.value, slot=action.source_slot,
                                         instance=action.card_instance_id, drink=action.drink_id,
                                         next_turn=after.turn, score=after.score)
-        if self.v3:
-            self.progress['observed_transitions'] = self.progress.get('observed_transitions', 0) + 1
-        if self.hybrid and not after.pending_choice:
-            self.progress['phase'] = 'search'
         if self.persist:
             self.persist()
 
@@ -547,8 +541,8 @@ class Chinai77Battle:
         self.dispatched(record)
         saved = self.progress.get('retrieval')
         receipt = getattr(self.session, 'confirmed_drink', None)
-        if (self.v3 and saved and receipt and receipt[0] == request.snapshot_id
-                and saved['snapshot'] == record['frame_id'] and saved['slot'] == receipt[1].source_slot
+        if ((self.v3 or self.exam_provider is not None) and saved and receipt and receipt[0] == request.snapshot_id
+                and saved.get('snapshot') == record['frame_id'] and saved['slot'] == receipt[1].source_slot
                 and saved['drink'] == receipt[1].drink_id):
             # The verified checkpoint namespaces its original frame by run on restore.
             self.restored_vinegar = saved['snapshot'], request.snapshot_id
@@ -563,7 +557,14 @@ class Chinai77Battle:
             return None
         if ranked.get('drink') is not None:
             receipt = getattr(self.session, 'confirmed_drink', None)
-            if not receipt or receipt[1].drink_id != ranked['drink'] or receipt[1].source_slot != ranked['slot']:
+            confirmed = (receipt and receipt[1].drink_id == ranked['drink']
+                         and receipt[1].source_slot == ranked['slot'])
+            if self.exam_provider is not None:
+                snapshot = ranked.get('snapshot')
+                _check(confirmed and snapshot
+                       and (receipt[0] == snapshot or self.restored_vinegar == (snapshot, receipt[0])),
+                       'unconfirmed_drink')
+            if not confirmed:
                 return None
         elif not ranked.get('instance') or not any(
                 a.card_instance_id == ranked['instance'] and a.source_slot == ranked['slot']
@@ -624,6 +625,13 @@ class Chinai77Battle:
         confirmed = getattr(self.session, 'confirmed_drink', None)
         return bool(self.progress.get('retrieval') or (
             confirmed and self.session.rules.drink_forms.get(confirmed[1].drink_id) == 'pdrink_01-3-012'))
+
+    def _solver(self):
+        if self.exam_provider is not None:
+            return self.exam_provider
+        if self._worker is None:
+            self._worker = (self._worker_factory or _Worker)(self.root, self.python)
+        return self._worker
 
     def select_cards(self, menu):
         """Resolve a separate target prompt, not an alternative to a failed primary action."""
@@ -706,12 +714,35 @@ class Chinai77Battle:
             return action
         return None
 
+    def _search(self, observation, bound, info):
+        if 'exam' in observation:
+            observation['planning'] = dict(resources=self.resources, parts=self.progress.get('parts'),
+                                           used=self.progress.get('used', 0))
+        reply = self._solver().search(observation)
+        proposal = _proposal(self.session, bound, reply['action'])
+        worlds, expansions = reply['worlds'], reply['expansions']
+        if 'evaluation' in reply:
+            info['evaluation'] = reply['evaluation']
+            self.progress['used'] = self.progress.get('used', 0) + reply['evaluation'].get('extra_expansions', 0)
+        package_drink = self.exam_provider is not None and proposal.kind is ActionKind.USE_DRINK
+        if reply.get('targets') or package_drink:
+            self.progress['retrieval'] = dict(drink=proposal.drink_id, slot=proposal.source_slot,
+                                               instance=proposal.card_instance_id, targets=reply.get('targets', []))
+            if package_drink:
+                self.progress['retrieval']['snapshot'] = info['snapshot']
+            if self.persist:
+                self.persist()
+        info.update(source='gkms91' if self.exam_provider is not None else 'gkms77',
+                    reason='search', worlds=worlds, expansions=expansions)
+        return proposal
+
     def choose(self, request, legal):
         started = time.perf_counter()
         session = self.session
         scope = ('known_composition' if session.unread_formation_cards == 0
                  and request.state.deck.knowledge == DeckKnowledge.KNOWN_COMPOSITION else 'visible_only')
-        info = dict(event='chinai77_battle', source='host', scope=scope, turn=request.state.turn,
+        engine = 'solver91' if self.exam_provider is not None else self.plan.engine
+        info = dict(event='chinai77_battle', source='host', engine=engine, scope=scope, turn=request.state.turn,
                     customization='unverified')
         action = None
         try:
@@ -733,7 +764,7 @@ class Chinai77Battle:
                 # A display-only grade correction cannot identify which
                 # support fired. Do not invent a current-turn reroll.
                 observation['turn_used_supports'] = None
-                info.update(rates='unchecked', engine='solver91')
+                info['rates'] = 'unchecked'
                 _check(self.screen_percent is not None, 'unchecked_rates')
                 _check(list(self.screen_percent) == [value // 10 for value in observation['exam']['permil']],
                        'screen_rate_mismatch')
@@ -742,32 +773,13 @@ class Chinai77Battle:
                 observation = _position(session, request, bound)
             confirmed = getattr(getattr(session, 'rules', None), 'chinai77_deck', None)
             info['customization'], info['customized_cards'] = _bind_customizations(observation, confirmed)
-            if self.hybrid and (self.progress.get('phase') == 'search' or observation.get('exam_plays')
-                                or request.state.turn > 1):
-                self.progress['phase'] = 'search'
-            elif self.opening is not None:
-                if self.v3:
-                    info['snapshot'] = request.snapshot_id
-                action = self._try_opening(observation, bound, info)
-                if self.strict and not self.hybrid and action is None:
-                    raise _Unavailable(info['opening'])
+            if self.v3 or self.exam_provider is not None:
+                info['snapshot'] = request.snapshot_id
+            action = self.plan.propose(self.progress, turn=request.state.turn, plays=observation.get('exam_plays'),
+                                       opening=lambda: self._try_opening(observation, bound, info),
+                                       search=lambda: self._search(observation, bound, info))
             if action is None:
-                if 'exam' in observation:
-                    observation['planning'] = dict(resources=self.resources, parts=self.progress.get('parts'),
-                                                   used=self.progress.get('used', 0))
-                reply = self._solver().search(observation)
-                proposal = _proposal(session, bound, reply['action'])
-                info.update(source='gkms91' if self.exam_provider is not None else 'gkms77',
-                            reason='search', worlds=reply['worlds'], expansions=reply['expansions'])
-                if 'evaluation' in reply:
-                    info['evaluation'] = reply['evaluation']
-                    self.progress['used'] = self.progress.get('used', 0) + reply['evaluation'].get('extra_expansions', 0)
-                if reply.get('targets'):
-                    self.progress['retrieval'] = dict(drink=proposal.drink_id, slot=proposal.source_slot,
-                                                       instance=proposal.card_instance_id, targets=reply['targets'])
-                    if self.persist:
-                        self.persist()
-                action = proposal
+                raise _Unavailable(info['opening'])
         except _Unavailable as error:
             info.update(reason=str(error))
             if info['reason'].startswith('customization_'):
@@ -780,8 +792,7 @@ class Chinai77Battle:
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError):
             info.update(reason='invalid_position')
         if self.strict and action is None:
-            engine = 'hybrid' if self.hybrid else 'v2' if self.opening is not None else 'solver'
-            info.update(source='blocked', engine='solver91' if self.exam_provider is not None else 'v3' if self.v3 else engine)
+            info['source'] = 'blocked'
         info.update(elapsed_ms=round(1000 * (time.perf_counter() - started), 2))
         self.last_report = info
         if self.report is not None:

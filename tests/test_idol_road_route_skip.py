@@ -90,6 +90,43 @@ def test_unreadable_frames_break_the_unchanged_interval(route):
     assert b.taps() == ["tower-route-skip"]
 
 
+def test_animated_status_column_and_late_numeric_reads_do_not_cancel_skip(route):
+    driver, b = route
+    # Effects can still be fading in after a copy. New, consistent readings
+    # do not constitute a payout while the turn and actionable HUD are intact.
+    def effects(slot, *values):
+        return replace(b.before, observation=replace(b.before.observation, statuses=values, status_slots=(slot,)))
+
+    one = effects("unread", ("motivation", 0))
+    two = effects("resolved", ("review_score_percent", 25), ("good_impression_turns", 0))
+    b.batches = [[(.1, None), (.3, one), (3., two), (7., one), (8.4, two), (10., b.after), (10.3, b.after)]]
+    feedback(driver)
+    assert b.taps() == ["tower-route-skip", "tower-route-skip-retry"]
+
+
+def test_effect_art_alone_does_not_extend_feedback_and_timeout_records_why(route):
+    driver, b = route
+    dim = replace(b.before, observation=replace(b.before.observation, status_slots=("faint",)))
+    b.batches = [[(.2, dim), (8.4, dim), (32., dim)]]
+    with pytest.raises(ValueError, match="不符"):
+        feedback(driver)
+    assert b.durations == [32]
+    assert b.log.call_args.args[0]["reason"] == "retried"
+
+
+def test_contradictory_known_bonus_disarms_even_if_raw_icons_are_unchanged():
+    b = Replay()
+    b.before = replace(b.before, observation=replace(b.before.observation, statuses=(("concentration", 4),)))
+    driver = playback.Playback(b, Engine(), Mock(), Mock())
+    driver.dispatch(b.state, Move(("end",)), (), b.before)
+    changed = replace(b.before, observation=replace(b.before.observation, statuses=(("concentration", 5),)))
+    b.batches = [[(.2, changed), (10., b.before), (20., b.before), (32., b.before)]]
+    with pytest.raises(ValueError, match="不符"):
+        feedback(driver)
+    assert b.taps() == ["tower-route-skip"]
+    assert b.log.call_args.args[0]["reason"] == "concentration"
+
+
 def test_no_third_tap_or_implicit_retry_in_a_new_wait(route):
     driver, b = route
     b.batches = [[(.2, b.before), (8.4, b.before), (18., b.before), (32., b.before)],

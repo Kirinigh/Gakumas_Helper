@@ -5,10 +5,10 @@ when that reader returns actual feedback, including any secondary selection.
 """
 
 import time
-from enum import Enum, auto
-from itertools import count
 from dataclasses import dataclass
 from collections.abc import Callable
+
+from agent.live_decision.live_core.session import ExamCycle, ExamOutcome, run_exam_session
 
 from .hif_card_retry import wait_for_target_select
 from .high_score.contracts import ActionKind, BattleStep
@@ -49,36 +49,6 @@ class ExamRecovery:
         click((360, 330))
         self.last_animation = now
         return True
-
-
-class ExamOutcome(Enum):
-    PROGRESS = auto()
-    REOBSERVE = auto()
-    RESULT = auto()
-
-
-@dataclass(frozen=True)
-class ExamCycle:
-    outcome: ExamOutcome
-    evidence: object
-
-
-def run_exam_session(*, execute, observe, commit, recover, limit=None, expired=None, on_limit=None):
-    """Schedule one live exam, committing only actual progress or a displayed result."""
-    for index in count(1) if limit is None else range(1, limit + 1):
-        cycle = observe(execute(index))
-        if cycle.outcome is ExamOutcome.REOBSERVE:
-            if recover(cycle.evidence):
-                continue
-            return None
-        result = commit(cycle.evidence)
-        if cycle.outcome is ExamOutcome.RESULT:
-            return result
-        if expired is not None and expired():
-            return None
-    if on_limit is not None:
-        on_limit()
-    return None
 
 
 @dataclass(frozen=True)

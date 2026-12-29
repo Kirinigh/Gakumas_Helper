@@ -9,6 +9,8 @@ import time
 import cv2
 import numpy as np
 
+from .live_core.receipts import checked_job
+
 
 def low_move_layout(image):
     if getattr(image, 'shape', None) != (1280, 720, 3):
@@ -78,7 +80,17 @@ def scan_move_viewports(context, initial, count, *, capture, identify_frame, jou
     """Yield each newly visible slot. A resume continues from its recorded pixel offset."""
     history = list(previous)
     image = initial
-    offset = history[-1].get('offset_after') if history else 0
+    offset = 0
+    for entry in history:
+        if not entry:
+            continue
+        # A completed swipe with a covered after-frame can be re-located.
+        # An unknown dispatch cannot safely be followed by another swipe.
+        if entry.get('state') == 'dispatch_pending':
+            raise ValueError('HIF move-list swipe is unconfirmed')
+        if entry.get('state') == 'dispatched' or 'job' in entry:
+            checked_job(entry.get('job'), error='HIF move-list swipe is unconfirmed')
+        offset = entry.get('offset_after')
     scanned = set()
     if not _move_control(context, initial):
         raise ValueError('HIF move list is not visible')
@@ -99,8 +111,8 @@ def scan_move_viewports(context, initial, count, *, capture, identify_frame, jou
         history.append(receipt)
         journal('pending_ui_captured', {'choice_scrolls': history})
         job = controller.post_swipe(360, start, 360, end, 1000).wait()
-        if not job.succeeded:
-            raise ValueError('HIF move-list swipe did not complete')
+        receipt.update(state='dispatched', job=checked_job(job, error='HIF move-list swipe did not complete'))
+        journal('pending_ui_captured', {'choice_scrolls': history})
         before, last = image, None
         deadline = time.monotonic() + 2.
         while last is None or time.monotonic() < deadline:
@@ -109,6 +121,10 @@ def scan_move_viewports(context, initial, count, *, capture, identify_frame, jou
             if last is not None and _still(last, image):
                 break
             last = image
+        # A communication dialog can cover the viewport after the swipe.
+        # Preserve its real job and unknown offset until the list is visible again.
+        if not _move_control(context, image):
+            raise ValueError('HIF move list is not visible')
         delta = measured_move_shift(before, image, direction)
         if direction < 0 and _still(before, image):
             offset = 0

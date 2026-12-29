@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from agent.live_decision import idol_road_formation as formation
+from agent.production.vision import items
 from agent.live_decision.idol_road_formation import (
     FormationThumbnailMatcher,
     find_idol_card,
@@ -233,10 +234,10 @@ def test_formation_memory_library_adds_only_missing_local_references(monkeypatch
     shared = SimpleNamespace(keys=['shared'], templates=np.zeros((1, num_pixels), dtype=np.float32),
                              masks=np.ones((1, num_pixels), dtype=np.float32), counts=np.array([num_pixels]),
                              names={'shared': 'Shared art'})
-    icon_library = Mock(side_effect=lambda **fields: SimpleNamespace(**fields))
-    icon_library.load.return_value = shared
-    upstream = SimpleNamespace(IconLibrary=icon_library, MIN_SCORE=.5, MIN_MARGIN=.15, _highpass=lambda image: image)
-    monkeypatch.setattr(formation, 'hiro_module', lambda _: upstream)
+    monkeypatch.setattr(items.IconLibrary, 'load', Mock(return_value=shared))
+    monkeypatch.setattr(items, 'MIN_SCORE', .5)
+    monkeypatch.setattr(items, 'MIN_MARGIN', .15)
+    monkeypatch.setattr(items, '_highpass', lambda image: image)
     monkeypatch.setattr(formation, 'hiro_route_file', lambda path: tmp_path / path)
     directory = tmp_path / 'official-art'
     directory.mkdir()

@@ -94,8 +94,9 @@ def checked_setup(document):
     stage = source.validate(document)
     # Keep the shared catalog's weight rounding and star-condition parser. No
     # exam state is constructed here. The worker handles all draws and effects.
-    from hiro.search.tower import objective
     from gakumas_exam.newgame import turn_counts
+
+    from agent.production.search.tower import objective
 
     master = source.master
     rules = document["exam"]

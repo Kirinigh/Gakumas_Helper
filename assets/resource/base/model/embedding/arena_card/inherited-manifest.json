@@ -1,6 +1,6 @@
 {
   "build": {
-    "base_dataset_manifest_sha256": "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
+    "base_dataset_manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4",
     "base_dataset_lineage_manifest_sha256s": [
       "98418ECC67AF1DA574766C5CB060AEECDB9692A798CCC453A733D9061492BBF1",
       "06148F80D44FCEA0F053047AB546E6CCBDB51BD1809D2C1A8B8ADAA4291F0667",
@@ -21,13 +21,14 @@
       "72762BF61E609526C71CA7C012F53B7312E57582F0443D3F1E14A4B4C3D329DC",
       "FAF06670AE7EE19444B5C0DE9CC9342DF08020B36288F8ACCB3375463B4A0397",
       "D8D3EA5D2F371499C15721D1FD8E921117F81D8236A326BBAFFD7A2A5573E172",
-      "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1"
+      "2CC9E6666975AD0DEFE15053E6AFB18A65B43613E30AAA8453C5D9A2F7096EA1",
+      "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4"
     ],
     "tool_contract": "task095-arena-full-ui-union-v1",
     "mode": "GALLERY_ONLY",
-    "base_manifest_sha256": "8FDA07FA98BB876865454C15989CE97515F8C8E4C0CEAA5112F5271233751736",
-    "base_gallery_sha256": "3FD36791FA53DCA93F39783E90E4CB06DB01815DCE669DBC2F81759F90861C0D",
-    "preserved_rows": 4389,
+    "base_manifest_sha256": "D7A4340083FA1C22206AF03C39436DB447B8F5D983D3B5713904F6BD0632FF5A",
+    "base_gallery_sha256": "57F3AE1404B425D2E17B1FCF51D671CA957F9EFBB422465CA00CA8CF2EDD71D6",
+    "preserved_rows": 4397,
     "appended_rows": 4176,
     "frozen_gallery_sha256": "674B3B995926EC36D3743E41E544ADF0DF52A9A3EC99CBDC1126DE3BB0B65FF9",
     "reference_manifest_sha256s": [
@@ -42,14 +43,14 @@
   },
   "component": "arena_custom_card_embedding",
   "gallery": {
-    "bytes": 10771744,
-    "class_table_bytes": 154303,
+    "bytes": 10785973,
+    "class_table_bytes": 154383,
     "class_table_path": "arena_card_embedding_classes.json",
-    "class_table_sha256": "DFEE36F0917E74516F939124984FB64F950911E22608C4BCF20BF59522731B92",
+    "class_table_sha256": "C10F3826B4D21B6E24DC9FFF5B0016AF869CC2A0CB401639F00EE018E8D63FE4",
     "distance": "cosine_similarity",
     "embedding_dim": 128,
     "path": "arena_card_embedding_gallery.npz",
-    "sha256": "1A3B43E6871B843BD3D94F8A5E6C3D286D8FB9243918F8730E50665619406E3A"
+    "sha256": "869695A9E5A6EBEAD54FA3238362EF4A296404AA41315F018CD7A3122BE3550C"
   },
   "model": {
     "bytes": 441780,
@@ -72,8 +73,8 @@
   },
   "schema_version": 1,
   "source": {
-    "business_card_id_count": 943,
-    "business_card_id_set_sha256": "E4F87E6A65247DC134052AECFE6175A6CBF4B486C997675F65DC8CA944025C1B",
+    "business_card_id_count": 951,
+    "business_card_id_set_sha256": "8CF04BA5F1C6DB7FD49ABB3100D65A9E5987209D5C103D0AB739317C32AC0780",
     "business_card_ids": [
       1,
       2,
@@ -1016,22 +1017,36 @@
       939,
       940,
       941,
+      946,
+      947,
+      948,
+      949,
       950,
-      951
+      951,
+      952,
+      953,
+      954,
+      955
     ],
-    "dataset_id": "task095-skill-card-extension-pc-705100-0112-950-951-20261226",
+    "dataset_id": "task095-skill-card-extension-pc-705100-0112-946-949-952-955-20261227",
     "dataset_manifest_mode": "EXTENSION",
-    "dataset_manifest_sha256": "0FCDCC93363ED43AE55981EC3109E8B81C813E7FBE9DF3AAF3D2D879142F61A4",
-    "dataset_revision": "pc-705100-0112-950-951-20261226",
-    "extension_business_card_id_count": 2,
+    "dataset_manifest_sha256": "D42512DE854DB193C33133310AA998896F94601248C3E8076F0473C65363B975",
+    "dataset_revision": "pc-705100-0112-946-949-952-955-20261227",
+    "extension_business_card_id_count": 8,
     "extension_business_card_ids": [
-      950,
-      951
+      946,
+      947,
+      948,
+      949,
+      952,
+      953,
+      954,
+      955
     ],
-    "image_class_count": 8565,
+    "image_class_count": 8573,
     "source_domain": "OFFICIAL_RAW_CARD_ART_WITH_FROZEN_FULL_UI_REFERENCES",
     "training_target": "encoder unchanged; gallery reference augmentation only",
-    "visual_identity_count": 484
+    "visual_identity_count": 488
   },
   "validation": {
     "state": "USER_AUTHORIZED_ENABLE_VALIDATION_PENDING",

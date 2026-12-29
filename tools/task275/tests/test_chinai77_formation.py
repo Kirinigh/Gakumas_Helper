@@ -71,7 +71,7 @@ def test_reference_cards_become_real_picker_keys_and_grants(tracker):
 
 
 def test_hiro_sibling_check_ignores_only_the_duplicate_hif_badge():
-    from agent.route.chinai77_formation import match_memory_banners
+    from agent.production.produce.formation_writer import match_memory_banners
 
     writer = hiro_module('produce.formation_writer')
     original = writer._abilities_text
@@ -83,14 +83,16 @@ def test_hiro_sibling_check_ignores_only_the_duplicate_hif_badge():
 
     cached = key('H.I.F5H.I.F専用重複発動不可', '2.8')
     live = key('H.I.FaH.I.F専用重複発動不可', '2.8')
+    split = key('H.I.F試験ごとに、以降2回までH.I.F専用重複発動不可', '2.8')
+    baseline = original(split)
     assert writer._numbers(original(cached)) != writer._numbers(original(live))
     with match_memory_banners():
         assert writer._abilities_text(cached) == writer._abilities_text(live)
         other = key('H.I.FaH.I.F専用重複発動不可', '2.1')
         assert writer._numbers(writer._abilities_text(live)) != writer._numbers(writer._abilities_text(other))
-        split = key('H.I.F試験ごとに、以降2回までH.I.F専用重複発動不可', '2.8')
-        assert writer._abilities_text(split) == original(split)
+        assert writer._abilities_text(split) == baseline
     assert writer._abilities_text is original
+    assert writer._numbers(original(cached)) != writer._numbers(original(live))
 
 
 def test_two_pending_memory_branches_are_identified_from_same_card_effects(tracker):
@@ -168,20 +170,23 @@ def test_low_margin_memory_requires_its_own_verified_write_and_same_icon():
 
 
 def test_existing_picker_two_images_supply_badge_and_banner_without_extra_reads(monkeypatch):
+    from agent.production.produce import memory_picker
+
     calls = []
-    class Picker:
+
+    class Picker(memory_picker.Picker):
         def to_page(self, page, **kw):
             calls.append(page)
             return np.zeros((1280, 720, 3), np.uint8), [('x', 1., [0, 1, 2, 3])]
-        def read_selected(self):
-            self.to_page(2)
-            self.to_page(1, img=None)
-            return _entry('p_card-01-act-2_001', '', None, 0)
+
     vision = hiro_module('vision.memory')
+    monkeypatch.setattr(memory_picker, '_parse_detail', lambda *_: _entry('p_card-01-act-2_001', '', None, 0))
     monkeypatch.setattr(vision, '_customized', lambda im: True)
     monkeypatch.setattr(vision, 'read_ability_page', lambda im, boxes: dict(ability='text', ability_truncated=True))
     advisor = NS(formation={})
-    picker = observe_picker(Picker(), advisor)
+    picker = observe_picker(Picker(lambda: pytest.fail('extra read'), None, None), advisor)
+    picker._page = 2
+    monkeypatch.setattr(picker, 'ensure_open', lambda **_: None)
     original = picker.to_page
     result = picker.read_selected()
     assert calls == [2, 1] and picker.to_page == original
@@ -215,19 +220,19 @@ def test_account_slices_reuse_hif_details_only_in_active_profile(monkeypatch, tm
     pickers = hiro_module('produce.memory_picker')
     seen = []
     ctrl = NS(clock=lambda: 0, sleep=lambda _: None, shoot=None, click=None, ocr=lambda _: [])
-    store = NS(unlocks=dict, latest=lambda _: (None, []))
+    store = NS(unlocks=dict, latest=lambda _: (None, []), import_inventory=lambda *a, **kw: {})
     monkeypatch.setattr(chinai77, 'current_campaign', lambda: NS(formation={}))
     monkeypatch.setattr(hiro_module('produce.formation_menu'), 'open_picker', lambda *a, **kw: {})
     monkeypatch.setattr(hiro_module('runtime.nav'), 'goto_home', lambda rt: None)
-    monkeypatch.setattr(hiro_module('cli.cmd_info'), 'import_inventory', lambda *a, **kw: {})
     monkeypatch.setattr(scanner, 'split_locked', lambda keys, _: (keys, []))
     monkeypatch.setattr(scanner, 'scan_context', lambda *a: {'empty': True})
     monkeypatch.setattr(scanner, 'make_reopen', lambda *a, **kw: None)
-    monkeypatch.setattr(pickers.Picker, 'to_page', lambda self, page: (None, []))
+    monkeypatch.setattr(pickers.Picker, 'to_page', lambda self, page, **kw: (None, []))
+    monkeypatch.setattr(pickers.Picker, 'ensure_open', lambda self, **kw: None)
     monkeypatch.setattr(hiro_module('vision.memory'), '_customized', lambda _: True)
+    monkeypatch.setattr(hiro_module('vision.memory'), 'read_ability_page', lambda *_: dict(ability=None))
 
-    def read(self):
-        self.to_page(1)
+    def read(*_):
         item = _entry('p_card-01-act-2_001', '', None, 0)
         del item['customized']
         return item
@@ -236,12 +241,27 @@ def test_account_slices_reuse_hif_details_only_in_active_profile(monkeypatch, tm
         seen.append(picker.read_selected())
         return dict(complete=True, slices=[dict(key=keys[0], complete=True)])
 
-    monkeypatch.setattr(pickers.Picker, 'read_selected', read)
+    monkeypatch.setattr(pickers, '_parse_detail', read)
     monkeypatch.setattr(scanner, 'scan_slices', scan)
     result = hiro_inventory_memories._scan(ctrl, ctrl, store, tmp_path, ['logic'], incremental=True,
                                           budget=None, memory_slot=(mode, 2))
     assert result['complete']
     assert [s.get('customized') for s in seen] == [True if mode == 'hif' else None]
+
+
+def _formation_reads(monkeypatch, screens, icons, team, seen):
+    """Inject below the page readers to keep the session's observation hooks active."""
+    tiles = dict(zip([*screens.STEP2_TILES, screens.STEP2_RENTAL], team, strict=True))
+
+    def labels(img, boxes):
+        rows = [('サポート選択', (0, 0, 100, 40))]
+        if img is None:
+            rows.append(('レンタルのみ', (470, 880, 510, 915)))
+        return rows
+
+    monkeypatch.setattr(screens, '_texts', labels)
+    monkeypatch.setattr(screens, 'read_tile', lambda img, x, y: tiles[x, y])
+    monkeypatch.setattr(icons, '_read_slot', lambda img, box, expect: seen[icons.STEP3_ICONS.index(box)])
 
 
 @pytest.mark.parametrize('advance', [None, False, True])
@@ -254,7 +274,8 @@ def test_observed_support_and_rental_precede_planner_estimate(monkeypatch, advan
     own = [dict(support_card_id=f's{i}', level=45) for i in range(5)]
     opening = hiro_module('runtime.opening')
     actual = dict(view='step2', slots=own, rental=dict(tile=dict(support_card_id='actual', level=60)))
-    monkeypatch.setattr(screens, 'read_support_formation', lambda img: actual if img == 'final' else dict(view='step2', slots=own))
+    seen = [dict(known=True, card='men-1_025'), *[dict(empty=True) for _ in range(3)]]
+    _formation_reads(monkeypatch, screens, icons, [*own, actual['rental']['tile']], seen)
     sent = []
 
     def tapped(rt, frame, indicator, match, step):
@@ -262,10 +283,11 @@ def test_observed_support_and_rental_precede_planner_estimate(monkeypatch, advan
         return advance
 
     monkeypatch.setattr(opening, '_tap_next_once', tapped)
-    monkeypatch.setattr(steps, 'check_support', lambda img: screens.read_support_formation(img))
     monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda img: [NS(text='親愛度37')])
-    monkeypatch.setattr(rental, '_tap_and_decide', lambda row, ctrl: True)
-    monkeypatch.setattr(icons, 'read_step3_icons', lambda img: [dict(known=True, card='men-1_025')])
+    clicks = []
+    monkeypatch.setattr(rental, 'device', NS(click=lambda *xy: clicks.append(xy) or len(clicks)))
+    monkeypatch.setattr(rental, '_sleep', lambda _: None)
+    monkeypatch.setattr(rental, '_list_still_open', lambda: False)
     tracker = NS(bind_formation=reads.append, visible_account=ChinaiState.visible_account,
                  update=lambda **data: reads.append(data))
     inventory = [dict(card=dict(card_id='p_card-01-men-1_025', upgrade=1), abilities=[], timing='start')]
@@ -274,11 +296,12 @@ def test_observed_support_and_rental_precede_planner_estimate(monkeypatch, advan
     plan = dict(memory=dict(cards=['p_card-01-men-1_025']), support=dict(
         rental=dict(support_card_id='guess', level=60), rental_estimated=True))
     with watch_formation(advisor, plan):
-        steps.check_support(None)
+        steps.check_support(None, plan)
         candidate = dict(support_card_id='observed', level=51) if not advance else dict(level=60)
-        assert rental._tap_and_decide(dict(card=candidate), {})
+        assert rental._tap_and_decide(dict(card=candidate, center=(360, 632)), {})
+        assert clicks == [(360, 632), (497, 1157)]
         if advance is not None:
-            assert opening._tap_next_once(None, NS(img='final'), 'indicator', None, 2) is advance
+            assert opening._handlers.get().next_once(None, NS(img='final'), 'indicator', None, 2) is advance
             assert sent == [('final', 2)]
         icons.read_step3_icons(None)
     assert opening._tap_next_once is tapped
@@ -368,12 +391,10 @@ def test_issued_preserves_physical_slots_actual_rental_and_deduplicates_only_enc
     team = [dict(support_card_id='s_card-' + key, level=50, limit_rank=4)
             for key in ['3-0070', '3-0069', '3-0030', '2-0007', '3-0097', '3-0077']]
     monkeypatch.setattr(step, '_tap_next_once', lambda *a: True)
-    monkeypatch.setattr(screens, 'read_support_formation',
-                        lambda *_: dict(view='step2', slots=team[:5], rental=dict(tile=team[-1])))
-    monkeypatch.setattr(icons, 'read_step3_icons', lambda *a, **kw: seen)
+    _formation_reads(monkeypatch, screens, icons, team, seen)
     with watch_formation(advisor, plan):
         for n in [2, 3]:
-            step._tap_next_once(None, NS(img='verified'), None, None, n)
+            step._advance_formation(None, NS(img='verified'), object(), n)
         advisor.verify_formation()
         form, = checked
         assert form['supports'][-1] == dict(id='s_card-3-0077', level=50, limit_rank=4, rental=True)
@@ -386,6 +407,7 @@ def test_issued_preserves_physical_slots_actual_rental_and_deduplicates_only_enc
             entries.append(entries[1])
         else:
             seen[0]['known'] = False
+            icons.read_step3_icons('verified')
         with pytest.raises(ChinaiAcceptanceError, match='编成核对'):
             advisor.verify_formation()
     assert 'verify' not in advisor.formation

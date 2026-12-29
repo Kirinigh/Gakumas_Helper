@@ -45,6 +45,7 @@ class Replay:
 
     def __init__(self, ui, bank, icons):
         self.ui, self.bank, self.icons = ui, bank, icons
+        self.team = TEAM
         self.sequence, self.time, self.number = 0, 0., 10
         self.step, self.slot, self.page, self.entered = 2, None, None, 0
         self.inputs, self.events = [], []
@@ -121,7 +122,7 @@ class Replay:
         self.stamp(image, 'Step3.ButtonNext')
         if self.step == 2:
             self.stamp(image, 'TextStepIndicator2')
-            for sid, (x, y) in zip(TEAM, (*self.screens.STEP2_TILES, self.screens.STEP2_RENTAL)):
+            for sid, (x, y) in zip(self.team, (*self.screens.STEP2_TILES, self.screens.STEP2_RENTAL)):
                 image[y:y+58, x:x+211] = cv2.cvtColor(cv2.resize(self.bank[sid], (211, 58)), cv2.COLOR_GRAY2BGR)
                 image[y+75:y+105, x:x+170] = 32
                 for k in range(4):
@@ -195,7 +196,7 @@ class TestHifMemoryReplay(unittest.TestCase):
         icon = hiro_module('vision.memory_icons')
         stock = hiro_module('vision.prebuilt_card_art')
         cls.archive = assets / 'card-index-v1/rendered-memory.npz'
-        assert stock._matches(stock._manifest(), stock.RENDER)
+        assert stock.bound_archive(stock._manifest(), stock.RENDER) == cls.archive
         index = json.loads((assets / 'support/index.json').read_bytes())
         with np.load(assets / 'support/support_features.npz', allow_pickle=False) as data:
             keys, rows = data['keys'].tolist(), data['hiro']
@@ -219,6 +220,15 @@ class TestHifMemoryReplay(unittest.TestCase):
                             growth_panel={PANEL + '04': 5, PANEL + '06': 0})
 
     def test_support_to_memory_and_preflight_before_any_start(self):
+        self._check_saved_roster('fixed', TEAM)
+
+    def test_automatic_rental_keeps_the_observed_sixth_slot(self):
+        self._check_saved_roster('auto', TEAM)
+
+    def test_manual_rental_uses_the_new_sixth_slot_without_any_extra_tap(self):
+        self._check_saved_roster('manual', (*TEAM[:5], 's_card-3-0055'))
+
+    def _check_saved_roster(self, mode, expected_team):
         confirmed = []
 
         def confirm(form):
@@ -227,15 +237,26 @@ class TestHifMemoryReplay(unittest.TestCase):
         def fail(area, reason):
             self.fail(f'{area} {reason}')
 
-        cards = hif_rental._catalog(self.tracker.db, self.tracker.idol_id, hif_rental._HIF11)
-        request = hif_rental.RentalRequest('fixed', TEAM[-1], 60, cards)
-        advisor = NS(formation=dict(preselect_set=14, rental_request=(request, 9)), package_mode=True,
+        options = dict(mode=mode, support_id=TEAM[-1], min_level='60')
+        context = NS(get_node_data=lambda key: dict(attach=options) if key == 'ProduceHifRentalSettings' else {})
+        request = hif_rental.rental_request(context, self.tracker.db, self.tracker.idol_id, NS(menu_model=hif_rental._HIF11))
+        advisor = NS(formation=dict(preselect_set=14), package_mode=True,
                      idol=self.tracker.idol_id, tracker=self.tracker, policy=NS(confirm_formation=confirm),
                      save=lambda **_: None, issue=fail, blocked=fail)
+        if request is not None:
+            advisor.formation['rental_request'] = (request, 9)
         opening = hiro_module('runtime.opening')
+        prior = opening._handlers.get()
         with ExitStack() as scope:
             ui = scope.enter_context(hiro_ui_templates())
             rt = Replay(ui, self.bank, self.icons)
+            if mode == 'manual':
+                def player_choice(event):
+                    rt.events.append(event)
+                    if event.get('event') == 'hif_rental' and event.get('state') == 'waiting':
+                        rt.team = expected_team
+
+                rt.log = player_choice
             if self.support_features is not None:
                 # The optional development environment uses a different OpenCV.
                 # Supply the two fixture indexes, keeping recognition and the
@@ -244,7 +265,7 @@ class TestHifMemoryReplay(unittest.TestCase):
                 cache = hiro_module('vision.memory_icons')._render_index
                 cache.cache_clear()
                 scope.callback(cache.cache_clear)
-                scope.enter_context(patch.object(hiro_module('vision.card_icon_render'), 'ensure', lambda _: self.archive))
+                scope.enter_context(patch.object(hiro_module('vision.prebuilt_card_art'), 'render_archive', lambda: self.archive))
             ocr = hiro_module('vision.ocr')
             scope.enter_context(patch.object(ocr, 'ocr_boxes', rt.ocr))
             scope.enter_context(patch.object(ocr, 'ocr', lambda *_a, **_kw: [('60', .99)]))
@@ -260,13 +281,18 @@ class TestHifMemoryReplay(unittest.TestCase):
             self.assertEqual(rt.step, 4)
             self.assertFalse(confirmed)
             advisor.formation['verify']()
+        self.assertIs(opening._handlers.get(), prior)
+        self.assertNotIn('verify', advisor.formation)
         self.assertEqual(rt.inputs, [(14, 832), BUTTON, (702, 832), (702, 832),
                                      *[p for i, slot in enumerate(rt.slots)
                                        for p in (slot, self.picker.PAGE_PREV if i % 2 else self.picker.PAGE_NEXT, CANCEL)], BUTTON])
         (form, receipt), = confirmed
-        self.assertTrue(any(event.get('event') == 'hif_rental' and event.get('state') == 'verified'
-                            and event.get('support_id') == TEAM[-1] for event in rt.events))
-        self.assertEqual([item['id'] for item in form['supports']], list(TEAM))
+        state = 'observed' if mode == 'auto' else 'verified'
+        self.assertEqual([(event['mode'], event['support_id']) for event in rt.events
+                          if event.get('event') == 'hif_rental' and event.get('state') == state],
+                         [(mode, expected_team[-1])])
+        self.assertEqual([item['id'] for item in form['supports']], list(expected_team))
+        self.assertEqual([item['rental'] for item in form['supports']], [False] * 5 + [True])
         self.assertEqual([item['produce_card']['id'] for item in form['memories']], self.gifts)
         self.assertEqual([item['produce_card_phase_type'] for item in form['memories']], [1, 2, 1, 2])
         self.assertEqual([len(item['abilities']) for item in form['memories']], [4, 3, 3, 3])
@@ -277,14 +303,14 @@ class TestHifMemoryReplay(unittest.TestCase):
     def test_custom_badge_overlaps_original_mask_without_overriding_other_art(self):
         icons = hiro_module('vision.memory_icons')
         parser = hiro_module('vision.memory')
-        renderer = hiro_module('vision.card_icon_render')
+        stock = hiro_module('vision.prebuilt_card_art')
         with np.load(self.archive, allow_pickle=False) as data:
             originals = [img for img, key in zip(data['imgs'], data['names'], strict=True)
                          if icons.card_key(str(key)) == 'men-2_011']
         self.assertTrue(originals)
         icons._render_index.cache_clear()
         self.addCleanup(icons._render_index.cache_clear)
-        with patch.object(renderer, 'ensure', lambda _: self.archive):
+        with patch.object(stock, 'render_archive', lambda: self.archive):
             crop = cv2.resize(originals[-1], (148, 148))
             crop[96:118, 55:101] = (0, 204, 0)
             page = np.zeros((1280, 720, 3), np.uint8)

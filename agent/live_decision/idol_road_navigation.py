@@ -12,6 +12,8 @@ import cv2
 import numpy as np
 
 from .exam_hud import battle_dialog_header
+from .live_core.tower import TowerRun, record_result, is_result_overlay
+from .live_core.tower_vision import overview_stars
 
 
 @dataclass(frozen=True)
@@ -19,6 +21,7 @@ class FloorOverview:
     number: int
     stars: int
     challenge: tuple[int, int] | None
+    total_layers: int | None = None
 
 
 def read_floor_overview(image, rows, challenge_box, *, idol=None):
@@ -38,11 +41,7 @@ def read_floor_overview(image, rows, challenge_box, *, idol=None):
     if number == 0:
         return None
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    stars = 0
-    for x in (382, 462, 540):
-        hue, saturation, value = hsv[765:825, x - 30:x + 30].transpose(2, 0, 1)
-        pink = ((hue >= 150) | (hue <= 8)) & (saturation >= 90) & (value >= 150)
-        stars += int(pink.mean() >= .2)
+    stars = overview_stars(hsv)
 
     challenge = None
     if challenge_box is not None:
@@ -52,7 +51,12 @@ def read_floor_overview(image, rows, challenge_box, *, idol=None):
         orange = (hue >= 5) & (hue <= 22) & (saturation >= 150)
         if orange.mean() >= .55:
             challenge = (x, y)
-    return FloorOverview(number, stars, challenge)
+    # The left star counter shows the overall total (e.g. /81), above the
+    # separate achievement counter. It bounds navigation, not unlock status.
+    limits = {int(match[1]) // 3 for text, x, y in labels if 90 <= x <= 205 and 390 <= y <= 480
+              and (match := re.fullmatch(r'\d*[/／](\d+)', text)) and int(match[1]) % 3 == 0
+              and int(match[1]) >= number * 3}
+    return FloorOverview(number, stars, challenge, limits.pop() if len(limits) == 1 else None)
 
 
 def tower_entry_header(image):
@@ -103,13 +107,17 @@ def tower_resume_button(image, ocr):
 
 
 def tower_date_button(image, ocr, *, header=battle_dialog_header):
-    from .hiro_runtime import hiro_module
+    from agent.production.vision import textnorm as vision_textnorm
+
 
     if header(image) is None:
         return None
-    boxes = [(row.text, row.score, (x, y, x + w, y + h))
-             for row in ocr(image) for x, y, w, h in (row.box,)]
-    return hiro_module('loop.date_change').date_change_button(boxes)
+    rows = [(''.join(row.text.split()), row.box) for row in ocr(image)]
+    if not any(word in text for text, _ in rows for word in ('日付変更', '日付が変わりました', 'データ更新')):
+        return None
+    # Keep the same kana/OCR tolerance as the title-screen recovery handler.
+    contains = vision_textnorm.contains
+    return next(((x + w // 2, y + h // 2) for text, (x, y, w, h) in rows if contains(text, 'タイトルへ')), None)
 
 
 def next_unseen_floor(origin, inspected):
@@ -137,6 +145,8 @@ TOWER_RESULT_LAYER_ROI = (280, 385, 160, 85)
 def read_tower_clear_title(rows):
     titles = set()
     for row in rows:
+        if is_result_overlay(row.text):
+            return None
         x, y, w, h = row.box
         x, y = x + w / 2, y + h / 2
         text = ''.join(row.text.split()).upper()
@@ -219,13 +229,13 @@ def tower_exam_retry(image, ocr):
     return None
 
 
-def tower_retry_selected(image, label):
+def tower_retry_selected(image, label, *, opposite=False):
     """Read the radio itself. OCR can include it in the text box or leave it out."""
     x, y, width, height = label
     center = y + height // 2
     if not 980 <= center <= 1090:
         return False
-    radio = 83 if x + width // 2 < 360 else 389
+    radio = 83 if (x + width // 2 < 360) != opposite else 389
     crop = image[center - 14:center + 15, radio - 12:radio + 13]
     hue, saturation, value = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
     orange = (hue >= 7) & (hue <= 26) & (saturation >= 165) & (value >= 190)
@@ -305,7 +315,10 @@ class TowerLoadoutCache:
     def save(self, loadout, timeline, item_ids, stage):
         from route.ownership import write_hif_record
 
-        write_hif_record(self.path, dict(version=2, loadout=asdict(loadout),
+        snapshot = asdict(loadout)
+        # "Current season" describes this frame only. Keep the v2 wire format.
+        snapshot['overview'].pop('season_label', None)
+        write_hif_record(self.path, dict(version=2, loadout=snapshot,
             timeline=[asdict(row) for row in timeline.values()],
             items=list(item_ids), stage=stage.identity if stage else None))
 
@@ -328,6 +341,7 @@ class TowerLoadoutCache:
             attempts.require_engine_retry(loadout, raw.get('retry_series'), raw.get('active'))
             raw['retry_pending'] = True
             raw.pop('opening', None)
+            raw.pop('opening_hold', None)
             raw.pop('committed_position', None)
             write_hif_record(self.path, raw)
 
@@ -348,6 +362,25 @@ class TowerLoadoutCache:
 
     def has_verified_formation(self):
         return self.path.is_file() and json.loads(self.path.read_bytes()).get('version') in (2, 3)
+
+    def read_opening_hold(self):
+        from .live_core.screen_receipt import restore
+
+        if self.path.is_file():
+            return restore(json.loads(self.path.read_bytes()).get('opening_hold'))
+        return None
+
+    def record_opening_hold(self, pending):
+        """The first dealt card may ask for a target before the first HUD."""
+        from route.ownership import write_hif_record, locked_hif_record
+
+        with locked_hif_record(self.path):
+            raw = json.loads(self.path.read_bytes())
+            if pending is not None:
+                raw['opening_hold'] = pending
+            elif raw.pop('opening_hold', None) is None:
+                return
+            write_hif_record(self.path, raw)
 
     def require_active_strategy(self, algorithm):
         # Older native policies would drop the per-card evidence. Recommended
@@ -467,7 +500,8 @@ class TowerLoadoutCache:
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes())
             if frame is None:
-                if raw.pop('opening', None) is None:
+                hold = raw.pop('opening_hold', None)
+                if raw.pop('opening', None) is None and hold is None:
                     return
             else:
                 raw.pop('committed_position', None)
@@ -487,6 +521,7 @@ class TowerLoadoutCache:
             if raw.pop('active', None) is not None:
                 raw.pop('retry_series', None)
                 raw.pop('opening', None)
+                raw.pop('opening_hold', None)
                 raw.pop('committed_position', None)
                 write_hif_record(self.path, raw)
 
@@ -573,16 +608,14 @@ class TowerAttempts:
         return sum(row.get('series') == series for row in results)
 
     def hiro_result(self, formation, result, *, stars, receipt=None, series=None):
-        """Feed persisted game results and the new result into Hiro's TowerRun."""
+        """Count one real settlement in its original challenge series."""
         return self.stage_result(self._path(formation), formation.overview.layer, result, stars=stars,
                                  receipt=receipt, series=series)
 
     def stage_result(self, path, layer, result, *, stars, receipt=None, series=None):
         from route.ownership import write_hif_record, locked_hif_record
 
-        from .hiro_runtime import hiro_module
-
-        run = hiro_module('runtime.tower').TowerRun(tower_id=path.stem[11:].rsplit('-', 1)[0])
+        run = TowerRun(tower_id=path.stem[11:].rsplit('-', 1)[0])
         with locked_hif_record(path):
             results = self._results(path)
             matched = next((index for index, trial in enumerate(results)
@@ -615,12 +648,4 @@ class TowerAttempts:
         return verdict
 
     def verdict(self, run, layer, cleared, stars):
-        run.after_result(layer, cleared=cleared, stars=stars)
-        if cleared and stars >= self.target_stars:
-            return 'next'
-        # Maa exposes the retry limit and star target as task settings.
-        if run.tries[layer] < self.limit:
-            if layer in run.gave_up_three:
-                run.gave_up_three.remove(layer)
-            return 'retry'
-        return 'next' if run.best[layer] >= self.target_stars else 'stop'
+        return record_result(run, layer, cleared, stars, limit=self.limit, target_stars=self.target_stars)

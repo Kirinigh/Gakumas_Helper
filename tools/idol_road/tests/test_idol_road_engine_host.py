@@ -13,6 +13,8 @@ from agent.live_decision import hiro_maa_exam
 from agent.live_decision import idol_road_maa as tower
 from agent.live_decision import idol_road_engine as engine
 from agent.idol_road_search import worker, formation
+from agent.production.vision import hand_slots
+from agent.production.runtime import guard
 from tests.produce_action_stub import load_produce_module
 from agent.idol_road_search.stage import catalog
 from agent.idol_road_search.store import fingerprint
@@ -318,7 +320,7 @@ def retry_sheet(monkeypatch, battle, *, cost=False, selected=True):
     battle.ocr = lambda *_, **kw: [SimpleNamespace(text=text, box=box) for text, box in rows]
     battle.capture = lambda: image
     battle.target = lambda *_: (499, 1148, 49, 29)
-    monkeypatch.setattr(tower.hiro_module('runtime.guard'), 'check_tap', lambda *_: None)
+    monkeypatch.setattr(guard, 'check_tap', lambda *_: None)
     return image
 
 
@@ -361,7 +363,7 @@ def test_registered_entry_uses_native_engine_and_visible_slots(ready, mode, monk
                 cache.update_opening(None)
             battle.capture = lambda: image
             battle.observe_live = lambda _: SimpleNamespace(observation=replace(frame, frame_id='new'))
-            monkeypatch.setattr(tower.hiro_module('vision.hand_slots'), 'card_letters', lambda _: (1, 2, 3))
+            monkeypatch.setattr(hand_slots, 'card_letters', lambda _: (1, 2, 3))
 
     battle.stable_tower_opening = lambda: lambda _: SimpleNamespace(observation=frame_for(battle))
     battle.poll = lambda read, purpose: read(image)
@@ -556,7 +558,14 @@ def test_creation_waits_for_real_confirmation_and_new_visible_card(creation):
     before, action = box.request, box.pending_action
     original = session.native.export_json()
     expected = session._fork(before, action, None)
-    assert expected.zone('hand') == ['formation:0'] and expected.stamina == 64
+    # Hiro samples one card on its private trial. Only the actual receipt binds the visible face.
+    survivor, generated = expected.zone('hand')
+    assert survivor == 'formation:0' and expected.stamina == 64
+    assert generated.startswith('gen-') and generated not in {c.instance_id for c in before.state.deck.all_cards}
+    wire, grade = expected.card_info(generated)[:2]
+    assert f'{wire}@{grade}' in session._played_creation_pool(action)
+    assert expected.zone('deck') == session.native.zone('deck')
+    assert session.native.export_json() == original and session.candidate is None
     driver.last_job = None
     with pytest.raises(ValueError, match='缺少点击回执'):
         driver.confirm((10, 10, 20, 20))
@@ -567,7 +576,16 @@ def test_creation_waits_for_real_confirmation_and_new_visible_card(creation):
     assert session.observe_frame(before, action, fresh, previous_frame=prior) is None
     assert driver.pending_tower_creation()
     assert session.committed_position(before) is None
-    assert driver.persistent_select(lambda _: pytest.fail('retapped'), None) is False
+    from agent.live_decision.live_core.ports import Attempt, NativePort
+
+    port = object.__new__(NativePort)
+    port.bridge = driver
+    port.attempt = Attempt('play:0', 0., card_point=(20, 20), phases={'card-confirm'})
+    port.clock = lambda: 3.
+    port.selects = lambda _: ((20, 130),)
+    port.tap = lambda *_args, **_kwargs: pytest.fail('retapped')
+    port.animation(object())
+    assert driver.last_job == 112 and driver.pending_tower_creation()
     for frame in (replace(fresh, frame_id='before'), replace(fresh, frame_id=prior.frame_id),
                   replace(fresh, frame_id=driver.host.frame_id), replace(fresh, hand=('253',)),
                   replace(fresh, hand=('253', '378')),  # unupgraded form

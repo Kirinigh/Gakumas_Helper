@@ -95,7 +95,7 @@ def action_token(action):
 @cache
 def _effect_info(effect):
     # The Maa choice recognizer uses the numeric codes from the shared catalog.
-    from hiro.search.exam_env import _master
+    from agent.production.search.exam_env import _master
 
     row = _master().effect(effect)
     return row["effectType"], row["movePositionType"]

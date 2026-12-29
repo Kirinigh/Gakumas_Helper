@@ -93,6 +93,9 @@ def load_model(*, native_rules=False):
     policy.sess.disable_fallback()
     if policy.sess.get_providers() != ['CPUExecutionProvider']:
         raise ValueError('fast_runtime_requires_cpu_only')
+    # This frozen 1.1 package predates the version attribute. Its verified
+    # weights and encoder accept UIObs v1 even when reused by a different host.
+    policy.version = 1
     return policy
 
 

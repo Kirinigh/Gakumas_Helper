@@ -154,11 +154,23 @@ _EFFECT_ICON_READS = re.compile(
     r'|(?<=[、,])回(?=スキルカード使用数追加\+\d+$)'
 )
 
+# Keep independent facts separate. A clipped row may retain only 追加+1 or
+# 山札に移動, whereas ターン追加 and 使用数追加 are different master effects.
 _EFFECT_FACTS = re.compile(
-    r'\d+|[+%−-]|以上|以下|未満|がない|がある|'
-    r'好印象|やる気|集中|好調|絶好調|全力|元気|体力|スコア|'
-    r'アクティブ|メンタル|SSR|SR|ターン開始|ターン終了|'
-    r'使用不可|使用可能|増加|減少|消費|回復'
+    r'\d+(?:\.\d+)?|[+%−-]|以上|以下|未満|がない|がある|でない場合|の場合|未?CLEAR|'
+    r'好印象|やる気|集中|絶好調|好調|不調|不安|気まぐれ|スラン[プブ]|眠気|低下状態|'
+    r'全力|強気|弱気|温存|指針|変更|回数|元気|体力|スコア|'
+    r'アクティ[ブプ]|メンタル|アイドル固有|すべて|SSR|SR|R(?=\))|(?<=スキルカード)R|'
+    r'以降|直前|次の|ターン|(?<=ターン)(?:内|外|開始|終了|後)|(?<=ターン開始)[時後]|(?<=ターン終了)[時後]|'
+    r'使用(?:不可|可能|数|時|後)|除外|捨札|手札|山札|保留|一番[上下]|ランダム|移動|生成|引く|'
+    r'固定|上昇|値|量|増加|減少|削減|追加|非?消費|回復|無効|倍'
+)
+
+# A duration or gain belongs to its effect. In 好調が増加後、スランプ2ターン
+# the words 好調 and 2ターン are both present but do not grant 好調2ターン.
+_EFFECT_GRANTS = re.compile(
+    r'(?:絶好調|好調|不調|不安|気まぐれ|スラン[プブ]|元気増加無効|消費体力(?:増加|減少))\d+ターン(?!以上|以下|未満)|'
+    r'(?:スコア|元気|やる気|好印象|集中|全力値)\+\d+'
 )
 
 
@@ -190,9 +202,11 @@ def tower_field_rule(text):
         return 'review_multiple', int(match[2]), int(match[1])
     if match := re.fullmatch(r'(?:好印象が(\d+)以上の場合[、,]?)?好印象\+(\d+)', text):
         return 'review', int(match[2]), int(match[1]) if match[1] else None
-    if match := re.fullmatch(r'スコアが([\d,]+)未満の場合[、,]?(?:気まぐれ|スランプ)(\d+)ターン', text):
+    # 気まぐれ changes hand costs after drawing. Only the native schedule
+    # models those costs. Do not suppress scoring in the text fallback.
+    if match := re.fullmatch(r'スコアが([\d,]+)未満の場合[、,]?スランプ(\d+)ターン', text):
         return 'slump', int(match[2]), int(match[1].replace(',', ''))
-    if match := re.fullmatch(r'好印象が(\d+)以下の場合[、,](?:気まぐれ|スランプ)(\d+)ターン', text):
+    if match := re.fullmatch(r'好印象が(\d+)以下の場合[、,]スランプ(\d+)ターン', text):
         return 'review_slump', int(match[2]), int(match[1])
     if match := re.fullmatch(r'スコアが([\d,]+)以上の場合[、,]スコア上昇量増加(\d+)%\((\d+)ターン\)', text):
         return 'score_buff', int(match[2]), (int(match[1].replace(',', '')), int(match[3]))
@@ -204,7 +218,8 @@ def tower_field_rule(text):
 def match_formation_effects(rows, variants):
     """Bind the visible effects to one specific schedule from the master."""
     def normalize(text, *, observed):
-        text = _normalize_effect(text, observed=observed).replace('気まぐれ', 'スランプ')
+        # 気まぐれ (ExamPanic) and スランプ (ExamGimmickSlump) are distinct.
+        text = _normalize_effect(text, observed=observed).replace('捨て札', '捨札')
         # The master labels ExamStaminaReduceFix as 体力消費; the game adds 固定.
         text = text.replace('固定体力消費', '体力消費')
         text = re.sub(r'タ\s*[-‐‑‒–—―−一ー]\s*ン', 'ターン', text)
@@ -227,40 +242,47 @@ def match_formation_effects(rows, variants):
                 if all(is_subsequence(map(fold, tokens), map(fold, variant[turn]))
                        for turn, tokens in visible.items())]
 
+    def fold(token):
+        # The same voicing error must count as an active card in both
+        # the positive match and a conflict with a mental-card requirement.
+        return unicodedata.normalize('NFD', token).replace('\u309a', '\u3099')
+
+    def facts(tokens):
+        # Recognize whole words before folding voicing, including スランプ.
+        text = ''.join(tokens)
+        for pattern in (_EFFECT_FACTS, _EFFECT_GRANTS):
+            yield from map(fold, pattern.findall(text))
+
+    def verified(matches):
+        if len(matches) != 1:
+            return None
+        key, = matches
+        # A character subsequence can turn 1.5 into 5, SSR into SR or
+        # 絶好調 into 好調. Check whole facts even on a seemingly complete
+        # match. Missing text may be filled, but a conflicting fact may not.
+        for turn, tokens in visible.items():
+            if not is_subsequence(facts(tokens), facts(eligible[key][turn])):
+                return None
+        return key
+
     matches = matching(lambda token: token)
     if matches:
-        return matches[0] if len(matches) == 1 else None
-
-    def fold(token):
-        # Like Hiro's OCR comparison, fold visually confusable kana at match time.
-        return unicodedata.normalize('NFD', token).replace('\u309a', '\u3099')
+        return verified(matches)
 
     matches = matching(fold)
     if matches:
-        return matches[0] if len(matches) == 1 else None
+        return verified(matches)
 
-    supporting, unread, matched_text_rows = [], {}, 0
+    supporting, matched_text_rows = [], 0
     for turn, tokens in visible.items():
         candidates = {key for key, variant in eligible.items()
                       if is_subsequence(map(fold, tokens), map(fold, variant[turn]))}
         if candidates:
             supporting.append(candidates)
             matched_text_rows += any(token.isalpha() for token in tokens)
-        else:
-            unread[turn] = tokens
     if matched_text_rows < 2:
         return None
-    common = set.intersection(*supporting)
-    if len(common) != 1:
-        return None
-    key, = common
-    for turn, tokens in unread.items():
-        # A broken OCR row can still contain a clearly read condition or amount.
-        observed_facts = _EFFECT_FACTS.findall(''.join(tokens))
-        master_facts = _EFFECT_FACTS.findall(''.join(eligible[key][turn]))
-        if not is_subsequence(observed_facts, master_facts):
-            return None
-    return key
+    return verified(set.intersection(*supporting))
 
 
 def complete_formation_effects(rows, variants):

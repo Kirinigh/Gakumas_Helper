@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent.live_decision import idol_road_choice as choice
+from agent.production.vision import card_move
 from agent.live_decision.idol_road_native import NativeChoice
 from agent.live_decision.high_score.contracts import CardRef, ActionKind
 
@@ -178,3 +179,55 @@ def test_optional_empty_choice_requires_visible_cancel(panel, monkeypatch):
     with pytest.raises(ValueError, match="targets_unbound"):
         panel.run(menu, ())
     assert not panel.events
+
+
+@pytest.mark.parametrize("preview_only", [True, False])
+def test_move_with_footer_follows_real_count_even_for_one_card(panel, monkeypatch, preview_only):
+    image = SimpleNamespace(size=1)
+    menu = replace(COPY, effect="move", destination=7, effect_type=9, minimum=0)
+    def footer(_image, _band):
+        selected = int(len(panel.events) >= 1 + preview_only)
+        return f"キャンセル {selected}/1"
+
+    monkeypatch.setattr(card_move, "_band_text", footer)
+    battle = panel.battle
+    battle.pending_record = {"pending": {}}
+    battle.write_pending_record = Mock()
+    battle.kernel.cards["222"].name = "B+"
+
+    def run():
+        return choice.execute_native_choice(battle, image, menu, ActionKind.MOVE_CARD, requested=("b",),
+                                            confirm=lambda _: CONFIRM)
+
+    receipt = run()
+    assert receipt.slots == ((0, "b"),)
+    assert receipt.job_id == 102 + preview_only
+    assert [p for _, p in panel.events] == [(35, 230)] * (1 + preview_only) + [(465, 1110)]
+    # Only the saved confirmation job can finish this prompt a second time.
+    battle.click = Mock(side_effect=AssertionError("duplicate send"))
+    assert run() == receipt
+    battle.pending_record["pending"]["choice_progress"]["steps"]["confirm"]["job"] = None
+    with pytest.raises(ValueError, match="receipt_missing:confirm"):
+        run()
+    battle.click.assert_not_called()
+
+
+def test_under_quota_move_dialog_has_an_independent_one_shot_receipt(panel, monkeypatch):
+    image = SimpleNamespace(size=1)
+    monkeypatch.setattr(card_move, "bubble", lambda _: False)
+    monkeypatch.setattr(card_move, "_band_text", lambda *_: "上限まで選択せず実行しますか？")
+    battle = panel.battle
+    pending = {"move_limit": {"move_job": 77}}
+    battle.pending_record = {"pending": pending}
+    battle.write_pending_record = Mock()
+    assert not choice.confirm_move_limit(battle, image, {})
+    assert choice.confirm_move_limit(battle, image, pending)
+    assert choice.confirm_move_limit(battle, image, pending)
+    assert pending["move_limit"] == dict(move_job=77, frame="original-frame", job=101, owner="sample-A")
+    assert battle.write_pending_record.call_count == 2
+    pending["move_limit"]["job"] = None
+    with pytest.raises(ValueError, match="receipt_missing:limit"):
+        choice.confirm_move_limit(battle, image, pending)
+    monkeypatch.setattr(card_move, "_band_text", lambda *_: "使用確認")
+    assert not choice.confirm_move_limit(battle, image, pending)
+    assert panel.events == [("confirm-move-limit", (523, 1159))]

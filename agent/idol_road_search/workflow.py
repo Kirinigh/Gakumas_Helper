@@ -92,14 +92,17 @@ def run_task(options, connect, stopping, report):
             scanner_path()
         target = options.idol or (target_name(chosen.document) if chosen else "")
         layer = options.layer or (chosen.document["layer"] if chosen else 0)
+        pending = store.pending(day) if options.mode != "read" else None
+        state = pending[1] if pending else {}
+        awaiting_result = state.get("phase") == "settling" or (
+            state.get("phase") == "play" and state.get("in_flight") is True)
         battle = connect()
-        page = navigate(battle, target, layer, report)
+        page = navigate(battle, target, layer, report, awaiting_result=awaiting_result)
         check()
         resume = None
-        if page in ("exam", "choice"):
+        if page in ("exam", "choice", "ranking", "clear"):
             if options.mode == "read":
                 raise ValueError("识别编成需要从挑战前页面开始")
-            pending = store.pending(day)
             if page == "choice" and not (pending and pending[1].get("phase") == "play" and pending[1].get("in_flight")):
                 raise ValueError("没有与选择弹窗对应的出牌记录")
             if pending:
@@ -111,10 +114,13 @@ def run_task(options, connect, stopping, report):
             _check_target(deck, options)
             engine = TowerEngine(deck.document)
         else:
+            if pending and (state.get("phase") == "retry" or state.get("pending")):
+                _check_target(pending[0], options)
+                resume = state
             document = read_formation(battle, target=target, layer=layer, report=report)
             check()
             engine = TowerEngine(document)
-            deck = store.save(document, specified=options.deck)
+            deck = store.save(document, specified=pending[0].id if resume else options.deck)
             report(f"已保存并选用编成 {deck.number}，共 {len(engine.faces)} 张技能卡")
             if options.mode == "read":
                 return

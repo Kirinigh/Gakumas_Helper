@@ -25,7 +25,7 @@ class CustomizationBadgeTests(unittest.TestCase):
         current_manifest = json.loads(
             (BADGE_MODEL_ROOT / "manifest.json").read_text(encoding="utf-8")
         )
-        disabled_ids = [*range(942, 950), *range(952, 960)]
+        disabled_ids = [*range(942, 946), *range(956, 980)]
         self.assertEqual(current_manifest["schema_version"], 2)
         self.assertEqual(
             current_manifest["runtime"]["temporary_reference_rule_version"],
@@ -43,7 +43,7 @@ class CustomizationBadgeTests(unittest.TestCase):
             hashlib.sha256(inherited_bytes).hexdigest().upper(),
             inherited["manifest_sha256"],
         )
-        self.assertEqual(inherited["row_count"], 3622)
+        self.assertEqual(inherited["row_count"], 3630)
         self.assertEqual(inherited["scope"], "enabled_original_rows_only")
         self.assertEqual(inherited["array_relation"], "EXACT_PREFIX")
         manifest = json.loads(inherited_bytes)
@@ -61,12 +61,12 @@ class CustomizationBadgeTests(unittest.TestCase):
                 set(current.files),
                 {"business_ids", "visual_group_ids", "reference_names", "top_coarse", "green_masks", "reference_enabled"},
             )
-            self.assertEqual(len(current["business_ids"]), 3638)
-            self.assertEqual(current_manifest["source"]["reference_file_count"], 3638)
+            self.assertEqual(len(current["business_ids"]), 3658)
+            self.assertEqual(current_manifest["source"]["reference_file_count"], 3658)
             enabled = current["reference_enabled"]
             self.assertEqual(enabled.dtype, np.dtype(np.bool_))
-            self.assertEqual(enabled.shape, (3638,))
-            self.assertTrue(enabled[:3622].all())
+            self.assertEqual(enabled.shape, (3658,))
+            self.assertTrue(enabled[:3630].all())
             self.assertEqual(current["business_ids"][~enabled].tolist(), disabled_ids)
             self.assertEqual(current["business_ids"][3592:3600].tolist(), list(range(915, 923)))
             self.assertEqual(current["business_ids"][3600:3606].tolist(), list(range(923, 929)))
@@ -75,7 +75,7 @@ class CustomizationBadgeTests(unittest.TestCase):
         np.savez_compressed(inherited_gallery, **inherited_arrays)
         inherited_gallery_bytes = inherited_gallery.getvalue()
         self.assertEqual(inherited_gallery_bytes, (inherited_path.parent / manifest["gallery"]["path"]).read_bytes())
-        self.assertEqual(current_manifest["build"]["appended_rows"], 16)
+        self.assertEqual(current_manifest["build"]["appended_rows"], 28)
         self.assertEqual(
             hashlib.sha256(inherited_gallery_bytes).hexdigest().upper(),
             inherited["gallery_sha256"],
@@ -97,12 +97,12 @@ class CustomizationBadgeTests(unittest.TestCase):
             current_manifest["source"]["arena_gallery_sha256"],
         )
         with np.load(current_arena_gallery_path, allow_pickle=False) as current_arena_arrays:
-            self.assertEqual(len(current_arena_arrays["card_ids"]), 8581)
+            self.assertEqual(len(current_arena_arrays["card_ids"]), 8601)
             self.assertEqual(
                 current_arena_arrays["card_ids"][~current_arena_arrays["reference_enabled"]].tolist(),
                 list(map(str, disabled_ids)),
             )
-            new_ids = {"936", "937", "938", "939", "940", "941", "950", "951"}
+            new_ids = set(map(str, (*range(936, 942), *range(946, 956))))
             self.assertEqual(
                 sorted(card_id for card_id in current_arena_arrays["card_ids"] if card_id in new_ids),
                 sorted(new_ids),
@@ -165,23 +165,23 @@ class CustomizationBadgeTests(unittest.TestCase):
             report["components"]["candidate"]["gallery_sha256"],
         )
         # The new schema-one evaluation binds all real references and the live row.
-        self.assertEqual(len(inherited_arrays["business_ids"]), 3622)
+        self.assertEqual(len(inherited_arrays["business_ids"]), 3630)
         loaded = BadgeReferenceGallery.load(BADGE_MODEL_ROOT)
-        self.assertEqual(int(loaded.reference_enabled.sum()), 3622)
+        self.assertEqual(int(loaded.reference_enabled.sum()), 3630)
         disabled = frozenset(disabled_ids)
         self.assertEqual(set(loaded.business_ids[~loaded.reference_enabled]), disabled)
         with self.assertRaisesRegex(BadgeReferenceError, "no clean-card references"):
             loaded._eligible_scope(disabled)
-        new_ids = frozenset((936, 937, 938, 939, 940, 941, 950, 951))
+        new_ids = frozenset((*range(936, 942), *range(946, 956)))
         indices, _, _ = loaded._eligible_scope(new_ids)
         self.assertEqual(set(loaded.business_ids[indices]), new_ids)
         source = manifest["source"]
         self.assertEqual(
             report["components"]["base"],
             {
-                "gallery_sha256": "969443D140264D7F8CCC534E14A8F9B89A98F3C8FA967BB1481C4F631B228174",
-                "manifest_sha256": "3001D8CDDB434C5B5ED32A3E77F2D12F2D9AC2DB45B8ECF3185B004B6AE6C538",
-                "reference_row_count": 3621,
+                "gallery_sha256": "6626E22EC0BA44DD1C4B6AA4AEF607C6D747F7FC1414AFB90B0D0BBB918742CF",
+                "manifest_sha256": "61B516A3675176A69249A1551C118700D6FED67428D391D6BC4EE41E0DFB8354",
+                "reference_row_count": 3629,
             },
         )
         self.assertEqual(
@@ -190,15 +190,15 @@ class CustomizationBadgeTests(unittest.TestCase):
         )
         self.assertEqual(
             report["components"]["candidate"]["manifest_sha256"],
-            "5A2B48E5FDE3BDFB171CE0FB8F4889746DFC2A0399785EE9D6F462C00F8F1C22",
+            "32294D7FBB2F81B75C8DD8728D7FF45A7D7D4911A0D5ED7CA9911E33ED6AD078",
         )
         self.assertEqual(
             report["gates"]["append_only_five_array_prefix"],
-            {"appended_prototype_count": 1, "inherited_row_count": 3621, "status": "PASS"},
+            {"appended_prototype_count": 1, "inherited_row_count": 3629, "status": "PASS"},
         )
         inherited_replay = report["gates"]["inherited_full_replay"]
         self.assertEqual(inherited_replay["status"], "PASS")
-        self.assertEqual(inherited_replay["sample_count"], 3621)
+        self.assertEqual(inherited_replay["sample_count"], 3629)
         self.assertEqual(inherited_replay["candidate_changed_baseline_business_id_count"], 0)
         self.assertEqual(inherited_replay["wrong_visual_group_count"], 0)
         arena_base = BADGE_MODEL_ROOT.parent / "arena_card" / "preserved_base"
@@ -214,19 +214,19 @@ class CustomizationBadgeTests(unittest.TestCase):
         )
         self.assertEqual(source["arena_gallery_sha256"], arena_manifest["gallery"]["sha256"])
         with np.load(arena_base / arena_manifest["gallery"]["path"], allow_pickle=False) as raw_arena:
-            self.assertEqual(len(raw_arena["card_ids"]), 4389)
-        self.assertEqual(source["base_reference_file_count"], 3621)
+            self.assertEqual(len(raw_arena["card_ids"]), 4397)
+        self.assertEqual(source["base_reference_file_count"], 3629)
         self.assertEqual(source["added_reference_file_count"], 1)
-        self.assertEqual(source["retained_reference_file_count"], 3621)
+        self.assertEqual(source["retained_reference_file_count"], 3629)
         self.assertEqual(source["replaced_reference_file_count"], 0)
         arrays = inherited_arrays
-        # The two newly verified references precede the final live 529 row.
+        # The eight newly verified references precede the final live 529 row.
         self.assertEqual(len(arrays["business_ids"]), source["reference_file_count"])
         self.assertEqual(
             len(arrays["business_ids"]),
             report["components"]["candidate"]["reference_row_count"],
         )
-        self.assertEqual(len(arrays["business_ids"]), 3622)
+        self.assertEqual(len(arrays["business_ids"]), 3630)
         self.assertEqual(arrays["business_ids"][3396:3420].tolist(), list(range(865, 889)))
         self.assertEqual(set(map(int, arrays["business_ids"][3420:3586])), set(range(889, 909)))
         self.assertEqual(arrays["business_ids"][3586:3588].tolist(), [909, 910])
@@ -237,11 +237,12 @@ class CustomizationBadgeTests(unittest.TestCase):
         self.assertEqual(arrays["business_ids"][3613:3617].tolist(), list(range(936, 940)))
         self.assertEqual(arrays["business_ids"][3617:3619].tolist(), [940, 941])
         self.assertEqual(arrays["business_ids"][3619:3621].tolist(), [950, 951])
-        self.assertEqual(str(arrays["reference_names"][3621]), "L0001")
-        self.assertEqual(set(map(int, arrays["business_ids"])), set(range(1, 942)) | {950, 951})
-        self.assertEqual(int(arrays["business_ids"][3621]), 529)
+        self.assertEqual(arrays["business_ids"][3621:3629].tolist(), [946, 947, 948, 949, 952, 953, 954, 955])
+        self.assertEqual(str(arrays["reference_names"][3629]), "L0001")
+        self.assertEqual(set(map(int, arrays["business_ids"])), set(range(1, 942)) | set(range(946, 956)))
+        self.assertEqual(int(arrays["business_ids"][3629]), 529)
         self.assertNotIn("reference_enabled", arrays)
         self.assertEqual(
-            str(arrays["visual_group_ids"][3621]),
+            str(arrays["visual_group_ids"][3629]),
             "p_card-03-sup-3_126",
         )

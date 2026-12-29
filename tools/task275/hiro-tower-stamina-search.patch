@@ -1,0 +1,13 @@
+--- a/src/card.rs
++++ b/src/card.rs
+@@ -352,6 +352,10 @@ fn by_stamina(r: &DerivedRow, kind: i64, lo: i64, hi: i64, cost_type: i64) -> bool {
+             return false;
+         }
+         r.cost_value
++    } else if r.penetrate {
++        // Fixed stamina is still a card stamina cost. Use the derived cost
++        // field the game displays, as in Card::stamina_cost.
++        r.force_stamina
+     } else {
+         r.stamina
+     };

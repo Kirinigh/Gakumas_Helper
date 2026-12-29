@@ -120,7 +120,7 @@ def repair_group(relative: str) -> str:
     return "small"
 
 
-def _repair_packs(candidate, output, base, target):
+def _repair_packs(candidate, output, base, target, *, reuse=None):
     groups = {}
     for path, sha in target["files"].items():
         if runtime_refresh_path(path) and base["files"].get(path) == sha:
@@ -129,6 +129,9 @@ def _repair_packs(candidate, output, base, target):
     for group, paths in sorted(groups.items()):
         name = f"GakumasHelper-repair-{target['version']}-{group}.gkhrepair"
         destination = output / name
+        if reuse is not None and reuse.copy_group(group, paths, target, destination):
+            repairs[group] = {"name": name, "bytes": destination.stat().st_size, "sha256": digest(destination)}
+            continue
         with zipfile.ZipFile(destination, "x") as archive:
             for relative in sorted(paths):
                 member = zipfile.ZipInfo(relative, (2024, 1, 1, 0, 0, 0))
@@ -165,7 +168,15 @@ def _verify_delta(path: Path, old: dict, target: dict, state_hash: str) -> None:
             raise ValueError("Written delta does not reproduce the full target inventory")
 
 
-def build_adjacent(candidate: Path, previous: Path | None, output: Path, *, require_full: bool = False) -> dict:
+def previous_archive(previous: Path | None, build: dict):
+    if __package__:
+        from .archive_reuse import PublishedInput
+    else:
+        from archive_reuse import PublishedInput
+    return PublishedInput.discover(previous, build)
+
+
+def build_adjacent(candidate: Path, previous: Path | None, output: Path, *, require_full: bool = False, reuse=None) -> dict:
     target = load_state(candidate)
 
     def metadata(name):
@@ -212,5 +223,9 @@ def build_adjacent(candidate: Path, previous: Path | None, output: Path, *, requ
     # A pre-selective launcher verifies the entire base or fetches the full ZIP.
     # Its full update runs the new worker. No unused repair assets on this hop.
     if base.get("runtime_refresh") is False and target.get("runtime_refresh") is False:
-        result["delta"]["repairs"] = _repair_packs(candidate, output, base, target)
+        if reuse is None:
+            reuse = previous_archive(previous, metadata("GAKUMAS_HELPER_BUILD.json"))
+        if reuse is not None and (reuse.version != base["version"] or reuse.files != old):
+            raise ValueError("Repair source is not the verified adjacent base")
+        result["delta"]["repairs"] = _repair_packs(candidate, output, base, target, reuse=reuse)
     return result

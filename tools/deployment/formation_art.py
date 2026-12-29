@@ -15,6 +15,10 @@ import tempfile
 import subprocess
 from pathlib import Path
 
+if __name__ == "__main__" and not __package__:
+    # Resolve the release checkout even with -I and an unrelated working directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 try:
     from tools.deployment import formation_probe
 except ModuleNotFoundError:
@@ -26,17 +30,20 @@ CORE = "libs/MFAAvalonia.Core.dll"
 TOOLS = ("FormationManager.cmd", "library_bridge.py", "manage.py", "route_import.py")
 GENERATOR = "tools/card-embedding/build_formation_card_art.py"
 CLASSIFIER = "data/skill_card_classification.json"
-HIRO_REVISION = "204f5d8859d88cd3ad31ed817155c517cf32de16"
-MASTER = "928da0de728506cac1e90deeffd4e0f9aa56fa27"
+HIRO_REVISION = "df0d2ae9d50f2898c8ef196311a0a6a3b349ae19"
+MASTER = "0ba551c6c3f80abbc17ff046393c5a7461cf4167"
 HIRO = ROAD + "/rust_gnrpa/" + HIRO_REVISION
 CATALOG = HIRO + "/vendor/gakumas-player/data/master/" + MASTER + "/catalog.tables"
 HIRO_MANIFEST = HIRO + "/runtime-manifest.json"
-HIRO_SHA = "6c884be9b9dbe5eed6b62838f0480a217fa3d490e953aee212d5b6aae813b939"
+# Building a data-only candidate must remain reproducible after selecting
+# its output as the package target. Never accept both in the release check.
+HIRO_SOURCE_SHA = "89e92029039ef815102508c4dbac04d040b629a853b918d62843462e4af9d4eb"
+HIRO_SHA = "660279bab908ac3fb79f7ab1ec76ffe208982e4a67ce495d63b591c1240568f1"
 WORKER = "idol-road-engine.exe"
 ENGINE_REVISION = "b9d8a91a6326a56b91e7497f2e20f805179469fa"
 RUNTIME = {
     "seedlock_fast.exe": "68662a102e12ca7d3796c4bf6e2e82dc169f4556bec949a897871dd338b4737f",
-    "tower-master.gkmp": "7e6e89191381ca6f3e8215dba7894a20baf7c8df562c73e54d1c45efbaa19698",
+    "tower-master.gkmp": "f77ad7ac386d4001a42523b358a6a9e178db0e4814e7d7d2699078f35bc13001",
     "LICENSE.gakumas-engine": "d8cc0cdaf759e418969d0ca1434be4951efb3d65899184acdfefc8a917820df1",
     "LICENSE.seedlock-fast": "d8cc0cdaf759e418969d0ca1434be4951efb3d65899184acdfefc8a917820df1",
 }
@@ -58,10 +65,26 @@ GKH_GALLERY_SOURCES = (
     "72762bf61e609526c71ca7c012f53b7312e57582f0443d3f1e14a4b4c3d329dc",
     "faf06670ae7ee19444b5c0de9cc9342df08020b36288f8accb3375463b4a0397",
 )
+# The classifier still covers the entire ordered list, including the batch
+# that supplies zero thumbnails. The last archive serves display only.
+CLASSIFIER_V2 = GKH_GALLERY_SOURCES + (
+    "d8d3ea5d2f371499c15721d1fd8e921117f81d8236a326bbaffd7a2a5573e172",
+    "2cc9e6666975ad0defe15053e6afb18a65b43613e30aaa8453c5d9a2f7096ea1",
+    "0fcdcc93363ed43ae55981ec3109e8b81c813e7fbe9df3aaf3d2d879142f61a4",
+)
+DISPLAY_MASTER = "0ba551c6c3f80abbc17ff046393c5a7461cf4167"
+DISPLAY_MANIFEST = "21aec019ac0a8518c37baf8d4fcbca41c125ca9d2c8cc554d9dfe62f9e34da53"
+DISPLAY_ARCHIVE = "b6a4d9d8cae0916e20904c8626864f39e1c3f757a602e6412af1f40271a045d3"
+DISPLAY_COUNTS = (2061, 4, 3, 2, 2, 2, 3, 1, 85, 4, 3, 4, 2, 1, 0)
+GALLERY_V2 = CLASSIFIER_V2[:-1] + (DISPLAY_MANIFEST,)
 PUBLIC_ART: dict[tuple[str, ...], tuple[str, str]] = {
     GKH_GALLERY_SOURCES: (
         "c09bba08496422982676ea89988ff50aa74b97c993846bd623c2630e551627a5",
         "GKH-formation-thumbnails-72-v1",
+    ),
+    GALLERY_V2: (
+        "041fce017123d012a5285dcb5672668e127349ed2318cffac36d7b8303a3619f",
+        "GKH-formation-thumbnails-72-v2",
     ),
 }
 
@@ -161,7 +184,7 @@ def _output_id(files: dict) -> str:
 
 
 def generate(snapshot: Path, root: Path, datasets, output: Path) -> dict:
-    """Call the reviewed GKH generator on explicit, classifier-bound datasets only."""
+    """Generate from explicit classifier inputs and a separately pinned display supplement."""
     if not datasets or not (snapshot / GENERATOR).is_file():
         raise ValueError("Formation UI requires the committed card generator and --formation-art-dataset inputs")
     command = [sys.executable, "-I", "-B", "-X", "utf8", snapshot / GENERATOR, "--catalog", root / CATALOG,
@@ -182,10 +205,17 @@ def _classifier_sources(root: Path) -> tuple[str, ...]:
 
 
 def _approval(root: Path, files: dict, pins: tuple[str, ...]) -> str:
-    participating = set(pins)
-    if (not pins or len(pins) != len(participating)
-            or pins != tuple(key for key in _classifier_sources(root) if key in participating)):
-        raise ValueError("Formation thumbnail provenance does not match the shipped classifier")
+    classifier = _classifier_sources(root)
+    if DISPLAY_MANIFEST in classifier or len(set(classifier)) != len(classifier):
+        raise ValueError("Invalid formation classifier inventory")
+    if pins == GALLERY_V2:
+        if MASTER != DISPLAY_MASTER or classifier[:len(CLASSIFIER_V2)] != CLASSIFIER_V2:
+            raise ValueError("Reviewed formation classifier or master changed")
+    else:
+        participating = set(pins)
+        if (not pins or len(pins) != len(participating)
+                or pins != tuple(key for key in classifier if key in participating)):
+            raise ValueError("Formation thumbnail provenance does not match the shipped classifier")
     record = PUBLIC_ART.get(pins)
     if not record or not record[1] or record[1] not in (root / "ASSET_PROVENANCE.md").read_text(encoding="utf-8-sig"):
         raise ValueError("Missing reviewed formation thumbnail grant or provenance notice")
@@ -200,13 +230,37 @@ def admit(root: Path, report: dict, files: dict) -> dict:
     if (not sources or any(type(row.get("selected_names")) is not int or row["selected_names"] < 0 for row in sources)
             or not any(row["selected_names"] for row in sources)):
         raise ValueError("Missing selected thumbnail source counts")
-    if tuple(row["manifest_sha256"].lower() for row in sources) != _classifier_sources(root):
+    classifier = _classifier_sources(root)
+    primary = sources[:len(classifier)]
+    extra = sources[len(classifier):]
+    if (tuple(row["manifest_sha256"].lower() for row in primary) != classifier
+            or any("source_type" in row for row in primary)
+            or any(row.get("source_type") != "formation_display_only" for row in extra)):
         raise ValueError("Formation generator input does not match the shipped classifier")
+    if extra:
+        # Recheck the build report independently of the generator. Source flags
+        # describe the raw inputs and never authorize publishing the originals.
+        expected = {
+            "source_type": "formation_display_only",
+            "dataset": "kaa-game-data/skill_cards@" + DISPLAY_MASTER,
+            "manifest_sha256": DISPLAY_MANIFEST,
+            "archive_sha256": DISPLAY_ARCHIVE,
+            "selected_names": 151, "role_variants": 141, "hidden_refinements": 10,
+            "art_names": 2328, "redistribution": None,
+        }
+        counts = tuple(row["selected_names"] for row in primary)
+        if (extra != [expected] or report.get("catalog") != DISPLAY_MASTER
+                or report.get("usage") != "LOCAL_VALIDATION_ONLY"
+                or counts[:len(DISPLAY_COUNTS)] != DISPLAY_COUNTS or sum(counts) != 2177
+                or (report.get("names"), report.get("png"), report.get("aliases")) != (2328, 2039, 289)):
+            raise ValueError("Unexpected formation display supplement or coverage")
     selected = [row for row in sources if row["selected_names"]]
     pins = tuple(row["manifest_sha256"].lower() for row in selected)
     # The historical dataset builder stamps local use on its raw training inputs.
     # Preserve that report. The project reviewed only the exact derivative below.
-    if pins != GKH_GALLERY_SOURCES and (
+    if extra and pins != GALLERY_V2:
+        raise ValueError("Unexpected formation thumbnail source order")
+    if pins not in (GKH_GALLERY_SOURCES, GALLERY_V2) and (
         report.get("usage") != "PUBLIC_DISPLAY"
         or any(row.get("redistribution") != "PUBLIC_DISPLAY" for row in selected)
     ):

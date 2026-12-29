@@ -53,7 +53,7 @@ def test_both_resource_variants_share_the_safe_hif_entry():
     finals = [c['pipeline_override'] for c in restored['cases'] if c['name'] != 'HIF 关闭']
     assert len(finals) == 5
     direct, = [c for c in restored["cases"] if c["name"] == "HIF ChinAI 77"]
-    assert direct["option"] == ["Hiro 开局方式", "HIF 千奈资料", "HIF 千奈出牌方式", "Hiro 培育演出", "使用体力药", "使用道具"]
+    assert direct["option"] == ["HIF 锁种跟踪", "Hiro 开局方式", "HIF 千奈资料", "HIF 千奈出牌方式", "Hiro 培育演出", "使用体力药", "使用道具"]
     nodes = direct["pipeline_override"]
     assert nodes["ProduceHiroCampaignEntry"]["custom_action_param"] == {"hif": True, "hif_segment": "main"}
     assert nodes["ProduceHiroHifFinalsSettings"]["attach"] == {"battle_policy": "chinai-77"}
@@ -92,8 +92,8 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
         "HIF（提前支持）": ["HIF 主属性", "HIF 推进模式", "本地画面采集"],
         "HIF 選抜試験": ["HIF 编成方式"],
         "HIF 選抜試験自动": ["Hiro 开局方式", "HIF 编成方式", "Hiro 培育选卡", "Hiro 培育演出",
-                             "HIF 选拔出牌策略", "使用体力药", "使用道具", "本地画面采集"],
-        "HIF Hiro 全流程": ["Hiro 开局方式", "HIF 编成方式", "HIF 全程方案", "Hiro 培育演出",
+                             "HIF 选拔出牌策略", "HIF 锁种跟踪", "使用体力药", "使用道具", "本地画面采集"],
+        "HIF Hiro 全流程": ["Hiro 开局方式", "HIF 编成方式", "HIF 全程方案", "HIF 锁种跟踪", "Hiro 培育演出",
                              "使用体力药", "使用道具", "本地画面采集"],
     }
     selected = {case["name"]: case for case in options["培育难度"]["cases"] if case["name"] in expected}

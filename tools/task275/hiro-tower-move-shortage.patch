@@ -1,0 +1,26 @@
+--- a/src/effects.rs
++++ b/src/effects.rs
+@@ -397,4 +397,23 @@
+     pub fn execute_effect(&mut self, e: &Arc<EffectRow>, ctx: Option<Ctx>) {
+         let t = e.effect_type;
++        // An imported effect can omit its count fields. Look up the stable
++        // effect ID and count the reference zone after earlier moves.
++        if t == et::ExamCardMove && e.pick_range == crate::enums::range::Random {
++            let rule = self.m.effects.get(&e.id).unwrap_or(e);
++            if rule.pick_count_type == 2 {
++                let (Some(reference), Some(source)) = (self.search(rule.pick_ref), self.search(e.search)) else {
++                    self.unimplemented += 1;
++                    return;
++                };
++                let have = self.get_search_card_list(Some(&reference), ctx).len() as i64;
++                if have >= e.pick_max {
++                    return; // A zero maximum would otherwise default to one random card.
++                }
++                let min = (e.pick_min - have).max(0);
++                let cards = self.pick_search_cards(Some(&source), e.pick_range, min, e.pick_max - have, ctx);
++                self.move_card(&cards, e.move_pos, ctx);
++                return;
++            }
++        }
+         let tt = |s: &mut Exam, rule: &Rule| {
+             s.try_add_turn(rule, e.turn, ctx);

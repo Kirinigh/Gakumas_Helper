@@ -14,6 +14,8 @@ from contextlib import contextmanager
 
 import numpy as np
 
+from agent.production.devices.base import DeviceError, DeviceUnavailable
+from agent.live_decision.hiro_maa_device import HiroMaaDevice
 from agent.live_decision.hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +29,15 @@ class _ChangingViewport(ValueError):
 def _require(ok, reason):
     if not ok:
         raise ValueError(MAA_CAPTURE_ERROR_PREFIX + reason)
+
+
+def registered():
+    """Absent registration keeps the Maa path. Never fall back from a broken registration."""
+    try:
+        (_ROOT / 'config/hif-display.json').lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def configured_tool():
@@ -330,3 +341,30 @@ def bind_display(context, hwnd, authorize, measure, log, *, preview=False):
     finally:
         tasker._product_controller = original
         proxy.close()
+
+
+class PackageDevice(HiroMaaDevice):
+    """Keep the native Maa dispatch and receipt path for either capture source."""
+
+    def __init__(self, *args, display, preview, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.display, self.preview = display, preview
+
+    def _dispatch(self, name, point, duration=None, *, end_hold=0):
+        if self.preview:
+            raise DeviceUnavailable('HIF 选人：只读预览，禁止输入。')
+        # A held swipe goes through run_action instead of controller.post_swipe.
+        if self.display is not None and end_hold:
+            try:
+                self.display.permit_input()
+            except (ValueError, OSError, RuntimeError) as error:
+                raise DeviceUnavailable(str(error).removeprefix(MAA_CAPTURE_ERROR_PREFIX)) from error
+        return super()._dispatch(name, point, duration, end_hold=end_hold)
+
+    def _capture(self):
+        try:
+            return super()._capture()
+        except DeviceError:
+            raise
+        except (ValueError, OSError, RuntimeError) as error:
+            raise DeviceUnavailable(str(error).removeprefix(MAA_CAPTURE_ERROR_PREFIX)) from error

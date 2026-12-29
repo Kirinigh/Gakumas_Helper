@@ -26,7 +26,7 @@ def observe(rt, time, *, page='LOADING', percent=None):
 def retry(rt, clicks):
     # The archived E209 screen contains a retry label in its body and two
     # buttons. Use Hiro's handler including its second-frame confirmation.
-    frame = SimpleNamespace(has_dialog=True, dialog={'kind': 'comm_error', 'y': 180}, boxes=[
+    frame = SimpleNamespace(img=np.zeros((1280, 720, 3), np.uint8), has_dialog=True, dialog={'kind': 'comm_error', 'y': 180}, boxes=[
         ('通信エラー', 1., (210, 170, 470, 190)),
         ('通信環境の良い場所でリトライしてください', 1., (160, 500, 580, 525)),
         ('(E209)', 1., (300, 550, 410, 575)),
@@ -74,7 +74,7 @@ def test_repeated_retry_without_progress_hits_hiros_existing_limit(runtime):
         assert retry(rt, clicks) == '通信エラー：retry'
         observe(rt, now[0] + 1, page='unknown', percent=39.02 if cycle % 2 == 0 else 38.02)
     now[0] += 11.2
-    with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='10 次リトライ'):
+    with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='10 次「リトライ」'):
         retry(rt, clicks)
     assert clicks == [(522, 1158)] * limits.COMM_RETRY_MAX
 

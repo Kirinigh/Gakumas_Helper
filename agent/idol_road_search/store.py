@@ -274,25 +274,34 @@ class Archive:
         self._check(deck, day)
         return deck, json.loads(row[1])
 
-    def complete_sample(self, deck, day, seed):
+    def _consume(self, deck, day, checkpoint):
+        deleted = self.db.execute(
+            "DELETE FROM checkpoint WHERE deck=? AND day=? AND version=? AND state=?",
+            (deck.id, day, VERSION, canonical(checkpoint)),
+        )
+        if deleted.rowcount != 1:
+            raise ValueError("进度已变化，未重复登记或清除其他任务")
+
+    def complete_sample(self, deck, day, seed, *, checkpoint=None):
         """Release only this sample's retry checkpoint. Its seed and best route stay valid."""
         with self._transaction():
             if self.seed(deck, day) != seed:
                 raise ValueError("返回编成页后种子发生变化，已停止")
-            receipt = canonical(dict(phase="retry", seed=seed))
-            deleted = self.db.execute(
-                "DELETE FROM checkpoint WHERE deck=? AND day=? AND version=? AND state=?",
-                (deck.id, day, VERSION, receipt),
-            )
-            if deleted.rowcount != 1:
+            receipt = checkpoint or dict(phase="retry", seed=seed)
+            if receipt["phase"] != "retry" or receipt["seed"] != seed:
                 raise ValueError("返回编成页后采样进度已变化，已停止")
+            self._consume(deck, day, receipt)
 
-    def finish(self, deck, day, seed, route, score, stars):
+    def finish(self, deck, day, seed, route, score, stars, *, checkpoint=None):
         with self._transaction():
-            self._check(deck, day)
+            if self.seed(deck, day) != seed:
+                raise ValueError("结算时编成记录已变化")
+            if checkpoint is not None:
+                self._consume(deck, day, checkpoint)
             self.db.execute("INSERT INTO results(deck, day, seed, expected, actual, stars) VALUES(?,?,?,?,?,?)",
                             (deck.id, day, seed, route.score, score, stars))
-            self.db.execute("DELETE FROM checkpoint WHERE deck=?", (deck.id,))
+            if checkpoint is None:
+                self.db.execute("DELETE FROM checkpoint WHERE deck=?", (deck.id,))
 
     def checkpoint_info(self):
         """Read the current checkpoint for the local archive manager."""

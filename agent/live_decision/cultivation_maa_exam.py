@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 from datetime import datetime
-from functools import partial
+from functools import cache, partial, cached_property
 from itertools import product
 from collections import Counter, defaultdict
 from dataclasses import asdict, replace, dataclass
@@ -26,14 +26,16 @@ from .upgrade import compact_ocr_text
 from .exam_hud import valid_stamina, read_lesson_goal, read_exam_ranking, exam_failed_header, lesson_turns_shown
 from .item_hud import COMPACT, REGULAR, HAJIME_LESSON_LAYOUTS, observe_frame, load_hud_references, read_bound_item_uses
 from .exam_loop import ExamNoProgress
+from .live_core import schedule as exam_schedule
 from .drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
-from .hiro_runtime import hiro_module
 from .idol_road_maa import TowerScreen, IdolRoadMaaBattle, _data, read_exam_card_catalog
+from .live_core.hud import note_items, live_ranking, note_ranking, schedule_texts, read_multiplier
 from .hif_upstream_ui import HIF_SKIP_RECOGNITION
 from .opening_support import opening_support_upgrade_visible
 from .idol_road_battle import _wire_card, read_idol_road_live_ranking
 from .idol_road_native import ChoiceReceipt, NativeTowerRules, LessonDrawInventory
 from .idol_road_status import VisibleStatus, read_hajime_lesson_concentration
+from .live_core.master import read_master_tables
 from .high_score.kernel import PythonNiaProKernel
 from .idol_road_runtime import ATTRIBUTES, TowerFrame
 from .idol_road_timeline import TowerTurnHint
@@ -63,6 +65,8 @@ def _lesson_card_form(wire, grade):
 
 def initial_lesson_draw_copies(catalog, *, produce, idol):
     """Count the fixed base cards. The idol's rank and selected memories are separate evidence."""
+    from agent.production.state import events as state_events
+
     if produce not in _HAJIME_MODES or not isinstance(idol, str):
         return Counter()
     try:
@@ -83,7 +87,7 @@ def initial_lesson_draw_copies(catalog, *, produce, idol):
                  for index, wire in enumerate(wires)]
         if None in forms:
             return Counter()
-        if replacement := hiro_module('state.events').IDOL_START_CHANGE.get(idol):
+        if replacement := state_events.IDOL_START_CHANGE.get(idol):
             sources, target, grade = replacement
             for index, (wire, _) in enumerate(forms):
                 if wire in sources:
@@ -249,10 +253,7 @@ class CultivationEntry:
 
 
 def cultivation_master():
-    _, upstream = load_native_tower()
-    master = upstream.master()
-    return {name: master.rows(name) for name in
-            ('Character', 'IdolCard', 'ProduceStepAuditionDifficulty', 'ProduceExamBattleConfig')}
+    return read_master_tables('Character', 'IdolCard', 'ProduceStepAuditionDifficulty', 'ProduceExamBattleConfig')
 
 
 def _observe_item_rail(context, image, layouts):
@@ -323,10 +324,39 @@ def _parameters(rows):
 def read_cultivation_entry(rows, produce, tables):
     if produce not in _MODES:
         raise ValueError('cultivation_exam_scenario_unknown')
-    return CultivationEntry(produce, cultivation_idol(rows, tables), _stamina(rows), _parameters(rows))
+    return CultivationEntry(produce, cultivation_idol(rows, tables, localized=True), _stamina(rows), _parameters(rows))
 
 
-def cultivation_idol(rows, tables):
+@cache
+def _translated_card_titles(path):
+    """Use the same name and song pairs as sync_cards.py, including its untranslated song fallback."""
+    catalog = json.loads(path.read_text(encoding='utf-8-sig'))
+    return tuple(
+        (compact_ocr_text(card['偶像中文']), compact_ocr_text(title),
+         (card['偶像名称'], card['歌曲名称']))
+        for group in catalog.values() if isinstance(group, list)
+        for card in group
+        for title in (card['歌曲中文'] or card['歌曲名称'], *card.get('歌曲中文别名', ()))
+    )
+
+
+def localized_cultivation_idol(values, tables, *, ordered=False):
+    """A known title/name layout must match its fields, not just the set of words."""
+    words = tuple(compact_ocr_text(value).strip('[]【】') for value in values)
+    names = set(words)
+    catalog = _data('idols_cards.json')
+    if not catalog.is_file():
+        return None
+    matches = {original for name, song, original in _translated_card_titles(catalog)
+               if name in names and song in names and (not ordered or (name, song) == words)}
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError('cultivation_exam_launch_idol_unread')
+    return cultivation_idol([SimpleNamespace(text=value) for value in matches.pop()], tables)
+
+
+def cultivation_idol(rows, tables, *, localized=False):
     names = {_text(row).strip('[]【】') for row in rows}
     text = ' '.join(names)
     people = {row['id'] for row in tables['Character']
@@ -335,6 +365,10 @@ def cultivation_idol(rows, tables):
              if row['characterId'] in people and any(
                  name == (title := compact_ocr_text(row['name']))
                  or f'({title})' in name or f'「{title}」' in name or f'[{title}]' in name for name in names)}
+    # A frame can contain both languages. A matching original title cannot
+    # override a conflicting translated title for another P card.
+    if localized and (translated := localized_cultivation_idol(names, tables)) is not None:
+        idols.add(translated)
     if len(idols) != 1:
         raise ValueError('cultivation_exam_launch_idol_unread')
     return idols.pop()
@@ -383,16 +417,19 @@ def bind_audition(entry, turns, tables, master, audition_row, score_bonus_permil
 
 
 def _lesson_attribute(image):
-    attr = hiro_module('vision.hajime').lesson_attr(image)
+    from agent.production.vision import hajime as vision_hajime
+
+    attr = vision_hajime.lesson_attr(image)
     return {'Vo': 'vocal', 'Da': 'dance', 'Vi': 'visual'}.get(attr)
 
 
 def read_opening_schedule(image, *, texts=None):
     """Use Hiro's schedule reader and reread only the missing multiplier cells."""
-    vision = hiro_module('vision.schedule')
-    ocr = hiro_module('vision.ocr')
+    from agent.production.vision import ocr
+    from agent.production.vision import schedule as vision
     if texts is None:
         texts = ocr.screen_texts(image)
+    texts = schedule_texts(vision, texts)
     panel = vision.read_schedule_panel(image, texts)
     if panel is None:
         return None
@@ -407,7 +444,7 @@ def read_opening_schedule(image, *, texts=None):
         if rows:
             texts = [row for row in texts if not (left <= row.rect.center.x < right
                     and top <= row.rect.center.y <= bottom)] + rows
-    reread = vision.read_schedule_panel(image, texts)
+    reread = vision.read_schedule_panel(image, schedule_texts(vision, texts))
     if reread is not None:
         added = {attr: value for attr, value in (reread.get('permil') or {}).items() if attr not in known}
         panel['permil'] = {**known, **added} or None
@@ -428,11 +465,13 @@ def _hajime_schedule_heading(texts):
 
 def read_current_hajime_schedule(image, label):
     """Read an open audition schedule even after its past rows turn gray."""
+    from agent.production.vision import ocr as vision_ocr
+
     stage = {'hajime-mid1': '中間試験突破', 'hajime-final': '最終試験突破'}.get(label)
     if stage is None or getattr(image, 'shape', ()) != (1280, 720, 3):
         return None
-    vision = hiro_module('vision.schedule')
-    texts = hiro_module('vision.ocr').screen_texts(image)
+    from agent.production.vision import schedule as vision
+    texts = vision_ocr.screen_texts(image)
     heading = _hajime_schedule_heading(texts)
     conditions = {compact_ocr_text(row.text) for row in texts if 35 <= row.rect.center.x <= 645
                   and 165 <= row.rect.center.y <= 215 and compact_ocr_text(row.text).endswith(stage)}
@@ -450,6 +489,20 @@ def read_current_hajime_schedule(image, label):
     return panel
 
 
+def close_observed_schedule(before, *, expect, shoot, tap, clock, sleep):
+    """Reuse the verified panel as Hiro's pre-click frame and close it once."""
+    from agent.production.exec import step
+    from agent.production.exec import schedule_probe as schedule
+
+    def frames():
+        yield before
+        while True:
+            yield shoot()
+
+    return step.press('schedule_probe_close_x', schedule.CLOSE_X, kind='advance', retries=0, settle=False,
+                      expect=expect, timeout=schedule.CLOSE_WAIT, shoot=frames().__next__, click=tap, clock=clock, sleep=sleep)
+
+
 def close_held_hajime_schedule(shoot, tap, sleep, label):
     """Close a positively identified schedule once and require the audition underneath."""
     first = shoot()
@@ -465,10 +518,9 @@ def close_held_hajime_schedule(shoot, tap, sleep, label):
     if any(rows[index] != checked_rows[index] for index in rows.keys() & checked_rows.keys()):
         return None
 
-    schedule = hiro_module('exec.schedule_probe')
-    ocr = hiro_module('vision.ocr')
-    active = hiro_module('devices.active')
-    tap(*schedule.CLOSE_X)
+    from agent.production.exec import schedule_probe as schedule
+    from agent.production.vision import ocr
+    from agent.production.devices import active
 
     def audition_visible(image):
         if (getattr(image, 'shape', ()) != (1280, 720, 3) or not schedule.back_in_exam(image)
@@ -477,10 +529,10 @@ def close_held_hajime_schedule(shoot, tap, sleep, label):
         texts = ocr.screen_texts(image)
         return not (_hajime_schedule_heading(texts) or _hajime_schedule_controls(texts, schedule.CLOSE_X))
 
-    closed, image = schedule._wait(audition_visible, schedule.CLOSE_WAIT, shoot, active.clock, sleep)
-    if not closed:
+    result = close_observed_schedule(second, expect=audition_visible, shoot=shoot, tap=tap, clock=active.clock, sleep=sleep)
+    if not result.ok:
         raise ValueError('cultivation_hajime_schedule_close_unverified')
-    return image, {**checked, 'rows': {**rows, **checked_rows}}
+    return result.img, {**checked, 'rows': {**rows, **checked_rows}}
 
 
 def read_lesson_result(rows, attribute):
@@ -511,24 +563,28 @@ def read_lesson_result(rows, attribute):
 def pending_exam_panel(context, image, saved):
     from .exam_hud import battle_choice_buttons
     from .inventory import _inventory_ocr
-    from .hiro_maa_exam import read_action_overlay, skill_card_confirm_button
-    from .hif_upstream_ui import upstream_drink_actions
+    from .live_core.dialogs import resolve_overlay
 
     pending = saved.get('pending')
     if not pending:
         return None
     kind = ActionKind(pending['action']['kind'])
-    if kind is ActionKind.PLAY_CARD and skill_card_confirm_button(image) is not None:
-        return 'confirmation'
-    choice = battle_choice_buttons(image) is not None
-    overlay = read_action_overlay(image, kind, lambda frame, **kw: _inventory_ocr(context, frame, 'IdolRoadOCR', **kw),
-                                  restoring=not choice)
+    reader = SimpleNamespace(context=context, ocr=lambda frame, **kw: _inventory_ocr(context, frame, 'IdolRoadOCR', **kw))
+    overlay = resolve_overlay(reader, image, kind=kind, restoring=battle_choice_buttons(image) is None)
+    progress = pending.get('choice_progress') or {}
+    moving = ((pending.get('move_limit') and pending.get('awaiting_choice_close'))
+              or progress.get('steps', {}).get('confirm', {}).get('job'))
     if overlay is not None:
-        return 'cancel' if overlay[0] == 'auxiliary' else 'confirmation'
-    if kind is ActionKind.USE_DRINK and upstream_drink_actions(context, image).get('use'):
-        return 'drink'
-    if choice:
-        return 'choice'
+        if overlay.reason == 'move-limit' and not moving:
+            return None
+        # Interrupts belong to the route. Never infer a selected card through an unrelated dialog.
+        return {'auxiliary': 'cancel', 'dialog-confirm': 'confirmation', 'drink-use': 'drink',
+                'choice': 'choice', 'detail-close': 'detail'}.get(overlay.phase)
+    if moving:
+        from .idol_road_choice import move_limit_prompt
+
+        if move_limit_prompt(image, read_ocr=reader.ocr):
+            return 'choice'
     if kind is ActionKind.PLAY_CARD and any(
             IdolRoadMaaBattle._hif_has_select(context, image, tuple(box)) for box in saved['boxes']):
         return 'select'
@@ -540,6 +596,17 @@ class CultivationMaaExam(IdolRoadMaaBattle):
 
     hiro_policy_route = True
     opening_bonus = None
+    capture_exam = None
+
+    @cached_property
+    def capture(self):
+        capture = super().capture
+
+        def grab():
+            callback = self.capture_exam
+            return capture() if callback is None else callback(capture)
+
+        return grab
 
     def __init__(self, context, verify_input, *, log, entry, algorithm, client_size, score_reader):
         super().__init__(context, verify_input, log=log)
@@ -572,7 +639,6 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             # A communication or stage-animation tap does not spend an action.
             # The ordinary fresh-frame check still applies on restart.
             return
-        self.pending_record = None
         stage = self.native_rules.stage
         if recovered := getattr(self.native_session, 'recovered_item_uses', None):
             # Recovered items join the rules after the initial counter binding.
@@ -594,29 +660,35 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             boxes=self.live_screen.boxes,
             faint_slots=[row.slot for row in frame.status_slots if row.faint],
             explicit_upgrade_slots=sorted(frame.explicit_upgrade_slots)))
+        self.pending_record = None
 
     def click(self, point, *, purpose):
+        from .live_core.receipts import tap_intent, begin_exam_tap, finish_exam_tap, require_bound_action
+
+        if getattr(self.context.tasker, 'stopping', False) is True:
+            raise ExamNoProgress('maa_exam_stopped')
         action = getattr(self, 'dispatched_exam_action', None)
         phase = getattr(self, 'exam_tap_phase', None) or ('primary' if action is not None else None)
         saved_frame = getattr(self, '_saved_exam_frame', None)
         if saved_frame is not None and action is not None:
             raw = json.loads(self.position_path.read_bytes())
+            if raw.get('pending') or raw['frame_id'] != saved_frame or raw['run'] != self.position_owner:
+                raise ValueError('考试输入前态已变化，保留原有回执。')
+            require_bound_action(raw, action)
             raw['pending'] = dict(action=asdict(action), job=None, confirmed=False, run=self.position_owner, taps=[])
             if target := getattr(self, 'dispatched_card_target', None):
                 raw['pending']['card_target'] = tuple(target)
             self.pending_record = raw
         raw = getattr(self, 'pending_record', None)
-        if raw is not None and phase:
-            raw['pending']['sending'] = phase
+        if action is not None and self.exam_position_cache() is not None:
+            if raw is None:
+                raise ValueError('考试输入缺少已提交的前态。')
+            tap = tap_intent(phase=phase, frame=self.frame_id, point=point, purpose=purpose, run=self.position_owner)
+            begin_exam_tap(raw['pending'], action, tap)
             self.write_pending_record()
         job = super().click(point, purpose=purpose)
-        if raw is not None and phase:
-            record = raw['pending']
-            record['taps'].append(dict(phase=record.pop('sending'), job=job, run=self.position_owner))
-            if record['job'] is None:
-                record['job'] = job
-            if phase == 'card-confirm':
-                record['confirmed'] = job
+        if raw is not None and action is not None:
+            job = finish_exam_tap(raw['pending'], job)
             self.write_pending_record()
         elif saved_frame is not None:
             self._saved_exam_frame = saved_frame
@@ -626,14 +698,30 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         self._write_position(self.pending_record)
 
     def record_card_confirmation(self, job):
-        if (raw := getattr(self, 'pending_record', None)) is not None and raw['pending']['confirmed'] != job:
-            raw['pending']['confirmed'] = job
-            self.write_pending_record()
+        from .live_core.receipts import verify_card_confirmation
+
+        if (raw := getattr(self, 'pending_record', None)) is not None:
+            job = verify_card_confirmation(raw['pending'], job)
+            if raw['pending']['confirmed'] is False:
+                raw['pending']['confirmed'] = job
+                self.write_pending_record()
 
     def record_native_choice(self, menu, receipt):
+        from .live_core.receipts import verify_choice_confirmation
+
+        raw = getattr(self, 'pending_record', None)
+        progress = raw['pending'].get('choice_progress') if raw is not None else None
+        if progress is not None:
+            verify_choice_confirmation(menu, progress, receipt)
         super().record_native_choice(menu, receipt)
-        if (raw := getattr(self, 'pending_record', None)) is not None:
+        if raw is not None:
             raw['pending'].setdefault('choices', []).append(asdict(receipt))
+            if progress is not None:
+                raw['pending'].setdefault('choice_steps', []).append(progress['steps'])
+            if menu.effect_type == 9 and 0 < len(receipt.slots) < menu.maximum:
+                raw['pending']['move_limit'] = {'move_job': receipt.job_id}
+            else:
+                raw['pending'].pop('move_limit', None)
             raw['pending'].pop('choice_progress', None)
             raw['pending'].pop('choice_scrolls', None)
             raw['pending']['awaiting_choice_close'] = True
@@ -658,7 +746,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             return None
         label = saved['label']
         course = {'vocal': 'Vo', 'dance': 'Da', 'visual': 'Vi'}[self.timeline[1].attribute]
-        hajime = hiro_module('runtime.hajime')
+        from agent.production.runtime import hajime
         opened = first_exam = None
         try:
             with self.position_path.with_name('steps.jsonl').open(encoding='utf-8') as steps:
@@ -768,8 +856,11 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return super().reobserve_visible(image, request, fresh)
 
     def restore_committed_exam(self, label):
+        from .exam_hud import battle_choice_buttons
         from .exam_loop import ExamSettlement
         from .hiro_maa_exam import _settled_exam_frame
+        from .live_core.rules import require_position_rules
+        from .live_core.receipts import verify_pending_dispatch
         from .idol_road_navigation import TowerLoadoutCache
         from .high_score.decision_box import open_native_decision_box
 
@@ -781,6 +872,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         if (saved['label'] != label or self.algorithm != saved['algorithm']
                 or exam['produce'] != self.entry.produce or exam['idol'] != self.entry.idol):
             return False
+        require_position_rules(saved)
         self.entry.max_stamina = binding['max_stamina']
         self.lesson, self.lesson_base = binding['lesson'], binding['lesson_base']
         self.timeline = {row['turn']: TowerTurnHint(**row) for row in binding['timeline']}
@@ -789,6 +881,8 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                                  binding['stage'])
         self.deck_ids = tuple(binding['deck'])
         state = saved['public']['state']
+        if (total := state['turn'] + state['turns_remaining'] - 1) != binding['turns']:
+            exam_schedule.bind_public(self, total)
         self._recovered_hand = ((state['turns_remaining'], state['stamina'], state['genki'], state['score']),
                                 tuple(saved['frame'][5]))
         pending = saved.get('pending')
@@ -796,29 +890,41 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         fresh = self.observe_live(image)
         panel = None
         for reread in (False, True):
-            if pending and pending['job'] and (fresh is None or
-                    saved['frame'][:7] == TowerLoadoutCache._opening_key(fresh.observation)[:7]):
+            current = TowerLoadoutCache._opening_key(fresh.observation) if fresh is not None else None
+            unchanged = current is not None and saved['frame'][:7] == current[:7]
+            if pending and pending['job'] and (fresh is None or unchanged or battle_choice_buttons(image) is not None):
+                # An already consumed bottle may disappear from the HUD behind
+                # its still-open choice panel. The topmost dialog owns the tap.
                 panel = pending_exam_panel(self.context, image, saved)
-                if (not panel and fresh is not None and pending['action']['kind'] == ActionKind.PLAY_CARD.value
-                        and not pending['confirmed'] and pending['taps']
-                        and all(tap['phase'] == 'card-open' for tap in pending['taps'])):
-                    # A first tap without SELECT is observed by the same loop as an uninterrupted play.
-                    panel = 'first-card-tap'
+                if not panel and unchanged and not pending['confirmed']:
+                    # A first tap without SELECT or a bottle detail still needs the
+                    # running loop's missed-action observation before a new decision.
+                    phases = {tap['phase'] for tap in pending['taps']}
+                    if phases == {'card-open'}:
+                        panel = 'first-card-tap'
+                    elif phases == {'drink-open'}:
+                        panel = 'first-drink-tap'
             if panel:
                 break
             if fresh is not None:
-                break
-            if self.result_page_ready(image):
+                # A committed tap may still show the old counters for one capture.
+                # Reuse the existing read-only settle before declaring it unresolved.
+                if reread or not pending or not pending['job'] or pending.get('sending') or current != saved['frame']:
+                    break
+            elif self.result_page_ready(image):
                 result = self.read_result_page(image)
                 if result and (result['score'] is not None or result.get('failed')):
                     self.recovered_result = ExamSettlement(result['rank'], result['score'], None,
                                                            failed=result.get('failed', False))
+                    self.log(dict(event='cultivation_exam_result_restored', exam=label, source_run=saved['run'],
+                                  prior_job=(pending or {}).get('job'), frame_id=self.frame_id,
+                                  rank=result['rank'], score=result['score'], failed=result.get('failed', False)))
                     return True
             if not reread:
                 # Use the running exam's read-only settle for a transition.
                 image = _settled_exam_frame(self.capture)
                 fresh = self.observe_live(image)
-        fresh_key = TowerLoadoutCache._opening_key(fresh.observation) if fresh is not None else None
+        fresh_key = current
         prior = self._prior_frame(saved)
         grades = (self.verified_hand_grades(image, fresh, prior)
                   if not pending and fresh_key is not None and saved['frame'][:7] != fresh_key[:7] else {})
@@ -826,8 +932,8 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         if (fresh_key is None and not panel) or (
                 not pending and saved['frame'][:7] != fresh_key[:7] and not grades and not deal):
             raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
-        if pending and (not pending['job'] or pending.get('sending')):
-            raise ValueError('上次考试输入的 Maa 回执缺失，无法核销。')
+        if pending:
+            verify_pending_dispatch(pending, choice_panel=panel == 'choice')
         # A changed status icon also needs a transition from the saved frame.
         # Giving the restored box the new frame ID would reuse it on reobserve.
         reobserve = not pending and (grades or deal or saved['frame'][9:] != fresh_key[9:])
@@ -835,19 +941,20 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         self._restored_exam_box, self.native_session = open_native_decision_box(
             self.algorithm, self.native_rules, None, self.loadout, self.observed_types, item_uses={}, statuses=(),
             exam=exam, resumed=(saved, before))
+        self._note_observed_turn(state['turn'], before)
         if pending:
             if pending['confirmed'] and pending['action']['kind'] == ActionKind.PLAY_CARD.value:
                 self._lesson_opening_bases = self._legacy_lesson_opening_bases(saved)
+            self.pending_record = saved
             self.bind_dispatched_exam_action(before, saved)
             if panel:
                 box = self._restored_exam_box
-                self.pending_record = saved
                 if (panel == 'choice' and not pending.get('awaiting_choice_close')
                         and self.native_session.pending_choice(box.request, box.pending_action) is None
                         and self.observed_move_choice(image, box.request, box.pending_action, saved) is None):
                     raise ValueError('当前选择页与上次已派发的效果不符。')
                 self._saved_exam_frame = None
-                self.pending_record = self.resume_panel = saved
+                self.resume_panel = saved
                 self.log(dict(event='cultivation_exam_pending_panel_restored', exam=label, panel=panel,
                               prior_job=pending['job']))
                 return True
@@ -870,21 +977,26 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             self.live_screen = fresh
         self._saved_exam_frame = None
         self.save_committed_exam(self._restored_exam_box.request, self.live_screen.observation)
-        self.log(dict(event='cultivation_exam_position_restored', exam=label, algorithm=self.algorithm))
+        self.log(dict(event='cultivation_exam_position_restored', exam=label, algorithm=self.algorithm,
+                      source_run=saved['run'], source_frame=saved['frame_id'], prior_job=(pending or {}).get('job'),
+                      frame_id=self.live_screen.observation.frame_id, remaining=self.live_screen.observation.turns))
         return True
 
     def bind_dispatched_exam_action(self, before, saved):
+        from .live_core.policies import confirmed_dispatch
         from .high_score.hif_mcts_cache import action_from_json
 
         pending = saved['pending']
         box = self._restored_exam_box
         request, action = box.request, action_from_json(pending['action'])
         self.live_screen = TowerScreen(before, tuple(map(tuple, saved['boxes'])), None, {})
-        box.bind_host_action(request, action, self.native_session.legal_actions(request, before))
+        box.bind_restored_action(request, action, self.native_session.legal_actions(request, before),
+                                 confirmed=confirmed_dispatch(pending))
         if action.kind is ActionKind.USE_DRINK and any(t['phase'] == 'drink-use' and t['job'] for t in pending['taps']):
             self.native_session.confirmed_drink = request.snapshot_id, action
         if pending.get('move_cards'):
-            self.native_session.bind_observed_move_cards(request, action, pending['move_cards'])
+            self.native_session.bind_observed_move_cards(request, action, pending['move_cards'],
+                                                         confirmed_card=bool(pending.get('confirmed')))
         for raw in pending.get('choices', ()):
             menu = self.native_session.pending_choice(request, action)
             if menu is None:
@@ -942,12 +1054,17 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                                          if draw_inventory is not None else self._confirmed_lesson_copies)
             elif support_draw or full_power is not None or items:
                 return None
-        return super().observe_native_successor(image, before, action, fresh, previous_frame, confirmed=confirmed,
-            confirmed_genki=confirmed_genki, confirmed_draw_copies=confirmed_draw_copies,
-            confirmed_support_draw=confirmed_support_draw, confirmed_full_power=confirmed_full_power,
-            confirmed_opening_bases=getattr(self, '_lesson_opening_bases', None),
-            confirmed_beginning_items=confirmed_beginning_items, confirmed_draw_cost_growth=confirmed_draw_cost_growth,
-            confirmed_draw_status_slots=confirmed_draw_status_slots if confirmed_genki is not None else ())
+        from .live_core.cultivation import draw_badges, nia_frame_matches
+
+        with draw_badges(self, image, before, fresh):
+            if self.entry.produce in ('produce-004', 'produce-005') and not nia_frame_matches(self, image, before, fresh):
+                return None
+            return super().observe_native_successor(image, before, action, fresh, previous_frame, confirmed=confirmed,
+                confirmed_genki=confirmed_genki, confirmed_draw_copies=confirmed_draw_copies,
+                confirmed_support_draw=confirmed_support_draw, confirmed_full_power=confirmed_full_power,
+                confirmed_opening_bases=getattr(self, '_lesson_opening_bases', None),
+                confirmed_beginning_items=confirmed_beginning_items, confirmed_draw_cost_growth=confirmed_draw_cost_growth,
+                confirmed_draw_status_slots=confirmed_draw_status_slots if confirmed_genki is not None else ())
 
     def observe_dispatched_exam_action(self, image, fresh, before, pending):
         from .exam_loop import ExamReobserved
@@ -1073,7 +1190,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
 
     @staticmethod
     def _hajime_hard_forecast_icon(image):
-        status = hiro_module('vision.status')
+        from agent.production.vision import status
         banner = cv2.cvtColor(image[178:226, 50:275], cv2.COLOR_BGR2HSV)
         red_counts = status._red_mask(banner).sum(axis=1)
         if max(red_counts[:10]) < 140 or max(red_counts[-10:]) < 140:
@@ -1298,6 +1415,8 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return value
 
     def _read_lesson_growth_heart(self, image, badge):
+        from agent.production.vision import digits as vision_digits
+
         from .hif_skill_support import _read_printed_cost
 
         x, y, width, height = badge
@@ -1319,7 +1438,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                     unsigned.add(int(text))
             probes.append(dict(roi=roi, source=source, rows=rows, raw=raw))
         span = (left, top, left + width, top + height)
-        glyph, uncertain, outline = hiro_module('vision.digits')._read_glyphs(image, span, align=True)
+        glyph, uncertain, outline = vision_digits._read_glyphs(image, span, align=True)
         sign = magnitude = None
         geometry = None
         if outline is not None:
@@ -1376,7 +1495,9 @@ class CultivationMaaExam(IdolRoadMaaBattle):
     def _lesson_growth_cost_badge(image, region):
         # Use the pinned detail widget's label. The normal card's stamina
         # heart has no such label, and its clamped number cannot prove growth.
-        assets = hiro_module('vision.assets').sprites_dir()
+        from agent.production.vision import assets as vision_assets
+
+        assets = vision_assets.sprites_dir()
         if assets is None:
             return None
         left, top, width, height = region
@@ -1408,8 +1529,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
     def _lesson_growth_status_slots(self, image):
         if self.loadout.idol.plan is not PlanType.ANOMALY:
             return ()
-        status = hiro_module('vision.status')
-        digits = hiro_module('vision.digits')
+        from agent.production.vision import digits, status
         effects = {'examenthusiasticadditive': 'ProduceExamEffectType_ExamEnthusiasticAdditive',
                    'examgimmickenthusiastic': 'ProduceExamEffectType_ExamGimmickEnthusiastic',
                    'examenthusiastic': 'ProduceExamEffectType_ExamEnthusiastic'}
@@ -1510,19 +1630,27 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             return None
         pending = raw['pending']
         previous = self.live_screen.observation
-        if (not pending['confirmed'] or not pending['job'] or pending.get('sending')
-                or pending['run'] != self.position_owner or action.kind is not ActionKind.PLAY_CARD
+        # A resumed task owns *new* taps. The restored action still belongs to
+        # its original position, whose tap chain was checked during restore.
+        if (not pending['confirmed'] or not pending['job'] or pending.get('sending') or pending.get('dispatch')
+                or not pending['run'] or pending['run'] != raw.get('run')
+                or action.kind is not ActionKind.PLAY_CARD
                 or pending['action'] != asdict(action) or previous.frame_id != request.snapshot_id
                 or fresh.observation.frame_id == previous.frame_id or self.same_live(fresh, self.live_screen)):
             return None
+        if pending['run'] != self.position_owner:
+            from .live_core.receipts import verify_pending_dispatch
+
+            if previous.frame_id != f"{raw['run']}:{raw['frame_id']}":
+                return None
+            verify_pending_dispatch(pending)
         if getattr(self, 'lesson', None) is not None and self.entry.produce in _HAJIME_MODES:
             return self.reconcile_confirmed_lesson(request, action, self.image, fresh, previous, pending)
         return self.reconcile_confirmed_audition(request, action, fresh, previous, pending, stabilize_draw=True)
 
     @staticmethod
     def _lesson_block_restriction(image):
-        status = hiro_module('vision.status')
-        digits = hiro_module('vision.digits')
+        from agent.production.vision import digits, status
         values = []
         for slot in range(status.MAX_SLOTS):
             patch = status._slot(image, slot, half=29, dy=-6)
@@ -1540,16 +1668,18 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return values[0] if len(values) == 1 else None
 
     def reconcile_confirmed_audition(self, request, action, fresh, previous, pending, *, stabilize_draw=False):
-        if getattr(self, 'review_hajime_deck', None) is None:
+        if (self.lesson is not None or self.entry.produce not in _MODES
+                or not pending['confirmed'] or action.kind is not ActionKind.PLAY_CARD
+                or previous.frame_id != request.snapshot_id or fresh.observation.frame_id == request.snapshot_id):
             return None
-        step = self.reconcile_confirmed_audition_draw(request, action, fresh, pending, stabilize=stabilize_draw)
-        if step is not None:
-            return step
+        if fresh.observation.turns != previous.turns:
+            return self.reconcile_confirmed_audition_draw(request, action, fresh, pending, stabilize=stabilize_draw)
         return self.reconcile_confirmed_audition_turn_count(request, action, fresh, previous, pending)
 
     def reconcile_confirmed_audition_draw(self, before, action, fresh, pending, *, stabilize=False):
         frame = fresh.observation
-        if (self.lesson is not None or self.entry.produce not in _HAJIME_MODES or not pending['confirmed']
+        if (self.lesson is not None or self.entry.produce not in _MODES or not pending['confirmed']
+                or getattr(self, 'review_hajime_deck', None) is None
                 or action.kind is not ActionKind.PLAY_CARD or frame.turns != before.state.turns_remaining - 1
                 or not frame.end_available or frame.estimated_upgrade_slots
                 or self.native_session.unread_formation_cards != 0):
@@ -1569,7 +1699,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                        or not isinstance(group.get('cards'), list) or group['count'] != len(group['cards'])
                        for group in groups.values())
                 or sum(group['count'] for group in groups.values()) != size):
-            self.log(dict(event='hajime_audition_draw_zones_unverified', job=pending['job'],
+            self.log(dict(event=self._audition_event('draw_zones_unverified'), job=pending['job'],
                           problems=result.get('problems') or ()))
             return None
         zones = {name: self._hajime_deck_ids(groups[name]['cards']) if name in groups and groups[name]['cards'] else ()
@@ -1578,11 +1708,14 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             return None
         fresh = self._wait_hajime_deck_review_opening(fresh)
         step = self.native_session.observe_confirmed_audition_zones(before, action, fresh.observation, zones)
-        self.log(dict(event='hajime_audition_draw_zones_reviewed', job=pending['job'], zones=zones,
+        self.log(dict(event=self._audition_event('draw_zones_reviewed'), job=pending['job'], zones=zones,
                       confirmed=step is not None))
         if step is not None:
             self.accept_live_screen(fresh, step.request)
         return step
+
+    def _audition_event(self, name):
+        return ('hajime_audition_' if self.entry.produce in _HAJIME_MODES else 'nia_audition_') + name
 
     @staticmethod
     def _audition_turn_durations(frame):
@@ -1596,12 +1729,13 @@ class CultivationMaaExam(IdolRoadMaaBattle):
 
     def reconcile_confirmed_audition_turn_count(self, before, action, fresh, previous, pending):
         frame = fresh.observation
-        if (self.lesson is not None or self.entry.produce not in _HAJIME_MODES or not pending['confirmed']
+        # A utility card need not score. The schedule, effect durations and
+        # the native post-action zones establish an extra turn, not a point gain.
+        if (self.lesson is not None or self.entry.produce not in _MODES or not pending['confirmed']
                 or action.kind is not ActionKind.PLAY_CARD or frame.turns != previous.turns or not frame.end_available
                 or frame.estimated_upgrade_slots or not frame.hand or frame.hand == previous.hand
-                or frame.score <= previous.score
-                or not self.deck_ids):
-            self.log(dict(event='hajime_audition_turn_count_observation_unready', job=pending['job'],
+                or frame.score < previous.score or not self.deck_ids):
+            self.log(dict(event=self._audition_event('turn_count_observation_unready'), job=pending['job'],
                           turns=frame.turns, previous_turns=previous.turns, score=frame.score,
                           previous_score=previous.score, skip=frame.end_available,
                           estimated_upgrade_slots=sorted(frame.estimated_upgrade_slots),
@@ -1621,27 +1755,55 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         for observed in (fresh, held, checked):
             new = self._audition_turn_durations(observed.observation)
             ticks.update(kind for kind in old.keys() & new.keys() if new[kind] == old[kind] - 1)
-        schedule_types = panel.get('turn_types')
-        if schedule_types is None and panel.get('rows'):
-            schedule_types = [panel['rows'].get(index) for index in range(checked.observation.turns)]
+        schedule_types = exam_schedule.receipt_types(panel, before.state.turn, checked.observation)
+        if schedule_types is None:
+            self.log(dict(event=self._audition_event('turn_count_schedule_mismatch'), job=pending['job'],
+                          current_turn=panel.get('current_turn'), attribute=checked.observation.attribute))
+            return None
         step = self.native_session.observe_confirmed_audition_turn_count(before, action, checked.observation,
             schedule_turn=panel.get('current_turn'), schedule_types=schedule_types,
             observed_turn_boundary=bool(ticks))
-        self.log(dict(event='hajime_audition_turn_count_reviewed', job=pending['job'],
+        self.log(dict(event=self._audition_event('turn_count_reviewed'), job=pending['job'],
                       expected_turn=before.state.turn + 1, current_turn=panel.get('current_turn'),
                       remaining=checked.observation.turns, ticks=sorted(ticks), confirmed=step is not None))
         if step is not None:
             self.accept_live_screen(checked, step.request)
+            if getattr(self, 'native_rules', None) is not None:
+                turn = panel['current_turn']
+                for index, attr in enumerate(schedule_types, turn):
+                    if attr is not None:
+                        self.timeline[index] = TowerTurnHint(index, exam_schedule.ATTRIBUTES[attr])
+                exam_schedule.bind_public(self, turn + checked.observation.turns - 1)
         return step
 
+    def _note_observed_turn(self, turn, frame):
+        # Older positions can have a shorter prefix, or an unread current slot.
+        # A matched frame establishes only its own absolute turn.
+        if len(self.observed_types) < turn:
+            self.observed_types.extend([None] * (turn - len(self.observed_types)))
+        if self.observed_types[turn - 1] in (None, 0):
+            self.observed_types[turn - 1] = ATTRIBUTES.index(frame.attribute) + 1
+
+    def accept_live_screen(self, fresh, request):
+        self._note_observed_turn(request.state.turn, fresh.observation)
+        super().accept_live_screen(fresh, request)
+        # Ordinary rule transitions can add turns without a second panel.
+        # Extend the public table with unknowns, not the engine's last colour.
+        known = getattr(getattr(self, 'native_rules', None), 'public_turn_types', None)
+        if known is not None and len(known) != (total := request.state.turn + fresh.observation.turns - 1):
+            exam_schedule.bind_public(self, total)
+
     def apply_opening_schedule(self, panel):
-        vision = hiro_module('vision.schedule')
+        from agent.production.exec import schedule_probe as exec_schedule_probe
+        from agent.production.vision import schedule as vision
+
+        from .live_core.timing import schedule_probed
         if 'turn_types' not in panel:
             panel = {**panel, 'turn_types': vision.turn_types([panel], None),
                      'turn_effects': vision.turn_effects([panel], None)}
         self.opening_panel = panel
-        hiro_module('exec.exam').SCHEDULE_PROBED.add(self.label)
-        hiro_module('exec.schedule_probe').apply_panel(panel, self.session, None)
+        schedule_probed().add(self.label)
+        exec_schedule_probe.apply_panel(panel, self.session, None)
         attrs = dict(zip(('Vo', 'Da', 'Vi'), ATTRIBUTES, strict=True))
         self.timeline = {turn: TowerTurnHint(turn, attrs[attr])
                          for turn, attr in enumerate(panel.get('turn_types') or (), 1) if attr in attrs}
@@ -1650,16 +1812,31 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             self.opening_bonus = tuple(permil[attr] for attr in attrs)
 
     def probe_opening_schedule(self, image, turns, *, reader=None, apply=True):
-        schedule = hiro_module('exec.schedule_probe')
-        active = hiro_module('devices.active')
+        from agent.production.exec import schedule_probe as schedule
+        from agent.production.vision import schedule as vision_schedule
+        from agent.production.devices import active
+        from agent.production.produce import ops as produce_ops
+
+        from .live_core.timing import schedule_probed
         device = active.device
-        hiro_module('exec.exam').SCHEDULE_PROBED.add(self.label)
+        pages = []
+        read = reader or vision_schedule.read_schedule_panel
+
+        def current(image):
+            page = read(image)
+            if page is not None:
+                pages.append(page)
+            return page
+
+        schedule_probed().add(self.label)
         result = schedule.probe(image, exam=self.label, shoot=device.screenshot, click=device.click,
-            ocr_boxes=hiro_module('produce.ops').ocr_boxes, is_exam=schedule.back_in_exam,
-            read_panel=reader or hiro_module('vision.schedule').read_schedule_panel,
+            ocr_boxes=produce_ops.ocr_boxes, is_exam=schedule.back_in_exam,
+            read_panel=read if apply else current,
             swipe=device.swipe, total_turns=turns, sleep=active.sleep,
             log=lambda event, *, image=None, **details: self.log(dict(event=event, **details)))
         panel = result.get('panel') or {}
+        if not apply and pages:
+            panel = exam_schedule.current_panel(panel, pages, turns)
         if not apply and not result.get('opened'):
             late = close_held_hajime_schedule(device.screenshot, device.click, active.sleep, self.label)
             if late is not None:
@@ -1668,24 +1845,23 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         self.log(dict(event='hiro_exam_opening_schedule' if apply else 'hiro_exam_current_schedule', exam=self.label,
                       opened=result.get('opened'), closed=result.get('closed'), current_turn=panel.get('current_turn'),
                       multipliers=panel.get('permil') or {}))
-        if panel and apply:
+        # The Hajime opening has to match the first row and the HUD under
+        # the panel before its multipliers and pass line enter the session.
+        if panel and apply and self.label not in ('hajime-mid1', 'hajime-final'):
             self.apply_opening_schedule(panel)
         return panel
 
     def current_audition_multiplier(self, image):
-        if getattr(image, 'shape', ()) != (1280, 720, 3):
-            return None
-        rows = self.ocr(image, roi=(103, 79, 117, 41), expected=r'\d{1,4}[%％]')
-        values = {int(match[1]) * 10 for row in rows if (
-            match := re.fullmatch(r'(\d{1,4})[%％]', compact_ocr_text(row.text)))}
-        return next(iter(values)) if len(values) == 1 else None
+        return read_multiplier(self, image)
 
     def verify_hajime_opening_schedule(self, image, turns, attribute, calculated):
+        from .live_core.cultivation import hajime_opening_bonus
+
         current = self.current_audition_multiplier(image)
         index = ATTRIBUTES.index(attribute)
         required = (getattr(self, 'require_unplayed_hajime_opening', False)
                     or current is not None and current != calculated[index])
-        schedule = hiro_module('exec.schedule_probe')
+        from agent.production.exec import schedule_probe as schedule
         if not required and not schedule.enabled():
             return calculated, image
         # Loading a previous route row gives the chosen scene and HP ceiling,
@@ -1694,16 +1870,22 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             raise ValueError('cultivation_hajime_resume_opening_unverified')
         panel = self.probe_opening_schedule(image, turns, reader=read_opening_schedule)
         fresh = self.capture()
-        if (panel.get('current_turn') != 1 or self.opening_bonus is None
-                or current is not None and self.opening_bonus[index] != current
+        bonus = hajime_opening_bonus(self.label, panel, attribute)
+        if (bonus is None or current is not None and bonus[index] != current
                 or not self.opening_skip_visible(fresh) or self.remaining_turns(fresh) != turns
                 or self.read_exam_position(fresh) != (attribute, 0)):
             raise ValueError('cultivation_hajime_opening_schedule_unverified')
-        return self.opening_bonus, fresh
+        self.apply_opening_schedule(panel)
+        return bonus, fresh
 
     def bind_opening(self, image):
+        from agent.production.state import modes as state_modes
+
+        from .live_core.timing import schedule_probed
+        from .live_core.cultivation import lesson_step, lesson_attribute
+
         _, upstream = load_native_tower()
-        from hiro.search.exam_env import audition_row, lesson_levels_by_clear
+        from agent.production.search.exam_env import audition_row, lesson_levels_by_clear
 
         tables = cultivation_master()
         idol, = [row for row in tables['IdolCard'] if row['id'] == self.entry.idol]
@@ -1713,30 +1895,34 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             return None
         label = getattr(self, 'label', None)
         hajime_audition = self.entry.produce in _HAJIME_MODES and label in ('hajime-mid1', 'hajime-final')
-        schedule = hiro_module('exec.schedule_probe')
+        from agent.production.exec import schedule_probe as schedule
         if (not hajime_audition and schedule.enabled() and schedule.should_probe(label)
-                and label not in hiro_module('exec.exam').SCHEDULE_PROBED
+                and label not in schedule_probed()
                 and getattr(self, 'recovered_position', None) is None):
-            self.probe_opening_schedule(image, turns)
+            self.probe_opening_schedule(image, turns, reader=read_opening_schedule)
             image = self.capture()
         if self.entry.max_stamina is None:
             self.entry.max_stamina = _stamina(self.ocr(image, roi=(480, 130, 240, 135)))
             if self.entry.max_stamina is None:
                 raise ValueError('cultivation_exam_max_stamina_unread')
-        self.lesson = self.read_lesson_goal(image)
+        expected_lesson = bool(label and label.startswith('hajime-lesson'))
+        # A transiently missing CLEAR line does not turn a practice into an audition.
+        can_be_lesson = self.entry.produce in _HAJIME_MODES and (not label or expected_lesson)
+        self.lesson = self.read_lesson_goal(image) if can_be_lesson else None
+        if expected_lesson and self.lesson is None:
+            return None
         gimmick = None
         if self.lesson is not None:
-            hajime = hiro_module('runtime.hajime')
+            from agent.production.runtime import hajime
             attr = _lesson_attribute(image)
-            if attr is None and label and label.startswith('hajime-lesson-'):
-                selected, _ = hajime.lesson_kind(label)
-                attr = {'Vo': 'vocal', 'Da': 'dance', 'Vi': 'visual'}.get(selected)
+            if attr is None and expected_lesson:
+                attr = lesson_attribute(label)
             if attr is None or self.lesson['goal'] != 'clear' or self.lesson['left'] is None:
                 return None
             kinds_to_read = (self.entry.lesson_kind,) if self.entry.lesson_kind else ('normal', 'sp', 'hard')
             lesson_levels = partial(lesson_levels_by_clear, turns=turns)
             if self.entry.produce == HAJIME_LEGEND:
-                lesson_levels = hiro_module('state.modes').lesson_levels
+                lesson_levels = state_modes.lesson_levels
             kinds = {kind for kind in kinds_to_read
                      for row in lesson_levels(self.entry.produce, self.entry.idol, kind, self.lesson['left'])
                      if 0 <= turns - row['limitTurn'] <= hajime.EXTRA_TURN_MAX}
@@ -1752,8 +1938,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             if len(kinds) != 1:
                 raise ValueError('cultivation_exam_lesson_master_ambiguous')
             kind = kinds.pop()
-            code = ('vo', 'da', 'vi')[ATTRIBUTES.index(attr)]
-            step = hiro_module('bench_bridge.screen').lesson_step_type(f'lesson-{code}-{kind}', self.entry.produce)
+            step = lesson_step(self.entry.produce, attr, kind)
             exam = dict(step=step, lesson=True, crit=[0, 0, 0])
             bonus = (1000, 1000, 1000)
             self.timeline = {turn: TowerTurnHint(turn, attr) for turn in range(1, turns + 1)}
@@ -1779,7 +1964,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
     def _final_hard_opening(self, image, turns, attr):
         # The pinned MASTER table lacks the final course threshold for some
         # plans. Confirm the selected route and the original unplayed HUD.
-        levels = hiro_module('bench_bridge.tower').master().rows('ProduceStepLessonLevel')
+        levels = read_master_tables('ProduceStepLessonLevel')['ProduceStepLessonLevel']
         routes = [row['id'] for row in levels if _SHARED_HAJIME_LESSON.fullmatch(row['id'])
                   and row['id'].startswith(('p_step_lesson_level-003-', 'p_step_lesson_level-produce_003-'))
                   and row['id'].endswith('-hard-2') and row['limitTurn'] == turns]
@@ -1812,6 +1997,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         observed_items = self._native_item_bindings(image, plan, items_path)
         self.native_rules = NativeTowerRules(self.kernel, SimpleNamespace(identity=gimmick) if gimmick else None,
                                               items=observed_items)
+        exam_schedule.bind_public(self, turns)
         self.art = self._art()
         self.drink_reader = load_default_drink_icons(_data('hif_drink_icons'),
             (*tuple(row['id'] for row in self._csv(drinks_path)), EVENT_GREEN_JUICE_ID))
@@ -1842,9 +2028,11 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return replace(screen, observation=replace(frame, statuses=tuple(statuses.items())))
 
     def _read_lesson_full_power(self, image):
+        from agent.production.vision import layout as vision_layout
+
         suffix = 'FullPowerPointRoot/FullPowerPointBase/FullPowerGauge/Value'
         try:
-            x, y, right, bottom = hiro_module('vision.layout').box('ExamTypeView', suffix)
+            x, y, right, bottom = vision_layout.box('ExamTypeView', suffix)
         except KeyError:
             return None
         values = []
@@ -1857,34 +2045,35 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             values.extend(numbers)
         if len(values) == 2:
             return values[0] if values[0] == values[1] else None
-        digits = hiro_module('vision.digits')
+        from agent.production.vision import digits
         narrow = digits.read_int(image, (x, y, right, bottom))
         wide = digits.read_int(image, (x - 8, y, right + 5, bottom + 2))
         return narrow if narrow is not None and narrow == wide and (not values or values[0] == narrow) else None
 
     @staticmethod
     def _lesson_digit(image, field):
-        box = hiro_module('vision.ui_templates').box('InProduce.InLesson.' + field)
-        return hiro_module('exec.exam')._hud_int(image, tuple(box), box)
+        from .live_core.cultivation import lesson_digit
+
+        return lesson_digit(image, field)
 
     def remaining_turns(self, image):
         if not self._uses_lesson_hud(image):
             return super().remaining_turns(image)
-        turns = hiro_module('vision.hajime').lesson_turns(image)
-        if turns is None:
-            # The upstream single-digit read tries the narrower audition crop
-            # first. Use its digit templates in the actual lesson countdown.
-            turns = self._lesson_digit(image, 'BoxRemainingTurns')
+        from .live_core.cultivation import lesson_turns
+
+        turns = lesson_turns(image)
         return turns if turns is not None and turns >= 1 else None
 
     def read_stamina(self, image):
+        from agent.production.vision import ui_templates as vision_ui_templates
+
         if not self._uses_lesson_hud(image):
             return super().read_stamina(image)
         value = self._lesson_digit(image, 'BoxHp')
         if value is None:
             # The active lesson bar can cover the digit templates while its
             # numeric text remains readable inside the original HP box.
-            x, y, right, bottom = hiro_module('vision.ui_templates').box('InProduce.InLesson.BoxHp')
+            x, y, right, bottom = vision_ui_templates.box('InProduce.InLesson.BoxHp')
             value = self.numbers(image, (x, y, right - x, bottom - y), only_rec=True)
         loadout = getattr(self, 'loadout', None)
         maximum = loadout.overview.max_stamina if loadout is not None else self.entry.max_stamina
@@ -1896,8 +2085,10 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return super().read_genki(image)
 
     def read_lesson_goal(self, image):
+        from agent.production.vision import hajime as vision_hajime
+
         if self._uses_lesson_hud(image):
-            hud = hiro_module('vision.hajime').read_lesson_hud(image)
+            hud = vision_hajime.read_lesson_hud(image)
             if hud is not None:
                 current = dict(goal=hud['goal'], left=hud['left'], parameter=hud['param'])
                 if None in (current['left'], current['parameter']):
@@ -1919,14 +2110,15 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             return tuple(csv.DictReader(stream))
 
     def _produce_item_forms(self, plan, items_path):
-        _, upstream = load_native_tower()
-        official = {row['id']: row for row in upstream.master().rows('ProduceItem')
+        official = {row['id']: row for row in read_master_tables('ProduceItem')['ProduceItem']
                     if stage_item_compatible(row, plan, _PLANS)}
         local = stage_item_forms(row for row in self._csv(items_path) if row['mode'] == 'stage')
         _, aliases = stage_item_aliases(_data('hif_item_icons'), local, plan, official.values(), _PLANS)
         return official, aliases
 
     def _native_item_bindings(self, image, plan, items_path):
+        from agent.production.search import loadout as search_loadout
+
         official, aliases = self._produce_item_forms(plan, items_path)
         forms = {key: wire for key, wire in aliases.items() if key.isdecimal()}
         self._item_form_wires = forms
@@ -1937,7 +2129,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             owned = ()
             if (produce.get('mode') == self.entry.produce
                     and produce.get('idol_card_id') in (None, self.entry.idol)):
-                loadout, _ = hiro_module('search.loadout').run_loadout(produce, None)
+                loadout, _ = search_loadout.run_loadout(produce, None)
                 owned = tuple(wire for wire in loadout['items'] if wire in official)
             # An owned master-only item can carry its own counter. Do not
             # present an additional alias for an already mapped numeric key.
@@ -2010,21 +2202,22 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         image = getattr(self, 'image', None)
         keys = self._counter_keys
         if not any(self.item_uses.get(key) is not None for key in keys.values()):
-            return {}
+            return note_items(self, {})
         # Both grades sharing one picture must compete even when only one
         # of their counters has a known limit.
         layouts = HAJIME_LESSON_LAYOUTS if self._uses_lesson_hud(image) else (REGULAR, COMPACT)
         try:
             reads = read_bound_item_uses(self.context, image, _data('hif_item_icons'), set(keys), layouts=layouts)
         except (OSError, ValueError, cv2.error):
-            return {}
-        return {keys[key]: count for key, count in reads.items() if self.item_uses.get(keys[key]) is not None}
+            return note_items(self, {})
+        return note_items(self, {keys[key]: count for key, count in reads.items()
+                                if self.item_uses.get(keys[key]) is not None})
 
     def _audition_attribute(self, image):
         return self.read_audition_attribute(image, (95, 38, 172, 62))
 
     def _hard_lesson_score(self, image, remaining):
-        hajime = hiro_module('runtime.hajime')
+        from agent.production.runtime import hajime
         attr, kind = hajime.lesson_kind(getattr(self, 'label', '') or '')
         if kind != 'hard' or attr is None:
             return None
@@ -2056,8 +2249,9 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             if lesson['parameter'] is not None and lesson['parameter'] >= self.lesson_base:
                 return self.timeline[1].attribute, lesson['parameter'] - self.lesson_base
             return None, None
-        rank = read_idol_road_live_ranking(image, self.ranking_number, hiro=self.entry.produce in _MODES)
+        rank = live_ranking(self, image, read_idol_road_live_ranking, hiro=self.entry.produce in _MODES)
         score = rank['score'] if rank and rank['score'] is not None else self.score_reader(self.context, image)
+        note_ranking(self, image, rank, score=score)
         return self._audition_attribute(image), score
 
     def result_page_ready(self, image):
@@ -2097,10 +2291,11 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             ids.append(candidates[0])
         return tuple(ids)
 
-    def _reviewed_hajime_deck(self, session):
+    def _reviewed_deck_rows(self, session):
         state = getattr(session, 'state', None)
         produce = getattr(state, 'produce', None) or {}
-        certificate = getattr(session, 'gkh_verified_hajime_deck', None)
+        key = 'gkh_verified_hajime_deck' if self.entry.produce in _HAJIME_MODES else 'gkh_verified_nia_deck'
+        certificate = getattr(session, key, None)
         if (certificate is None or produce.get('mode') != self.entry.produce
                 or produce.get('idol_card_id', self.entry.idol) != self.entry.idol
                 or 'produce.deck' in state.pending_review):
@@ -2109,7 +2304,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             rows = json.loads(certificate)
         except (TypeError, ValueError):
             return None
-        return self._hajime_deck_ids(rows) if rows == produce.get('deck') else None
+        return rows if rows == produce.get('deck') else None
 
     @staticmethod
     def _hajime_opening_statuses(frame):
@@ -2154,6 +2349,8 @@ class CultivationMaaExam(IdolRoadMaaBattle):
 
     @staticmethod
     def _reread_opening_support_title(image, left, slot, frame_id, title):
+        from agent.production.vision import ocr as vision_ocr
+
         from .hif_visual import _hif_unselected_title_plates
 
         plates = [box for box in _hif_unselected_title_plates(image) if abs(box[0] - left) <= 5]
@@ -2161,7 +2358,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             return False
         # Use actual text bounds from a second detection on the complete card
         # plate. A broad OCR box can include white space after the blue mark.
-        rows = hiro_module('vision.ocr').screen_texts(image, plates[0], scale=1.0)
+        rows = vision_ocr.screen_texts(image, plates[0], scale=1.0)
         if len(rows) != 1 or compact_ocr_text(rows[0].text) != title:
             return False
         row, = rows
@@ -2275,6 +2472,11 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 mismatch = ('status-conflict',)
                 previous = None
                 return None
+            if (statuses == expected_statuses and not after.estimated_upgrade_slots
+                    and before.explicit_upgrade_slots == after.explicit_upgrade_slots):
+                # The verified pre-panel frame and this fresh HUD already
+                # agree. A third copy would add no information.
+                return current
             if previous is not None and previous[0] != after.frame_id:
                 if previous[1] == statuses or (not exact_status and not conflicts(previous[1], statuses)):
                     return current
@@ -2311,12 +2513,16 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 or any(zone.get('complete') is not True or type(zone.get('count')) is not int
                        or not isinstance(zone.get('cards'), list) or zone['count'] != len(zone['cards'])
                        for zone in zones.values())
-                or any(zone['count'] for name, zone in zones.items() if name not in ('hand', 'deck'))
+                or any(zone['count'] for name, zone in zones.items() if name not in ('hand', 'deck', 'hold'))
+                or zones.get('hold', {}).get('count', 0) > 2
                 or sum(zone['count'] for zone in zones.values()) != size):
             unverified('incomplete_observation')
         deck_cards = result['deck']
         hand_cards = zones['hand']['cards']
-        draw_cards = zones['deck']['cards']
+        held_cards = zones.get('hold', {}).get('cards', ())
+        # Both non-hand zones describe permanent forms. Keep their boundary
+        # when binding physical instances to the first native request.
+        draw_cards = [*zones['deck']['cards'], *held_cards]
         deck_ids = self._hajime_deck_ids(deck_cards, allow_customizations=True)
         hand_ids = self._hajime_deck_ids(hand_cards, allow_customizations=True)
         draw_ids = self._hajime_deck_ids(draw_cards, allow_customizations=True) if draw_cards else ()
@@ -2342,6 +2548,9 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         if customizations is None:
             unverified('unsupported_or_unread_card_form')
         fresh = self._wait_hajime_deck_review_opening(opening, temporary_slots=temporary_slots or None)
+        # The complete zone counts already account for every physical card.
+        # A zero-size section can be omitted by the game.
+        self.reviewed_holds = tuple(draw_ids[-len(held_cards):]) if held_cards else ()
         if customizations:
             self.loadout.opening_customizations = customizations
         if not grades:
@@ -2353,7 +2562,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return (*base_hand, *draw_ids), fresh
 
     def bind_hajime_opening_deck(self, session, opening):
-        deck_ids = self._reviewed_hajime_deck(session)
+        deck_ids = self._hajime_deck_ids(self._reviewed_deck_rows(session))
         source = 'hiro_produce_review'
         if (deck_ids is None or not opening.observation.hand or Counter(opening.observation.hand) - Counter(deck_ids)
                 or self._opening_temporary_upgrade_slots(getattr(self, 'image', None), opening)):
@@ -2370,48 +2579,45 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return bool(self.target('ProduceRecognitionSkipRound', image, HIF_SKIP_RECOGNITION))
 
     def run_cultivation(self, *, hiro_session=None):
-        if (result := getattr(self, 'recovered_result', None)) is not None:
-            return result
-        if getattr(self, '_restored_exam_box', None) is not None:
-            exam = self.native_session.exam
-            label = self.exam_label(exam)
-            hiro_module('exec.exam').SCHEDULE_PROBED.add(label)
-            if hiro_session is not None:
-                state = hiro_session.state
-                state.produce = {**(state.produce or {}), 'max_stamina': self.entry.max_stamina}
-            return self.run_live_exam(exam=exam, hiro_label=label, hiro_session=hiro_session)
+        from .live_core.cultivation import run_native
 
-        def can_open(image):
-            if not self.opening_skip_visible(image):
-                return None
-            return self.bind_opening(image)
+        return run_native(self, hiro_session)
 
-        exam = self.poll(can_open, 'cultivation-opening-master')
-        self.live_screen = self.poll(self.observe_live, 'cultivation-opening-hud')
-        if (getattr(self, 'require_unplayed_hajime_opening', False)
-                and self.live_screen.observation.score != 0):
-            raise ValueError('cultivation_hajime_resume_opening_unverified')
-        if getattr(getattr(self, 'entry', None), 'produce', None) in _HAJIME_MODES and not exam.get('lesson'):
-            self.live_screen = self.bind_hajime_opening_deck(hiro_session, self.live_screen)
-        elif getattr(getattr(self, 'entry', None), 'produce', None) in _HAJIME_MODES:
-            slots = self._opening_temporary_upgrade_slots(getattr(self, 'image', None), self.live_screen)
-            if slots:
-                self.live_screen = self._wait_hajime_deck_review_opening(self.live_screen, temporary_slots=slots)
-                hand = self.live_screen.observation.hand
-                pair = self._pair_hajime_opening_hand(hand, hand, slots)
-                if pair is None:
-                    raise ValueError('cultivation_hajime_opening_support_upgrade_unverified')
-                self.opening_base_hand, self.opening_support_grades = pair
-        return self.run_live_exam(exam=exam, hiro_label=self.exam_label(exam), hiro_session=hiro_session)
+    def bind_opening_cards(self, session, exam):
+        mode = self.entry.produce
+        if mode not in _MODES:
+            return
+        if mode in _HAJIME_MODES and not exam.get('lesson'):
+            self.live_screen = self.bind_hajime_opening_deck(session, self.live_screen)
+            return
+
+        hand = self.live_screen.observation.hand
+        slots = self._opening_temporary_upgrade_slots(getattr(self, 'image', None), self.live_screen)
+        if slots:
+            self.live_screen = self._wait_hajime_deck_review_opening(self.live_screen, temporary_slots=slots)
+            pair = self._pair_hajime_opening_hand(hand, hand, slots)
+            if pair is None:
+                raise ValueError('cultivation_hajime_opening_support_upgrade_unverified')
+            self.opening_base_hand, self.opening_support_grades = pair
+            hand = self.opening_base_hand
+        if mode not in _HAJIME_MODES:
+            # NIA has no mandatory combat review. An existing exact route review
+            # can supply composition, never draw order or an unobserved hand.
+            rows = self._reviewed_deck_rows(session)
+            deck = self._hajime_deck_ids(rows, allow_customizations=True)
+            if not deck or not hand or Counter(hand) - Counter(deck):
+                return
+            # The route list is a set of permanent forms. The panel does not
+            # specify which of two equal faces received a customization.
+            customs = self._opening_customization_receipts((), tuple(zip(deck, rows, strict=True)), (), ())
+            if customs is None:
+                return
+            if customs:
+                self.loadout.opening_customizations = customs
+            self.deck_ids, self.unread_formation_cards = deck, 0
+            self.log(dict(event='nia_exam_opening_deck', source='hiro_produce_review', count=len(deck)))
 
     def exam_label(self, exam):
-        if exam.get('lesson'):
-            attr, kind = hiro_module('search.exam_env').LESSON_STEP_TYPES[exam['step']]
-            code = ('Vo', 'Da', 'Vi')[attr - 1]
-            options = [{'oikomi': True}] if kind == 'HARD' else []
-            return hiro_module('runtime.hajime').lesson_label(code, SimpleNamespace(sp=kind == 'SP'), options)
-        phase = next(phase for phase, key in _PHASES.items() if key == exam['step'])
-        if self.entry.produce in hiro_module('runtime.nia_sample').MODES.values():
-            suffix = f'#audition-{self.entry.audition_number}' if self.entry.audition_number is not None else ''
-            return f'nia-{phase}{suffix}'
-        return f'hajime-{phase}'
+        from .live_core.cultivation import exam_label
+
+        return exam_label(self.entry, exam)

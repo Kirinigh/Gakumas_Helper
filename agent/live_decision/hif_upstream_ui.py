@@ -12,15 +12,17 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from .hif_visual import hif_selection_click_box
+from .live_core.actions import selected_target, selection_changed
+from .live_core.receipts import checked_job
 from .hif_capture_adapter import _Forwarder, captured_at, _TaskerProxy
 from .upstream_hif_card_ui import BattleRecognitionMixin
 
 UPSTREAM_REVISION = 'fb8fd00cfcab031d9a968888ac2fa48b299b241b'
 
-# HIF-only upstream patch 8a8d6541 adds the full-stamina SKIP icon.
+# Match the shared Maa node, including both crops of the full-stamina arrow.
 HIF_SKIP_RECOGNITION = dict(recognition='TemplateMatch', roi=[590, 720, 130, 120],
     template=['produce/skip_round.png', 'produce/skip_round_1.png',
-              'produce/skip_round_2.png', 'produce/skip_round_3.png'])
+              'produce/skip_round_2.png', 'produce/skip_round_plain.png', 'produce/skip_round_3.png'])
 
 
 def unselected_art_footprints(slot_boxes, frame_shape):
@@ -88,6 +90,24 @@ class _Capture(_Forwarder):
         return image
 
 
+class _CardJob(_Forwarder):
+    """Keep a missing wait result distinct from a failed or successful SDK job."""
+
+    def __init__(self, job, row):
+        super().__init__(job)
+        self._hif_row = row
+
+    def wait(self):
+        self._hif_wrapped.wait()
+        result = self._hif_wrapped.succeeded
+        self._hif_row['succeeded'] = result if type(result) is bool else None
+        return self
+
+    @property
+    def succeeded(self):
+        return self._hif_row.get('succeeded') is True
+
+
 class _Controller(_Forwarder):
     def __init__(self, controller, owner):
         super().__init__(controller)
@@ -118,12 +138,23 @@ class _Controller(_Forwarder):
                 raise ValueError('upstream UI input evidence expired')
             return now
 
-        job = owner.base.gkh_hif_post_live_click(x, y, before_dispatch=before_dispatch,
-            input_deadline=deadline, authorization_floor=floor,
-            preparation_key='native_upstream_input_preparation')
-        row.update(dispatched=True, job_id=job.job_id)
-        owner.publish()
-        return job
+        try:
+            job = owner.base.gkh_hif_post_live_click(x, y, before_dispatch=before_dispatch,
+                input_deadline=deadline, authorization_floor=floor,
+                preparation_key='native_upstream_input_preparation')
+            if owner.phase in ('select', 'confirm') and owner.receipt.get('confirmation_mode') == 'observe_next_page':
+                job_id = checked_job(job.job_id)
+                if any(prior.get('job_id') == job_id for prior in owner.receipt['inputs'][:-1]):
+                    row['duplicate_job_id'] = job_id
+                    raise ValueError('重复的 Maa 点击回执')
+                row['job_id'] = job_id
+                return _CardJob(job, row)
+            row['job_id'] = job.job_id
+            return job
+        finally:
+            # The native guard records the actual SDK attempt before it can raise.
+            row['dispatched'] = row['dispatch_index'] < owner.base.gkh_hif_upstream_dispatch_count()
+            owner.publish()
 
 
 def upstream_drink_actions(context, image):
@@ -283,6 +314,7 @@ class UpstreamHifCardUI(BattleRecognitionMixin):
         self.context = _Context(self)
         self._hif_debug_enabled = False
         self._last_turn_count = None
+        self.expected_remaining = None
         self._reset_hif_recognition()
 
     def publish(self):
@@ -494,21 +526,57 @@ class UpstreamHifCardUI(BattleRecognitionMixin):
         resume_selected = isinstance(resumed, dict) and resumed.get('action') == self.receipt['action']
         if resume_selected:
             self.base.gkh_hif_reobserved_selected_target = None
+            self._hif_selection_index = index
             self.receipt['selection_retry'] = dict(resumed.get('selection_retry') or {},
                 outcome='observe_current_page', reobserved_frame_id=resumed['frame_id'],
                 marker_observed=resumed.get('marker_observed') is True)
 
+        first_frame = None
+
+        def signature(scene, remaining=None):
+            if not scene:
+                return (remaining, None, None), None
+            marks = scene.get('marks')
+            if marks and all(isinstance(mark, (list, tuple)) and len(mark) == 2 for mark in marks):
+                marks = tuple(tuple(mark) for mark in marks)
+            else:
+                marks = None
+            return (scene['turns_remaining'], scene.get('stamina'), scene.get('shield')), marks
+
         def target_marker(image, boxes):
-            current = self._hif_preview_box(boxes, index)
-            box = current if current is not None else self._hif_hand_boxes[index]
-            if BattleRecognitionMixin._hif_has_select(context, image, box):
-                return box, True
+            # A missing preview can mean a new hand now occupies the old point.
+            # Only the upstream preview resolver may bridge an occluded target.
+            box = self._hif_preview_box(boxes, index, context=context, image=image)
             markers, present = read_exam_select_markers(context, image)
-            target_x = box[0] + box[2] / 2
-            for left, _, width, _ in markers:
-                if abs(left + width / 2 - target_x) <= 70:
-                    return box, True
-            return None, present
+            if box is None:
+                if markers:
+                    self.receipt['selection_conflict'] = dict(frame_id=self.frame_id, reason='hand_rearranged')
+                return None, present or bool(markers)
+            point = box[0] + box[2] // 2, box[1] + box[3] // 2
+            if markers:
+                centers = tuple((x + w // 2, y + h // 2) for x, y, w, h in markers)
+                if not selected_target(centers, point[0]) or any(
+                        i != index and abs(cx - x) <= abs(cx - point[0])
+                        for cx, _ in centers for i, x in enumerate(self._hif_hand_geometry)):
+                    self.receipt['selection_conflict'] = dict(frame_id=self.frame_id, reason='ambiguous_select')
+                    return None, True
+            else:
+                # Local crops recover merged OCR. A second local hit is still ambiguous.
+                if not BattleRecognitionMixin._hif_has_select(context, image, box):
+                    return None, present
+                if any(i != index and BattleRecognitionMixin._hif_has_select(context, image, other)
+                       for i, other in enumerate(self._hif_hand_boxes)):
+                    self.receipt['selection_conflict'] = dict(frame_id=self.frame_id, reason='ambiguous_select')
+                    return None, True
+            before = self.receipt.get('selection_retry', {}).get('before')
+            if before is None and first_frame is not None:
+                before = self.read_retry_scene(first_frame)
+            current = self.read_retry_scene(image)
+            if selection_changed(signature(before, self.expected_remaining), signature(current), point):
+                self.receipt['selection_conflict'] = dict(frame_id=self.frame_id, reason='select_position_changed')
+                return None, True
+            self.receipt.pop('selection_conflict', None)
+            return box, True
 
         image = context.tasker.controller.post_screencap().wait().get()
         boxes = self._hif_frame_boxes(context, image)
@@ -518,9 +586,7 @@ class UpstreamHifCardUI(BattleRecognitionMixin):
         if context.tasker.stopping:
             return None
         selected = self._hif_selected_index(context, image, boxes)
-        if selected == index:
-            return target if target is not None else self._hif_hand_boxes[index]
-        if selected == -2 or target is None:
+        if selected in (index, -2) or target is None:
             return target_marker(image, boxes)[0]
         skip = context.run_recognition('ProduceHIF__ProduceRecognitionSkipRound', image)
         if not (skip and skip.hit):
@@ -557,18 +623,22 @@ class UpstreamHifCardUI(BattleRecognitionMixin):
                 return marker_box
             after = self.read_retry_scene(image)
             retry.update(before=before, after=after, retry_frame_id=self.frame_id)
-            if not same_retry_scene(before, after) or any_marker:
+            current = self._hif_preview_box(boxes, index)
+            if not same_retry_scene(before, after) or any_marker or current is None:
                 retry['outcome'] = 'observe_current_page'
                 return None
             retry.update(outcome='retry_same_scene', retries=1)
-            original_center = [first_click['x'], first_click['y'], 0, 0]
-            if not super()._hif_click_card(context, original_center, index, '选中', 1):
+            if current == target:
+                current = [first_click['x'], first_click['y'], 0, 0]
+            if not super()._hif_click_card(context, current, index, '选中', 1):
                 retry['outcome'] = 'observe_current_page'
                 return None
         return None
 
     def submit_card_once(self, *, index, hand_boxes, action):
         """Confirm once on the target marker and return to the battle observer."""
+        if any(row['phase'] == 'confirm' for row in self.receipt['inputs']):
+            return False
         self.selected_frames = []
         self._first_click = None
         self.receipt.update(action=deepcopy(action), target_box=list(hand_boxes[index][0]),
@@ -596,47 +666,6 @@ class UpstreamHifCardUI(BattleRecognitionMixin):
         finally:
             self._first_click = self._click_frame = None
             self.publish()
-
-    def retry_persistent_confirmation(self, index):
-        """Recheck the target marker after an unresolved submission of this action."""
-        from .exam_hud import battle_dialog_header
-        from .hif_card_retry import same_retry_scene, read_exam_select_markers, recheck_persistent_select
-
-        context = self.context
-        if context.tasker.stopping or not self.selected_frames:
-            return False
-        original = self.selected_frames[0][1]
-        scene = self.read_retry_scene(original)
-        if scene is None:
-            return False
-
-        def capture():
-            return context.tasker.controller.post_screencap().wait().get()
-
-        def selected(image, box):
-            if battle_dialog_header(image) is not None:
-                return None
-            current = self._hif_preview_box(self._hif_frame_boxes(context, image), index)
-            if current is None:
-                return None
-            x, y, w, h = current
-            left, top, width, height = box
-            if abs(x + w / 2 - left - width / 2) > 30 or abs(y + h - top - height) > 30:
-                return None
-            markers, _ = read_exam_select_markers(context, image)
-            if (any(abs(mx + mw / 2 - x - w / 2) <= 70 for mx, _, mw, _ in markers)
-                    and same_retry_scene(scene, self.read_retry_scene(image))):
-                return current
-            return None
-
-        box = self._hif_preview_box(self._hif_frame_boxes(context, original), index)
-        if box is None:
-            return False
-        checked = recheck_persistent_select(capture(), box, selected=selected, capture=capture,
-                                            stopping=lambda: context.tasker.stopping)
-        if checked is None:
-            return False
-        return self._hif_click_card(context, checked, index, '确认出牌', 0)
 
     def end_turn(self, *, action):
         """The SKIP recognition/Click used by pinned fb8 _skip_round.

@@ -25,7 +25,23 @@ LEGACY_CACHE_SCHEMA_VERSION = 1
 SUPPORTED_CACHE_SCHEMA_VERSIONS = frozenset(
     {LEGACY_CACHE_SCHEMA_VERSION, CACHE_SCHEMA_VERSION}
 )
-SUMMARY_RENDER_VERSION = 3
+SUMMARY_RENDER_VERSION = 4
+# Keep legacy RIS revisions unchanged. GK's program, native tables and layout of
+# random streams must all agree to reuse score samples for the same snapshot.
+_SCORE_REVISION = re.compile(r"(?:[0-9a-f]{40}|gka-v[1-9]\d*:\d+\.\d+\.\d+:[0-9a-f]{40}:[0-9a-f]{64})")
+
+
+def valid_score_revision(value: object) -> bool:
+    return isinstance(value, str) and _SCORE_REVISION.fullmatch(value) is not None
+
+
+def score_source_label(revision: str) -> str:
+    if revision.startswith("gka-"):
+        _, version, engine, master = revision.split(":")
+        return f"GKArenaTool {version} / {engine[:12]} / {master[:12]}"
+    return f"RIS {revision[:12]}"
+
+
 MAX_SUMMARY_CACHE_BYTES = 64 * 1024 * 1024
 MAX_SUMMARY_FILE_BYTES = 1024 * 1024
 DEFAULT_OWN_SCORE_CACHE = (
@@ -252,7 +268,7 @@ def _render_summary(record: Mapping[str, Any], *, cache_mtime: float | None = No
     if season != snapshot.get("season") or stage_ids != snapshot.get("stageIds"):
         raise _CacheSummaryError("缓存头与己方快照的期数或舞台不一致")
     upstream_commit = record.get("upstream_commit")
-    if not isinstance(upstream_commit, str) or re.fullmatch(r"[0-9a-f]{40}", upstream_commit) is None:
+    if not valid_score_revision(upstream_commit):
         raise _CacheSummaryError("模拟器版本无效")
 
     cache_stages = record.get("stages")
@@ -423,7 +439,7 @@ def _render_summary(record: Mapping[str, Any], *, cache_mtime: float | None = No
         f"- 竞技场期数：第 {season} 期",
         f"- 舞台 ID：{' / '.join(str(item) for item in stage_ids)}",
         f"- 模拟样本：{simulations:,} 次；随机种子（seed）：{seed}",
-        f"- 模拟器版本：{upstream_commit[:12]}",
+        f"- 模拟器版本：{score_source_label(upstream_commit)}",
         f"- 来源：{source}；支援加成：{support_bonus:.2f}%",
     ])
     if isinstance(read_seconds, (int, float)) and not isinstance(read_seconds, bool):
@@ -740,7 +756,7 @@ class OwnScoreCacheStore:
                     "raw_team_distribution": stage["own_raw_team_distribution"],
                 }
             )
-            rules = self._supplement_rules.get(stage["stage_id"])
+            rules = None if batch.upstream_commit.startswith("gka-") else self._supplement_rules.get(stage["stage_id"])
             if rules is not None:
                 stages[-1]["unoeins_rules"] = rules
         record = {
@@ -845,8 +861,8 @@ class OwnScoreCacheStore:
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """Return own snapshot and engine cache, or ``None`` only for first/next season."""
 
-        if re.fullmatch(r"[0-9a-f]{40}", expected_upstream_commit) is None:
-            raise ValueError("expected_upstream_commit must be a lowercase 40-character SHA")
+        if not valid_score_revision(expected_upstream_commit):
+            raise ValueError("invalid arena simulator revision")
         if not self.path.is_file():
             return None
         record = self._read_record()
@@ -893,7 +909,8 @@ class OwnScoreCacheStore:
             for index, stage in enumerate(stages):
                 if not isinstance(stage, Mapping):
                     raise TypeError
-                if stage.get("unoeins_rules") != self._supplement_rules.get(stage_ids[index]):
+                rules = None if expected_upstream_commit.startswith("gka-") else self._supplement_rules.get(stage_ids[index])
+                if stage.get("unoeins_rules") != rules:
                     raise OwnScoreResimulationRequired("contest rules changed; resimulate the cached lineup")
                 scores = stage["member_scores"]
                 if not isinstance(scores, list) or not scores:

@@ -1,4 +1,4 @@
-"""Bridge to the shared Hiro Rust runtime for Tower search and live rules."""
+"""Share the native exam engine between local Tower search and live rules."""
 
 import os
 import re
@@ -7,7 +7,7 @@ from importlib import import_module
 from collections import Counter
 
 from .contracts import DecisionKind
-from ..hiro_runtime import hiro_module, hiro_runtime_root
+from ..hiro_runtime import hiro_runtime_root
 from .gkms_shadow_adapter import TurnPlayHistory, _card, build_shadow_observation
 from .gkms_continuous_policy import _tower_legal_projection
 
@@ -23,8 +23,11 @@ def load_native_tower():
     if not runtime.is_dir():
         raise ValueError('idol_road_rust_runtime_missing')
     try:
-        hiro_module('sim')
-        tables = hiro_module('bench_bridge.tower')
+        from agent.production.paths import prepare_rules
+
+        prepare_rules()
+        from agent.production.bench_bridge import tower as tables
+
         rust = import_module('gakumas_exam_rs')
     except (ImportError, OSError) as error:
         raise ValueError(f'idol_road_rust_backend_unavailable:{error}') from error
@@ -34,8 +37,9 @@ def load_native_tower():
 
 
 def load_rust_tower():
+    from agent.production.search import tower_algo as advisor
+
     rust, tables = load_native_tower()
-    advisor = import_module('hiro.search.tower_algo')
     if (not callable(getattr(rust, 'search', None)) or not callable(getattr(rust, 'plan_many', None))
             or not callable(getattr(advisor, 'TowerGnrpa', None))):
         raise ValueError('idol_road_rust_gnrpa_backend_incompatible')

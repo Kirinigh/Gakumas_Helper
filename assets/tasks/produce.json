@@ -117,6 +117,34 @@
         }
       }
     },
+    "HIF 锁种跟踪": {
+      "type": "switch",
+      "label": "$启用锁种跟踪",
+      "description": "$HIF 锁种跟踪说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceHifTrackerSettings": {
+              "attach": {
+                "shadow": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceHifTrackerSettings": {
+              "attach": {
+                "shadow": false
+              }
+            }
+          }
+        }
+      ]
+    },
     "HIF 推进模式": {
       "type": "select",
       "default_case": "HIF 关闭",
@@ -140,6 +168,7 @@
           "name": "HIF 非战斗推进",
           "label": "$HIF 非战斗推进",
           "option": [
+            "HIF 锁种跟踪",
             "Hiro 培育演出"
           ],
           "pipeline_override": {
@@ -228,9 +257,11 @@
         },
         {
           "name": "HIF UINet 2.1",
-          "label": "$HIF UINet 2.1",
+          "label": "$HIF 本战网络入口",
           "description": "$HIF UINet 2.1 说明",
           "option": [
+            "HIF 锁种跟踪",
+            "HIF 本战网络模型",
             "Hiro 开局方式",
             "Hiro 培育选卡",
             "Hiro 培育演出",
@@ -261,6 +292,7 @@
           "label": "$HIF 千奈本战",
           "description": "$HIF 千奈本战说明",
           "option": [
+            "HIF 锁种跟踪",
             "Hiro 开局方式",
             "HIF 千奈资料",
             "HIF 千奈出牌方式",
@@ -687,6 +719,7 @@
             "Hiro 培育选卡",
             "Hiro 培育演出",
             "HIF 选拔出牌策略",
+            "HIF 锁种跟踪",
             "使用体力药",
             "使用道具",
             "本地画面采集"
@@ -712,6 +745,7 @@
             "Hiro 开局方式",
             "HIF 编成方式",
             "HIF 全程方案",
+            "HIF 锁种跟踪",
             "Hiro 培育演出",
             "使用体力药",
             "使用道具",
@@ -1269,6 +1303,7 @@
             "ProduceNIAFailedFlag": {
               "next": [
                 "ProduceNIAFailedRetry",
+                "ProduceNIAFailedRetryLastChallenge",
                 "ProduceNIAFailedRetryConfirm"
               ]
             }
@@ -1284,6 +1319,7 @@
             },
             "ProduceNIAFailedFlag": {
               "next": [
+                "ProduceNIAFailedRetryCancel",
                 "ProduceFailedStop"
               ]
             }
@@ -1488,6 +1524,24 @@
       "type": "select",
       "default_case": "雨夜燕(クライアイ)",
       "cases": [
+        {
+          "name": "雨夜燕(アンバランス)",
+          "pipeline_override": {
+            "ProduceChooseIdol": {
+              "custom_recognition_param": {
+                "idol_name": "雨夜燕",
+                "song_name": "アンバランス"
+              }
+            },
+            "ProduceChooseNIAEventFlag": {
+              "custom_action_param": {
+                "effect": "感性·集中",
+                "first": "Da",
+                "second": "Vo"
+              }
+            }
+          }
+        },
         {
           "name": "雨夜燕(ガラクタロード)",
           "pipeline_override": {
@@ -2405,7 +2459,7 @@
             },
             "ProduceChooseNIAEventFlag": {
               "custom_action_param": {
-                "effect": "ｶアノマリー全力",
+                "effect": "非凡·全力",
                 "first": "Da",
                 "second": "Vo"
               }
@@ -3106,6 +3160,24 @@
       "default_case": "秦谷美鈴(「ねえ、言っちゃうよ。」)",
       "cases": [
         {
+          "name": "秦谷美鈴(海奏ララバイ)",
+          "pipeline_override": {
+            "ProduceChooseIdol": {
+              "custom_recognition_param": {
+                "idol_name": "秦谷美鈴",
+                "song_name": "海奏ララバイ"
+              }
+            },
+            "ProduceChooseNIAEventFlag": {
+              "custom_action_param": {
+                "effect": "理性·干劲",
+                "first": "Vo",
+                "second": "Vi"
+              }
+            }
+          }
+        },
+        {
           "name": "秦谷美鈴(ガラクタロード)",
           "pipeline_override": {
             "ProduceChooseIdol": {
@@ -3388,6 +3460,24 @@
       "default_case": "有村麻央(標)",
       "cases": [
         {
+          "name": "有村麻央(アンバランス)",
+          "pipeline_override": {
+            "ProduceChooseIdol": {
+              "custom_recognition_param": {
+                "idol_name": "有村麻央",
+                "song_name": "アンバランス"
+              }
+            },
+            "ProduceChooseNIAEventFlag": {
+              "custom_action_param": {
+                "effect": "非凡·强气",
+                "first": "Vo",
+                "second": "Vi"
+              }
+            }
+          }
+        },
+        {
           "name": "有村麻央(標)",
           "pipeline_override": {
             "ProduceChooseIdol": {
@@ -3618,6 +3708,24 @@
       "type": "select",
       "default_case": "月村手毬(「ねえ、言っちゃうよ。」)",
       "cases": [
+        {
+          "name": "月村手毬(標)",
+          "pipeline_override": {
+            "ProduceChooseIdol": {
+              "custom_recognition_param": {
+                "idol_name": "月村手毬",
+                "song_name": "標"
+              }
+            },
+            "ProduceChooseNIAEventFlag": {
+              "custom_action_param": {
+                "effect": "感性·集中",
+                "first": "Vo",
+                "second": "Da"
+              }
+            }
+          }
+        },
         {
           "name": "月村手毬(「ねえ、言っちゃうよ。」)",
           "pipeline_override": {
@@ -3867,6 +3975,24 @@
       "type": "select",
       "default_case": "姫崎莉波(SUGAR FLAVOR)",
       "cases": [
+        {
+          "name": "姫崎莉波(標)",
+          "pipeline_override": {
+            "ProduceChooseIdol": {
+              "custom_recognition_param": {
+                "idol_name": "姫崎莉波",
+                "song_name": "標"
+              }
+            },
+            "ProduceChooseNIAEventFlag": {
+              "custom_action_param": {
+                "effect": "感性·集中",
+                "first": "Vi",
+                "second": "Da"
+              }
+            }
+          }
+        },
         {
           "name": "姫崎莉波(SUGAR FLAVOR)",
           "pipeline_override": {
@@ -5838,6 +5964,48 @@
         }
       ]
     },
+    "HIF 本战网络模型": {
+      "type": "select",
+      "label": "$HIF 本战网络模型",
+      "default_case": "uinet-2.1",
+      "cases": [
+        {
+          "name": "uinet-2.1",
+          "label": "$HIF UINet 2.1",
+          "pipeline_override": {
+            "ProduceHiroHifFinalsSettings": {
+              "attach": {
+                "battle_policy": "uinet-2.1"
+              }
+            }
+          }
+        },
+        {
+          "name": "shuki-v1",
+          "label": "$HIF 薯ki 模型",
+          "description": "$HIF 薯ki 模型说明",
+          "pipeline_override": {
+            "ProduceHiroHifFinalsSettings": {
+              "attach": {
+                "battle_policy": "shuki-v1"
+              }
+            }
+          }
+        },
+        {
+          "name": "daishuki-v1",
+          "label": "$HIF 大薯ki 搜索",
+          "description": "$HIF 大薯ki 搜索说明",
+          "pipeline_override": {
+            "ProduceHiroHifFinalsSettings": {
+              "attach": {
+                "battle_policy": "daishuki-v1"
+              }
+            }
+          }
+        }
+      ]
+    },
     "HIF Hiro 本战策略": {
       "type": "select",
       "label": "$HIF 本战出牌策略",
@@ -5845,7 +6013,10 @@
       "cases": [
         {
           "name": "UINet 2.1",
-          "label": "$HIF UINet 2.1",
+          "label": "$HIF 本战网络入口",
+          "option": [
+            "HIF 本战网络模型"
+          ],
           "pipeline_override": {
             "ProduceHiroHifFinalsSettings": {
               "attach": {
@@ -5887,6 +6058,7 @@
       "cases": [
         {
           "name": "游戏推荐",
+          "label": "$培育游戏推荐出牌",
           "option": [
             "卡片选择优先级",
             "Hiro 从主页开始"
@@ -5926,6 +6098,26 @@
             "ProduceCultivationBattleSettings": {
               "attach": {
                 "algorithm": "uinet-2.1"
+              }
+            },
+            "ProduceLauncher": {
+              "next": [
+                "ProduceHiroCultivationAfterStart"
+              ]
+            }
+          }
+        },
+        {
+          "name": "UINet 2.1hn",
+          "label": "$初与NIA专用模型",
+          "description": "$初与NIA专用模型说明",
+          "option": [
+            "Hiro 从主页开始"
+          ],
+          "pipeline_override": {
+            "ProduceCultivationBattleSettings": {
+              "attach": {
+                "algorithm": "uinet-2.1hn"
               }
             },
             "ProduceLauncher": {
@@ -6066,6 +6258,30 @@
             "ProduceHifQualifierBattleSettings": {
               "attach": {
                 "algorithm": "uinet-2.1"
+              }
+            }
+          }
+        },
+        {
+          "name": "shuki-v1",
+          "label": "$HIF 薯ki 模型",
+          "description": "$HIF 薯ki 模型说明",
+          "pipeline_override": {
+            "ProduceHifQualifierBattleSettings": {
+              "attach": {
+                "algorithm": "shuki-v1"
+              }
+            }
+          }
+        },
+        {
+          "name": "daishuki-v1",
+          "label": "$HIF 大薯ki 搜索",
+          "description": "$HIF 大薯ki 搜索说明",
+          "pipeline_override": {
+            "ProduceHifQualifierBattleSettings": {
+              "attach": {
+                "algorithm": "daishuki-v1"
               }
             }
           }

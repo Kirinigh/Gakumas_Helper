@@ -220,9 +220,9 @@ def _read_occluded_bound_support_frame(image, *, frame_id, slot, title_row, cand
         # as the row normalizer; it cannot supply the target's blue suffix.
         top = plate[1]+plate[3]+2-250 if gray_neighbour else 884
         if gray_neighbour and selected_slot is not None:
-            # The selected-row normalizer has already proved this grey body
-            # at its canonical anchor; the title's one-pixel inset may differ.
-            anchor, top = round(expected), 884
+            # The same-frame proposal has already checked the bordered body,
+            # including any correction for a clipped grey title next to SELECT.
+            anchor, top = round(expected), proposal[0][index].box[1]
         if (abs(anchor-expected) > 5 or candidate.slot != index
                 or tuple(candidate.box) != (anchor, top, 190, 250)
                 or plate[1] != 1100 or not 30 <= plate[3] <= 34

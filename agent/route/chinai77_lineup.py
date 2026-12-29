@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from itertools import product
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 from .chinai77_formation import MemoryBranches, memory_abilities
 from .chinai77_state_master import customizations
 
@@ -63,7 +61,8 @@ def _memory_fit(raw, spec, formation, advisor, resolver):
 
 
 def reference_memories(inventory, advisor, plan):
-    formation = hiro_module('brain.formation')
+    from agent.production.brain import formation
+
     resolver = MemoryBranches(advisor.tracker)
     rows = inventory['entries'] if isinstance(inventory, dict) else inventory
     pools, missing = [], []
@@ -101,7 +100,8 @@ def reference_memories(inventory, advisor, plan):
 
 
 def reference_support(inventory, plan):
-    select = hiro_module('brain.support_select')
+    from agent.production.brain import support_select as select
+
     cards = select.normalize_inventory(inventory)['cards']
     own = {c['support_card_id']: c for c in cards if c.get('level') and c['support_card_id'] in _SUPPORTS}
     missing = [k for k in _SUPPORTS if k not in own]

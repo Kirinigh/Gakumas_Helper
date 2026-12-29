@@ -298,11 +298,16 @@ def run_strong_card_step(module, context, params, policy, baseline):
     from .hif_card_retry import read_retry_scene, observe_after_unconfirmed
 
     ui.read_retry_scene = lambda frame: read_retry_scene(module, context, frame)
+    fields = (baseline.get('core') or {}).get('fields')
+    ui.expected_remaining = fields[0] if fields else None
+    initial_dispatches = context.gkh_hif_upstream_dispatch_count()
     event = dict(event='live_upstream_card', accepted=False, executed=False,
         execution_submit_count=0, action=asdict(action), proposal=policy.response.to_dict())
-    def confirmation_dispatched():
+
+    def dispatched_count(phase, start=0):
         count = context.gkh_hif_upstream_dispatch_count()
-        return any(row['phase'] == 'confirm' and row['dispatch_index'] < count for row in ui.receipt['inputs'])
+        return sum(1 for row in ui.receipt['inputs'] if row['phase'] == phase
+                   and type(row.get('dispatch_index')) is int and start <= row['dispatch_index'] < count)
 
     try:
         poll = getattr(context, 'gkh_hif_poll_battle_progress', None)
@@ -323,13 +328,18 @@ def run_strong_card_step(module, context, params, policy, baseline):
                 index = slots.index(action.source_slot)
             before = context.gkh_hif_upstream_dispatch_count()
             confirmed = ui.submit_card_once(index=index, hand_boxes=boxes, action=asdict(action))
-            if (confirmed or poll is None or ui.receipt.get('selection_retry', {}).get('outcome') == 'observe_current_page'
+            if (confirmed or poll is None or ui.receipt.get('selection_conflict')
+                    or ui.receipt.get('selection_retry', {}).get('outcome') == 'observe_current_page'
                     or not _reobserve_unsubmitted(context, ui, before)):
                 break
             poll()
 
-        dispatched = confirmation_dispatched()
-        event.update(ui=ui.receipt, execution_submit_count=int(dispatched))
+        submissions = dispatched_count('confirm')
+        dispatched = submissions > 0
+        event.update(ui=ui.receipt, execution_submit_count=submissions)
+        if not dispatched and any(row['phase'] == 'confirm' for row in ui.receipt['inputs']):
+            event['reason'] = 'upstream_confirmation_not_dispatched'
+            return event
         if not dispatched and ui.receipt.get('selection_retry', {}).get('outcome') == 'observe_current_page':
             observed = observe_after_unconfirmed(module, context, params, baseline, ui)
             context.gkh_hif_reobserved_selection_source = baseline, policy
@@ -348,20 +358,18 @@ def run_strong_card_step(module, context, params, policy, baseline):
 
         persist_projected_events(context, policy)
         expected = complete_hif_hold(context, policy, expected)
+        # The SDK boundary has already been crossed, even if the job result was
+        # lost. A lingering marker belongs to observation and pending recovery.
         settlement = module._observe_hif_opening_state(context, params,
             committed_expected=expected, baseline_event=baseline, committed_action=action)
-        for _ in range(2):
-            if settlement.get('accepted') is True or not ui.retry_persistent_confirmation(index):
-                break
-            settlement = module._observe_hif_opening_state(context, params,
-                committed_expected=expected, baseline_event=baseline, committed_action=action)
         accepted = settlement.get('accepted') is True
         event.update(settlement=settlement, accepted=accepted, executed=accepted)
         module._confirm_hif_mcts_observed_commit(context, policy, event, submitted=dispatched)
         return event
     finally:
         if event.get('event') == 'live_upstream_card':
-            event.update(ui=ui.receipt, execution_submit_count=int(confirmation_dispatched()))
+            event.update(ui=ui.receipt, execution_submit_count=dispatched_count('confirm'),
+                         execution_selection_click_count=dispatched_count('select', initial_dispatches))
         context.gkh_hif_upstream_confirmation = None
         module._publish_hif_component(context, event)
 

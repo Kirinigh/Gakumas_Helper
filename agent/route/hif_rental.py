@@ -16,8 +16,6 @@ import numpy as np
 
 from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
 
-from .hif_preselect import _shot, _dispatch_once
-
 _NODE = 'ProduceHifRentalSettings'
 _PREFIX = 'HIF 借卡：'
 _MANUAL_SECONDS = 180
@@ -546,6 +544,8 @@ class RentalSession:
         return None
 
     def _initial(self):
+        from .hif_preselect import _shot
+
         rt, previous = self.rt, None
         previous_seq = previous_time = None
         end = rt.clock() + _SETTLE_SECONDS
@@ -583,6 +583,8 @@ class RentalSession:
         _stop(f'支援编成未核实，{reason}。')
 
     def _open(self, frame, board):
+        from .hif_preselect import _dispatch_once
+
         slot = board['rental']
         point = tuple(slot.get('center') or ())
         if point != (588, 906):
@@ -599,6 +601,8 @@ class RentalSession:
         _dispatch_once(self.rt, point, unchanged, lambda: self.rt.device.tap(*point))
 
     def _wait_for_equipped(self, expected, original):
+        from .hif_preselect import _shot
+
         rt, request = self.rt, self.request
         manual = request.mode == 'manual'
         started = rt.clock()
@@ -759,6 +763,8 @@ class RentalSession:
         return verified
 
     def advance(self, rt, frame, match, send):
+        from .hif_preselect import _dispatch_once
+
         if self.sent or self.dispatching:
             return False
         if rt is not self.rt or rt.screen.frame is not frame or self.accepted is None:

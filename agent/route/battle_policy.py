@@ -4,9 +4,27 @@ CHINAI_PROFILE = 'chinai-77'
 FAST_PROFILE = 'hif-gkms-fast-trial-v1'
 UINET21_PROFILE = 'hif-gkms-uinet21-trial-v1'
 STRONG_PROFILE = 'hif-strong-reference-trial-v1'
+SHUKI = 'shuki-v1'
+DAISHUKI = 'daishuki-v1'
+HIF_EXPERIMENTS = (SHUKI, DAISHUKI)
+UINET_HN = 'uinet-2.1hn'
 NETWORK_PROFILES = (FAST_PROFILE, UINET21_PROFILE)
 FORMAL_PROFILES = (*NETWORK_PROFILES, STRONG_PROFILE)
-BATTLE_PROFILES = {'fast': FAST_PROFILE, 'uinet-2.1': UINET21_PROFILE, 'strong-reference-trial': STRONG_PROFILE}
+BATTLE_PROFILES = {'fast': FAST_PROFILE, 'uinet-2.1': UINET21_PROFILE, 'strong-reference-trial': STRONG_PROFILE,
+                   **{name: name for name in HIF_EXPERIMENTS}}
+
+
+def cultivation_algorithm(algorithm):
+    """An omitted standalone setting uses game advice. An explicit policy must be supported."""
+    if algorithm in (None, '', 'recommended'):
+        return 'recommended'
+    if __package__.startswith('agent.'):
+        from ..live_decision.high_score.policy_factory import supports_native_policy
+    else:
+        from live_decision.high_score.policy_factory import supports_native_policy
+    if algorithm in HIF_EXPERIMENTS or not supports_native_policy(algorithm, cultivation=True):
+        raise ValueError('cultivation_exam_policy_unknown')
+    return algorithm
 
 
 def _shared_policy(profile):

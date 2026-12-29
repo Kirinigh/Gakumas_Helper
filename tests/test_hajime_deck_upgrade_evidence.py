@@ -6,8 +6,15 @@ import numpy as np
 import pytest
 
 from agent.route import hiro_exam_deck
+from agent.production.loop import comm_error
+from agent.production.vision import ocr, deck
+from agent.production.vision import pages as dialog_pages
+from agent.production.devices import active
+from agent.production.produce import ops
+from agent.production.produce import deck_review as review
+from agent.production.runtime import frame as frames_module
+from agent.production.runtime import interrupts
 from agent.route.hiro_cultivation import _Trace, _new_runtime
-from agent.live_decision.hiro_runtime import hiro_module
 
 _REHEARSAL = 'p_card-02-men-2_054'
 _GESTURE = 'p_card-02-act-0_009'
@@ -31,10 +38,9 @@ def test_disputed_offhand_base_needs_readable_unprinted_suffix(monkeypatch, posi
     frames = image, image.copy()
     readings = iter(positive)
     monkeypatch.setattr(hiro_exam_deck, '_exam_deck_read_positive_detail', lambda *_: next(readings))
-    deck = Obj(card_from_name=lambda _: {'card_id': _BASIC, 'upgrade': 0})
     title = Obj(y1=109, y2=139, x2=title_right)
-    ocr = Obj(screen_texts=lambda *_, **kw: [Obj(text='アピールの基本', rect=title, conf=.99)])
-    monkeypatch.setattr(hiro_exam_deck, 'hiro_module', {'vision.deck': deck, 'vision.ocr': ocr}.__getitem__)
+    monkeypatch.setattr(deck, 'card_from_name', lambda _: {'card_id': _BASIC, 'upgrade': 0})
+    monkeypatch.setattr(ocr, 'screen_texts', lambda *_, **kw: [Obj(text='アピールの基本', rect=title, conf=.99)])
 
     assert hiro_exam_deck._exam_deck_offhand_grade(frames, _BASIC, 0) == expected
 
@@ -56,7 +62,6 @@ def test_exact_offhand_grade_confirmation_survives_a_zone_merge():
 def combat_deck_footer():
     import cv2
 
-    deck = hiro_module('vision.deck')
     icon = deck._white(deck._tpl('owned_cards_button'))
 
     def draw(*centers, scale=1.1):
@@ -74,7 +79,6 @@ def combat_deck_footer():
 @pytest.mark.parametrize('case', ['stock', 'scaled', 'duplicate', 'without-HUD', 'open-panel', 'empty'])
 def test_combat_deck_button_recognizes_scale_without_accepting_an_ambiguous_footer(
         monkeypatch, combat_deck_footer, case):
-    deck = hiro_module('vision.deck')
     point = (557, 1203)
     centers = () if case == 'empty' else (point, (652, 1215)) if case == 'duplicate' else (point,)
     image = combat_deck_footer(*centers, scale=1.0 if case == 'stock' else 1.1)
@@ -88,13 +92,12 @@ def test_combat_deck_button_recognizes_scale_without_accepting_an_ambiguous_foot
 
 @pytest.mark.parametrize('changed', [False, True])
 def test_strict_combat_deck_open_rechecks_the_discovered_footer_point(monkeypatch, combat_deck_footer, changed):
-    deck, review = hiro_module('vision.deck'), hiro_module('produce.deck_review')
     point = (555, 1211)
     frames = iter((combat_deck_footer(point), combat_deck_footer((573, 1211) if changed else point)))
     taps = []
 
-    def run_review(shoot, click, **_):
-        assert deck.find_deck_button(shoot()) == point
+    def run_review(shoot, click, find_button, **_):
+        assert find_button(shoot()) == point
         click(*point)
         return dict(opened=False, closed=False, problems=[])
 
@@ -121,15 +124,14 @@ def test_combat_hand_growth_rejects_a_moved_footer_point(combat_deck_footer):
 
 
 def test_strict_deck_panel_action_window_stops_even_without_retries(monkeypatch, combat_deck_footer):
-    deck, review = hiro_module('vision.deck'), hiro_module('produce.deck_review')
     frame = combat_deck_footer((555, 1211))
     now = [0.]
     events = []
 
-    def run_review(shoot, click, **_):
-        target = deck.find_deck_button(shoot())
+    def run_review(shoot, click, find_button, **_):
+        target = find_button(shoot())
         assert target == (555, 1211)
-        now[0] = hiro_module('runtime.interrupts').COMM_RETRY_MAX_S + 1
+        now[0] = interrupts.COMM_RETRY_MAX_S + 1
         click(*target)
 
     monkeypatch.setattr(review, 'review_deck', run_review)
@@ -145,12 +147,11 @@ def test_strict_deck_panel_action_window_stops_even_without_retries(monkeypatch,
 def combat_deck_retry_frame(monkeypatch):
     import cv2
 
-    deck, pages = hiro_module('vision.deck'), hiro_module('vision.pages')
     def header(image):
         offset = int(image[0, 0, 0]) + 256 * int(image[0, 0, 1])
         return 869 + offset, 933 + offset
 
-    monkeypatch.setattr(pages, 'dialog_header', header)
+    monkeypatch.setattr(dialog_pages, 'dialog_header', header)
     template = cv2.GaussianBlur(deck._tpl('deck_list_title'), (9, 9), 0)
 
     def draw(*, right=579, label='リトライ', cover=True, cause='(E209)', offset=0):
@@ -195,8 +196,6 @@ def test_combat_deck_retry_requires_fresh_direct_button_on_the_same_covered_pane
 
 @pytest.mark.parametrize('after_retry', ['same-panel', 'moved-card', 'changed-total', 'another-modal'])
 def test_combat_deck_scan_resumes_only_on_the_same_panel_after_asset_retry(monkeypatch, combat_deck_retry_frame, after_retry):
-    deck = hiro_module('vision.deck')
-    review = hiro_module('produce.deck_review')
     panel, restored = object(), object()
     modal = combat_deck_retry_frame()
     frames = iter((Obj(img=panel), Obj(img=panel), modal, combat_deck_retry_frame(),
@@ -212,9 +211,9 @@ def test_combat_deck_scan_resumes_only_on_the_same_panel_after_asset_retry(monke
         return dict(total_cards=2 if image is restored and after_retry == 'changed-total' else 1,
                     zones=zones, physical_zones=zones, headings=headings)
 
-    def do_review(shoot, swipe, **_):
+    def do_review(shoot, swipe, read_page, **_):
         assert shoot() is panel and shoot() is panel
-        deck.read_deck_list(panel)
+        read_page(panel)
         swipe(*review.LIST_SWIPE, .6)
         return dict(opened=True, closed=False, problems=[])
 
@@ -241,7 +240,6 @@ def test_combat_deck_scan_resumes_only_on_the_same_panel_after_asset_retry(monke
                                          'recurring', 'not-dispatched', 'budget'])
 def test_combat_deck_still_recovers_a_second_popup_only_for_proven_forward_scroll(
         monkeypatch, combat_deck_retry_frame, after_swipe):
-    deck, review = hiro_module('vision.deck'), hiro_module('produce.deck_review')
     top, fresh, later = [object() for _ in range(3)]
     late_error = combat_deck_retry_frame(offset=64)
     partial = combat_deck_retry_frame(offset=287, cause='アセット取得に失敗', label=None)
@@ -277,12 +275,12 @@ def test_combat_deck_still_recovers_a_second_popup_only_for_proven_forward_scrol
                     for idx, (name, zone) in enumerate(zones.items())]
         return dict(total_cards=full_count, zones=zones, physical_zones=zones, headings=headings)
 
-    def do_review(shoot, swipe, **_):
+    def do_review(shoot, swipe, read_page, **_):
         assert shoot() is top and shoot() is top
-        deck.read_deck_list(top)
+        read_page(top)
         swipe(*review.LIST_SWIPE, .6)
         assert review._still(shoot, lambda _: None, lambda: 3.) is later
-        deck.read_deck_list(later)
+        read_page(later)
         return dict(opened=True, closed=False, problems=[])
 
     monkeypatch.setattr(deck, 'is_deck_list', lambda image: any(image is known for known in (top, fresh, later)))
@@ -292,7 +290,7 @@ def test_combat_deck_still_recovers_a_second_popup_only_for_proven_forward_scrol
     monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(645, 665, 'hand', 3)])
     monkeypatch.setattr(hiro_exam_deck, '_exam_deck_thumbnail_upgrade', lambda *_: 0)
     if after_swipe == 'budget':
-        monkeypatch.setattr(hiro_module('runtime.interrupts'), 'COMM_RETRY_MAX', 1)
+        monkeypatch.setattr(interrupts, 'COMM_RETRY_MAX', 1)
     rt = Obj(screen=Obj(shot=lambda: next(shots)), device=Obj(tap=lambda *xy: taps.append(xy), swipe=swipe),
              clock=lambda: 3., sleep=lambda _: None, session=None, raw_device=Obj(log=events.append))
 
@@ -346,7 +344,6 @@ def test_emerging_asset_dialog_settle_does_not_click_or_wait_for_unproven_dialog
 ])
 def test_a55_detail_retry_requires_immediately_preceding_verified_selection_and_one_distinct_tap(
         monkeypatch, combat_deck_retry_frame, case, stop):
-    deck, review = hiro_module('vision.deck'), hiro_module('produce.deck_review')
     wires = ['p_card-03-act-3_065', 'p_card-00-men-2_012', 'p_card-03-act-3_057', 'p_card-03-ido-3_209']
     clipped = case.startswith('clipped-')
     if clipped:
@@ -405,9 +402,9 @@ def test_a55_detail_retry_requires_immediately_preceding_verified_selection_and_
         return ({'a': 1, 'c': 1} if case == 'clipped-changed-custom' and len(custom_reads) > 1
                 else {'a': 1, 'b': 1})
 
-    def run_review(shoot, **_):
+    def run_review(shoot, read_page, **_):
         assert shoot() is old and shoot() is old
-        scanned.append(deck.read_deck_list(old))
+        scanned.append(read_page(old))
         return dict(opened=True, closed=False, problems=[])
 
     monkeypatch.setattr(deck, 'is_deck_list', lambda scene: any(scene is x for x in images.values()))
@@ -427,7 +424,7 @@ def test_a55_detail_retry_requires_immediately_preceding_verified_selection_and_
     rt = Obj(screen=Obj(shot=lambda: next(frames)), device=Obj(tap=tap), clock=clock, sleep=lambda _: None,
              session=None, raw_device=Obj(log=events.append))
     if case == 'progress-renews-streak':
-        monkeypatch.setattr(hiro_module('runtime.interrupts'), 'COMM_RETRY_MAX', 1)
+        monkeypatch.setattr(interrupts, 'COMM_RETRY_MAX', 1)
 
     def scan():
         hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
@@ -468,7 +465,6 @@ def test_a55_detail_retry_requires_immediately_preceding_verified_selection_and_
 ])
 def test_a57_restores_an_unlabelled_detail_view_without_promoting_unread_thumbnails(
         monkeypatch, combat_deck_retry_frame, case, stop):
-    deck, review = hiro_module('vision.deck'), hiro_module('produce.deck_review')
     stock = deck.match_grid_card
     labelled, original, selected, recovered = [object() for _ in range(4)]
     previous, target = 'p_card-03-men-2_080', 'p_card-03-men-2_112'
@@ -481,7 +477,8 @@ def test_a57_restores_an_unlabelled_detail_view_without_promoting_unread_thumbna
 
     def read(image, _counts):
         cells = []
-        original_stock = deck.match_grid_card is stock
+        assert deck.match_grid_card is stock
+        original_stock = deck._readers.get().match is stock
         for i, wire in enumerate(identities):
             row, col = divmod(i, 4)
             x, y = (118 + col * 161 + int(row >= 2), 462 + row * 154)
@@ -508,10 +505,10 @@ def test_a57_restores_an_unlabelled_detail_view_without_promoting_unread_thumbna
                         headings=[dict(zone='grave', count=14, y=342)])
         return dict(total_cards=27, zones={}, physical_zones={}, headings=[], unlabelled_cards=cells)
 
-    def run_review(shoot, **_):
+    def run_review(shoot, read_page, **_):
         assert shoot() is labelled and shoot() is labelled
-        deck.read_deck_list(labelled)
-        pages.append(deck.read_deck_list(original))
+        read_page(labelled)
+        pages.append(read_page(original))
         return dict(opened=True, closed=False, problems=[])
 
     def title(image):
@@ -560,7 +557,6 @@ def test_a57_restores_an_unlabelled_detail_view_without_promoting_unread_thumbna
 ])
 def test_a53_reissues_only_the_interrupted_swipe_after_the_same_stock_viewport_returns(
         monkeypatch, combat_deck_retry_frame, case, failure):
-    deck, review = hiro_module('vision.deck'), hiro_module('produce.deck_review')
     stock = deck.match_grid_card
     before, rebound, second, moved = [object() for _ in range(4)]
     final = rebound if case == 'repeats' else moved
@@ -571,7 +567,8 @@ def test_a53_reissues_only_the_interrupted_swipe_after_the_same_stock_viewport_r
     taps, swipes, events = [], [], []
 
     def read(image, _):
-        is_stock = deck.match_grid_card is stock
+        assert deck.match_grid_card is stock
+        is_stock = deck._readers.get().match is stock
         shift = -223 if image is moved else 20 if image is not before and case == 'translated' else 0
         col_one = None if is_stock else 'detail-verified-id'
         if image in (rebound, second):
@@ -597,9 +594,9 @@ def test_a53_reissues_only_the_interrupted_swipe_after_the_same_stock_viewport_r
         swipes.append(gesture)
         return case != 'swipe-failed' or len(swipes) == 1
 
-    def run_review(shoot, swipe, **_):
+    def run_review(shoot, swipe, read_page, **_):
         assert shoot() is before and shoot() is before
-        deck.read_deck_list(before)
+        read_page(before)
         swipe(*review.LIST_SWIPE, .6)
         assert review._still(shoot, lambda _: None, lambda: 3.) is moved
         return dict(opened=True, closed=False, problems=[])
@@ -630,15 +627,14 @@ def test_a53_reissues_only_the_interrupted_swipe_after_the_same_stock_viewport_r
 
 @pytest.mark.parametrize('end', ['hud', 'new-modal', 'count-changed'])
 def test_recover_held_combat_deck_confirms_unoccluded_close(monkeypatch, combat_deck_retry_frame, end):
-    deck, ops = hiro_module('vision.deck'), hiro_module('produce.ops')
     fixture_frames = [combat_deck_retry_frame() for _ in range(3)]
     cover, confirm, next_modal = (frame.img for frame in fixture_frames)
     panel, close_view, hud = object(), object(), object()
     images = iter((cover, confirm, panel, close_view, next_modal if end == 'new-modal' else hud))
     modal_by_id = {id(frame.img): frame for frame in fixture_frames}
-    monkeypatch.setattr(hiro_module('runtime.frame'), 'Frame',
+    monkeypatch.setattr(frames_module, 'Frame',
                         lambda image, _: modal_by_id.get(id(image), Obj(img=image, has_dialog=False)))
-    monkeypatch.setattr(hiro_module('loop.comm_error'), 'RETRY_SETTLE', 0)
+    monkeypatch.setattr(comm_error, 'RETRY_SETTLE', 0)
     monkeypatch.setattr(deck, 'is_deck_list', lambda image: image is panel or image is close_view)
     monkeypatch.setattr(deck, 'read_deck_size', lambda image: 26 if image is close_view and end == 'count-changed' else 27)
     monkeypatch.setattr(ops, 'ocr_boxes', lambda _: [('閉じる', .99, (330, 1148, 390, 1172))])
@@ -655,7 +651,6 @@ def test_recover_held_combat_deck_confirms_unoccluded_close(monkeypatch, combat_
 
 @pytest.mark.parametrize('second_y,score,expected', [(291, .999, True), (310, .999, False), (290, .94, False)])
 def test_deck_empty_preview_uses_two_stable_labels_inside_the_panel(monkeypatch, second_y, score, expected):
-    ocr = hiro_module('vision.ocr')
     blank = 'スキルカードが選択されていません'
     frames = object(), object()
     labels = {
@@ -680,8 +675,6 @@ def test_deck_empty_preview_uses_two_stable_labels_inside_the_panel(monkeypatch,
                                   'unsigned-magnitude', 'magnitude-conflict', 'mixed-sign-evidence',
                                   'noncanonical', 'list-evidence', 'bool-evidence', 'bool-magnitude'))
 def test_combat_hand_growth_requires_the_exact_current_hand_cell(monkeypatch, case):
-    deck = hiro_module('vision.deck')
-    active, ocr = hiro_module('devices.active'), hiro_module('vision.ocr')
     opening, choose, close = (558, 1200), (120, 630), (360, 1160)
     wire = 'p_card-00-acc-0_002'
     images = [np.full((8, 8, 3), i * 30, dtype=np.uint8) for i in range(6)]
@@ -790,9 +783,6 @@ def test_combat_hand_growth_requires_the_exact_current_hand_cell(monkeypatch, ca
 ])
 def test_combat_list_checks_multigrade_badges_with_the_selected_title(
         monkeypatch, grade, jitter, missed_heading, changed_family, zoom_grade):
-    review, deck = hiro_module('produce.deck_review'), hiro_module('vision.deck')
-    ocr, ops = hiro_module('vision.ocr'), hiro_module('produce.ops')
-    active = hiro_module('devices.active')
     opening, close = (558, 1213), (360, 1160)
     hand_center, draw_center = (104, 531), (104, 748)
     images = [np.full((1280, 720, 3), i * 20, dtype=np.uint8) for i in range(6)]
@@ -853,8 +843,6 @@ def test_combat_list_checks_multigrade_badges_with_the_selected_title(
         # This is exactly the legacy recognizer's output for any positive badge.
         return [cell(_GESTURE, 1, (draw_center[0], draw_center[1] + delta)), cell(_BASIC, 0, (256, 748 + delta), 1)]
 
-    original = review.review_deck
-    monkeypatch.setattr(review, 'review_deck', lambda **kw: original(**kw, sleep=sleep, clock=lambda: elapsed))
     monkeypatch.setattr(review, 'MAX_SCREENS', 1)
     monkeypatch.setattr(active, 'sleep', sleep)
     monkeypatch.setattr(deck, 'is_deck_list', lambda frame: frame is not images[0])
@@ -896,7 +884,6 @@ def test_combat_list_checks_multigrade_badges_with_the_selected_title(
 ])
 def test_missing_ocr_suffix_can_only_use_inline_printed_crosses(
         monkeypatch, crosses, spacing, vertical_offset, expected):
-    ocr = hiro_module('vision.ocr')
     frame = np.full((1280, 720, 3), 255, dtype=np.uint8)
     frame[120:140, 216:227] = 40
     frame[120:140, 234:248] = 40
@@ -938,8 +925,6 @@ def test_overlap_preserves_exact_grades_and_refuses_a_positive_badge_against_zer
 ])
 def test_unlabelled_page_only_reviews_a_grade_after_its_rows_have_been_bound(
         monkeypatch, overlap, last_total, witnessed):
-    review, deck = hiro_module('produce.deck_review'), hiro_module('vision.deck')
-    active, ops = hiro_module('devices.active'), hiro_module('produce.ops')
     opening, close, hand_target, draw_target = (558, 1213), (360, 1160), (104, 531), (104, 748)
     images = [np.full((1280, 720, 3), i * 20, dtype=np.uint8) for i in range(5)]
     current, elapsed, selected = 0, 0.0, None
@@ -1006,8 +991,6 @@ def test_unlabelled_page_only_reviews_a_grade_after_its_rows_have_been_bound(
         assert card['fresh_rect'] == (44, 473, 120, 120)
         return None
 
-    original = review.review_deck
-    monkeypatch.setattr(review, 'review_deck', lambda **kw: original(**kw, sleep=sleep, clock=lambda: elapsed))
     monkeypatch.setattr(active, 'sleep', sleep)
     monkeypatch.setattr(deck, 'is_deck_list', lambda frame: frame is not images[0])
     monkeypatch.setattr(deck, 'find_deck_button', lambda frame: opening if frame is images[0] else None)
@@ -1039,7 +1022,6 @@ def test_unlabelled_page_only_reviews_a_grade_after_its_rows_have_been_bound(
 
 
 def test_combat_deck_preserves_verified_zones_when_draw_pile_has_an_overlap_conflict(monkeypatch):
-    review, deck = hiro_module('produce.deck_review'), hiro_module('vision.deck')
 
     def cells(*ids):
         return [dict(row=index // 4, col=index % 4, card_id=card_id,
@@ -1069,10 +1051,10 @@ def test_combat_deck_preserves_verified_zones_when_draw_pile_has_an_overlap_conf
     ]
     panel = pages[0]
 
-    def run_review(shoot, **_):
+    def run_review(shoot, read_page, merge_pages, **_):
         assert shoot() is panel  # The initial panel animation has started.
         assert shoot() is panel  # The top hand heading is readable.
-        merged = review.merge_screens([deck.read_deck_list(frame) for frame in pages])
+        merged = merge_pages([read_page(frame) for frame in pages])
         return dict(opened=True, closed=True, page=merged, deck=merged['deck'],
                     deck_size=merged['deck_size'], problems=merged['problems'])
 
@@ -1246,8 +1228,9 @@ def test_a58_brackets_partial_unlabelled_grave_and_preserves_native_card_forms(c
 
 
 def test_action_page_keeps_hiros_ledger_without_certifying_its_binary_badge(monkeypatch, tmp_path):
-    hif, review = hiro_module('produce.hif'), hiro_module('produce.deck_review')
-    page_state = hiro_module('contracts.game_state').PageState
+    from agent.production.produce import hif
+    from agent.production.contracts.game_state import PageState
+
     form = dict(card_id=_REHEARSAL, upgrade=1, customized=False)
     image = np.zeros((1280, 720, 3), np.uint8)
     result = dict(opened=True, closed=True, deck=[form], deck_size=1, problems=[],
@@ -1260,7 +1243,7 @@ def test_action_page_keeps_hiros_ledger_without_certifying_its_binary_badge(monk
                            main_attr=None, play_exam=None, fallback=None, log=lambda _: None, retry=False,
                            reward_policy='hiro', review_hajime_deck=True)
     rt.session.shoot = lambda: image
-    rt.session.state.page = page_state('ACTION_SELECT', 'produce', 10, True, 3)
+    rt.session.state.page = PageState('ACTION_SELECT', 'produce', 10, True, 3)
     rt.session.state.pending_review = ['produce.deck']
 
     core._maybe_review_deck()

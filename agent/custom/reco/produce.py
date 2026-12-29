@@ -1,8 +1,6 @@
-import os
 import json
-import time
 import unicodedata
-from typing import Tuple, Union, Optional
+from typing import Union, Optional
 from difflib import SequenceMatcher
 
 from utils import logger
@@ -26,8 +24,9 @@ class ProduceChooseIdolAuto(CustomRecognition):
         context: Context,
         argv: CustomRecognition.AnalyzeArg,
     ) -> Union[CustomRecognition.AnalyzeResult, Optional[RectType]]:
-        idol_name = json.loads(argv.custom_recognition_param)["idol_name"]
-        song_name = json.loads(argv.custom_recognition_param)["song_name"]
+        choice = json.loads(argv.custom_recognition_param)
+        idol_name = choice["idol_name"]
+        song_name = choice["song_name"]
         recognized_name = ""
         recognized_song = ""
 
@@ -71,6 +70,11 @@ class ProduceChooseIdolAuto(CustomRecognition):
         if song_detail and song_detail.hit:
             recognized_song = "".join([item.text for item in song_detail.all_results]).replace("[", "").replace("]", "")
             song_score = self.song_similarity_ratio(recognized_song, song_name)
+            # 旧译名只匹配当前卡片的完整标题，避免短别名命中其他歌曲的片段。
+            if aliases := choice.get("song_aliases"):
+                actual = self.normalize_text(recognized_song)
+                if actual and any(actual == self.normalize_text(alias) for alias in aliases):
+                    song_score = 1.0
             logger.info(f"识别到歌曲名称: {recognized_song}，相似度: {song_score:.2f}")
 
         if name_score >= self.SIMILARITY_THRESHOLD and song_score >= self.SIMILARITY_THRESHOLD:
@@ -177,13 +181,18 @@ class IdolRoadDateNotice(CustomRecognition):
 @AgentServer.custom_recognition("IdolRoadExamVisible")
 class IdolRoadExamVisible(CustomRecognition):
     def analyze(self, context, argv):
-        from agent.live_decision.inventory import _inventory_ocr
-        from agent.live_decision.hiro_runtime import hiro_module, hiro_ui_templates
-        from agent.live_decision.hiro_maa_exam import maa_tower_ranking, maa_tower_exam_hud
-        from agent.live_decision.hiro_maa_device import hiro_maa_ocr
+        from agent.live_decision.live_core.tower_vision import tower_exam_visible
 
-        def ocr(image, **kwargs):
-            return _inventory_ocr(context, image, 'IdolRoadResultOCR', **kwargs)
+        def classify(image):
+            from agent.production.runtime import tower_play as runtime_tower_play
+            from agent.live_decision.inventory import _inventory_ocr
+            from agent.live_decision.hiro_maa_device import hiro_maa_ocr
+
+            def ocr(frame, **kwargs):
+                return _inventory_ocr(context, frame, 'IdolRoadResultOCR', **kwargs)
+
+            with hiro_maa_ocr(ocr):
+                return runtime_tower_play.tower_classify(image).name
 
         image = argv.image
         matched = False
@@ -194,12 +203,7 @@ class IdolRoadExamVisible(CustomRecognition):
                 params = {}
             in_tower = isinstance(params, dict) and params.get('in_tower') is True
             try:
-                with hiro_ui_templates(), maa_tower_ranking() as vision:
-                    matched = vision.is_tower_exam_in_run(image) if in_tower else vision.is_tower_exam(image)
-                    if in_tower and not matched and maa_tower_exam_hud(image, vision, context):
-                        with hiro_maa_ocr(ocr):
-                            hit = hiro_module('runtime.tower_play').tower_classify(image)
-                        matched = hit.name in ('EXAM', 'TOWER_EXAM', 'unknown')
+                matched = tower_exam_visible(image, in_tower=in_tower, context=context, classify=classify)
             except (ImportError, FileNotFoundError):
                 pass
         return CustomRecognition.AnalyzeResult(box=[0, 0, 1, 1] if matched else None, detail={})

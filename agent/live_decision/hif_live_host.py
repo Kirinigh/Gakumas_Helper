@@ -17,7 +17,8 @@ from dataclasses import asdict
 from route.ownership import publish_flushed_record
 from route.battle_policy import FORMAL_PROFILES, UINET21_PROFILE, NETWORK_PROFILES
 
-from .exam_loop import ExamCycle, ExamOutcome, run_exam_session
+from agent.live_decision.live_core.session import ExamCycle, ExamOutcome, run_exam_session
+
 from .hif_handoff import require_hif_handoff, bind_hif_battle_handoff, return_hif_battle_handoff
 from .hif_entry_round import UNREAD_INVENTORY_SOURCES
 from .hif_upstream_ui import HIF_SKIP_RECOGNITION
@@ -67,6 +68,22 @@ class _AuditedController(_Forwarder):
         return host._click(x, y, before_dispatch=lambda: host._navigation_guard(deadline),
             input_deadline=deadline, authorization_floor=captured_at,
             preparation_key='native_navigation_preparation')
+
+    def record_exam_click(self, record, phase, job):
+        """The SDK guard already appended the point. Add only its matching completion."""
+        result = self._hif_host.result
+        sent = result['native_input_dispatches']
+        x, y, width, height = record['box']
+        if (not sent or sent[-1].get('kind') == 'swipe' or 'job_id' in sent[-1]
+                or (sent[-1].get('x'), sent[-1].get('y')) != (x + width // 2, y + height // 2)
+                or any(step.get('job_id') == job for step in sent)):
+            raise ValueError('HIF click job is duplicated or differs from the dispatched point')
+        sent[-1].update(job_id=job, exam_phase=phase)
+        record.update(record_id=result['id'], dispatch_index=len(sent) - 1)
+        if phase in ('drink_open', 'drink_open_retry') or phase == 'drink_use' and not result.get('choice_journal'):
+            # Selection and retrieval-use callbacks immediately publish their
+            # journals. Other bottle taps need their receipt before the next read.
+            self._hif_host._persist()
 
     def post_swipe(self, x1, y1, x2, y2, duration):
         host = self._hif_host
@@ -547,7 +564,7 @@ class HifLiveHost:
         baseline, policy = context.gkh_hif_reobserved_selection_source
         original = deepcopy(self.result['upstream_ui_journal'])
         receipt = self.result['unconfirmed_selection'] = dict(ui=original, observation=first)
-        retry = original['selection_retry']
+        retry = original.get('selection_retry', {})
         observation = first
         rebound = False
         prior_scene_changed = False
@@ -568,6 +585,12 @@ class HifLiveHost:
                 if classification == 'terminal':
                     self._persist()
                     return True
+                if any(tap.get('phase') == 'confirm' for tap in original.get('inputs', ())):
+                    # An interrupted confirmation is owned by settlement recovery.
+                    # A fresh strategy invocation must never consume its SELECT again.
+                    receipt['reason'] = 'upstream_confirmation_already_attempted'
+                    self._persist()
+                    return False
                 if getattr(context.tasker, 'stopping', False):
                     raise ValueError('HIF battle task stopped')
                 if changed and classification in ('changed', 'unchanged'):
@@ -627,6 +650,13 @@ class HifLiveHost:
                         return False
                     original = deepcopy(result['ui'])
                     observation = result['reobserved_battle']
+                    conflict = original.get('selection_conflict')
+                    if conflict and observation['classification'] in ('unchanged', 'unreadable'):
+                        # The current-page observer did not find a new bound state.
+                        # Preserve that evidence instead of entering the same intent again.
+                        receipt.update(reason=conflict['reason'], current=observation)
+                        self._persist()
+                        return False
                     image = None
                     continue
                 if changed:
@@ -850,8 +880,12 @@ class HifLiveHost:
         from .hif_capture_adapter import captured_at
 
         controller = self.context.tasker.controller
+        requested = time.perf_counter()
         image = controller.post_screencap().wait().get()
-        return image, captured_at(controller, image)
+        observed = captured_at(controller, image)
+        if not requested <= observed <= time.perf_counter():
+            raise ValueError('HIF choice capture belongs to an earlier request')
+        return image, observed
 
     def _hold(self, policy):
         from .hif_upstream_ui import wait_after_confirmed_move
@@ -918,6 +952,54 @@ class HifLiveHost:
             context.gkh_hif_mcts_retrieval_commit = (projected, chosen[0],
                 confirmation.get('confirmation_submitted') is True and confirmation.get('choice_submit_count') == 1)
         return event
+
+    def _bind_restored_retrieval(self, checkpoint):
+        """Reattach fast-policy callbacks to the retained history, never open a second policy."""
+        profile = self.params['hif_policy_profile']
+        if profile not in NETWORK_PROFILES:
+            return
+        from live_decision.high_score.policy_factory import build_battle_policy
+
+        if checkpoint['policy'] is None or getattr(self.context, 'gkh_hif_mcts_policy', None) is not checkpoint['policy']:
+            raise ValueError('restored drink belongs to another fast policy')
+        bound = build_battle_policy(profile, backend='hif', context=self.context,
+            event=checkpoint['event'], catalog_path=self.module.CATALOG_PATH)
+        candidate = bound.decision_policy
+        if candidate is not checkpoint['policy']:
+            raise ValueError('restored drink belongs to another fast policy')
+        journal = checkpoint['row']['choice_journal']
+        if journal['stage'] in ('choice_selected', 'choice_submitted'):
+            if candidate._pending is None or asdict(candidate._pending[1]) != journal['choice']['action']:
+                raise ValueError('restored selected card lacks its retained fast decision')
+
+    def _commit_restored_retrieval(self, checkpoint, event):
+        receipt = getattr(self.context, 'gkh_hif_mcts_retrieval_commit', None)
+        if receipt is None:
+            raise ValueError('restored retrieval lacks a pending selection receipt')
+        projected, action, submitted = receipt
+        policy = checkpoint['policy']
+        settlement = event['settlement']
+        after = getattr(self.context, 'gkh_hif_committed_state', None)
+        if (projected is not checkpoint['retrieval'] or submitted is not True
+                or after is None or settlement.get('accepted') is not True
+                or settlement is not getattr(self.context, 'gkh_hif_committed_event', None)
+                or policy is not self.context.gkh_hif_mcts_policy):
+            raise ValueError('restored retrieval lacks its confirmed selection and observed successor')
+        if self.params['hif_policy_profile'] in NETWORK_PROFILES:
+            # Fast has already advanced the original drink into its secondary
+            # decision. Commit the selected move, not the same drink again.
+            if (policy._retrieval is None or policy._retrieval[1] != action
+                    or not policy._same(policy._retrieval[0], projected.pending_state)):
+                raise ValueError('restored retrieval differs from its fast secondary action')
+            policy.confirm_observed(None, after, settlement, submitted=True)
+        else:
+            policy.confirm_retrieval_committed(
+                run_id=projected.source_bundle.run_id, revision=projected.source_bundle.revision,
+                before=projected.source_bundle.state, action=projected.action,
+                pending_state=projected.pending_state, choice_action=action, after=after,
+                drink_submitted=True, choice_submitted=True, accepted=True)
+        self.context.gkh_hif_mcts_retrieval_commit = None
+        self._cache(policy)
 
     def _observe_confirmed_retrieval(self, checkpoint):
         from .hif_upstream_ui import wait_after_confirmed_move
@@ -1223,6 +1305,7 @@ class HifLiveHost:
                     event = run_strong_end_turn(self.module, self.context, self.params, policy, baseline)
                     returned = event['accepted'] is True
                 elif checkpoint is not None and checkpoint.get('retrieval') is not None:
+                    self._bind_restored_retrieval(checkpoint)
                     projected = checkpoint['retrieval']
                     confirmed = checkpoint.get('expected') is not None
                     if confirmed:
@@ -1242,15 +1325,7 @@ class HifLiveHost:
                             event.update(accepted=False, choice_submit_count=0, reason=str(error))
                     returned = event.get('accepted') is True
                     if returned:
-                        _, choice_action, choice_submitted = self.context.gkh_hif_mcts_retrieval_commit
-                        checkpoint['policy'].confirm_retrieval_committed(
-                            run_id=projected.source_bundle.run_id, revision=projected.source_bundle.revision,
-                            before=projected.source_bundle.state, action=projected.action,
-                            pending_state=projected.pending_state, choice_action=choice_action,
-                            after=self.context.gkh_hif_committed_state,
-                            drink_submitted=True, choice_submitted=choice_submitted, accepted=True)
-                        self.context.gkh_hif_mcts_retrieval_commit = None
-                        self._cache(checkpoint['policy'])
+                        self._commit_restored_retrieval(checkpoint, event)
                         if confirmed:
                             self.context.gkh_hif_choice_journal('settled', {'settlement': event['settlement']})
                     self.module._publish_hif_component(self.context, event)
@@ -1311,9 +1386,12 @@ class HifLiveHost:
                 self.result['status'] = 'STOP'
                 self._persist()
                 if self.result.get('hold_journal'):
-                    self.result['automatic_recovery_stop'] = 'hold_requires_observed_resolution_no_replay'
-                    self._persist()
-                    return False
+                    from .hif_hold_transaction import drink_hold_awaits_settlement
+
+                    if not drink_hold_awaits_settlement(self.result):
+                        self.result['automatic_recovery_stop'] = 'hold_requires_observed_resolution_no_replay'
+                        self._persist()
+                        return False
                 if self.result.get('pending_dispatch_outcome') == 'not_consumed':
                     from .hif_native.native_pending_outcome import prepare_unconsumed_retry, is_unconsumed_observation
 

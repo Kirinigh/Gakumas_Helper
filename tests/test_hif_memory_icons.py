@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from agent.route import hif_memory_icons as align
+from agent.production.vision import memory_icons
 
 BOX = (587, 875, 674, 962)
 ROW = dict(slot=3, method='render', known=False, card='original', margin=4., score=23.)
@@ -21,10 +22,9 @@ def gallery():
     tile = cv2.resize(rng.integers(0, 255, (40, 40, 3), dtype=np.uint8), (87, 87))
     mask = np.zeros((48, 48), bool)
     mask[15:34, 19:29] = True
-    lab = lambda im: cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
-
     def vector(crop):
-        return lab(cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA))[mask]
+        square = cv2.resize(crop, (48, 48), interpolation=cv2.INTER_AREA)
+        return cv2.cvtColor(square, cv2.COLOR_BGR2LAB).astype(np.float32)[mask]
 
     features = np.stack([vector(tile), vector(tile), vector(np.flip(tile, axis=0))])
     labels = ['skill', 'skill', 'different']
@@ -34,7 +34,7 @@ def gallery():
         assert np.array_equal(crop, tile)
         return dict(method='render', known=True, card=labels[0], score=0., margin=50.)
 
-    icons = NS(STEP3_ICONS=(BOX,)*4, _render_index=lambda: index, _lab=lab, ICON=48,
+    icons = NS(STEP3_ICONS=(BOX,)*4, _render_index=lambda: index, _lab=memory_icons._lab, ICON=48,
                EMPTY_STD=20., THRESHOLDS={'render': (20., 10.)},
                _plan_mismatch=lambda image, box: False, read_icon=read)
 

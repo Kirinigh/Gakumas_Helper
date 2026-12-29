@@ -13,7 +13,7 @@ from itertools import product
 from collections import Counter
 from dataclasses import replace
 
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.production import contracts
 
 _IDOL = 'i_card-kcna-3-014'
 _SELECTION = 'produce-007'
@@ -97,7 +97,7 @@ class _Page:
     def __init__(self, page, state, n_options, kw, tracker, policy):
         self.page, self.state, self.fields = page, state, state.page_fields
         self.n, self.kw, self.tracker, self.policy = n_options, kw, tracker, policy
-        self.contracts = hiro_module('contracts')
+        self.contracts = contracts
         self.path = []
         self.preview = []
         # The author's back edges are local to an unsubmitted menu preview.
@@ -878,7 +878,9 @@ class _Page:
         return labels, sp, self.s['stamina'] < entry['stamina']
 
     def day(self):
-        calendar = hiro_module('state.context').schedule(self.mode).stage(self.step)
+        from agent.production.state.context import schedule
+
+        calendar = schedule(self.mode).stage(self.step)
         _require(calendar['kind'] == 'choice')
         visible = self.fields['options']
         if self.n is not None:
@@ -1096,21 +1098,22 @@ def decide(page, state, *, n_options, kw, tracker, policy, on_decline=None):
     """Choose one executable decision, or decline an unsupported/incomplete page."""
     try:
         _require(page in PAGES, '没有对应的 rule77 菜单')
-        if (page == _CHANGE_1 and kw.get('chinai_strict')
-                and hiro_module('produce.hif')._pending_only(state, page)):
+        if page == _CHANGE_1 and kw.get('chinai_strict'):
+            from agent.production.produce.hif import _pending_only
+
             # on_skill_card_change owns re-observation. Never offer the previous
             # page's candidates to rule77 while Hiro commits the transition.
-            ctl = hiro_module('contracts')
-            why = '等待换入候选提交到当前页面'
-            return ctl.Decision(ctl.Action.ui(ctl.ActionKind.WAIT, why=why), why, 'plugin', decider=page)
+            if _pending_only(state, page):
+                why = '等待换入候选提交到当前页面'
+                action = contracts.Action.ui(contracts.ActionKind.WAIT, why=why)
+                return contracts.Decision(action, why, 'plugin', decider=page)
         ctx = _Page(page, state, n_options, kw, tracker, policy)
         action = ctx.run()
         if action is not None:
             source = getattr(policy, 'menu_label', 'rule77')
             decision = ctx.contracts.Decision(action, f'{source} ' + ' → '.join(ctx.path), 'plugin', decider=page)
             if ctx.preview:
-                candidate = hiro_module('contracts.decision').Candidate
-                decision.candidates = [candidate(action, preview={'chinai77': ctx.preview})]
+                decision.candidates = [contracts.Candidate(action, preview={'chinai77': ctx.preview})]
             return decision
         why = '当前选择没有可执行的 Hiro 动作'
     except _MenuReread as exc:

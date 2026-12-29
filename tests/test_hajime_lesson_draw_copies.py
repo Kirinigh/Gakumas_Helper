@@ -7,6 +7,7 @@ from collections import Counter
 import pytest
 
 from agent.live_decision import cultivation_maa_exam as cultivation
+from agent.production.state import events
 
 
 def test_initial_lesson_draw_copies_use_the_mode_and_opening_replacement(monkeypatch):
@@ -19,9 +20,9 @@ def test_initial_lesson_draw_copies_use_the_mode_and_opening_replacement(monkeyp
         ('ExamInitialDeck', 'other'): {'produceCardIds': ['p_card-fallback']},
     }
     catalog = SimpleNamespace(one=lambda table, key: tables[table, key], rows=lambda _: effects)
-    monkeypatch.setattr(cultivation, 'hiro_module', lambda _: SimpleNamespace(IDOL_START_CHANGE={
+    monkeypatch.setattr(events, 'IDOL_START_CHANGE', {
         idol: (('p_card-basic',), 'p_card-replacement', 1),
-    }))
+    })
 
     assert cultivation.initial_lesson_draw_copies(catalog, produce='produce-003', idol=idol) == Counter({
         ('p_card-basic', 0): 1, ('p_card-replacement', 1): 1, ('p_card-other', 1): 1,

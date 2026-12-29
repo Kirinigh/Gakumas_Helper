@@ -252,18 +252,18 @@ def test_support_scan_supplies_one_independent_glyph_vote(monkeypatch, font, whi
         font_boxes.append(box[2])
         return font
 
-    def read_tile(*_args, **_kwargs):
-        return dict(_card('a', 0, level=None), rect=(0, 0, 211, 118))
+    read_tile = screens.read_tile
 
     def read(_):
         widget_reads.append(screens.read_tile(image, 0, 0)['level'])
         return _page(_card('a', 0))
 
-    monkeypatch.setattr(hiro_formation, 'find_spec', lambda _: None)
+    monkeypatch.setattr(screens, 'find_spec', lambda _: None)
+    monkeypatch.setattr(digits, '_dddd', lambda: None)
     monkeypatch.setattr(digits, 'read_int', read_font)
     monkeypatch.setattr(ocr, 'ocr_digits', lambda *_args, **_kw: white_ocr)
     monkeypatch.setattr(ocr, 'ocr', lambda *_args, **_kw: ())
-    monkeypatch.setattr(screens, 'read_tile', read_tile)
+    monkeypatch.setattr(screens, '_match', lambda *_: (0., 0., None, (0, 0)))
     monkeypatch.setattr(screens, 'read_support_list', read)
     device = SimpleNamespace(shoot=lambda: None, click=lambda *_: None,
                              sleep=lambda _: None, swipe=lambda *_, **__: None)

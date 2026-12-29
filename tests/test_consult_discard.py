@@ -151,7 +151,7 @@ def _runtime(monkeypatch):
         rt.sent.append((x, y))
         return len(rt.sent)
     rt.raw_device.tap = send
-    rt.device = NS(tap=lambda x, y: rt.raw_device.tap(x, y))
+    rt.device = NS(tap_with_receipt=lambda x, y, submit: submit(x, y, dispatch=rt.raw_device.tap))
 
     def stop(area, message):
         assert area == 'CONSULT'
@@ -178,9 +178,17 @@ def _runtime(monkeypatch):
                'vision.shop': NS(expected_price=lambda item, sale: 35 if sale else 50),
                'vision.ocr': NS(screen_texts=words),
                'vision.items': NS(read_drink_slots=slots, DRINK_CENTERS=centers, DRINK_ROWS_DY=(0, 13)),
-               'produce.shop': NS(consult_idle=lambda img: True), 'contracts': NS(ExecutionResult=NS)}
-    monkeypatch.setattr(ui, 'hiro_module', modules.__getitem__)
-    rt.modules = modules
+               'produce.shop': NS(consult_idle=lambda img: True)}
+    # Inject observations at the actual local reader, leaving the real guard
+    # and receipt types intact for the full consultation test below.
+    from importlib import import_module
+
+    rt.modules = {}
+    for name, fake in modules.items():
+        target = import_module('agent.production.' + name)
+        rt.modules[name] = target
+        for attr, value in vars(fake).items():
+            monkeypatch.setattr(target, attr, value)
     original = lambda *args, **kw: pytest.fail('unexpected shop action')
     return rt, advisor, action, ui.wrap_execute(rt, advisor, original)
 
@@ -191,8 +199,8 @@ def test_discard_for_a_discount_needs_readable_sale_digits(monkeypatch, label, s
     rt, _, _, _ = _runtime(monkeypatch)
     shelf = rt.before['shelf']
     shelf[6].update(sale=True, price=35)
-    rt.modules['vision.shop'] = NS(expected_price=lambda item, sale: 35 if sale else 50, COLS=[65, 220, 375, 530],
-                                   CELL=125, DRINK_Y=668, PRICE_BAND={668: (798, 838)})
+    for name, value in dict(COLS=[65, 220, 375, 530], CELL=125, DRINK_Y=668, PRICE_BAND={668: (798, 838)}).items():
+        monkeypatch.setattr(rt.modules['vision.shop'], name, value)
     reads = []
     def read(image, roi, scale):
         reads.append(roi)
@@ -238,11 +246,11 @@ def test_recovery_needs_same_trace_and_three_distinct_jobs(monkeypatch, update):
 def test_first_guard_rejection_and_unknown_first_receipt_are_different(monkeypatch):
     rt, advisor, action, run = _runtime(monkeypatch)
 
-    def guarded(x, y):
+    def guarded(x, y, submit):
         rt.sleep(.51)
-        rt.raw_device.tap(x, y)
+        submit(x, y, dispatch=rt.raw_device.tap)
 
-    rt.device.tap = guarded
+    rt.device.tap_with_receipt = guarded
     with pytest.raises(Stopped):
         run(action, rt.before)
     assert not rt.sent and 'consult_discard' not in advisor.details and not rt.logs[-1]
@@ -252,12 +260,12 @@ def test_first_guard_rejection_and_unknown_first_receipt_are_different(monkeypat
         rt.sent.append((x, y))
         raise OSError('uncertain input')
 
-    def twice(x, y):
+    def twice(x, y, submit):
         with pytest.raises(OSError):
-            rt.raw_device.tap(x, y)
-        rt.raw_device.tap(x, y)
+            submit(x, y, dispatch=rt.raw_device.tap)
+        submit(x, y, dispatch=rt.raw_device.tap)
 
-    rt.raw_device.tap, rt.device.tap = unknown, twice
+    rt.raw_device.tap, rt.device.tap_with_receipt = unknown, twice
     with pytest.raises(Stopped):
         run(action, rt.before)
     assert len(rt.sent) == 1 and advisor.details['consult_discard']['jobs'] == []
@@ -329,15 +337,15 @@ def test_lost_evidence_never_retries_or_falls_back(monkeypatch, fault, clicks):
     elif fault == 'wrong-page':
         rt.classify = lambda _: NS(name='PDRINK_MAX')
     elif fault in ('refresh', 'stale'):
-        def tap(x, y):
+        def tap(x, y, submit):
             if len(rt.sent) == 2:
                 if fault == 'refresh':
                     rt.order[2] = 'detail'
                 rt.screen.shot()
                 if fault == 'stale':
                     rt.sleep(.6)
-            rt.raw_device.tap(x, y)
-        rt.device.tap = tap
+            submit(x, y, dispatch=rt.raw_device.tap)
+        rt.device.tap_with_receipt = tap
     with pytest.raises(Stopped):
         run(action, rt.before)
     assert len(rt.sent) == clicks
@@ -352,13 +360,10 @@ def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(mo
     """Real on_consult and plugin boundaries; substitute visible reads and never open a device."""
     from agent.route import chinai77, hiro_cultivation
     from agent.route.chinai77_execution import receipt_events
-    from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root
+    from agent.live_decision.hiro_runtime import hiro_module
 
-    if not (hiro_runtime_root() / 'src/hiro/produce/hif.py').is_file():
-        pytest.skip('optional local Hiro source is absent')
     rt, _, _, _ = _runtime(monkeypatch)
     ctl = hiro_module('contracts')
-    rt.modules['contracts'] = ctl
     guard = hiro_module('runtime.guard')
     rt.raw_device.name, rt.screen.clock = 'fixture', rt.clock
     rt.device = guard.GuardedDevice(rt.raw_device, rt.screen)

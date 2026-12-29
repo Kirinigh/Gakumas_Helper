@@ -65,7 +65,15 @@ def load_handoff_checkpoint(runtime, name, session, module):
         return completed_handoff_checkpoint(runtime, name, session, module)
     _binding(row, live, handoff)
     if row.get('hold_journal') and row.get('transaction_closed') is not True:
-        raise ValueError('HIF hold has a submitted origin and no closed result; do not replay')
+        from ..hif_hold_transaction import drink_hold_awaits_settlement
+
+        if not drink_hold_awaits_settlement(row):
+            raise ValueError('HIF hold has a submitted origin and no closed result; do not replay')
+    if row.get('choice_journal') and row.get('transaction_closed') is not True:
+        from .native_choice_resume import unresolved_choice_dispatch
+
+        if unresolved_choice_dispatch(row['choice_journal']):
+            raise ValueError('HIF drink or selection dispatch is unconfirmed; do not replay')
     if row['endpoints']['game']['pid'] != session.game_pid:
         raise ValueError('HIF saved boundary belongs to another game process')
     from .native_opening_intent_resume import saved_opening_checkpoint, is_original_saved_opening_intent
@@ -355,6 +363,8 @@ def complete_handoff_pending(context, checkpoint, result, module, runtime, param
     if event.get('accepted') is not True:
         return False
     if event.get('pending_outcome') == 'before':
+        if source.get('hold_journal'):
+            raise ValueError('HIF confirmed hold cannot be retried from an unchanged observation')
         # A complete unchanged state is not a completed card. Keep the original
         # attempt and cached intent; the caller must not advance its history.
         result['pending_dispatch_outcome'] = 'not_consumed'

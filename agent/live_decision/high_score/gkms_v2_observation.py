@@ -1,4 +1,4 @@
-"""UIObs v2 projection for an ordinary, already bound GKH observation.
+"""Versioned UIObs projection for the native and Python rule hosts.
 
 Contract: GKMSUINet 1fc50378753bd35fb239bebb77cb315c019915ff,
 gkms_uinet/data/uiobs.v2.schema.json, encode2.py and policy.py. No model runs here.
@@ -14,6 +14,53 @@ _COMMON = ('exam', 'num', 'stance', 'status', 'ench', 'hand', 'deck', 'grave',
            'hold', 'lost', 'played', 'drinks', 'legal')
 _EXAM = ('produce', 'step', 'plan', 'turn', 'limit', 'types', 'permil', 'crit', 'idol')
 _NUM = ('score', 'stamina', 'max_stamina', 'block', 'playable', 'plays')
+_V2_ONLY = ('timers', 'costs', 'pcount')
+
+
+def _missing_fields(source, version, *, require_identity=False):
+    """Report the absent fields without treating zero, an empty pile or Tower's null step as missing."""
+    if not isinstance(source, dict):
+        return ('observation',)
+    fields = ['v'] if source.get('v') != f'uiobs.v{version}' else []
+    for name, keys in (('exam', _EXAM), ('num', _NUM)):
+        row = source.get(name)
+        if not isinstance(row, dict):
+            fields.append(name)
+            continue
+        for key in keys:
+            if key == 'idol' and not require_identity:
+                continue
+            if key == 'step' and (not require_identity or row.get('produce') == 'tower') and key in row:
+                continue
+            if row.get(key) is None or key == 'idol' and not row[key]:
+                fields.append(f'{name}.{key}')
+    arrays = _COMMON[2:] + (_V2_ONLY if version == 2 else ())
+    fields.extend(key for key in arrays if not isinstance(source.get(key), list))
+    return tuple(fields)
+
+
+def project_native_uiobs(uiobs, snapshot, exam, legal, *, version, customize_ids, observed_types):
+    """Encode only visible fields, retaining the original idol ID for the v1 provider."""
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError('decision_box_unknown_observation_version')
+    if version == 1:
+        source = uiobs.from_engine(snapshot, exam, legal, customize_ids=customize_ids)
+        result = {key: source[key] for key in _COMMON if key in source}
+        result['v'] = 'uiobs.v1'
+        if isinstance(result.get('exam'), dict):
+            result['exam'] = dict(result['exam'], idol=exam.get('idol'))
+    else:
+        from ..idol_road_native import native_v2
+
+        source = native_v2(uiobs, snapshot, exam, legal, customize_ids=customize_ids)
+        result = {key: source[key] for key in ('v', *_COMMON, *_V2_ONLY) if key in source}
+    if missing := _missing_fields(result, version):
+        raise ValueError(f'uiobs.v{version}_fields_incomplete:' + ','.join(missing))
+    if exam.get('lesson'):
+        result['exam'].update(types=[], permil=[0, 0, 0])
+    elif exam['produce'] == 'tower':
+        result['exam']['types'] = list(observed_types)
+    return result
 
 
 def _timers(state, exam_effects, master_schedules):
@@ -62,20 +109,12 @@ def project_v2(shadow, *, exam_effects=None, effects=None):
         return shadow
     source = shadow.observation
     try:
-        exam = source.get('exam') if isinstance(source, dict) else None
-        if (not isinstance(source, dict) or source.get('v') != 'uiobs.v1'
-                or any(not isinstance(source.get(field), list) for field in _COMMON[2:])
-                or not isinstance(exam, dict) or not exam.get('idol')
-                or any(field not in exam for field in _EXAM)
-                or any(exam[field] is None for field in _EXAM if field != 'step')
-                or not isinstance(source.get('num'), dict)
-                or any(source['num'].get(field) is None for field in _NUM)):
-            raise ShadowMappingError('v2_common_fields_incomplete')
+        if missing := _missing_fields(source, 1, require_identity=True):
+            raise ShadowMappingError('v2_common_fields_incomplete:' + ','.join(missing))
+        exam = source['exam']
         if exam['produce'] == 'tower':
             if exam['step'] is not None or type(exam['plan']) is not int or exam['plan'] != 0 or exam['crit'] != [0, 0, 0]:
                 raise ShadowMappingError('v2_tower_exam_fields_invalid')
-        elif exam['step'] is None:
-            raise ShadowMappingError('v2_common_fields_incomplete')
         if source['legal'] != [list(binding.token) for binding in shadow.bindings]:
             raise ShadowMappingError('v2_legal_list_differs_from_bindings')
         effects = V2EffectState.initial(state) if effects is None else effects

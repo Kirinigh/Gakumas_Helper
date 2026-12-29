@@ -1,4 +1,4 @@
-"""The full Hiro campaign under a single real Maa Produce task."""
+"""Run the selected cultivation under a single Maa Produce task."""
 
 import os
 import re
@@ -6,9 +6,17 @@ import json
 import time
 from types import SimpleNamespace
 from pathlib import Path
-from contextlib import ExitStack, nullcontext, contextmanager
+from contextlib import ExitStack, contextmanager
 
-from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file, hiro_ui_templates
+from agent.production.paths import resource
+from agent.production.vision import hif
+from agent.production.vision import ocr as vision_ocr
+from agent.production.runtime import nav, frame, finish, hajime, live_mode, nia_sample
+from agent.production.runtime import opening as opening_steps
+from agent.production.loop.errors import ResumeBlocked
+from agent.production.loop.ap_refill import refill_scope
+from agent.live_decision.hiro_runtime import _RUNTIME_OWNER
+from agent.production.state.idol_locks import cultivation_profile
 from agent.live_decision.hiro_maa_device import HiroMaaDevice, hiro_maa_ocr
 from agent.live_decision.cultivation_maa_exam import (
     HAJIME_LEGEND,
@@ -16,6 +24,7 @@ from agent.live_decision.cultivation_maa_exam import (
     cultivation_idol,
     pending_exam_panel,
     close_held_hajime_schedule,
+    localized_cultivation_idol,
 )
 from agent.live_decision.high_score.tower_gnrpa import load_native_tower
 from agent.live_decision.high_score.policy_factory import uses_hif_transaction, supports_native_policy
@@ -25,7 +34,6 @@ from .hiro_exam import play_cultivation_exam
 from .hiro_opening import HiroOpening, start_ap_quote, at_produce_scenario, formation_opening_options
 from .hiro_hif_exam import (
     play_hif_exam,
-    hif_result_anchors,
     read_finals_result,
     finals_opening_round,
     play_formal_hif_finals,
@@ -33,14 +41,12 @@ from .hiro_hif_exam import (
     resume_open_finals_schedule,
 )
 from .hiro_formation import (
-    FORMATION_KINDS,
     formation_assets,
     auto_formation_selected,
     finish_deferred_memories,
     build_qualifier_formation,
 )
 from .hiro_cultivation import (
-    _replace,
     nia_fallback,
     _capture_sink,
     maa_next_nodes,
@@ -70,19 +76,16 @@ def hiro_live_mode(mode, *, log=None):
     if mode is None:
         yield
         return
-    live = hiro_module('runtime.live_mode')
-    driver = live.LiveDriver({**os.environ, 'HIRO_LIVE': mode})
-    step = driver.step
 
-    def observe_step(*args, **kwargs):
-        action = step(*args, **kwargs)
-        if log is not None and action in ('start', 'skip', 'confirm'):
-            log(dict(event='hiro_live_performance_action', action=action))
-        return action
+    class Performance(live_mode.LiveDriver):
+        def step(self, *args, **kwargs):
+            action = super().step(*args, **kwargs)
+            if log is not None and action in ('start', 'skip', 'confirm'):
+                log(dict(event='hiro_live_performance_action', action=action))
+            return action
 
-    driver.step = observe_step
-    with (_replace(live, 'driver', lambda: driver),
-          _replace(live, 'photo_override', lambda env=None: 'auto')):
+    driver = Performance({**os.environ, 'HIRO_LIVE': mode})
+    with live_mode.bind(driver=driver, photo_override='auto'):
         yield
 
 
@@ -107,7 +110,6 @@ def qualifier_formation(rt, settings, context, device, report):
     ui = QualifierUi(adapt_hif_context(context), device.authorise, clock=rt.clock, sleep=rt.sleep)
     if card_ids:
         data = resolve_runtime_path(Path('assets/data/skill_cards.csv'), Path('data/skill_cards.csv'))
-        nav = hiro_module('runtime.nav')
         nav.goto_home(rt)
         report['memory_inventory'] = scan_qualifier_memories(ui, int(settings['memory_set']),
             SkillCardFeatureCatalog.load(data), card_ids)
@@ -125,58 +127,56 @@ def qualifier_formation(rt, settings, context, device, report):
         report['rental'] = ui.rental_receipt
         return True
 
-    steps = hiro_module('produce.formation_steps')
-    with ExitStack() as scope:
-        if support_ids:
-            scope.enter_context(_replace(steps, 'autofix_support', write_support))
-        if score is not None:
-            scope.enter_context(_replace(steps, 'rental_pick', rental_pick))
+    overrides = {}
+    if support_ids:
+        overrides['autofix_support'] = write_support
+    if score is not None:
+        overrides['rental_pick'] = rental_pick
+    with opening_steps.bind(**overrides):
         yield
 
 
 @contextmanager
 def product_formation(rt, segment, context, device, settings, report, *, skin, formation=None, deferred_memory=None):
-    """A registered package waits for manual selection, even when the gallery has a match."""
+    """Bind manual verification only to an enrolled HIF qualifying segment."""
     from agent.route.chinai77 import current_campaign
+    from agent.production.produce import idol_select
 
-    opening = hiro_module('runtime.opening')
+    from .hiro_formation import formation_request, check_formation_plan
+
     advisor = current_campaign() if segment == 'qualify' else None
     package = getattr(advisor, 'package_mode', False) is True
 
     def maa_idol_selection(runtime, _skin, *, scope=None):
-        blocked = hiro_module('runtime.loop').ResumeBlocked
-        runtime.drive(lambda frame: True if opening.nav.find(frame, 'Produce.TextStepIndicator1') is not None
-                      else None, opening.STEP_TIMEOUT, 'wait for the idol selection step')
+        if _skin != skin:
+            raise ResumeBlocked('当前偶像卡与编成时选择的卡不一致。')
+        runtime.drive(lambda frame: True if nav.find(frame, 'Produce.TextStepIndicator1') is not None
+                      else None, opening_steps.STEP_TIMEOUT, 'wait for the idol selection step')
         device.authorise()
         job = context.run_task('ProduceChooseIdolFlag', pipeline_override={
             'ProduceChooseSupport': {'recognition': 'DirectHit', 'action': 'DoNothing', 'next': []},
         })
         if not job or job.status.succeeded is not True:
-            raise blocked('the Maa idol selection did not reach the support step')
+            raise ResumeBlocked('the Maa idol selection did not reach the support step')
 
     with ExitStack() as scope:
         if package:
             from .hif_preselect import guard_preselected
 
-            scope.enter_context(guard_preselected(opening, rt, skin, log=device.log))
-        elif segment != 'main':
-            card_key = hiro_module('produce.idol_select').card_key
-            image_names, _ = hiro_module('vision.idols')._db()
-            target = card_key(skin)
-            if not any(card_key(name) == target for name in image_names):
-                scope.enter_context(_replace(opening, 'step1', maa_idol_selection))
+            scope.enter_context(guard_preselected(opening_steps, rt, skin, log=device.log))
+        elif segment != 'main' and not idol_select.has_image(skin):
+            scope.enter_context(opening_steps.bind(step1=maa_idol_selection))
         plan = None
-        if segment != 'main' and auto_formation_selected(context):
-            options = (context.get_node_data('ProduceHifAutoFormationSettings') or {}).get('attach') or {}
-            what = tuple(kind for kind in FORMATION_KINDS if options.get(f'auto_{kind}') is not False)
+        node = (context.get_node_data('ProduceHifAutoFormationSettings') or {}) if segment != 'main' else {}
+        options = node.get('attach') or {}
+        if options.get('auto') is True:
+            what, consent = formation_request(options)
             directory = scope.enter_context(formation_assets(what=what))
             if 'formation_changes' in report:
                 plan = report['formation_plan']
+                check_formation_plan(plan, skin=skin, produce=report['produce'], what=what, slots=consent,
+                    main_attr=None if options.get('auto_main_attr') is True else formation['main_attr'])
             else:
-                consent = {kind: int(options.get(f'overwrite_{kind}', 0)) for kind in what
-                           if options.get(f'overwrite_{kind}', '0') not in (0, '0')}
-                if any(not 1 <= number <= 20 for number in consent.values()):
-                    raise ValueError('允许覆盖的编成编号必须为 1–20。')
                 mode = 'hif' if segment == 'qualify' else segment
                 plan = build_qualifier_formation(rt, skin, formation, report, directory, consent=consent,
                     mode=mode, produce=report['produce'], reuse_written=options.get('reuse_written') is True,
@@ -204,12 +204,19 @@ def product_formation(rt, segment, context, device, settings, report, *, skin, f
         yield plan
 
 
+def _localized_idol(idol_name, song_name, tables):
+    idol = localized_cultivation_idol((idol_name, song_name), tables, ordered=True)
+    if idol is None:
+        raise ValueError('cultivation_exam_launch_idol_unread')
+    return idol
+
+
 def _selected_skin(context, master):
     custom = context.get_node_data('ProduceChooseIdol')['recognition']['param']['custom_recognition_param']
     choose = json.loads(custom) if isinstance(custom, str) else custom
     rows = [SimpleNamespace(text=choose[key]) for key in ('idol_name', 'song_name')]
     tables = {key: master.rows(key) for key in ('Character', 'IdolCard')}
-    idol = cultivation_idol(rows, tables)
+    idol = cultivation_idol(rows, tables, localized=True)
     skin = 'i_card-skin-' + idol.removeprefix('i_card-')
     if not any(row['id'] == skin and row['idolCardId'] == idol for row in master.rows('IdolCardSkin')):
         raise ValueError('selected idol has no base skin in the pinned master')
@@ -217,20 +224,39 @@ def _selected_skin(context, master):
 
 
 def _idol_from_title_and_name(rows, tables):
-    try:
-        return cultivation_idol(rows, tables)
-    except ValueError:
-        from agent.live_decision.idol_road_formation import find_idol_card
+    from agent.live_decision.upgrade import compact_ocr_text
+    from agent.live_decision.idol_road_formation import find_idol_card
 
-        # The song above the idol's name can end in the same UI ellipsis as a tower formation.
-        candidates = {
-            card['id'] for title in rows for name in rows if title.rect.center.y < name.rect.center.y
-            if (card := find_idol_card(name.text, title.text.strip('[]【】'), characters=tables['Character'],
-                                      idol_cards=tables['IdolCard'], allow_truncated_title=True)) is not None
-        }
-        if len(candidates) != 1:
-            raise
-        return candidates.pop()
+    # Check every title above its name. An exact match cannot override a
+    # conflicting translated or uniquely truncated title in the same header.
+    candidates = set()
+    people = [compact_ocr_text(row['lastName'] + row['firstName']) for row in tables['Character']]
+    for name in rows:
+        text = compact_ocr_text(name.text)
+        original = any(person in text for person in people)
+        for title in rows:
+            if title is not name and title.rect.center.y >= name.rect.center.y:
+                continue
+            if original:
+                try:
+                    # Retain the existing combined OCR line and quoted title handling.
+                    candidates.add(cultivation_idol((name, title), tables))
+                except ValueError:
+                    card = find_idol_card(name.text, title.text.strip('[]【】 '), characters=tables['Character'],
+                                          idol_cards=tables['IdolCard'], allow_truncated_title=True)
+                    if card is not None:
+                        candidates.add(card['id'])
+            if title is name:
+                continue
+            try:
+                candidates.add(_localized_idol(name.text.strip(), title.text.strip('[]【】 '), tables))
+            except ValueError:
+                continue
+    if len(candidates) > 1:
+        raise ValueError('cultivation_finals_idol_conflict')
+    if not candidates:
+        raise ValueError('cultivation_exam_launch_idol_unread')
+    return candidates.pop()
 
 
 def _finals_idol(frame, tables):
@@ -240,11 +266,11 @@ def _finals_idol(frame, tables):
 
     try:
         return read(frame.texts)
-    except ValueError:
-        if getattr(frame, 'img', None) is None:
+    except ValueError as error:
+        if str(error) == 'cultivation_finals_idol_conflict' or getattr(frame, 'img', None) is None:
             raise
         # Read the title and name together at their original scale on the same confirmation frame.
-        rows = hiro_module('vision.ocr').screen_texts(frame.img, (295, 101, 420, 117))
+        rows = vision_ocr.screen_texts(frame.img, (295, 101, 420, 117))
         return read(rows)
 
 
@@ -256,7 +282,11 @@ def verify_finals_idol(frame, master, expected):
 
 
 def select_finals_memory(rt, master, expected):
-    """Use the visible memory header in Hiro's usual sorted, paged selector."""
+    """Use the visible memory header in the sorted, paged selector."""
+    from agent.production.produce import memory_picker as picker
+    from agent.production.produce import memory_select as memory
+
+    from .hiro_formation import finals_memory_cells
     from .prestart_memory import _match
 
     tables = {key: master.rows(key) for key in ('Character', 'IdolCard')}
@@ -267,14 +297,10 @@ def select_finals_memory(rt, master, expected):
         return
     if current == expected:
         return
-    memory = hiro_module('produce.memory_select')
-    picker = hiro_module('produce.memory_picker')
-    opening = hiro_module('runtime.opening')
-    blocked = hiro_module('runtime.loop').ResumeBlocked
     observed = None
 
     def selected_card(image):
-        rows = hiro_module('vision.ocr').screen_texts(image, (292, 12, 267, 75))
+        rows = vision_ocr.screen_texts(image, (292, 12, 267, 75))
         try:
             return [_idol_from_title_and_name(rows, tables)]
         except ValueError:
@@ -288,60 +314,59 @@ def select_finals_memory(rt, master, expected):
     def list_frame():
         if observed is None:
             shoot()
-        if opening.on_start_confirm(observed):
-            raise blocked('选拔回忆列表已返回开始确认页。')
+        if opening_steps.on_start_confirm(observed):
+            raise ResumeBlocked('选拔回忆列表已返回开始确认页。')
         return observed
-
-    def visible_rows(frame):
-        # The finals list starts above the ordinary formation list. A clipped
-        # row at either edge is not one of the fully visible slots.
-        with _replace(picker, 'GRID_Y', (433, 840)):
-            return picker.page_rows(frame.img)
 
     def click(x, y):
         nonlocal observed
-        if (x, y) in memory.MEMORY_CELLS:
+        if (x, y) != memory.MEMORY_CHANGE_BTN:
             frame = list_frame()
-            rows = visible_rows(frame)
-            if rows:
-                # select_memory enumerates nominal slots. Swiping can leave
-                # those y coordinates in the gutters or on a different row.
-                index = divmod(memory.MEMORY_CELLS.index((x, y)), len(picker.COL_X))
-                cell = next((c for row in rows for c in row if (c['row'], c['col']) == index), None)
-                if cell is None or picker.cell_selected(frame.img, cell):
-                    return  # A second tap on the selection would confirm it.
-                x, y = cell['center']
+        if (x, y) in memory.MEMORY_CELLS:
+            cells = finals_memory_cells(frame.img, picker)
+            if not cells:
+                raise ResumeBlocked('选拔回忆列表没有可定位的完整格子。')
+            index = divmod(memory.MEMORY_CELLS.index((x, y)), len(picker.COL_X))
+            cell = cells.get(index)
+            if cell is None or picker.cell_selected(frame.img, cell):
+                return  # A second tap on the selection would confirm it.
+            x, y = cell['center']
         # The list's OK overlaps the paid start on the underlying confirmation page.
         if (x, y) == memory.MEMORY_OK_BTN:
-            frame = rt.screen.shot()
+            shoot()
+            frame = list_frame()
+            if selected_card(frame.img) != [expected]:
+                # Closing an exhausted list with OK would apply a different memory.
+                raise ResumeBlocked('未确认选中的回忆属于指定偶像卡，未派发确认。')
             roi = (235, 1025, 245, 125)
-            labels = hiro_module('vision.ocr').screen_texts(frame.img, roi)
-            for row in labels:
-                if row.text.strip().upper() == 'OK':
-                    return rt.device.tap(*row.rect.center)
-            if _match(frame.img, 'ok_1', roi) is None:
-                raise blocked('当前画面没有选拔回忆列表的 OK 按钮，未派发确认。')
+            labels = vision_ocr.screen_texts(frame.img, roi)
+            targets = {tuple(row.rect.center) for row in labels if row.text.strip().upper() == 'OK'}
+            if len(targets) == 1:
+                return rt.device.tap(*targets.pop())
+            if targets or (button := _match(frame.img, 'ok_1', roi)) is None:
+                raise ResumeBlocked('当前画面没有选拔回忆列表的 OK 按钮，未派发确认。')
+            left, top, width, height = button
+            x, y = left + width // 2, top + height // 2
         observed = None
         return rt.device.tap(x, y)
 
     def swipe(x1, y1, x2, y2, duration):
         nonlocal observed
-        rows = visible_rows(list_frame())
+        cells = finals_memory_cells(list_frame().img, picker)
         observed = None
-        if rows:
-            # Keep the last complete row as Hiro's overlap anchor. The
-            # floating sort controls cover the bottom of this shorter list.
-            with _replace(picker, 'SCROLL_TOP_TARGET', 449):
-                distance = picker.page_scroll_px(rows)
-            return rt.device.swipe(x1, 800, x2, 800 - distance,
-                                   duration=picker.SWIPE_DURATION, hold=picker.SWIPE_HOLD)
-        return rt.device.swipe(x1, y1, x2, y2, duration=duration)
+        if not cells:
+            raise ResumeBlocked('回忆列表没有可用于滚动的完整行。')
+        # Leave the last complete row as an overlap anchor, above the floating sort controls.
+        tops = {cell['rect'][1] for cell in cells.values()}
+        distance = max(int(picker.ROW_PITCH), max(tops) - 449) if len(tops) > 1 else int(picker.ROW_PITCH)
+        return rt.device.swipe(x1, 800, x2, 800 - distance,
+                               duration=picker.SWIPE_DURATION, hold=picker.SWIPE_HOLD)
 
     found = memory.select_memory(
         (expected,), shoot=shoot, click=click, sleep=rt.sleep, swipe=swipe,
         texts_of=selected_card)
     if not found:
-        raise blocked('选拔回忆列表未找到客户端所选偶像卡。')
+        raise ResumeBlocked('选拔回忆列表未找到客户端所选偶像卡。')
 
 
 def _review_hif_resume_deck(device, ocr, capture_dir, plan_type):
@@ -354,29 +379,11 @@ def _review_hif_resume_deck(device, ocr, capture_dir, plan_type):
         return review_combat_deck(rt, plan_type, capture_dir=capture_dir)
 
 
-def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe, verify_zones=False):
+def _review_hif_deck(capture_dir, plan_type, *, shoot, click, swipe):
     """Use the caller's active Maa route for both a fresh opening and a manual review."""
-    from .hiro_exam_deck import finish_exam_deck, read_exam_deck_page, exam_deck_card_reader
+    from .hiro_exam_deck import review_hif_deck
 
-    review = hiro_module('produce.deck_review')
-    ops = hiro_module('produce.ops')
-    deck = hiro_module('vision.deck')
-    counts = {}
-
-    def read_page(image):
-        return read_exam_deck_page(image, counts)
-
-    def merge_pages(pages):
-        return finish_exam_deck(pages, verify_zones=verify_zones)
-
-    with (_replace(review, 'SAVE_DIR', capture_dir),
-          _replace(deck, 'match_grid_card', exam_deck_card_reader(deck.match_grid_card, plan_type)),
-          _replace(deck, 'read_deck_list', read_page), _replace(deck, 'merge_deck_list', merge_pages)):
-        def texts(image):
-            return [(text, ((x1 + x2) // 2, (y1 + y2) // 2))
-                    for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)]
-
-        return review.review_deck(shoot=shoot, click=click, swipe=swipe, ocr_texts=texts)
+    return review_hif_deck(capture_dir, plan_type, shoot=shoot, click=click, swipe=swipe)
 
 
 def _read_hif_resume_position(runtime, game, idol, profile):
@@ -402,6 +409,7 @@ def _read_hif_resume_position(runtime, game, idol, profile):
     return position
 
 
+@cultivation_profile()
 def prepare_auto_qualifier(context, ui, options, report):
     """Use the same automatic formation in both standalone qualifier entries."""
     from agent.live_decision.hiro_maa_device import hiro_maa_route
@@ -412,24 +420,22 @@ def prepare_auto_qualifier(context, ui, options, report):
     formation = {key: int(options[key]) for key in ('support_set', 'memory_set')}
     attribute = options['attribute']
     formation.update(rental_attr=attribute, main_attr=attribute)
-    opening = hiro_module('runtime.opening')
-    blocked = hiro_module('runtime.loop').ResumeBlocked
     report['produce'] = 'produce-007'
     cost, = (row['actionPointQuantity'] for row in tables.master().rows('Produce') if row['id'] == report['produce'])
 
     def stop_refill(*args, **kwargs):
-        raise blocked('选拔编成准备不使用 AP 补剂。')
+        raise ResumeBlocked('选拔编成准备不使用 AP 补剂。')
 
     with hiro_maa_route(device, lambda image: _read_ocr(context, image), clock=ui.clock, sleep=ui.sleep) as rt:
         with product_formation(rt, 'qualify', context, device, options, report, skin=skin, formation=formation) as plan:
-            if opening.enter_produce(rt, new=True) != 'new':
-                raise blocked('未到达选拔剧本选择页。')
-            opening.select_hif(rt)
-            with _replace(hiro_module('loop.ap_refill'), 'refill', stop_refill):
-                opening.choose_mode(rt, 'qualify')
-            opening.prepare(rt, 'qualify', idol=skin, **formation_opening_options(formation, plan))
+            if opening_steps.enter_produce(rt, new=True) != 'new':
+                raise ResumeBlocked('未到达选拔剧本选择页。')
+            opening_steps.select_hif(rt)
+            with refill_scope(stop_refill):
+                opening_steps.choose_mode(rt, 'qualify')
+            opening_steps.prepare(rt, 'qualify', idol=skin, **formation_opening_options(formation, plan))
         ui.capture()
-        quote = hiro_module('runtime.frame').Frame(ui.frame.image, ui.clock())
+        quote = frame.Frame(ui.frame.image, ui.clock())
         report.update(status='prepared', quoted_ap=start_ap_quote(quote, cost))
     return report
 
@@ -443,16 +449,31 @@ def _endpoint_identity(hwnd, verified, *, follow_window):
     return hwnd, verified
 
 
-def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
+@cultivation_profile()
+def run_hiro_product(context, argv, *, campaign, log, hif_segment=None, produce_policy=None):
     from .bootstrap import _endpoint, _PinnedContext, _product_paths, _maa_client_size, _instance_endpoint
     from .ownership import write_hif_record, locked_hif_record
-    from .battle_policy import FAST_PROFILE, STRONG_PROFILE, UINET21_PROFILE, selected_profile, preflight_strong_provider
+    from .battle_policy import (
+        UINET_HN,
+        FAST_PROFILE,
+        STRONG_PROFILE,
+        HIF_EXPERIMENTS,
+        UINET21_PROFILE,
+        selected_profile,
+        preflight_strong_provider,
+    )
 
-    hiro_route_file(Path('assets/pack/ui/templates.json'))
+    templates = resource('assets/pack/ui/templates.json')
+    if not templates.is_file():
+        raise FileNotFoundError(templates)
     node = context.get_node_data('ProduceCultivationScenarioSettings') or {}
     produce = (node.get('attach') or {}).get('produce')
     settings = context.get_node_data('ProduceCultivationBattleSettings') or {}
     algorithm = (settings.get('attach') or {}).get('algorithm', 'uinet-2.1')
+    if not campaign:
+        from .battle_policy import cultivation_algorithm
+
+        algorithm = cultivation_algorithm(algorithm)
     start = (context.get_node_data('ProduceHiroStartSettings') or {}).get('attach') or {}
     resume = start.get('mode') == 'resume'
     cli_resume = os.environ.get('GKH_HIF_RESUME_CLI') == '1'
@@ -466,8 +487,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
         mode, difficulty = hif_segment or 'qualify', None
         produce = 'produce-008' if mode == 'main' else 'produce-007'
     else:
-        options = (('hajime', hiro_module('runtime.hajime').MODES),
-                   ('nia', hiro_module('runtime.nia_sample').MODES))
+        options = (('hajime', hajime.MODES), ('nia', nia_sample.MODES))
         mode, difficulty = next((name, level) for name, modes in options
                                 for level, value in modes.items() if value == produce)
     _, tables = load_native_tower()
@@ -486,7 +506,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     if campaign and hif_segment != 'main':
         choice = (context.get_node_data('ProduceHifQualifierBattleSettings') or {}).get('attach') or {}
         qualifier_policy = choice.get('algorithm') or ('recommended' if hif_segment == 'qualify' else 'uinet-2.1')
-        if qualifier_policy != 'recommended' and not supports_native_policy(qualifier_policy, cultivation=True):
+        if qualifier_policy == UINET_HN or (qualifier_policy != 'recommended'
+                                           and not supports_native_policy(qualifier_policy, cultivation=True)):
             raise ValueError('unknown qualifier exam policy')
     if campaign and hif_segment != 'qualify':
         config = (context.get_node_data('ProduceHiroHifFinalsSettings') or {}).get('attach') or {}
@@ -501,6 +522,14 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             raise ValueError('The fixed HIF MaaCLI entry requires UINet 2.1')
 
     def prepare_profile():
+        if not campaign and algorithm == UINET_HN:
+            from agent.live_decision.high_score.exam_models import require_hn
+
+            require_hn()
+        if profile in HIF_EXPERIMENTS or qualifier_policy in HIF_EXPERIMENTS:
+            from agent.live_decision.high_score.exam_models import require_shuki
+
+            require_shuki()
         if uses_hif_transaction(profile):
             row, = (row for row in master.rows('IdolCard') if row['id'] == idol)
             if row['planType'] != 'ProducePlanType_Plan1':
@@ -528,6 +557,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             config['hif_package_id'] = menu.get('hif_package_id')
     advisor = prepare_chinai(full=campaign and hif_segment is None, idol=idol,
         qualifier=None if hif_segment == 'main' else adviser_source, finals=profile, settings=config)
+    package = getattr(advisor, 'package_mode', False) is True
     prices = {row['id']: row['actionPointQuantity'] for row in master.rows('Produce')}
     costs = {mode: prices[produce]}
     if campaign and hif_segment is None:
@@ -561,6 +591,11 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
     # Both the Hiro route and the Maa exam borrow this same SDK controller.
     context = _PinnedContext(context)
     controller = context.tasker.controller
+    nia_auditions = None
+    if mode == 'nia':
+        from .nia_auditions import selected_nia_auditions
+
+        nia_auditions = selected_nia_auditions(context)
 
     def current_endpoint():
         info = controller.info
@@ -669,52 +704,36 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
 
     def quote_receipt(starts):
         report['starts'] = starts
+        plan = report.get('formation_plan') or {}
+        selected = plan.get('main_attr') or report.get('main_attr') or formation.get('main_attr')
+        source = 'formation_plan' if plan else report.get('main_attr_source', 'settings')
+        if selected in ('Vo', 'Da', 'Vi'):
+            for segment, receipt in starts.items():
+                if (segment in costs and segment not in inherited_starts and receipt.get('sdk_success') is True
+                        and 'main_attr' not in receipt
+                        and type(receipt.get('job_id')) is int and receipt['job_id'] > 0):
+                    receipt.update(main_attr=selected, main_attr_source=source)
         write_hif_record(record_file, report)
-
-    package = getattr(advisor, 'package_mode', False) is True
 
     def make_device(scope, *, preview=False):
         authorize()
         if context.tasker.controller.set_screenshot_target_long_side(1280) is not True:
             raise ValueError('the Maa Produce viewport could not be configured')
+        device_type, options = HiroMaaDevice, {}
         if package:
-            from .hif_hdr import bind_display
+            from .hif_hdr import PackageDevice, registered, bind_display
 
-            display_controller = scope.enter_context(bind_display(
-                context, hwnd, authorize, lambda: _maa_client_size(hwnd), report_event, preview=preview))
-        device = HiroMaaDevice(context, authorize, log=report_event,
-                               read_window_size=(lambda: _maa_client_size(hwnd)) if follow_window else None,
-                               recover_window_swipes=mode == 'hajime')
+            display = None
+            if registered():
+                display = scope.enter_context(bind_display(
+                    context, hwnd, authorize, lambda: _maa_client_size(hwnd), report_event, preview=preview))
+            else:
+                report_event(dict(event='hif_window_capture', source='maa'))
+            device_type, options = PackageDevice, dict(display=display, preview=preview)
+        device = device_type(context, authorize, log=report_event,
+                             read_window_size=(lambda: _maa_client_size(hwnd)) if follow_window else None,
+                             recover_window_swipes=mode == 'hajime', **options)
         device.produce_run_id = run_id
-        if package:
-            # Held swipes use context.run_action directly, outside controller.post_swipe.
-            dispatch = device._dispatch
-            capture = device._capture
-            unavailable = hiro_module('devices.base').DeviceUnavailable
-            device_error = hiro_module('devices.base').DeviceError
-            from agent.live_decision.hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX
-
-            def checked_dispatch(*args, **kwargs):
-                if preview or kwargs.get('end_hold'):
-                    try:
-                        display_controller.permit_input()
-                    except device_error:
-                        raise
-                    except (ValueError, OSError, RuntimeError) as error:
-                        raise unavailable(str(error)) from error
-                return dispatch(*args, **kwargs)
-
-            def checked_capture():
-                try:
-                    return capture()
-                except device_error:
-                    raise
-                except (ValueError, OSError, RuntimeError) as error:
-                    # The Hiro loop retries ordinary handler errors, but never a lost device.
-                    raise unavailable(str(error).removeprefix(MAA_CAPTURE_ERROR_PREFIX)) from error
-
-            scope.enter_context(_replace(device, '_dispatch', checked_dispatch))
-            scope.enter_context(_replace(device, '_capture', checked_capture))
         return device
 
     with ExitStack() as scope:
@@ -722,6 +741,9 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             scope.callback(advisor.tracker.master.catalog.db.close)
         lock = scope.enter_context(ExitStack())
         lock.enter_context(locked_hif_record(path))
+        if campaign:
+            # Keep device and OCR ownership across the two segment runtimes.
+            scope.enter_context(_RUNTIME_OWNER)
         if package:
             from .hif_preselect import preview_preselection
 
@@ -751,7 +773,6 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 report['status'] = 'preview'
                 return report
         scope.enter_context(hiro_live_mode(performance, log=report_event))
-        scope.enter_context(hif_result_anchors() if campaign else nullcontext())
         legacy_round = None
         prior = _latest_hiro_cultivation(runtime, game) if resume else None
         if campaign and prior and prior[1]:
@@ -791,6 +812,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
             paid = report['starts'].get('qualify')
             if not isinstance(paid, dict) or paid.get('sdk_success') is not True:
                 raise ValueError('HIF 选人：缺少成功的选拔开局回执。请先核对游戏进度，未开局时从首页新开培育。')
+        inherited_starts = frozenset(report['starts'])
         if 'inherited_round' in report:
             legacy_round = report['inherited_round']['round_number']
         trace_root = runtime / report['trace_run']
@@ -815,7 +837,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     if resume_schedule is not None:
                         report_event(dict(event='hiro_exam_opening_schedule', exam='r2', opened=True, closed=True,
                                           current_turn=1, multipliers=resume_schedule['permil']))
-                if (not hiro_module('vision.hif').is_finals_strip(image)
+                if (not hif.is_finals_strip(image)
                         and not (saved_exam and pending_exam_panel(context, image, saved_exam))):
                     result = read_finals_result(context, image) if (saved_exam or position is None) and not review_deck else {}
                     observed_round = result.get('finals_round') if result.get('kind') == 'final' else result.get('round_result')
@@ -830,7 +852,11 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     with hiro_maa_ocr(lambda img: _read_ocr(context, img)):
                         if finals_opening_round(image) != 2:
                             resume_max_stamina = None
-            opening = HiroOpening(costs=costs, persist=quote_receipt, refill=refill)
+            from .cultivation_dispatch import RouteReceipts
+
+            device.route_receipts = RouteReceipts(device, report, lambda: write_hif_record(record_file, report))
+            opening = HiroOpening(costs=costs, persist=quote_receipt,
+                                  refill=device.route_receipts.refill if refill else False)
             opening.starts.update(report['starts'])
 
             def opening_submitted(segment):
@@ -850,9 +876,9 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 elif segment in ('hajime', 'nia'):
                     ready = at_produce_scenario(rt.screen.shot())
                 else:
-                    ready = segment == 'main' and hiro_module('runtime.opening').on_start_confirm(rt.screen.shot())
+                    ready = segment == 'main' and opening_steps.on_finals_page(rt.screen.shot())
                 if not ready:
-                    hiro_module('runtime.finish').finish_produce_end(rt, go_home=True)
+                    finish.finish_produce_end(rt, go_home=True)
 
                 inventory = None
                 if advisor is not None and hif_segment == 'main' and not ready:
@@ -905,8 +931,8 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 return (report.get('formation_plan') or {}).get('main_attr') or (
                     formation['main_attr'] if campaign else None)
 
-            main_attr = formation['main_attr'] if campaign else None
-            if hif_segment != 'main' and auto_formation_selected(context):
+            main_attr = report.get('main_attr') or formation['main_attr']
+            if 'main_attr' not in report and hif_segment != 'main' and auto_formation_selected(context):
                 main_attr = planned_main_attr
 
             if review_deck:
@@ -938,6 +964,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                                       qualifier_policy=qualifier_policy, finals_policy=finals_policy, **play_options)
                 if hif_segment is None:
                     code = run_hiro_hif_campaign(device, ocr, skin=skin, enter=enter, play_exam=play, log=report_event,
+                        produce_policy=produce_policy,
                         main_attr=main_attr, save_frame=_capture_sink(report_event),
                         opening_submitted=opening_submitted, reward_policy=reward, resume_qualifier=resume,
                         resume_segment=report.get('resume_segment'), standalone_memory=report.get('qualifier_memory'),
@@ -947,6 +974,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     report['status'] = 'settled' if code == 0 else 'stopped'
                 else:
                     run_hiro_cultivation(device, ocr, mode=mode, skin=skin, main_attr=main_attr,
+                        produce_policy=produce_policy,
                         enter=None if resume else enter, play_exam=play, log=report_event,
                         save_frame=_capture_sink(report_event), retry=not cli_resume,
                         opening_submitted=lambda: opening_submitted(mode), reward_policy=reward, resume_saved=resume,
@@ -980,7 +1008,7 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                     if (label in ('hajime-mid1', 'hajime-final') and saved['algorithm'] == algorithm
                             and exam['produce'] == produce and exam['idol'] == idol and pending.get('confirmed')
                             and pending['action']['kind'] == 'PLAY_CARD'):
-                        with hiro_maa_ocr(ocr), hiro_ui_templates():
+                        with hiro_maa_ocr(ocr):
                             closed = close_held_hajime_schedule(device.screenshot, device.tap, time.sleep, label)
                         if closed is not None:
                             _, panel = closed
@@ -991,9 +1019,10 @@ def run_hiro_product(context, argv, *, campaign, log, hif_segment=None):
                 battle = play_cultivation_exam(context, CultivationEntry(produce, idol, None), algorithm,
                                                log=report_event, retry_hajime_opening=opening_retry, **battle_options)
                 run_hiro_cultivation(device, ocr, mode=mode, difficulty=difficulty, skin=skin,
+                    produce_policy=produce_policy,
                     enter=None if resume else enter, main_attr=main_attr,
                     play_exam=battle, log=report_event, save_frame=_capture_sink(report_event), retry=retry,
-                    final_rank=final_rank,
+                    final_rank=final_rank, nia_auditions=nia_auditions,
                     opening_submitted=lambda: opening_submitted(mode), reward_policy=reward, resume_saved=resume,
                     retry_hajime_lesson_opening=lesson_opening_retry,
                     review_hajime_deck=mode == 'hajime' and algorithm != 'recommended',
@@ -1148,7 +1177,7 @@ def _inherited_hif_finals(path, runtime, game, idol, master, latest):
     from .host import windows_route_clock
     from .new_run import start_record
     from .cultivation import _budget_container
-    from .battle_policy import FORMAL_PROFILES, retained_profile
+    from .battle_policy import FORMAL_PROFILES, HIF_EXPERIMENTS, retained_profile
     from .nonbattle_date import navigation_closed
     from .cultivation_factory import _factory_bound_game
 
@@ -1179,10 +1208,30 @@ def _inherited_hif_finals(path, runtime, game, idol, master, latest):
                 or prior.get('resume_segment') == 'main' or (runtime / trace / 'main/native-exam.json').is_file()
                 or unfinished_formal_finals(runtime, trace, game['pid'])):
             policy = (prior.get('exam_policies') or {}).get('main') or prior.get('finals_policy_profile')
-            if policy in FORMAL_PROFILES:
+            if policy in FORMAL_PROFILES or policy in HIF_EXPERIMENTS:
                 return trace, policy, None
             raise ValueError('当前本战记录缺少原出牌策略。')
     raise ValueError('没有找到与当前游戏和偶像对应的未结束本战存档。')
+
+
+def _paid_main_attr(prior, segment, report):
+    """Only carry the attribute from this start, never the preset-writing plan."""
+    start = (prior.get('starts') or {}).get(segment) or {}
+    if (start.get('sdk_success') is not True or type(start.get('job_id')) is not int or start['job_id'] <= 0
+            or start.get('confirmed_idol', report['idol']) != report['idol']):
+        return
+    attr, source = start.get('main_attr'), start.get('main_attr_source')
+    if attr is None and prior.get('main_attr_segment') == segment:
+        attr, source = prior.get('main_attr'), prior.get('main_attr_source')
+    if attr is None and prior.get('produce') == report.get('produce'):
+        # Older reports store the applied automatic plan alongside the AP receipt.
+        plan = prior.get('formation_plan') or {}
+        if (isinstance(plan, dict) and isinstance(prior.get('formation_changes'), dict)
+                and plan.get('mode', prior['produce']) == prior['produce']
+                and (plan.get('idol') or {}).get('idol_card_id', report['idol']) == report['idol']):
+            attr, source = plan.get('main_attr'), 'formation_plan'
+    if attr in ('Vo', 'Da', 'Vi') and source in ('formation_plan', 'settings'):
+        report.update(main_attr=attr, main_attr_source=source, main_attr_segment=segment)
 
 
 def _trace_run(runtime, game, report, mode, resume, *, full_hif=False, prior=...):
@@ -1214,10 +1263,15 @@ def _trace_run(runtime, game, report, mode, resume, *, full_hif=False, prior=...
         if previous_policy != report['exam_policies'][segment]:
             if unfinished(segment):
                 raise ValueError(f'当前考试仍有 {previous_policy} 的未结算记录，请用该策略续跑。')
-            if not full_hif and not starts and not (runtime / trace / segment / 'steps.jsonl').is_file():
+            if (not full_hif and not starts and not prior.get('ap_refills') and not prior.get('route_pending')
+                    and not (runtime / trace / segment / 'steps.jsonl').is_file()):
                 return run_id
         if starts:
             report['starts'] = dict(starts)
+            _paid_main_attr(prior, segment, report)
+        for key in ('ap_refills', 'route_pending'):
+            if prior.get(key):
+                report[key] = dict(prior[key])
         if mode == 'main' and prior.get('inherited_round'):
             report['inherited_round'] = dict(prior['inherited_round'])
         if full_hif:

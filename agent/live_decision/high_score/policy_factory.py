@@ -7,9 +7,45 @@ from collections.abc import Callable
 from .contracts import BattleStrategy, DecisionRequest
 
 if __package__.startswith('agent.'):
-    from ...route.battle_policy import FAST_PROFILE, CHINAI_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
+    from ...route.battle_policy import (
+        UINET_HN,
+        FAST_PROFILE,
+        CHINAI_PROFILE,
+        STRONG_PROFILE,
+        FORMAL_PROFILES,
+        HIF_EXPERIMENTS,
+        UINET21_PROFILE,
+    )
 else:
-    from route.battle_policy import FAST_PROFILE, CHINAI_PROFILE, STRONG_PROFILE, FORMAL_PROFILES, UINET21_PROFILE
+    from route.battle_policy import (
+        UINET_HN,
+        FAST_PROFILE,
+        CHINAI_PROFILE,
+        STRONG_PROFILE,
+        FORMAL_PROFILES,
+        HIF_EXPERIMENTS,
+        UINET21_PROFILE,
+    )
+
+
+_NETWORK_VERSIONS = {'uinet-1.1': 1, FAST_PROFILE: 1, 'uinet-2.1': 2, UINET21_PROFILE: 2, UINET_HN: 2,
+                     **{name: 2 for name in HIF_EXPERIMENTS}}
+
+
+def network_observation_version(profile):
+    """Both rule hosts use the same profile-to-UIObs contract."""
+    if not isinstance(profile, str) or profile not in _NETWORK_VERSIONS:
+        raise ValueError('decision_box_unknown_network_profile')
+    return _NETWORK_VERSIONS[profile]
+
+
+def _check_version(model, version):
+    # Runtime loaders label both versions. Keep lightweight unversioned
+    # decision callbacks usable by offline hosts.
+    declared = getattr(model, 'version', None)
+    if type(declared) is int and declared != version:
+        raise ValueError(f'decision_box_network_version_mismatch:uiobs.v{version}:model.v{declared}')
+
 
 def _hif_network(profile, *, context, event, catalog_path):
     from .hif_fast_native import HifFastNativePolicy, observed_exam_context
@@ -27,6 +63,9 @@ def _hif_network(profile, *, context, event, catalog_path):
     elif not isinstance(candidate, HifFastNativePolicy) or not candidate.matches_context(
             bundle.kernel, run_id=bundle.run_id, revision=bundle.revision, profile=profile):
         raise ValueError('fast_native_restored_profile_or_epoch_mismatch')
+    else:
+        # An in-memory handoff reuses a provider without going through its loader.
+        _check_version(candidate.policy.model, network_observation_version(profile))
     candidate.before_secondary = getattr(context, 'gkh_hif_fast_secondary_start', None)
     candidate.after_secondary = getattr(context, 'gkh_hif_mcts_cache_sink', None)
     return candidate
@@ -113,23 +152,23 @@ def network_policy(profile, kernel, context, initial, *, source, planning_seed, 
         from ..idol_road_runtime import TowerChoicePolicy
 
         options['secondary_factory'] = TowerChoicePolicy
-    if profile in ('uinet-2.1', UINET21_PROFILE):
-        from ..idol_road_card_rules import TowerCardKernel
+    version = network_observation_version(profile)
+    if model is None:
+        if version == 2:
+            from ..idol_road_card_rules import TowerCardKernel
 
-        if model is None:
             model = runtime.load_uinet21(model_path, model_sha256=(
                 runtime.UINET21_SHA256 if model_sha256 is None else model_sha256),
                 native_rules=isinstance(kernel, TowerCardKernel))
+        else:
+            model = runtime.load_model()
+    _check_version(model, version)
+    if version == 2:
         observation_builder = (runtime.uinet21_observation_builder() if exam_effects is None
             else partial(build_v2_observation, exam_effects=exam_effects))
         tables = runtime.uinet21_master()
         v2_sources = (CatalogV2RuleSources(kernel, tables) if getattr(context, 'use_host_legality', False)
                       else effect_sources(tables))
-    elif profile in ('uinet-1.1', FAST_PROFILE):
-        if model is None:
-            model = runtime.load_model()
-    else:
-        raise ValueError('decision_box_unknown_network_profile')
     return GkmsContinuousPolicy(kernel, model, context, initial, source=source,
         planning_seed=planning_seed, deadline=deadline, opening_hand_order=opening_hand_order,
         use_observed_hand_order=use_observed_hand_order, observation_builder=observation_builder,
@@ -173,9 +212,20 @@ class NativePolicy:
 def _native_network(profile, *, model=None, exam=None):
     from ..hif_gkms_runtime import load_model, load_uinet21
 
-    v2 = profile in ('uinet-2.1', UINET21_PROFILE)
-    loader = load_uinet21 if v2 else load_model
-    return NativePolicy(loader(native_rules=True) if model is None else model, 2 if v2 else 1)
+    version = network_observation_version(profile)
+    if profile == UINET_HN:
+        from .exam_models import hn_policy
+
+        return hn_policy(model=model, exam=exam)
+    if model is None:
+        loader = load_uinet21 if version == 2 else load_model
+        model = loader(native_rules=True)
+        if version == 2 and exam:
+            from .exam_models import fill_archetypes
+
+            fill_archetypes(model, exam)
+    _check_version(model, version)
+    return NativePolicy(model, version)
 
 
 def _native_chinai(_profile, *, model=None, exam=None):
@@ -191,6 +241,12 @@ def _native_chinai(_profile, *, model=None, exam=None):
         return NativePolicy(None, 2, open_session_strategy=campaign.open_battle)
     fallback = _native_network('uinet-2.1', model=model, exam=exam)
     return NativePolicy(fallback.model, fallback.observation_version, open_session_strategy=campaign.open_battle)
+
+
+def _native_shuki(profile, **options):
+    from .exam_models import shuki_policy
+
+    return shuki_policy(profile, **options)
 
 
 def _native_rust(_profile, *, model=None, exam=None):
@@ -210,23 +266,37 @@ def _native_gakumas_engine(_profile, *, model=None, exam=None):
 
 
 def _screen_policy(profile, *, host, opening_drinks):
-    from ..hiro_runtime import hiro_module
-    from ..hiro_maa_exam import game_recommendation
+    from agent.production.brain import battle as brain_battle
+    from agent.production.defaults import advisor as defaults_advisor
 
-    brain = hiro_module('brain.battle').BattleBrain(None)
-    base_advisor = hiro_module('defaults.advisor').RuleLLMAdvisor
-    recommend = game_recommendation(host, opening_drinks=opening_drinks) if profile == 'recommended' else None
+
+    brain = brain_battle.BattleBrain(None)
+    base_advisor = defaults_advisor.RuleLLMAdvisor
+    recommend = None
+    if profile == 'recommended':
+        from ..live_core.screen import game_recommendation
+
+        recommend = game_recommendation(host, opening_drinks=opening_drinks)
+    visual_only = recommend is not None
 
     class ScreenAdvisor(base_advisor):
         def __init__(self):
             self.brain, self.profile, self.round_no = brain, None, None
 
         def decide(self, state, memory, previews, legal):
-            if recommend is not None:
-                return hiro_module('exec.exam').DecisionContract(legal[0], source='game-recommended')
+            from agent.production import contracts
+
+            if visual_only:
+                return contracts.Decision(legal[0], source='recommended')
             return super().decide(state, memory, previews, legal)
 
     return brain, ScreenAdvisor(), recommend
+
+
+def _visible_recommended(_profile, *, opening_drinks=False):
+    from ..live_core.policies import ScreenRecommendation
+
+    return ScreenRecommendation(opening_drinks=opening_drinks)
 
 
 def _maa_recommended(_profile, *, card_info):
@@ -245,12 +315,14 @@ def _hif_joint_search(_profile, *, context, event, catalog_path):
 
 _PROVIDERS = {
     CHINAI_PROFILE: {'native': _native_chinai},
+    **{name: {'native': _native_shuki} for name in HIF_EXPERIMENTS},
     'uinet-1.1': {'python': _python_network, 'native': _native_network},
     'uinet-2.1': {'python': _python_network, 'native': _native_network},
+    UINET_HN: {'native': _native_network},
     'strong': {'python': _python_strong},
     'rust-gnrpa': {'python': _python_rust, 'native': _native_rust},
     'gakumas-engine': {'native': _native_gakumas_engine},
-    'recommended': {'screen': _screen_policy, 'maa': _maa_recommended},
+    'recommended': {'screen': _screen_policy, 'maa': _maa_recommended, 'visible': _visible_recommended},
     'hiro-screen': {'screen': _screen_policy},
     FAST_PROFILE: {'python': _python_network, 'hif': _hif_network},
     UINET21_PROFILE: {'python': _python_network, 'native': _native_network, 'hif': _hif_network},
@@ -262,17 +334,43 @@ _PROVIDERS = {
 }
 
 
+def _providers(profile):
+    return _PROVIDERS.get(profile, {}) if isinstance(profile, str) else {}
+
+
 def shared_policy_builder(profile):
     """A single `shared` registration can consume the common battle contract."""
-    return _PROVIDERS.get(profile, {}).get('shared') if isinstance(profile, str) else None
+    return _providers(profile).get('shared')
+
+
+def use_exam_advisor(client, *, modes, timeout_s=30.):
+    """Opt into local advice for selected modes in this task's context only."""
+    from agent.production.exam_advisor import bind
+
+    return bind(client, modes=modes, timeout_s=timeout_s)
+
+
+def exam_advisor_for(profile, backend):
+    """Do not intercept registered packages, custom planners or recorded actions."""
+    from agent.production.exam_advisor import current
+
+    provider = _providers(profile).get(backend)
+    if provider not in (_native_network, _native_shuki, _native_rust, _native_gakumas_engine, _screen_policy):
+        return None
+    advisor = current()
+    if advisor is not None:
+        from agent.route.chinai77 import current_campaign
+
+        # The campaign also owns the steps it delegates to its built-in fallback.
+        if current_campaign() is not None:
+            return None
+    return advisor
 
 
 def supports_native_policy(profile, *, cultivation=False):
-    if not isinstance(profile, str):
-        return False
-    if profile == CHINAI_PROFILE:
-        return cultivation
-    providers = _PROVIDERS.get(profile, {})
+    providers = _providers(profile)
+    if profile in (CHINAI_PROFILE, UINET_HN, *HIF_EXPERIMENTS):
+        return cultivation and 'native' in providers
     if cultivation and profile in ('rust-gnrpa', 'gakumas-engine'):
         return False
     return 'native' in providers or 'shared' in providers
@@ -280,14 +378,14 @@ def supports_native_policy(profile, *, cultivation=False):
 
 def uses_hif_transaction(profile):
     """Whether the selected finals policy requires the existing HIF receipt contract."""
-    providers = _PROVIDERS.get(profile, {})
+    providers = _providers(profile)
     return 'hif' in providers and not supports_native_policy(profile, cultivation=True)
 
 
 def build_battle_policy(profile, *, backend='python', **options):
     """Construct one registered provider with the inputs its host supplies."""
     error = {'native': 'decision_box_unknown_native_profile', 'hif': 'unsupported_hif_policy_profile'}
-    factory = _PROVIDERS.get(profile, {}).get(backend)
+    factory = _providers(profile).get(backend)
     if factory is None:
         shared = shared_policy_builder(profile)
         if shared is not None and backend == 'native':

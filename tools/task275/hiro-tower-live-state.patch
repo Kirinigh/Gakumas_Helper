@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -157,3 +157,8 @@
+         }
++        /// The host observed an automatic turn change without a Skip input.
++        fn end_observed_turn(&mut self) {
++            self.ex.advance();
++            self.ex.end_turn(false);
++        }
+         fn export_json(&self) -> String {
+             io::export(&self.ex).to_string()

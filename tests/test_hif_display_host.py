@@ -35,8 +35,9 @@ def panel(*keys):
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
-    from agent.live_decision import hiro_maa_device
+    from agent.live_decision.live_core import device as live_device
 
+    monkeypatch.setattr(live_device, '_visible_window', lambda hwnd: hwnd == 42)
     options = json.loads(Path('assets/tasks/produce.json').read_bytes())['option']
     case, = (c for c in options['HIF 全程方案']['cases'] if c['name'] == 'local-package')
     card, = (c for c in options['倉本千奈卡片']['cases'] if '空と約束' in c['name'])
@@ -79,6 +80,7 @@ def host(tmp_path, monkeypatch):
     tracker = NS(master=NS(catalog=NS(db=NS(close=lambda: state.calls.append('db')))))
     state.advisor = NS(package_mode=True, tracker=tracker, bind=unavailable, formation={})
     monkeypatch.setattr(chinai77, 'prepare', stub_prepare)
+    monkeypatch.setattr(hif_hdr, 'registered', lambda: True)
     monkeypatch.setattr(hif_hdr, 'FloatReader', Stream)
     monkeypatch.setattr(bootstrap, '_product_paths', lambda: (tmp_path / 'hif.json', tmp_path, Path('Maa.exe')))
     monkeypatch.setattr(bootstrap, '_endpoint', lambda *a, **kw: dict(
@@ -88,7 +90,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(ownership, 'write_hif_record', unavailable)
     monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', unavailable)
     monkeypatch.setattr(hiro_product, '_read_ocr', lambda *a: [])
-    monkeypatch.setattr(hiro_maa_device, 'held_swipe', unavailable)
+    monkeypatch.setattr(live_device, 'held_swipe', unavailable)
     state.context = context
     state.sdk = sdk
     state.run = lambda: hiro_product.run_hiro_product(context, argv, campaign=True, log=state.events.append)
@@ -122,6 +124,40 @@ def test_product_preview_requires_no_navigation_or_campaign_and_leaves_save_inta
     assert result['window_capture']['white'] == 5.25
     assert host.calls == ['read', 'close', 'db'] and host.context.tasker.controller is host.sdk
     assert save.read_bytes() == b'unmodified' and list(host.app.glob('result-*.json')) == [save]
+
+
+def test_package_without_display_registration_previews_maa_and_never_dispatches(host, monkeypatch):
+    monkeypatch.setattr(hif_hdr, 'registered', lambda: False)
+    monkeypatch.setattr(hif_hdr, 'FloatReader', unavailable)
+    host.sdk.post_screencap = lambda: NS(wait=lambda: NS(succeeded=True, get=lambda: host.img.copy()))
+    original = hif_preselect.preview_preselection
+
+    def inspect(rt, *args, **kwargs):
+        result = original(rt, *args, **kwargs)
+        with pytest.raises(hiro_module('devices.base').DeviceUnavailable, match='禁止输入'):
+            rt.device.tap(200, 340)
+        with pytest.raises(hiro_module('devices.base').DeviceUnavailable, match='禁止输入'):
+            rt.raw_device.swipe(1, 2, 3, 4, hold=.5)
+        return result
+
+    monkeypatch.setattr(hif_preselect, 'preview_preselection', inspect)
+    result = host.run()
+    assert result['status'] == 'preview' and not result['inputs'] and not result['starts']
+    assert result['selection'][0]['state'] == 'home'
+    assert result['window_capture']['source'] == 'maa' and 'white' not in result['window_capture']
+    assert host.calls == ['db'] and host.context.tasker.controller is host.sdk
+    assert not list(host.app.glob('result-*.json'))
+
+
+def test_registered_display_failure_does_not_change_capture_source(host, monkeypatch):
+    def broken(*args):
+        raise ValueError('浮点取图登记无效')
+
+    monkeypatch.setattr(hif_hdr, 'FloatReader', broken)
+    with pytest.raises(hiro_module('devices.base').DeviceUnavailable, match='登记无效'):
+        host.run()
+    assert not host.events and not list(host.app.glob('result-*.json'))
+    assert host.context.tasker.controller is host.sdk
 
 
 @pytest.mark.parametrize('mode', ['fixed', 'manual'])
@@ -176,7 +212,7 @@ def test_step3_preview_reports_four_icons_without_menu_binding_or_game_input(hos
     ocr = hiro_module('vision.ocr')
     whole = [ocr.Text('14/20', ocr.Box(67, 654, 137, 684), .99)]
     monkeypatch.setattr(hiro_module('runtime.frame'), 'screen_texts', lambda image: whole)
-    monkeypatch.setattr(hiro_module('produce.prep_steps'), 'screen_texts', lambda *args: whole)
+    monkeypatch.setattr(ocr, 'screen_texts', lambda *args: whole)
     icons = hiro_module('vision.memory_icons')
     rows = [dict(slot=i, known=True, card='skill'+str(i)) for i in range(4)]
     monkeypatch.setattr(icons, 'read_step3_icons', lambda image: rows)
@@ -230,7 +266,7 @@ def test_package_formation_uses_neither_selector_and_pins_saved_memory_number(ho
     device = NS(log=host.events.append)
     monkeypatch.setattr(chinai77, 'current_campaign', lambda: advisor)
     monkeypatch.setattr(chinai77_finals, 'account_memories', lambda *_: None)
-    monkeypatch.setattr(hiro_module('vision.idols'), '_db', unavailable)
+    monkeypatch.setattr(hiro_module('produce.idol_select'), 'has_image', unavailable)
     monkeypatch.setattr(hiro_product, 'qualifier_formation', lambda *a: nullcontext())
     monkeypatch.setattr(hif_preselect_memory, 'guard_saved_sets', lambda rt: nullcontext(calls.append(('sets', rt))))
     monkeypatch.setattr(chinai77_formation, 'watch_formation',
@@ -240,11 +276,13 @@ def test_package_formation_uses_neither_selector_and_pins_saved_memory_number(ho
     rt = NS()
     with hiro_product.product_formation(rt, 'qualify', host.context, device, dict(memory_set='8'), {},
                                         skin='i_card-skin-kcna-3-014'):
-        assert opening.step1 is not original and opening.step1.__module__ == hif_preselect.__name__
+        assert opening.step1 is original and opening._handlers.get().step1.__module__ == hif_preselect.__name__
+    assert opening._handlers.get().step1 is None and opening._handlers.get().hif_entry is None
     assert calls == [('sets', rt), (8, rt)] and opening.step1 is original and 'preselect_set' not in advisor.formation
 
 
-def test_full_host_can_start_on_hif_scenario_and_hands_off_once_without_ap(host, monkeypatch):
+@pytest.mark.parametrize('use_hdr', (True, False))
+def test_full_host_can_start_on_hif_scenario_and_hands_off_once_without_ap(host, monkeypatch, use_hdr):
     from agent.route import chinai77_finals
     from agent.live_decision.hiro_maa_device import hiro_maa_route
 
@@ -253,6 +291,10 @@ def test_full_host_can_start_on_hif_scenario_and_hands_off_once_without_ap(host,
 
     host.nodes['ProduceHifDisplaySettings'] = dict(attach=dict(mode='manual'))
     host.advisor.bind = lambda *args: nullcontext()
+    if not use_hdr:
+        monkeypatch.setattr(hif_hdr, 'registered', lambda: False)
+        monkeypatch.setattr(hif_hdr, 'FloatReader', unavailable)
+        host.sdk.post_screencap = lambda: NS(wait=lambda: NS(succeeded=True, get=lambda: host.img.copy()))
     monkeypatch.setattr(chinai77, 'current_campaign', lambda: host.advisor)
     monkeypatch.setattr(chinai77_finals, 'account_memories', lambda *args: None)
     monkeypatch.setattr(ownership, 'write_hif_record', lambda *args, **kwargs: None)
@@ -297,6 +339,7 @@ def test_full_host_can_start_on_hif_scenario_and_hands_off_once_without_ap(host,
     monkeypatch.setattr(opening, 'start', unavailable)
     monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', simulate)
     result = host.run()
+    assert result['window_capture']['source'] == ('gfxcapture' if use_hdr else 'maa')
     assert taps == [(124, 890), (353, 1093)] and not result['starts']
     assert [item['state'] for item in result['selection']] == ['verified', 'advanced']
     assert [(item['page'], item['evidence']) for item in result['selection_views']] == [
@@ -304,37 +347,36 @@ def test_full_host_can_start_on_hif_scenario_and_hands_off_once_without_ap(host,
     assert len(result['inputs']) == 2 and host.context.tasker.controller is host.sdk
 
 
-def test_full_campaign_rechecks_finals_idol_without_reselecting_memory(host, monkeypatch):
-    from agent.route.hiro_opening import HiroOpening
-
+def test_campaign_switch_checks_finals_idol_without_opening_manual_memory_picker(host, monkeypatch):
     host.nodes['ProduceHifDisplaySettings'] = dict(attach=dict(mode='manual'))
     host.advisor.bind = lambda *args: nullcontext()
-    monkeypatch.setattr(chinai77, 'current_campaign', lambda: host.advisor)
     monkeypatch.setattr(ownership, 'write_hif_record', lambda *args, **kwargs: None)
-    monkeypatch.setattr(hiro_module('runtime.opening'), 'on_start_confirm', lambda frame: True)
+    monkeypatch.setattr(hiro_product.opening_steps, 'on_finals_page', lambda _: True)
+    monkeypatch.setattr(hiro_product, 'select_finals_memory', unavailable)
     ocr = hiro_module('vision.ocr')
-    stats = ('1331', '2171', '1646')
-    checked = []
+    calls = []
 
     def frame(title, name):
         return NS(texts=[ocr.Text(title, ocr.Box(454, 102, 702, 136)),
                          ocr.Text(name, ocr.Box(474, 139, 702, 193))])
 
-    def inspect(self, rt, mode, *, verify_idol, select_memory, memory, **kwargs):
-        assert mode == 'main' and memory == stats and select_memory is None
-        assert verify_idol(frame('【空と約束】', '倉本 千奈')) == 'i_card-kcna-3-014'
+    def start(self, rt, mode, *, verify_idol, select_memory, before_start, package_mode, memory, **kwargs):
+        assert package_mode and mode == 'main' and memory == ('1331', '2171', '1646')
+        assert select_memory is None and before_start is not None
+        calls.append(verify_idol(rt.screen.frame))
         with pytest.raises(ValueError, match='所选偶像不一致'):
             verify_idol(frame('【Fighting My Way】', '花海 咲季'))
-        checked.append(mode)
 
     def simulate(device, ocr, *, enter, **kwargs):
-        enter(NS(screen=NS(shot=lambda: object())), 'main', stats)
+        screen = NS(frame=frame('【空と約束】', '倉本 千奈'), shot=lambda: None)
+        enter(NS(screen=screen), 'main', ('1331', '2171', '1646'))
         return 3
 
-    monkeypatch.setattr(HiroOpening, 'enter', inspect)
+    monkeypatch.setattr(hiro_product.HiroOpening, 'enter', start)
     monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', simulate)
     result = host.run()
-    assert checked == ['main'] and not result['starts']
+    assert calls == ['i_card-kcna-3-014']
+    assert not result['starts'] and not result['inputs']
 
 
 @pytest.mark.parametrize('kind', ['qualify', 'main', 'direct'])

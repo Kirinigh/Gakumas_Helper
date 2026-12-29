@@ -5,7 +5,7 @@
   },
   "evaluation": {
     "path": "production_handoff_evaluation.json",
-    "sha256": "2D16A117E254E185B2C770EF1937ED1188642FAE2C846D7BC6634A08135358F0",
+    "sha256": "BB4ED5FE0CD93BBEDF8B5F8EEF66B9700AF2C65D2F313B98AD592720789387AA",
     "status": "PASS",
     "tool_contract": "task095-static-reference-production-promotion-v1"
   },
@@ -15,13 +15,13 @@
   },
   "recognizer": "p_item_rendered_reference_v1",
   "reference_gallery": {
-    "business_id_count": 466,
+    "business_id_count": 470,
     "color_order": "BGR",
     "image_shape": "original_png_dimensions",
     "image_shape_count": 19,
     "path": "p_item_rendered_reference_gallery.npz",
     "provisional_business_ids": [],
-    "sha256": "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B"
+    "sha256": "489D974ADE03F224AC0700E7742F0F9586B964AB8B7C4ED42B94FEA1F8D95CA7"
   },
   "runtime": {
     "ambiguous_action": "bounded_detail_or_fail_closed",
@@ -54,7 +54,7 @@
   },
   "schema_version": 1,
   "source": {
-    "business_id_count": 466,
+    "business_id_count": 470,
     "business_ids": [
       7,
       8,
@@ -521,20 +521,26 @@
       528,
       529,
       530,
-      531
+      531,
+      534,
+      535,
+      536,
+      537
     ],
-    "evidence_id": "published-ui-20261216",
+    "evidence_id": "published-ui-20261227",
     "extension_provenance": {
       "base_gallery": {
         "added_business_ids": [
-          530,
-          531
+          534,
+          535,
+          536,
+          537
         ],
-        "base_business_id_count": 464,
-        "inherited_business_id_count": 464,
+        "base_business_id_count": 466,
+        "inherited_business_id_count": 466,
         "replaced_business_ids": [],
-        "sha256": "5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF",
-        "target_business_id_count": 466
+        "sha256": "DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B",
+        "target_business_id_count": 470
       },
       "catalog": {
         "arena_stage_business_ids": [
@@ -926,7 +932,15 @@
           528,
           529,
           530,
-          531
+          531,
+          532,
+          533,
+          534,
+          535,
+          536,
+          537,
+          538,
+          539
         ],
         "excluded_current_rows": [
           {
@@ -1015,25 +1029,33 @@
           }
         ],
         "included_business_ids": [
-          530,
-          531
+          534,
+          535,
+          536,
+          537
         ],
-        "p_items_git_blob_sha1": "9b7a80b5e6d93f9281230feeab66372115ce5210",
-        "p_items_sha256": "C81B6D278320BCF170DD64DB89F8B8BA5A82DB865AA07F62075E26319290C722",
+        "p_items_git_blob_sha1": "da814b762713256b5ebcb2cb6b0e89337bf84f19",
+        "p_items_sha256": "1E651B273947EB4495D0E9D9814BDC88D8C5DCC29DC76C3BA389969F43152E10",
         "path": "packages/gakumas-data/json/p_items.json",
         "repository": "https://github.com/surisuririsu/gakumas-tools",
-        "revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
+        "retained_missing_business_ids": [
+          532,
+          533,
+          538,
+          539
+        ],
+        "revision": "b226d4f6faeddf897c63855c92736521ea3a0b3a",
         "stage_scope_contract": "EntityBank selectable entities use modes=['stage']; coverage/generate-suite filters p.mode === 'stage'"
       },
       "published_ui_crops": {
         "catalog_production_deployment": {
-          "deployment_id": 8588410184,
-          "revision": "59bc132a514675c8010f5ba91fee9476cdc937f5",
+          "deployment_id": 8873567726,
+          "revision": "b226d4f6faeddf897c63855c92736521ea3a0b3a",
           "status": "success"
         },
         "references": {
-          "530": {
-            "business_id": 530,
+          "534": {
+            "business_id": 534,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
@@ -1045,27 +1067,27 @@
               130,
               130
             ],
-            "frozen_at": "2026-12-16",
+            "frozen_at": "2026-12-27",
             "kind": "p_item",
-            "name": "零れ落ちるメロディ",
+            "name": "燃え上がる輝き",
             "original_dimensions": [
               222,
               222
             ],
-            "original_file": "p-530.png",
-            "original_sha256": "F7C0227893E910AE1B9972FD5F8A709181E6BB82001F5E27AC749FA87CEAC91C",
-            "original_size": 50890,
-            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-item.png",
-            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
-            "png_sha256": "EF129C939E5E026EB008CCCD8D43F2C9ED436A07DD89A1F84CAF57345C2D52AE",
+            "original_file": "p-534.png",
+            "original_sha256": "3E270DB43D7E1A5D14F4735219F86D074091C83A84F3C831BFECD22BDE191F8E",
+            "original_size": 43621,
+            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/garakutarodo-hanamiume-item.png",
+            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/garakutarodo-hanamiume/",
+            "png_sha256": "2E516D64E2D17257809432B55E606DB712A7F60B05C7A3E3EEA7E053C8A4D7FF",
             "publisher": "sakigames.jp",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "B2D405703709EA1AC6105496BAB250849CE902D87EBEF07FFFCE292D0AFF566C",
-            "size": 19325,
+            "rgb_pixel_sha256": "E7CD097550FD0E72F9B1078387F19E828F8B30A992473BD5F28C65D374AD778A",
+            "size": 16807,
             "upgraded": false
           },
-          "531": {
-            "business_id": 531,
+          "535": {
+            "business_id": 535,
             "capture_provenance": "UNKNOWN",
             "crop_box": [
               0,
@@ -1077,23 +1099,87 @@
               130,
               130
             ],
-            "frozen_at": "2026-12-16",
+            "frozen_at": "2026-12-27",
             "kind": "p_item",
-            "name": "零れ落ちるメロディ",
+            "name": "燃え上がる輝き",
             "original_dimensions": [
               222,
               222
             ],
-            "original_file": "p-531.png",
-            "original_sha256": "ADE7274794430BB5D3A4BFA80FEF65F5263E6592FAD9390CAE8BFFC2351C2EAD",
-            "original_size": 53943,
-            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/kaisourarabai-hatayamisuzu-item-after.png",
-            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/kaisourarabai-hatayamisuzu/",
-            "png_sha256": "4AA5298876658639405DE518C74ED449FDE0234A59C57D1A7B47FFC16EA75185",
+            "original_file": "p-535.png",
+            "original_sha256": "A67864E6BD886ED6F09A9CC904ECEC5772AA0B00573E553F8E2A794B1EE23002",
+            "original_size": 46306,
+            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/garakutarodo-hanamiume-item-after.png",
+            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/garakutarodo-hanamiume/",
+            "png_sha256": "C6DE8EFBBF6830EB61601CF9C3463269C55E02590F3A17FA0149A9F276F8A960",
             "publisher": "sakigames.jp",
             "resampling": "PILLOW_BICUBIC",
-            "rgb_pixel_sha256": "C01AC34404CD73ED52C8447A369C8D0B994732B3C5A825AAD36206A219128746",
-            "size": 20033,
+            "rgb_pixel_sha256": "F7D9C9E136A99CEDF4280326FFF3BD91B5E5EC7062721651F7EC432D78881992",
+            "size": 17349,
+            "upgraded": true
+          },
+          "536": {
+            "business_id": 536,
+            "capture_provenance": "UNKNOWN",
+            "crop_box": [
+              0,
+              0,
+              222,
+              222
+            ],
+            "dimensions": [
+              130,
+              130
+            ],
+            "frozen_at": "2026-12-27",
+            "kind": "p_item",
+            "name": "夢中にさせる輝き",
+            "original_dimensions": [
+              222,
+              222
+            ],
+            "original_file": "p-536.png",
+            "original_sha256": "8526263B9426083C1DEB1BA6C9B719F10683148B6171E1852F0AF1F4ECF3EE60",
+            "original_size": 38515,
+            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/garakutarodo-fujitakotone-item.png",
+            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/garakutarodo-fujitakotone/",
+            "png_sha256": "6DB47E0F0A870DB7456F59345E0041A3F89844F41B96486F2D9D7BD5ACA68220",
+            "publisher": "sakigames.jp",
+            "resampling": "PILLOW_BICUBIC",
+            "rgb_pixel_sha256": "8C629E0F98CFADCAA20969CA6313612DBBF2F25F624DCC81285CBA09E1FD2A80",
+            "size": 15092,
+            "upgraded": false
+          },
+          "537": {
+            "business_id": 537,
+            "capture_provenance": "UNKNOWN",
+            "crop_box": [
+              0,
+              0,
+              222,
+              222
+            ],
+            "dimensions": [
+              130,
+              130
+            ],
+            "frozen_at": "2026-12-27",
+            "kind": "p_item",
+            "name": "夢中にさせる輝き",
+            "original_dimensions": [
+              222,
+              222
+            ],
+            "original_file": "p-537.png",
+            "original_sha256": "695DC110FC6849D5C2E84FA04876D9049710291281F886B0D6615F1EE0D2CF52",
+            "original_size": 41211,
+            "original_url": "https://sakigames.jp/wp-content/uploads/2026/12/garakutarodo-fujitakotone-item-after.png",
+            "page_url": "https://sakigames.jp/gakuen-idolmaster/p-idol/garakutarodo-fujitakotone/",
+            "png_sha256": "1F7B322F3646A8467C9B2720F17D1B8C9F7C626023D9D8BCB0CD41F36DDE8520",
+            "publisher": "sakigames.jp",
+            "resampling": "PILLOW_BICUBIC",
+            "rgb_pixel_sha256": "E51320FC902F0F513EE4E471466FFA76E42E83EABE76534D6476E5DC34A1A271",
+            "size": 15638,
             "upgraded": true
           }
         },
@@ -1102,19 +1188,33 @@
       "schema_version": 4,
       "validation": {
         "full_gallery_64px": {
-          "530": {
-            "margin": 0.03941380977630615,
-            "top1_business_id": 530,
-            "top1_similarity": 0.9999996423721313,
-            "top2_business_id": 531,
-            "top2_similarity": 0.9605858325958252
+          "534": {
+            "margin": 0.03459054231643677,
+            "top1_business_id": 534,
+            "top1_similarity": 0.9999994039535522,
+            "top2_business_id": 535,
+            "top2_similarity": 0.9654088616371155
           },
-          "531": {
-            "margin": 0.039414167404174805,
-            "top1_business_id": 531,
+          "535": {
+            "margin": 0.03459113836288452,
+            "top1_business_id": 535,
             "top1_similarity": 1.0,
-            "top2_business_id": 530,
-            "top2_similarity": 0.9605858325958252
+            "top2_business_id": 534,
+            "top2_similarity": 0.9654088616371155
+          },
+          "536": {
+            "margin": 0.032694458961486816,
+            "top1_business_id": 536,
+            "top1_similarity": 0.9999988675117493,
+            "top2_business_id": 537,
+            "top2_similarity": 0.9673044085502625
+          },
+          "537": {
+            "margin": 0.03269493579864502,
+            "top1_business_id": 537,
+            "top1_similarity": 0.9999993443489075,
+            "top2_business_id": 536,
+            "top2_similarity": 0.9673044085502625
           },
           "coarse_fine_guard": "fails_safe_to_full_gallery"
         },
@@ -1122,10 +1222,12 @@
           "runtime_detail_authority": false,
           "status": "PENDING"
         },
-        "metadata_removed_business_id_count": 466,
+        "metadata_removed_business_id_count": 470,
         "source_added_business_ids": [
-          530,
-          531
+          534,
+          535,
+          536,
+          537
         ],
         "source_replacement_changed_business_ids": []
       }
@@ -1140,10 +1242,10 @@
       "logic": 407,
       "sense": 406
     },
-    "revision": "base-gallery-sha256@5DEE9D112D1BD56E2C02DD7F30CEF69F3266025A047FF3C331581183080E8FBF+gakumas-tools@59bc132a514675c8010f5ba91fee9476cdc937f5+published-ui-crops-v1",
-    "sanitized_icons_sha256": "6137A00B8B9C65E7B87E5D3DC221B3F587C0AD6AA7E24F0F8F1CAC3F47920D80",
-    "scope": "464 inherited reference PNGs and two published UI crops",
-    "source_icons_sha256": "B7F1611CC477D2E83A2CBF5A63A2384ECD142C2B4DF9079E63E486203F1BFC96"
+    "revision": "base-gallery-sha256@DE6C234EA75FE45839B9BD8FC3881C9E2BAF3E6B80A9D9E55B5E68C3A1DEB10B+gakumas-tools@b226d4f6faeddf897c63855c92736521ea3a0b3a+published-ui-crops-v1",
+    "sanitized_icons_sha256": "12452D3DA2403AA2CC7DD92C71DDD86125DE6E2BCE64CC5A7EA7DC5B51FBF766",
+    "scope": "466 inherited reference PNGs and four published UI crops",
+    "source_icons_sha256": "3DB3B7D45DFEBF581588CB93D15FCFF0C1BF7EAC5C3F105F34EE70D9DF65117D"
   },
   "validation": {
     "coarse_fine_720_calibration": "NEW_FULL_GALLERY_RANKINGS_PASS_REAL_JJC_PENDING",

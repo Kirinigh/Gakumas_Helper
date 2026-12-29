@@ -253,8 +253,22 @@ def execute_hif_hold(context, bundle, action, branches, *, capture, frame_id, re
     return expected
 
 
+def drink_hold_awaits_settlement(row):
+    """Only route a finished drink menu to the existing verifier, never to another click."""
+    from route.battle_policy import NETWORK_PROFILES
+
+    hold = row.get('hold_journal') or {}
+    steps = hold.get('inputs') or ()
+    return bool((row.get('formal_params') or {}).get('hif_policy_profile') in NETWORK_PROFILES
+                and hold.get('stage') == 'hold_settlement_pending'
+                and (hold.get('origin') or {}).get('kind') == 'USE_DRINK'
+                and steps and steps[-1].get('phase') in ('hold_confirm', 'hold_cancel')
+                and all(step.get('submitted') is True for step in steps))
+
+
 def replay_confirmed_hif_hold(policy, row, *, origin_dispatch_index):
     """Rebuild a completed hold from its current-format Maa input receipt."""
+    from .live_core.receipts import verify_hif_click
     from .high_score.hif_mcts_cache import json_value, action_from_json
 
     saved = row['hold_journal']
@@ -305,6 +319,7 @@ def replay_confirmed_hif_hold(policy, row, *, origin_dispatch_index):
         if (dispatch.get('kind') == 'swipe'
                 or (dispatch.get('x'), dispatch.get('y')) != (x + w//2, y + h//2)):
             raise ValueError('HIF hold receipt differs from its audited input coordinates')
+        verify_hif_click(entry, row, index, phase)
         previous = index
     branches = _resolved_branches(bundle.kernel, policy.committed_event_branches, choices)
     states = tuple(dict.fromkeys(branch.state for branch in branches))

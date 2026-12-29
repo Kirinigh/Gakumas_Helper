@@ -177,6 +177,7 @@ def format_cards_data(idols_cards_path, interface_path, output_path, card_types=
                         "idol_jp": card["偶像名称"],
                         "idol_cn": card["偶像中文"],
                         "song_name": song_name,
+                        "song_aliases": card.get("歌曲中文别名", []) if cn_mode else [],
                         "effect": card.get("推荐效果", ""),
                         "date": card_date,
                     }
@@ -205,16 +206,27 @@ def format_cards_data(idols_cards_path, interface_path, output_path, card_types=
                 unique_cards.append(card)
 
         # 生成新的cases
+        existing_config = interface_data["option"].get(key_name, {})
+        existing_card_names = {case["name"] for case in existing_config.get("cases", [])}
         new_cases = []
         for card in unique_cards:
             idol_cn = card.get("idol_cn", "")
             effect = card.get("effect", "")
             pref = preference.get(idol_cn, {})
+            params = {"idol_name": card["idol_name"], "song_name": card["song_name"]}
+            name = card["card_name"]
+            if aliases := card["song_aliases"]:
+                params["song_aliases"] = aliases
+                # 已保存的选项按 name 引用。译名变更只更新显示和识别文本。
+                if name not in existing_card_names:
+                    old_names = (f"{idol_name}({old})" for old in aliases)
+                    name = next((key for key in old_names if key in existing_card_names), name)
             new_cases.append(
                 {
-                    "name": card["card_name"],
+                    "name": name,
+                    **({"label": card["card_name"]} if name != card["card_name"] else {}),
                     "pipeline_override": {
-                        "ProduceChooseIdol": {"custom_recognition_param": {"idol_name": card["idol_name"], "song_name": card["song_name"]}},
+                        "ProduceChooseIdol": {"custom_recognition_param": params},
                         "ProduceChooseNIAEventFlag": {
                             "custom_action_param": {
                                 "effect": effect,
@@ -228,22 +240,18 @@ def format_cards_data(idols_cards_path, interface_path, output_path, card_types=
 
         # 检查是否已存在该偶像的配置
         if key_name in interface_data["option"]:
-            # 已存在，进行增量更新
-            existing_config = interface_data["option"][key_name]
-            existing_cases = existing_config.get("cases", [])
-            existing_card_names = {case["name"] for case in existing_cases}
-
             # 找出新增的卡片
             for case in new_cases:
                 if case["name"] not in existing_card_names:
                     new_cards_log[idol_name].append(case["name"])
 
             # 更新cases（保持新卡片在前的顺序）
-            interface_data["option"][key_name]["cases"] = new_cases
+            existing_config["cases"] = new_cases
 
-            # 更新default_case为最新的卡片
-            if unique_cards:
-                interface_data["option"][key_name]["default_case"] = unique_cards[0]["card_name"]
+            # 同步卡表不应更换仍可用的默认卡或自定义歌曲。
+            choices = {case["name"] for case in new_cases} | {CUSTOM_SONG_CASE}
+            if new_cases and existing_config.get("default_case") not in choices:
+                existing_config["default_case"] = new_cases[0]["name"]
 
             if new_cards_log[idol_name]:
                 updated_idols.append(idol_name)
@@ -274,6 +282,7 @@ def format_cards_data(idols_cards_path, interface_path, output_path, card_types=
     # 保存到输出文件
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(interface_data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
 
     # 打印结果
     safe_print(f"\n{'=' * 60}")

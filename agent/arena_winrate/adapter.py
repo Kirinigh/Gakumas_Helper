@@ -131,6 +131,7 @@ class SubprocessArenaAdapter:
         catalog = self._catalog
         if catalog is None:
             return
+        catalog.validate_arena_sources(loadout)
         for group_index, (cards, groups) in enumerate(
             zip(loadout["skillCardIdGroups"], loadout["customizationGroups"], strict=True), start=1,
         ):
