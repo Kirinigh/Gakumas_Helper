@@ -6,8 +6,9 @@ Use --support-source with the original support PNG folder to compare all
 three views by key. The report does not enable or transfer any references.
 Use --paired-candidate with a staged recognition inventory to also rebuild
 skill and customization tables in a temporary folder, compare native rules,
-and verify P-item text, artwork and identities. Use --rules-node when the
-matching GKArenaTool runtime/node is staged separately.
+check the four expanded galleries, and verify P-item text, artwork and
+identities. Use --rules-node when the matching GKArenaTool runtime/node
+is staged separately.
 Use --previous with a saved JSON report to list per-reader ID changes.
 This comparison never changes the current report's --check outcome.
 """
@@ -492,6 +493,7 @@ def _formation_items(assets, rows):
 def _paired(assets, candidate, node, original):
     from tools.audit_p_item_text import audit_p_item_text
     from tools.task275_item_coverage import build_recognition_asset_report
+    from tools.audit_card_gallery_views import audit_card_gallery_views
     from tools.audit_cultivation_p_items import audit as cultivation_items
 
     tables, skills = _paired_skills(assets, candidate, node, original)
@@ -504,6 +506,7 @@ def _paired(assets, candidate, node, original):
     # Paths differ between inline and compact inventories even for identical data.
     legacy = {key: value for key, value in items.items() if key not in ("manifest", "gallery")}
     return {"skills": skills, "rules": rules, "item_text": text, "legacy_items": legacy,
+            "gallery_views": audit_card_gallery_views(assets.resolve(), candidate.resolve()),
             "formation_items": _formation_items(assets.resolve(), data["ProduceItem"]),
             "cultivation_items": cultivation_items(assets.resolve())}
 
@@ -519,6 +522,8 @@ def _paired_conflicts(paired):
             failures.append("paired.gallery." + key)
     if paired["item_text"]["status"] != "PASS":
         failures.append("paired.item_text")
+    if paired["gallery_views"]["status"] != "PASS":
+        failures.append("paired.gallery_views")
     if paired["formation_items"]["unbound"]:
         failures.append("paired.formation_items.unbound")
     # Body-text exceptions in the frozen CSV remain visible in the

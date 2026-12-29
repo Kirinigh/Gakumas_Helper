@@ -18,8 +18,6 @@ from collections import defaultdict
 
 import numpy as np
 from PIL import Image
-from build_formation_card_art import art_names
-from build_skill_card_classification import ORIGINS, classify
 
 from tools.joint_identity_source import CONTRACT
 from tools.published_ui_reference import (
@@ -27,6 +25,13 @@ from tools.published_ui_reference import (
     validate_published_ui_references,
     validate_published_ui_reference_png,
 )
+
+if __package__:
+    from .build_formation_card_art import art_names
+    from .build_skill_card_classification import ORIGINS, classify
+else:
+    from build_formation_card_art import art_names
+    from build_skill_card_classification import ORIGINS, classify
 
 MODEL = Path("resource/base/model")
 GALLERIES = {

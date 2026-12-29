@@ -89,10 +89,12 @@ def test_joint_rebuild_reports_a_stale_price_and_a_missing_disabled_label(tmp_pa
     assert skills["changed_ids"] == ["3"]
     assert skills["stale_files"] == ["customizations.json"]
     problems = audit._paired_conflicts({"skills": skills, "rules": {}, "item_text": {"status": "REVIEW"},
+                                        "gallery_views": {"status": "REVIEW", "issues": {"inventory.hand": "marker"}},
                                         "formation_items": {"unbound": ["7"]},
                                         "cultivation_items": {"counts": {"unresolved": 1, "no_fixed_counter": 2}}})
     assert set(problems) == {"paired.customizations.json", "paired.skill_identity", "paired.gallery.masked",
-                             "paired.item_text", "paired.cultivation_items.unresolved", "paired.formation_items.unbound"}
+                             "paired.item_text", "paired.gallery_views", "paired.cultivation_items.unresolved",
+                             "paired.formation_items.unbound"}
 
 
 def test_formation_art_is_counted_once_and_each_grade_still_needs_the_right_alias(tmp_path, monkeypatch):
