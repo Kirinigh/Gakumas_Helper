@@ -4,7 +4,7 @@ import time
 from collections import Counter
 from dataclasses import asdict, replace, dataclass
 
-from agent.live_decision.exam_hud import battle_dialog_header, battle_choice_buttons
+from agent.live_decision.exam_hud import battle_choice_buttons
 from agent.live_decision.exam_loop import EXAM_CHANGE_TIMEOUT, ExamNoProgress, ExamReobserved
 from agent.live_decision.idol_road_maa import TowerScreen, RecordedCardConfirmation, _center
 from agent.live_decision.hif_card_retry import read_exam_select_markers, recheck_persistent_select
@@ -12,9 +12,11 @@ from agent.live_decision.live_core.rules import NativeChoice, ChoiceReceipt
 from agent.live_decision.hif_choice_panel import hif_choice_grid, _choice_selected_slot
 from agent.live_decision.idol_road_choice import confirm_move_limit, execute_native_choice, following_choice_visible
 from agent.live_decision.live_core.replay import ReplayInputs, card_identity, check_choice_receipt
-from agent.live_decision.live_core.timing import SELECT_GRACE
+from agent.live_decision.live_core.timing import SLOW_DIALOG, SELECT_GRACE, dismissal_due
+from agent.live_decision.live_core.actions import selected_target
 from agent.live_decision.live_core.choices import NATIVE_PANELS, NATIVE_HEADINGS, equivalent_instances
 from agent.live_decision.live_core.choices import covers_point as _contains
+from agent.live_decision.live_core.dialogs import battle_dialog_header
 from agent.live_decision.live_core.session import TargetChanged
 from agent.live_decision.high_score.contracts import CardRef, ActionKind, GameAction
 
@@ -114,6 +116,7 @@ class Playback:
                 self.faces[card_id] = Face(*form)
         self.pending_action = None
         self.dialog_confirmed = False
+        self._dismissal = None
         self._route_skip = None
         self._route_select = None
         self.inputs = ReplayInputs(battle, self._before_input)
@@ -180,23 +183,36 @@ class Playback:
                 and observed.score == frame.score and observed.stamina == frame.stamina
                 and observed.genki == frame.block and Counter(self.hand(screen)) == Counter(frame.hand))
 
-    def _confirm(self, image):
-        if self.pending_action is None or self.dialog_confirmed:
+    def _confirm(self, image, *, slow=False):
+        response = self.battle.pending_dialog_button(image, self.pending_action, slow=slow)
+        if not response or (self.pending_action is None and response[1] not in ("auxiliary", "detail-close")):
+            self._dismissal = None
             return False
-        response = self.battle.pending_dialog_button(image, self.pending_action)
-        if response:
-            if self._route_skip is not None:
-                self._route_skip.reason = "dialog"
-            self._route_skip = None
-            self._route_select = None
-        if not response or response[1] != "dialog-confirm":
-            return False
-        point = _center(response[0])
+        if self._route_skip is not None:
+            self._route_skip.reason = "dialog"
+        self._route_skip = self._route_select = None
+        box, phase = response
+        point = _center(box)
 
         def same_dialog(fresh):
-            current = self.battle.pending_dialog_button(fresh, self.pending_action)
-            return current and current[1] == "dialog-confirm" and _contains(current[0], point)
+            current = self.battle.pending_dialog_button(fresh, self.pending_action, slow=slow)
+            return current and current[1] == phase and _contains(current[0], point)
 
+        if phase in ("auxiliary", "detail-close"):
+            # Closing a cover never confirms or re-arms the recorded action.
+            if self._dismissal and self._dismissal[0] == phase:
+                _, old_point, sent, old_frame, previous = self._dismissal
+                self._dismissal = phase, point, sent, self.battle.frame_id, image
+                if (old_frame == self.battle.frame_id or not _contains(box, old_point)
+                        or not dismissal_due(phase, point, previous, image, time.monotonic() - sent)):
+                    return True
+            purpose = "tower-cancel-dialog" if phase == "auxiliary" else "tower-close-detail"
+            self.inputs.tap("auxiliary", point, purpose, revalidate=same_dialog)
+            self._dismissal = phase, point, time.monotonic(), self.battle.frame_id, image
+            return True
+        self._dismissal = None
+        if phase != "dialog-confirm" or self.dialog_confirmed:
+            return False
         self.inputs.tap("dialog", point, "tower-confirm-action", revalidate=same_dialog)
         self.dialog_confirmed = True
         return True
@@ -271,13 +287,18 @@ class Playback:
             if battle_choice_buttons(img) or battle_dialog_header(img) is not None:
                 return False
             markers, _ = read_exam_select_markers(battle.context, img, read_strip=battle.read_hand_strip)
-            if len(markers) != 1:
+            centers = tuple(map(_center, markers))
+            if not selected_target(centers, _center(anchor)[0]):
                 return False
-            x, y = _center(markers[0])
-            if marker and (abs(x - marker[0]) > 30 or abs(y - marker[1]) > 30):
+            # Hiro rechecks the same physical label, not the number of OCR
+            # boxes. Keep every hit on both the original marker and this card.
+            original = marker or centers[0]
+            if not all(abs(x - original[0]) <= 30 and abs(y - original[1]) <= 30
+                       and abs(x - _center(anchor)[0]) <= 30 and abs(y - anchor[1] - anchor[3]) <= 30
+                       for x, y in centers):
                 return False
-            marker = x, y
-            return abs(x - _center(anchor)[0]) <= 30 and abs(y - anchor[1] - anchor[3]) <= 30
+            marker = centers[0]
+            return True
 
         def selected(img, anchor):
             nonlocal last
@@ -346,24 +367,38 @@ class Playback:
             if len(expected) != 1 or expected[0].remaining == route_skip.source.observation.turns:
                 route_skip = self._route_skip = None
         transitioning = False
+        unread_since = None
+        observe_only = False
 
         def inspect(image):
-            nonlocal previous, last, transitioning
+            nonlocal previous, last, transitioning, unread_since
             self.check()
-            if self._confirm(image):
+            now = time.monotonic()
+            slow = unread_since is not None and now - unread_since >= SLOW_DIALOG
+            if not observe_only and self._confirm(image, slow=slow):
                 previous = None
                 transitioning = True
                 return None
             if settlement:
                 result = battle.read_hiro_tower_settlement(image)
                 if result:
+                    unread_since = None
                     self._route_select = self._route_skip = None
                     return result if result.score is not None or result.failed else None
+                if unread_since is None:
+                    unread_since = now
                 if self._route_skip is not None:
-                    self._observe_skip(image, battle.observe_live(image))
+                    screen = battle.observe_live(image)
+                    if screen is not None:
+                        unread_since = None
+                    self._observe_skip(image, screen)
                 return None
             screen = (battle.observe_live(image, blocked_drink_slot=drink) if drink is not None
                       else battle.observe_live(image))
+            if screen is not None:
+                unread_since = None
+            elif unread_since is None:
+                unread_since = now
             if not screen and feedback_from is not None:
                 # A real ranking can precede the model's final move. It also
                 # disarms any SKIP retry while the player row is still loading.
@@ -444,6 +479,7 @@ class Playback:
         if settlement:
             duration = 60
         def poll():
+            nonlocal observe_only
             try:
                 return battle.poll(read, purpose, duration=duration)
             except ExamNoProgress:
@@ -451,6 +487,7 @@ class Playback:
                     raise
                 # Allow one observation-only window at the timeout boundary.
                 self.check()
+                observe_only = True
                 self._route_skip = None
                 self.pending_action = None
                 return battle.poll(read, purpose, duration=EXAM_CHANGE_TIMEOUT)
@@ -479,6 +516,7 @@ class Playback:
             self._route_skip = None
             self._route_select = None
         self.pending_action = None
+        self._dismissal = None
         if hasattr(screen, "observation"):
             battle.live_screen = screen
         return screen
@@ -504,6 +542,7 @@ class Playback:
             raise TargetChanged(purpose)
         self.pending_action = GameAction(ActionKind.END_TURN)
         self.dialog_confirmed = False
+        self._dismissal = None
         self.inputs.pending.update(action=asdict(self.pending_action), frame=battle.frame_id, remaining=remaining)
         point = _center(skip)
         return self.inputs.tap("skip", point, purpose,
@@ -578,10 +617,11 @@ class Playback:
         if panel is None:
             raise ValueError(f"未支持的塔选牌效果 {data.effect_type}")
         kind, heading, button = panel
+        waiting_since = time.monotonic()
 
         def visible(image):
             self.check()
-            if self._confirm(image):
+            if self._confirm(image, slow=time.monotonic() - waiting_since >= SLOW_DIALOG):
                 return None
             if kind == ActionKind.CHOOSE_TARGET:
                 shown = battle.native_target_choice_visible(image, heading)
@@ -720,6 +760,7 @@ class Playback:
         self.battle.live_screen = screen
         self.pending_action = action
         self.dialog_confirmed = False
+        self._dismissal = None
         pending = self.inputs.pending
         pending.update(action=asdict(action), frame=screen.observation.frame_id, hand=screen.observation.hand)
         if operation == "play" and frame.hand.count(frame.hand[source]) > 1 and not _equivalent_copies(

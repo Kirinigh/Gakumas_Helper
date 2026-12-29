@@ -104,7 +104,7 @@ class Battle:
             return (640, 730, 40, 70)
         return None
 
-    def pending_dialog_button(self, image, action):
+    def pending_dialog_button(self, image, action, *, slow=False):
         return None
 
     def recognition(self, name, image):

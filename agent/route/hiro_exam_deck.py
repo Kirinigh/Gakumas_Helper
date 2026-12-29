@@ -593,6 +593,8 @@ def _same_deck_button(previous, current):
 
 
 def _deck_close_point(image, *, total, proposed=None):
+    from agent.live_decision.live_core.choices import is_deck_close_label
+
     if not deck.is_deck_list(image) or (total is not None and deck.read_deck_size(image) != total):
         return None
     cx, cy = review.CLOSE_TAP
@@ -602,13 +604,14 @@ def _deck_close_point(image, *, total, proposed=None):
 
     targets = [((x1 + x2) // 2, (y1 + y2) // 2)
                for text, _, (x1, y1, x2, y2) in ops.ocr_boxes(image)
-               if text.strip() in review.CLOSE_TEXTS]
+               if is_deck_close_label(text)]
+    targets = [point for point in targets if on_button(*point)]
     if not targets:
         # The page reader can put the close icon and label in one OCR box.
         texts = ocr.screen_texts(image, (300, 1125, 170, 80))
         targets = [(row.rect.center.x, row.rect.center.y) for row in texts
-                   if row.text.strip() in review.CLOSE_TEXTS and on_button(*row.rect.center)]
-    if len(targets) == 1 and on_button(*targets[0]) and (proposed is None or on_button(*proposed)):
+                   if is_deck_close_label(row.text) and on_button(*row.rect.center)]
+    if len(targets) == 1 and (proposed is None or on_button(*proposed)):
         return targets[0]
     return None
 

@@ -12,10 +12,10 @@ from .loop import Effect, ReturnToRoute
 from .events import emit
 from .memory import ExamJournal
 from .actions import ExamActions, selected_target, selection_changed
-from .choices import covers_point
-from .dialogs import resolve_overlay, visible_drink_use, read_native_choice
+from .choices import covers_point, covers_drink_point
+from .dialogs import resolve_overlay, visible_drink_use, read_native_choice, battle_dialog_header
 from .receipts import SELECT_RECOVERY, tap_intent, checked_job, drink_consumed, acknowledge_tap, selection_recovery_phase
-from ..exam_hud import battle_dialog_header, battle_choice_buttons
+from ..exam_hud import battle_choice_buttons
 from ..exam_hand import hiro_hand_click_box
 from ..exam_loop import ExamNoProgress
 from ..hif_upstream_ui import HIF_SKIP_RECOGNITION, upstream_drink_actions
@@ -132,7 +132,7 @@ class ExamPort:
         self._recovery_mark = None
         self._dismissed = None
         self._dismissed_at = None
-        self._detail_image = None
+        self._dismissal_image = None
 
     def progress(self):
         self.journal.progress()
@@ -166,8 +166,10 @@ class ExamPort:
         if (hit.phase, hit.reason) != (phase, reason):
             return False
         if phase == 'detail-close':
+            if reason == 'deck-list' and hit.bounds is not None:
+                return hit.covers(point)
             return max(abs(a - b) for a, b in zip(point, hit.point, strict=True)) <= 6
-        return hit.point == point
+        return hit.covers(point)
 
     def _same_auxiliary(self, image, point):
         kind = self.attempt.kind if self.attempt is not None else None
@@ -185,8 +187,8 @@ class ExamPort:
         if hit is None:
             hit = resolve_overlay(self.host, image, kind=attempt.kind if attempt else None,
                                   slow=slow, restoring=self.restoring)
-        if hit is None or hit.phase != 'detail-close':
-            self._detail_image = None
+        if hit is None or hit.phase not in ('auxiliary', 'detail-close', 'drink-cancel'):
+            self._dismissal_image = None
         if hit is None:
             self._dismissed = None
         else:
@@ -202,10 +204,9 @@ class ExamPort:
                             or not attempt.unavailable and self.clock() - attempt.start < timing.EFFECT_WAIT):
                         return True
                     attempt.unavailable = True
-                previous = self._detail_image
-                if hit.phase == 'detail-close':
-                    self._detail_image = image
-                if (hit.phase == 'detail-close' and hit.point and self._dismissed
+                previous = self._dismissal_image
+                self._dismissal_image = image
+                if (hit.point and self._dismissed
                         and self._dismissed[0] == hit.phase and self._dismissed[2] == hit.reason
                         and not self._same_dismissal(hit)):
                     self._dismissed = hit.phase, hit.point, hit.reason
@@ -213,13 +214,12 @@ class ExamPort:
                 if self._same_dismissal(hit):
                     # Use Hiro's settle criterion on ordinary loop frames.
                     # A nested screenshot loop could swallow an exam result.
-                    if (hit.phase != 'detail-close' or self._dismissed_at is None
-                            or previous is None or previous is image
-                            or self.clock() - self._dismissed_at < timing.DETAIL_RETRY):
+                    if self._dismissed_at is None:
                         return True
-                    from agent.production.produce import ops
-
-                    if ops.roi_diff(previous, image, roi=hit.point) > ops.STABLE_THRESHOLD:
+                    elapsed = self.clock() - self._dismissed_at
+                    if hit.phase != 'detail-close' and hit.reason not in ('cancel-danger', 'drink-detail'):
+                        return True
+                    if not timing.dismissal_due(hit.phase, hit.point, previous, image, elapsed):
                         return True
                 if hit.point:
                     self._dismissed = hit.phase, hit.point, hit.reason
@@ -882,14 +882,17 @@ class ScreenPort(ExamPort):
             return self._same_selection(image)
         if phase == 'card-open':
             return self._card_covers(image, point)
-        if phase in ('drink-open', 'primary'):
-            return self._point(self.recognize(image), self.attempt.token, initial=self.attempt.frame) == point
+        if phase == 'primary':
+            return covers_point(self._skip_box(self.recognize(image), self.attempt.frame), point)
+        if phase == 'drink-open':
+            target = self._point(self.recognize(image), self.attempt.token, initial=self.attempt.frame)
+            return covers_drink_point(target, point)
         if phase == 'card-confirm':
             if self._recovery_mark:
                 return self._same_selection(image)
             return not self._selection_has_changed(image) and selected_target(self.selects(image), point[0])
         if phase in ('drink-use', 'dialog-confirm'):
-            return bool(hit and hit.phase == phase and hit.point == point)
+            return bool(hit and hit.phase == phase and hit.covers(point))
         # The movement code owns its physical grid. A refreshed frame must
         # still show the same uncommitted movement context.
         if phase == 'confirm-move-limit' and (hit is None or (hit.phase, hit.reason) == ('covered', 'dialog')):
@@ -911,13 +914,19 @@ class ScreenPort(ExamPort):
     def _animate(self, image):
         return self._is_animation(image) and self.tap(*timing.STAGE_POINT, phase='animation') is not None
 
+    def _skip_box(self, frame, initial):
+        if frame.remaining is None or initial.remaining != frame.remaining or getattr(frame, 'floating', False):
+            return None
+        name = 'ProduceRecognitionSkipRound'
+        hit = self.host.context.run_recognition(name, frame.img, pipeline_override={name: HIF_SKIP_RECOGNITION})
+        return hit.best_result.box if getattr(hit, 'hit', False) else None
+
     def _point(self, frame, token, *, initial):
+        if token == 'skip':
+            box = self._skip_box(frame, initial)
+            return _center(box) if box is not None else None
         if frame.remaining is None or initial.remaining != frame.remaining:
             return None
-        if token == 'skip':
-            name = 'ProduceRecognitionSkipRound'
-            hit = self.host.context.run_recognition(name, frame.img, pipeline_override={name: HIF_SKIP_RECOGNITION})
-            return _center(hit.best_result.box) if getattr(hit, 'hit', False) else None
         slot = self.reader.physical_slot(frame, token)
         if slot is None:
             return None
@@ -939,8 +948,12 @@ class ScreenPort(ExamPort):
         self._new_turn(frame)
         prior = getattr(self.session, 'last', None)
         advisor = self.advisor if not force_skip else None
-        token = (self.reader.decide(frame, self.memory) if advisor is None
-                 else self.reader.decide(frame, self.memory, advisor=advisor))
+        if force_skip:
+            token = self.reader.decide(frame, self.memory, force_skip=True)
+        elif advisor is not None:
+            token = self.reader.decide(frame, self.memory, advisor=advisor)
+        else:
+            token = self.reader.decide(frame, self.memory)
         if token is None:
             if advisor is not None:
                 advisor.resolve(False)
@@ -955,8 +968,6 @@ class ScreenPort(ExamPort):
                 advisor.resolve(False)
             return False
         current = self.recognize(image)
-        if force_skip:
-            token = 'skip'
         point = self._point(current, token, initial=frame)
         if point is None:
             if advisor is not None:
@@ -1049,10 +1060,13 @@ class ScreenPort(ExamPort):
             return self._complete(Effect.REREAD)
         if self._check_selection(frame.img):
             return Effect.WAIT
-        if ('card-deselect' in attempt.phases and prior == actual
+        # Hiro _same_sig permits a masked HP/genki digit, but no change to
+        # the turn, ordered hand (including availability), or drink rack.
+        unchanged = timing.same_position((prior[:3], prior[3:]), (actual[:3], actual[3:]))
+        if ('card-deselect' in attempt.phases and unchanged
                 and not self.selects(frame.img) and not self._choice_started()):
             return self._complete(Effect.MISSED)
-        if (attempt.unavailable or self.clock() - attempt.start >= timing.EFFECT_WAIT) and prior == actual:
+        if (attempt.unavailable or self.clock() - attempt.start >= timing.EFFECT_WAIT) and unchanged:
             if not attempt.confirmed or (attempt.kind is ActionKind.END_TURN and 'dialog-confirm' not in attempt.phases):
                 return self._complete(Effect.MISSED)
         return Effect.WAIT

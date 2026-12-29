@@ -89,6 +89,95 @@ def test_recommended_targets_letter_without_a_deck_or_card_names(visible):
     assert len(memory.history) == 1
 
 
+@pytest.mark.parametrize('next_screen', ['same', 'new-turn', 'no-button', 'floating', 'floating-on-refresh'])
+def test_three_ineffective_actions_can_skip_even_while_recommendation_is_waiting(visible, next_screen):
+    from agent.live_decision.live_core.loop import ExamLoop
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    host = visible.host
+    host.log = host.check_tower_date = lambda _: None
+    host.context.tasker = NS(stopping=False)
+    visible.rows = []
+    taps = []
+    original = host.context.run_recognition
+
+    def recognize(node, img, **kw):
+        if node == 'ProduceRecognitionSkipRound':
+            return NS(hit=next_screen != 'no-button', best_result=NS(box=(620, 740, 80, 80)))
+        return original(node, img, **kw)
+
+    def capture():
+        device.sequence += 1
+        if next_screen == 'new-turn':
+            visible.turns -= 1
+        if next_screen == 'floating-on-refresh':
+            visible.floating = True
+        visible.image = object()
+        return visible.image
+
+    def tap(x, y):
+        taps.append((x, y))
+        device.last_dispatch = NS(status='succeeded', receipt_id=501)
+
+    host.context.run_recognition = recognize
+    reader = screen.ScreenReader(host, policy='recommended')
+    device = NS(screenshot=capture, tap=tap, sequence=0, last_dispatch=None)
+    port = ScreenPort(host, 'tower-recommended', pytest.fail, None, reader, device, pytest.fail,
+                      guard=lambda *_: None, communication=pytest.fail, source='recommended', clock=lambda: visible.now)
+    loop = ExamLoop(port, clock=lambda: visible.now)
+    port.dialog_top = lambda _: None
+    port.memory.observe_turn(visible.turns)
+    for i in range(3):
+        before = reader.frame(visible.image)
+        port.attempt = Attempt(f'play:{i+1}', visible.now - 10, before, phases={'card-open'})
+        loop._live(reader.frame(visible.image))
+    assert loop.force_skip and not taps
+    visible.floating = next_screen == 'floating'
+    loop._live(reader.frame(visible.image))
+    assert taps == ([(660, 780)] if next_screen == 'same' else [])
+    assert 'ProduceRecognitionCards' not in visible.calls
+    if taps:
+        assert not loop.force_skip and port.attempt.token == 'skip'
+        assert [(r['phase'], r['job']) for r in port.attempt.receipts] == [('primary', 501)]
+
+
+@pytest.mark.parametrize('kind, phases', [('play:1', {'card-open'}), ('skip', {'primary'}),
+                                         ('play:1', {'card-open', 'card-confirm', 'card-deselect'})])
+@pytest.mark.parametrize('old, new, release', [(42, None, True), (None, 42, True), (42, 41, False)])
+def test_uncommitted_miss_uses_readable_resources_only(visible, kind, phases, old, new, release):
+    from agent.live_decision.live_core.loop import Effect
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    visible.host.log = lambda _: None
+    reader = screen.ScreenReader(visible.host, policy='recommended')
+    port = ScreenPort(visible.host, 'r1', pytest.fail, None, reader, NS(sequence=0), pytest.fail,
+                      guard=pytest.fail, communication=pytest.fail, source='recommended', clock=lambda: visible.now)
+    before, fresh = (reader.frame(visible.image) for _ in range(2))
+    before.hp, fresh.hp = old, new
+    port.attempt = Attempt(kind, visible.now - 10, before, phases=phases)
+    assert port.reconcile(fresh) is (Effect.MISSED if release else Effect.WAIT)
+    assert port.pending != release and not port.memory.history
+
+
+@pytest.mark.parametrize('kind, phases', [('skip', {'primary', 'dialog-confirm'}),
+                                         ('drink:1', {'drink-open', 'drink-use'}),
+                                         ('play:1', {'card-open', 'card-confirm'})])
+def test_masked_genki_does_not_release_a_confirmed_action(visible, kind, phases):
+    from agent.live_decision.live_core.loop import Effect
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    visible.host.log = lambda _: None
+    visible.bottles = [bottle(1)]
+    reader = screen.ScreenReader(visible.host, policy='recommended')
+    port = ScreenPort(visible.host, 'r1', pytest.fail, None, reader, NS(sequence=0), pytest.fail,
+                      guard=pytest.fail, communication=pytest.fail, source='recommended', clock=lambda: visible.now)
+    before, fresh = (reader.frame(visible.image) for _ in range(2))
+    fresh.genki = None
+    port.attempt = Attempt(kind, visible.now - 10, before, phases=phases)
+    assert port.reconcile(fresh) is Effect.WAIT
+    assert port.attempt.phases == phases and not port.memory.history
+
+
 def test_recommendation_wait_and_blocked_physical_slots(visible):
     reader = screen.ScreenReader(visible.host, policy='recommended')
     memory = reader.new_memory('cultivation-recommended')

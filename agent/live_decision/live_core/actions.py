@@ -4,11 +4,9 @@ import time
 from math import ceil
 from dataclasses import dataclass
 
-from .timing import POLL, STAGE_POINT, SELECT_DISTANCE, RECHECK_SELECTION, same_position
+from .timing import POLL, DRINK_CALM, STAGE_POINT, SELECT_DISTANCE, RECHECK_SELECTION, DrinkRecheck, same_position
 
 _DRINK_POLL = .3
-_DRINK_CALM = 3.
-_DRINK_RETRY_AFTER = 2.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +145,7 @@ class ExamActions:
         # The initial calm wait is advisory. The port still verifies the slot on the latest frame.
         previous = self._signature(image)
         image = current = None
-        for image in self._poll(_DRINK_CALM, _DRINK_POLL):
+        for image in self._poll(DRINK_CALM, _DRINK_POLL):
             current = self._signature(image) if self._clear(image) else None
             if same_position(previous, current):
                 break
@@ -163,35 +161,22 @@ class ExamActions:
         if not self._sent(point, 'drink-open'):
             return ActionResult(False, False, 'drink-open-unacknowledged')
 
-        retry_after = self.clock() + _DRINK_RETRY_AFTER
-        calm_until = None
+        recheck = DrinkRecheck(self.clock())
         seen = reopened = False
-        previous = None
         for image in self._poll(8., _DRINK_POLL):
             if image is None:
-                previous = None
+                recheck.previous = None
                 continue
             shown, use = self.port.drink_detail(image)
             if shown and use is not None:
                 return self._confirm(use, 'drink-use')
             seen |= shown
-            # Observe detail throughout the second calm wait, including late-arriving buttons.
-            now = self.clock()
-            if seen or reopened or now < retry_after:
-                continue
-            if calm_until is None:
-                calm_until = now + _DRINK_CALM
-            if now >= calm_until:
-                continue
-            current = self._signature(image) if self._clear(image) else None
-            if not same_position(before, current):
-                previous = None
-                continue
-            if same_position(previous, current):
+            # "seen" explains a timeout. Only the current cover can hide the bottle.
+            if not reopened and recheck.ready(self.clock(), shown, before,
+                                              lambda: self._signature(image) if self._clear(image) else None):
                 if not self._sent(point, 'drink-open'):
                     return ActionResult(False, False, 'drink-reopen-unacknowledged')
                 reopened = True
-            previous = current
         if seen:
             return ActionResult(False, True, 'drink-use-unavailable')
         return ActionResult(False, reopened, 'drink-detail-missing')

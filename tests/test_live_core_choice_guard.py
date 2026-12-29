@@ -154,12 +154,76 @@ def test_generic_deck_heading_keeps_the_native_destination(guarded, destination)
     assert run(guarded, menu=replace(MENU, destination=destination)).slots == ((0, 'b'),)
 
 
+@pytest.mark.parametrize('restart', [False, True])
+@pytest.mark.parametrize('effect, title', [(9, '保留へ移動'), (11, '強化'), (156, '成長')])
+def test_checked_preview_can_shrink_before_guard_or_restart(guarded, monkeypatch, effect, title, restart):
+    from agent.live_decision.hif_choice_panel import hif_choice_grid
+
+    guarded.current.title, guarded.current.quota = title, 2
+    guarded.preview_only = True
+    menu = replace(MENU, effect_type=effect, maximum=2)
+    pixels = np.zeros((1280, 720, 3), dtype=np.uint8)
+    x, y, w, h = BOXES[0]
+    pixels[y+12:y+h-12, x+12:x+w-12] = 230
+    for u in (x - 12, x + w + 4):
+        for v in (y - 12, y + h + 4):
+            pixels[v:v+8, x-12:x+w+12] = pixels[y-12:y+h+12, u:u+8] = (0, 140, 255)
+
+    def grid(frame, **kw):
+        return BOXES if frame.marker is None else hif_choice_grid(pixels, **kw)
+
+    monkeypatch.setattr(choice, 'hif_choice_grid', grid)
+    if restart:
+        guarded.refreshes = [None, dict(ids=('11', '22'))]
+        with pytest.raises(TargetChanged):
+            run(guarded, menu=menu)
+        assert [p for p, _ in guarded.events] == ['preview-move-choice']
+        guarded.pending_record = {'pending': deepcopy(guarded.snapshots[-1])}
+    guarded.refreshes = [{}] if restart else [None, {}]
+    receipt = run(guarded, menu=menu)
+    assert receipt.slots == ((0, 'b'),) and receipt.job_id == 103
+    assert [p for p, _ in guarded.events] == [
+        'preview-move-choice', 'select-move-choice', 'confirm-move-choice']
+
+
 def test_growth_counter_does_not_toggle_an_already_checked_target(guarded):
     guarded.current.title = '成長'
     guarded.current.quota = 2
     receipt = run(guarded, menu=replace(MENU, effect_type=156, maximum=2), selection=('b', 'a'))
     assert receipt.slots == ((0, 'b'), (1, 'a')) and receipt.job_id == 103
     assert [event[0] for event in guarded.events] == ['preview-move-choice', 'preview-move-choice', 'confirm-move-choice']
+
+
+@pytest.mark.parametrize('replacement', [
+    dict(count=1), dict(marker=1), dict(ids=('11', '22')), dict(title='通信エラー'), dict(hidden=True),
+])
+def test_growth_retry_rebinds_before_dispatch_and_never_replays_a_checked_cell(guarded, monkeypatch, replacement):
+    from itertools import count
+
+    tick = count(0, 6)
+    monkeypatch.setattr(choice, 'monotonic', lambda: next(tick))
+    menu = replace(MENU, effect_type=156, maximum=2)
+    frame = guarded.current
+    frame.title, frame.quota = '成长', 2
+    poll = guarded.poll
+
+    def stalled(probe, label):
+        # The first acknowledged tap did not change the page. The final
+        # dispatch guard, however, is already seeing a later observation.
+        frame.marker, frame.detail, frame.count = None, '', 0
+        guarded.frame_id = 'unselected'
+        return poll(probe, label)
+
+    guarded.poll = stalled
+    guarded.refreshes = [None, replacement]
+    with pytest.raises(TargetChanged, match='preview-move-choice'):
+        run(guarded, menu=menu)
+    steps = guarded.pending_record['pending']['choice_progress']['steps']
+    assert list(steps) == ['preview-0'] and steps['preview-0']['job'] == 101
+    guarded.poll = poll
+    frame.marker, frame.detail, frame.count = 0, 'B+', 1
+    assert run(guarded, menu=menu).job_id == 102
+    assert [e[0] for e in guarded.events] == ['preview-move-choice', 'confirm-move-choice']
 
 
 def test_guarded_receipt_uses_the_authorized_replacement_frame(guarded):
@@ -275,6 +339,24 @@ def test_missing_limit_button_does_not_fall_back_to_a_historical_coordinate(guar
     assert choice.confirm_move_limit(guarded, guarded.current, pending)
     assert choice.confirm_move_limit(guarded, guarded.current, pending)
     assert guarded.events == [('confirm-move-limit', choice._center(OK))]
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('く決定', True), ('✓レ决定', True), ('購入決定', False), ('未決定', False), ('決定する', False)])
+def test_native_move_limit_uses_the_same_label_after_refresh(guarded, text, expected):
+    import re
+
+    pending = guarded.pending_record['pending']
+    pending['move_limit'] = {'move_job': 61}
+    guarded.current.limit = 'スキルカード選択確認'
+    guarded.choice_text = lambda image, node, pattern, roi: OK if re.fullmatch(pattern, text) else None
+    guarded.refreshes = [{}]
+    assert choice.confirm_move_limit(guarded, guarded.current, pending)
+    assert choice.confirm_move_limit(guarded, guarded.current, pending)
+    assert len(guarded.events) == expected
+    assert pending['move_limit']['move_job'] == 61
+    if expected:
+        assert pending['move_limit']['job'] == 101 and pending['move_limit']['frame'] == 'fresh-1'
 
 
 def test_already_checked_preview_cannot_be_toggled_on_a_replacement_frame(guarded):

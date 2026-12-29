@@ -10,7 +10,7 @@ from agent.exam_tracker import observe_exam, untracked_exam
 from agent.live_decision.live_core.session import TargetChanged
 
 from .upgrade import compact_ocr_text
-from .exam_hud import battle_dialog_header, battle_choice_buttons
+from .exam_hud import battle_choice_buttons
 from .exam_hand import hiro_hand_click_box
 from .exam_loop import ExamResult, ExamNoProgress, ExamReobserved, ExamSettlement, ExamCardConfirmation
 from .live_core import timing
@@ -23,7 +23,8 @@ from .idol_road_status import VisibleStatus
 from .live_core.device import bind_inputs
 from .live_core.events import emit
 from .live_core.actions import selected_target
-from .live_core.dialogs import resolve_overlay
+from .live_core.choices import covers_point, covers_drink_point
+from .live_core.dialogs import resolve_overlay, battle_dialog_header
 from .live_core.receipts import SELECT_RECOVERY, checked_job
 from .high_score.contracts import ActionKind, DecisionKind
 from .live_core.standalone import maa_exam_session as maa_exam_session
@@ -142,11 +143,10 @@ def skill_card_confirm_button(image):
 
 def communication_frame(host, image, *, retry_only=False):
     """Supply Hiro's interrupt handler with Maa's dialog and OCR coordinates."""
-    from agent.production.vision import pages as vision_pages
     from agent.production.runtime import interrupts as runtime_interrupts
 
     empty = SimpleNamespace(img=image, has_dialog=False, boxes=(), texts=(), dialog=None)
-    header = vision_pages.dialog_header(image) if getattr(image, 'size', 0) else None
+    header = battle_dialog_header(image) if getattr(image, 'size', 0) else None
     if header is None:
         return empty
     top, bottom = header
@@ -311,10 +311,9 @@ class MaaExam:
                 self.host, image, kind=action.kind) is not None:
             return False
         if phase == 'primary':
-            box = self.host.current_skip(image, turns)
-            return bool(box and box[0] <= point[0] < box[0] + box[2] and box[1] <= point[1] < box[1] + box[3])
+            return covers_point(self.host.current_skip(image, turns), point)
         if phase == 'drink-open':
-            return self.host.current_drink_target(image, action, turns) == point
+            return covers_drink_point(self.host.current_drink_target(image, action, turns), point)
         if phase == 'card-open':
             target = self.host.current_card_target(image, self.host.live_screen, action.source_slot)
             if not target:
@@ -329,7 +328,7 @@ class MaaExam:
             now = self.host.remaining_turns(image)
             return now in (None, turns) and selected_target(self.selects(image), point[0])
         hit = resolve_overlay(self.host, image, kind=action.kind, restoring=True)
-        return bool(hit and hit.phase == phase and hit.point == point)
+        return bool(hit and hit.phase == phase and hit.covers(point))
 
     def submit_tap(self, point, phase, *, same_hand=None):
         """Bind a physical target immediately before its one controller operation."""

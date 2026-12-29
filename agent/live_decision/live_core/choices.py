@@ -16,6 +16,33 @@ def covers_point(box, point):
     return x <= point[0] < x + width and y <= point[1] < y + height
 
 
+def control_center(box):
+    x, y, w, h = box
+    return int(x + w // 2), int(y + h // 2)
+
+
+def control_hits(boxes):
+    """Group only boxes already filtered for the same visible control."""
+    # Repeated reads of one label can disagree by a few pixels. Use Hiro's
+    # first matching point only when every box covers every candidate centre.
+    boxes = tuple(boxes)
+    hits = {control_center(box): box for box in boxes}
+    if len(hits) > 1 and all(covers_point(box, point) for box in boxes for point in hits):
+        return {control_center(boxes[0]): boxes[0]}
+    return hits
+
+
+def covers_drink_point(center, point):
+    """The caller rebinds the bottle ID and physical slot on the latest image."""
+    from ..drink_icons import ICON_SIZE
+
+    if center is None:
+        return False
+    x, y = center
+    half = ICON_SIZE // 2
+    return covers_point((x - half, y - half, ICON_SIZE, ICON_SIZE), point)
+
+
 class ChoicePanel(NamedTuple):
     kind: ActionKind
     heading: str
@@ -42,9 +69,24 @@ def compact_label(text):
     return ''.join(unicodedata.normalize('NFKC', text).split()).replace('顏', '顔')
 
 
+# Apply the same UI glyph mapping at initial classification and when the
+# selection owner re-reads its controls. Card identity has separate rules.
+_PROMPT_GLYPHS = str.maketrans('确认终决细详闭变弃选择强动发查战开长换', '確認終決細詳閉変棄選択強動発査戦開長換')
+MOVE_LIMIT_CONFIRM = r'[✓✔レくメ]{0,2}[決决]定'
+
+
+def prompt_label(text):
+    return compact_label(text).translate(_PROMPT_GLYPHS)
+
+
+def is_deck_close_label(text):
+    """Hiro _deck_list_open uses a substring only on the deck's close button."""
+    return '閉じる' in prompt_label(text)
+
+
 def is_move_limit_text(text):
     """Read only the dialog text. The host must also have a partial move receipt."""
-    title = compact_label(text)
+    title = prompt_label(text)
     return '選択確認' in title or '上限まで選択せず' in title
 
 

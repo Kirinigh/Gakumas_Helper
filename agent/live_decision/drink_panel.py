@@ -729,9 +729,9 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
         try:
             if upstream:
                 if current_use:
-                    from .exam_hud import battle_dialog_header
                     from .exam_loop import exam_drink_open_probe
                     from .hif_upstream_ui import upstream_drink_actions
+                    from .live_core.dialogs import battle_dialog_header
 
                     def retry_open(frame):
                         image, captured_at = frame
@@ -741,14 +741,15 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
                                 all(json.dumps(current[k]) == json.dumps(_expected_core[k])
                                     for k in ('families', 'fields')))
                         except ValueError:
-                            return
+                            return False  # No usable checkpoint and no tap yet.
                         if same_scene is True:
                             box = drink_slot_targets(context, image)[event['slot']]
-                            if box is not None:
-                                click(box, captured_at, 'open_retry')
+                            if box is None:
+                                return False
+                            click(box, captured_at, 'open_retry')
 
                     probe = exam_drink_open_probe(lambda frame: upstream_drink_actions(context, frame[0]),
-                        lambda actions: set(actions) == {'use', 'cancel'}, retry_open,
+                        lambda actions: actions.get('use'), retry_open,
                         dialog_visible=lambda frame: battle_dialog_header(frame[0]) is not None)
                     if not _wait_drink_panel(context, fresh, opened=True, timeout=8, open_probe=probe):
                         raise ValueError('drink detail did not open')
@@ -767,8 +768,8 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
                 event['observation'] = (_miyu_drink_detail(context, fresh, names, event, frame_identifier,
                                                          verify_open=True) if _inspection_single_frame
                     else _miyu_drink_detail(context, fresh, names, event, frame_identifier))
-                # The opened panel has both miyu action labels. Actual consumption
-                # is established separately from the game response.
+                # Use and the bound name are checked again before submission.
+                # Consumption is established separately from the game response.
                 event['observation']['available'] = True
             else:
                 for attempt in range(6):
@@ -786,6 +787,9 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
                         time.sleep(.08)
                 event.update(observation=observed[len(observed)//2], page_frame_ids=[frame_identifier(f) for f in frames])
         except (ValueError, RuntimeError) as error:
+            if current_use and event['inputs'][-1].get('job_id') is None:
+                # A failed opening receipt is not permission to dismiss a panel.
+                raise
             failure = str(error)
             event['read_failure'] = failure
         if (current_use and failure is None and (event['observation']['name'] != _use_name
@@ -838,7 +842,8 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
             return [event]
         if upstream:
             if not close_miyu_drink_panel(context, fresh=fresh, click=click,
-                    frame_identifier=frame_identifier, names=names, observed_target_only=_inspection_click is not None):
+                    frame_identifier=frame_identifier, names=names,
+                    observed_target_only=current_use or _inspection_click is not None):
                 raise ValueError(failure or 'drink detail did not return after cancel')
         else:
             image, captured_at = fresh()

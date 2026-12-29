@@ -11,6 +11,7 @@ from collections.abc import Callable
 from agent.live_decision.live_core.session import ExamCycle, ExamOutcome, run_exam_session
 
 from .hif_card_retry import wait_for_target_select
+from .live_core.timing import DrinkRecheck
 from .high_score.contracts import ActionKind, BattleStep
 
 EXAM_CHANGE_TIMEOUT = 8.0
@@ -37,8 +38,9 @@ class ExamRecovery:
         return False
 
     def advance_animation(self, context, image, *, is_animating, click):
-        from .exam_hud import battle_dialog_header, battle_choice_buttons
+        from .exam_hud import battle_choice_buttons
         from .hif_card_retry import read_exam_select_markers
+        from .live_core.dialogs import battle_dialog_header
 
         now = time.monotonic()
         if (getattr(image, 'shape', ()) != (1280, 720, 3)
@@ -118,21 +120,20 @@ def select_exam_card(target, *, tap, capture, stopping, read_select, retry_targe
     return None
 
 
-def exam_drink_open_probe(read_actions, ready, retry, *, dialog_visible):
+def exam_drink_open_probe(read_actions, ready, retry, *, dialog_visible, before=None, read_position=None):
     """Hiro's one re-open attempt before any use has been submitted."""
-    retry_after = time.monotonic() + 2.5
-    opened = False
+    recheck = DrinkRecheck(time.monotonic())
     retried = False
 
     def observe(frame):
-        nonlocal opened, retried
+        nonlocal retried
         actions = read_actions(frame)
-        opened = opened or bool(actions) or dialog_visible(frame)
         if target := ready(actions):
             return target
-        if not opened and not retried and time.monotonic() >= retry_after:
-            retried = True
-            retry(frame)
+        if not retried and recheck.ready(time.monotonic(), bool(actions) or dialog_visible(frame), before,
+                                         (lambda: read_position(frame)) if read_position else None):
+            # No live target means nothing was sent. A lost receipt must raise.
+            retried = retry(frame) is not False
         return None
 
     return observe

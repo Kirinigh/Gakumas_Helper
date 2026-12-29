@@ -6,15 +6,17 @@ from collections import Counter
 
 import numpy as np
 
-from .exam_hud import battle_dialog_header, battle_choice_buttons
+from .exam_hud import battle_choice_buttons
 from .exam_loop import ExamNoProgress
 from .hif_choice_panel import CHOICE_BOXES, hif_choice_grid, _choice_selected_slot, _choice_selected_title_rows
 from .idol_road_native import ChoiceReceipt
 from .hif_choice_scroll import low_move_layout, visible_move_cells, scan_move_viewports
 from .live_core.choices import (
     NATIVE_HEADINGS,
+    MOVE_LIMIT_CONFIRM,
     MoveFooter,
     MoveCellRecheck,
+    prompt_label,
     compact_label,
     move_tap_limit,
     rank_move_targets,
@@ -22,6 +24,7 @@ from .live_core.choices import (
     equivalent_instances,
 )
 from .live_core.choices import covers_point as _inside
+from .live_core.dialogs import battle_dialog_header
 from .live_core.session import TargetChanged
 from .live_core.receipts import checked_job, acknowledge_tap
 from .high_score.contracts import ActionKind
@@ -150,7 +153,7 @@ def confirm_move_limit(battle, image, pending):
         return False
     button = None
     if 'job' not in step and hasattr(battle, 'choice_text'):
-        button = battle.choice_text(image, 'IdolRoadChoiceCommit', '決定', (380, 1100, 280, 110))
+        button = battle.choice_text(image, 'IdolRoadChoiceCommit', MOVE_LIMIT_CONFIRM, (380, 1100, 280, 110))
         if button is None:
             # The modal is still open. A negative read from an available
             # button reader cannot authorize a click on the old center.
@@ -160,7 +163,7 @@ def confirm_move_limit(battle, image, pending):
     def same_limit(frame):
         if not hasattr(battle, 'choice_text') or not move_limit_prompt(frame, read_ocr=getattr(battle, 'ocr', None)):
             return False
-        match = battle.choice_text(frame, 'IdolRoadChoiceCommit', '決定', (380, 1100, 280, 110))
+        match = battle.choice_text(frame, 'IdolRoadChoiceCommit', MOVE_LIMIT_CONFIRM, (380, 1100, 280, 110))
         return _inside(match, point)
 
     _choice_tap(battle, 'limit', point, 'confirm-move-limit', pending=pending, fresh_check=same_limit)
@@ -176,7 +179,7 @@ def _heading_evidence(battle, image, menu, headings, *, choice_heading=None):
     if choice_heading is None:
         rows = battle.ocr(image, roi=(0, 25, 360, 65)) if getattr(image, 'size', 0) and hasattr(battle, 'ocr') else ()
         choice_heading = ''.join(row.text for row in sorted(rows, key=lambda row: row.box[0]))
-    title = compact_label(choice_heading).translate(str.maketrans('强动发择', '強動発択'))
+    title = prompt_label(choice_heading)
     if is_move_limit_text(title) or any(word in title for word in ('削除', '変換', '変化', '日付', '通信', 'データ更新')):
         return None
     matching = {kind for kind, pattern in headings.items() if re.search(pattern, title)}
@@ -454,6 +457,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
     # can turn a different visible card into a requested match.
     faces = {card.card_id for card in menu.cards}
     move = kind is ActionKind.MOVE_CARD
+    edit = menu.effect_type in (11, 156)
     counted_panel = move or menu.maximum > 1
     read_ocr = getattr(battle, 'ocr', None)
     low = move and low_move_layout(image)
@@ -597,7 +601,8 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                 if any(slot == bound[0] for bound in targets):
                     continue
                 try:
-                    hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset)
+                    hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset,
+                                    allow_marked=move and wanted == 1)
                 except ValueError:
                     continue
                 visible_grid = True
@@ -609,7 +614,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                     break
             if len(targets) >= (len(menu.cards) if rank_move else wanted):
                 break
-        if move and wanted and not visible_grid and not scrolls and getattr(image, 'shape', None) == (1280, 720, 3):
+        if (move or edit) and wanted and not visible_grid and not scrolls and getattr(image, 'shape', None) == (1280, 720, 3):
             raise TargetChanged('move-grid-loading')
         if rank_move:
             targets = _hiro_move_targets(menu, targets)
@@ -631,7 +636,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                            progress=progress, box=box)
 
     picked = tuple((slot, guid) for slot, _, guid in targets)
-    if resumed and (move or menu.effect_type in (21, 30)):
+    if resumed and (move or edit or menu.effect_type in (21, 30)):
         # A later counter cannot supply a job for a torn cell retry.
         for key in progress['steps']:
             sent(key)
@@ -694,7 +699,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         return ChoiceReceipt(menu.effect, (), cancel['frame'], cancel['job'], cancel['owner'])
 
     def remember_checked(number):
-        if move and progress.get('checked', 0) < number:
+        if (move or edit) and progress.get('checked', 0) < number:
             # Publish with the next actual dispatch, never write another intent
             # while the guard is still allowed to withdraw that dispatch.
             progress['checked'] = number
@@ -703,8 +708,8 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
     for number, (slot, card_id, _) in enumerate(targets, start=1):
         selected_job = sent(f'select-{slot}')
         already_previewed = sent(f'preview-{slot}')
-        if (selected_job and (not move or not progress.get('quota'))
-                or move and already_previewed and progress.get('checked', 0) >= number):
+        if (selected_job and (not (move or edit) or not progress.get('quota'))
+                or (move or edit) and already_previewed and progress.get('checked', 0) >= number):
             if progress.get('quota'):
                 battle.poll(lambda frame: True if (checked_count(frame) or 0) >= number else None,
                             'move-choice-count')
@@ -742,7 +747,22 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                                                           previous=scrolls, target_slot=slot))
             current_offset = offset
         check_heading(current)
-        box = hif_choice_grid(current, expected_count=count, target_slot=slot, scroll_offset=offset)[slot]
+
+        if move and not quota and menu.maximum == 1 and not already_previewed:
+            # Without a counter, a bracket on the requested cell is the
+            # selection itself. Rebind its identity below; never toggle it.
+            visible_cells = current_cells()
+            marked = _choice_selected_slot(current, tuple(visible_cells.values()))
+            if marked is not None:
+                if tuple(visible_cells)[marked] != slot:
+                    raise ValueError('idol_road_native_choice_slot_changed')
+                preselected = True
+
+        def bound_box(frame):
+            return hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset,
+                                   allow_marked=preselected or bool(sent(f'preview-{slot}')))[slot]
+
+        box = bound_box(current)
         if read_slot(current, box, slot) != card_id:
             raise ValueError('idol_road_native_choice_slot_changed')
         if not resumed and (pixels := _crop(current, box)) is not None:
@@ -757,7 +777,7 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
         def same_cell(frame):
             if not same_panel(frame, number - 1) or (move and low_move_layout(frame) != low):
                 return False
-            fresh = hif_choice_grid(frame, expected_count=count, target_slot=slot, scroll_offset=offset)[slot]
+            fresh = bound_box(frame)
             return _inside(fresh, _center(box)) and read_slot(frame, fresh, slot) == card_id
 
         def same_preview(frame):
@@ -798,12 +818,25 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
             if menu.effect_type in (21, 30) and menu.maximum == 1:
                 return _wait_copy_preview(battle, probe, label, pending=pending, progress=progress,
                                           preview=sent(f'preview-{slot}'), point=_center(box), eligible=recheck)
-            if not move:
+            if not (move or edit):
                 return battle.poll(probe, label)
             retry = MoveCellRecheck()
             again = object()
+            if edit:
+                # Hiro card_ops: one re-pick after an ineffective preview or
+                # check. A successful check or final commit is never toggled.
+                from agent.production.produce.card_ops import CARD_OP_TIMEOUT
+
+                retry_key = f'retap-{slot}'
+                if sent(retry_key):
+                    return battle.poll(probe, label)
+                source = sent(f'select-{slot}') or sent(f'preview-{slot}')
+                retry_at = monotonic() + CARD_OP_TIMEOUT
 
             def unchanged(frame):
+                if edit and (not battle.frame_id or (
+                        battle.frame_id == source['frame'] and getattr(battle, 'position_owner', None) == source.get('owner'))):
+                    return False
                 if quota and checked_count(frame) != number - 1:
                     return False
                 if quota is None and confirm(frame) is not None:
@@ -814,12 +847,17 @@ def execute_native_choice(battle, image, menu, kind, *, confirm, observed_slots=
                 result = probe(frame)
                 if result is not None:
                     return result
+                if edit:
+                    return again if monotonic() >= retry_at and unchanged(frame) else None
                 if not unchanged(frame):
                     retry.pending = None
                 elif retry.unchanged(battle.frame_id, slot, purpose, number - 1, quota, cell_taps()):
                     return again
 
             while (result := battle.poll(inspect, label)) is again:
+                if edit:
+                    tap(retry_key, _center(box), purpose, unchanged, box=box)
+                    return battle.poll(probe, label)
                 tap(f'retap{cell_taps()}-{slot}', _center(box), purpose, unchanged, box=box)
             return result
 

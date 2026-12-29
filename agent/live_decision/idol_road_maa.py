@@ -72,7 +72,8 @@ from .idol_road_runtime import (
     tower_terminal_step,
     tower_observed_extra_action,
 )
-from .live_core.choices import ACTION_PANELS, NATIVE_PANELS, NATIVE_HEADINGS, covers_point
+from .live_core.choices import ACTION_PANELS, NATIVE_PANELS, NATIVE_HEADINGS, control_hits, covers_point
+from .live_core.dialogs import battle_dialog_header
 from .live_core.numbers import parse_integer, unique_number
 from .live_core.session import TargetChanged
 from .idol_road_timeline import tower_field_rule, complete_formation_effects, read_formation_effects_page
@@ -284,13 +285,6 @@ class TowerPreparation:
     timeline: dict
     native_rules: object | None = None
     unread_formation_cards: int = 0
-
-
-_BATTLE_CONFIRMATIONS = {
-    ActionKind.END_TURN: (r'ターン終了', r'はい'),
-    ActionKind.USE_DRINK: (r'使用確認', r'決定'),
-    ActionKind.PLAY_CARD: (r'スキルカード使用(?:の)?確認|使用確認', r'決定|使用する'),
-}
 
 
 class TowerDateChanged(RuntimeError):
@@ -1327,8 +1321,33 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         # Match the artwork against the live effect's known card instances.
         matcher = load_formation_thumbnail_matcher()
         numeric_forms = frozenset(int(cid) for cid in possible_forms if cid.isdecimal())
-        return (matcher.identify_target(image, box, self.loadout.idol.plan, numeric_forms)
-                if numeric_forms else None)
+        match = matcher.identify_target(image, box, self.loadout.idol.plan, numeric_forms) if numeric_forms else None
+        if match is not None or card_id is not None:
+            return match
+
+        # On a marked, shrunken card Hiro also reads the current detail. Resolve
+        # the exact master form before consulting the eligible local IDs.
+        from agent.production.vision import deck
+
+        from .hif_choice_panel import CHOICE_BOXES, selected_move_form
+        from .hif_choice_scroll import low_move_layout, move_viewport_at
+
+        forms = getattr(getattr(self, 'native_rules', None), 'cards', None)
+        if not forms or not isinstance(image, np.ndarray):
+            return None
+        boxes = move_viewport_at(slot, box) if low_move_layout(image) else dict(enumerate(CHOICE_BOXES))
+        if boxes.get(slot) != tuple(box):
+            return None
+        detail = selected_move_form(image, boxes, {slot: (None, None)}, self.ocr)
+        if detail is None:
+            return None
+        _, wire, grade = detail
+        x, y, width, height = box
+        cell = image[y:y+height, x:x+width]
+        if deck._plus(cell) not in (None, grade) or matcher.identify_deck_family(cell) not in (None, wire):
+            return None
+        ids = forms.get((wire, grade), ())
+        return ids[0] if len(ids) == 1 and ids[0] in possible_forms else None
 
     def observed_move_choice(self, image, before, action, record, *, known_menu=None):
         """Bind visible move-list cards or reconcile a known deck's in-exam grades."""
@@ -2141,7 +2160,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             point = _center(box)
 
             def current(image):
-                if battle_choice_buttons(image) or _battle_dialog_header(image) is not None:
+                if battle_choice_buttons(image) or battle_dialog_header(image) is not None:
                     return False
                 if purpose == 'confirm-card':
                     found = selected(image)[0]
@@ -2480,6 +2499,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
         if action.kind is ActionKind.PLAY_CARD:
             return self.play_card(action.source_slot, before=before, action=action)
         elif action.kind is ActionKind.USE_DRINK:
+            from .live_core.choices import covers_drink_point
             from .live_core.dialogs import visible_drink_use
 
             recorded = (getattr(self.click, 'replay_guard', False) is True
@@ -2492,9 +2512,10 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 def same_drink(image):
                     if purpose == 'use-drink':
                         return visible_drink_use(self, image, upstream_drink_actions, point=point)[1] is not None
-                    if battle_choice_buttons(image) or _battle_dialog_header(image) is not None:
+                    if battle_choice_buttons(image) or battle_dialog_header(image) is not None:
                         return False
-                    return self.current_drink_target(image, action, source.observation.turns) == point
+                    target = self.current_drink_target(image, action, source.observation.turns)
+                    return covers_drink_point(target, point)
 
                 return self.click(point, purpose=purpose, revalidate=same_drink)
 
@@ -2506,14 +2527,29 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             source = self.live_screen
             drink_tap(target, 'open-drink')
 
+            def signature(hud):
+                return ((hud.turns, hud.stamina, hud.genki),
+                        (hud.attribute, hud.hand, hud.playable, hud.drinks, hud.score))
+
+            def read_position(image):
+                current = self.observe_live(image)
+                if current is None:
+                    return None
+                # As in the recorded SKIP path, moving status artwork or a
+                # covered digit cannot contradict a known numeric effect.
+                known = dict(source.observation.statuses)
+                if any(name in known and known[name] != value for name, value in current.observation.statuses):
+                    return None
+                return signature(current.observation)
+
             def retry_open(image):
                 if self.context.tasker.stopping:
                     return
-                current = self.observe_live(image)
-                if current is not None and self.same_live(current, source):
-                    point = self.current_drink_target(image, action, source.observation.turns)
-                    if point is not None:
-                        drink_tap(point, 'retry-open-drink')
+                point = self.current_drink_target(image, action, source.observation.turns)
+                if point is None:
+                    return False
+                drink_tap(point, 'retry-open-drink')
+                return True
 
             def opened(image):
                 if recorded:
@@ -2522,7 +2558,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 return upstream_drink_actions(self.context, image)
 
             probe = exam_drink_open_probe(opened, lambda actions: actions.get('use'), retry_open,
-                dialog_visible=lambda image: _battle_dialog_header(image) is not None)
+                dialog_visible=lambda image: battle_dialog_header(image) is not None,
+                before=signature(source.observation), read_position=read_position)
             try:
                 use = self.poll(probe, 'drink-detail', duration=8.)
             except ExamNoProgress:
@@ -2590,8 +2627,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
     def choice_text(self, image, node, pattern, roi):
         result = self.recognition(node, image,
             dict(recognition='OCR', roi=list(roi), expected=f'^(?:{pattern})$'))
-        rows = tuple(result.filtered_results) if result else ()
-        return tuple(rows[0].box) if len(rows) == 1 else None
+        hits = control_hits(tuple(row.box) for row in result.filtered_results) if result else {}
+        return next(iter(hits.values())) if len(hits) == 1 else None
 
     def choice_visible(self, image, kind):
         if kind is ActionKind.MOVE_CARD and (self.recognition('ProduceRecognitionChooseMoveCards', image)
@@ -2614,28 +2651,18 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                 and self.choice_text(image, 'IdolRoadChoiceCommit', r'.{0,2}決定', (365, 1105, 285, 150)) is not None)
 
     def pending_dialog_button(self, image, action, *, slow=False):
-        """Return the observed button and whether it confirms the pending action."""
-        from agent.production.vision import ocr as vision_ocr
+        """Expose the shared exam reader's actionable controls to recorded play."""
+        from .live_core.dialogs import resolve_overlay
 
-        if action.kind not in _BATTLE_CONFIRMATIONS:
+        kind = action.kind if action is not None else None
+        if kind not in (None, ActionKind.END_TURN, ActionKind.USE_DRINK, ActionKind.PLAY_CARD):
             return None
-        band = _battle_dialog_header(image)
-        if band is None and not slow:
-            return None
-        if band is None:
-            rows = self.ocr(image)
-        else:
-            top, bottom = band
-            rows = self.ocr(image, roi=(25, top, 670, bottom - top))
-        title = compact_ocr_text(''.join(row.text for row in rows)).translate(vision_ocr._SIMPLIFIED)
-        if any(word in title for word in ('リタイア', '破棄')):
-            target = self.choice_text(image, 'IdolRoadBattleCancel', r'.{0,2}キャンセル', (20, 600, 680, 664))
-            return (target, 'auxiliary') if target is not None else None
-        heading, button = _BATTLE_CONFIRMATIONS[action.kind]
-        if not re.search(heading, title):
-            return None
-        target = self.choice_text(image, 'IdolRoadBattleConfirm', rf'.{{0,2}}(?:{button})', (20, 1000, 680, 265))
-        return (target, 'dialog-confirm') if target is not None else None
+        # A read-only detail or danger cancellation belongs to the page even
+        # before the first move. Only a live owner can match a confirmation.
+        hit = resolve_overlay(self, image, kind=kind, slow=slow)
+        if hit and hit.bounds and hit.phase in ('dialog-confirm', 'auxiliary', 'detail-close'):
+            return hit.bounds, hit.phase
+        return None
 
     def read_choice(self, image, before, branches, drinks, *, panel=False):
         kinds = {branch.state.pending_choice.action_kind for branch in branches if branch.state.pending_choice is not None}
@@ -3162,7 +3189,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             # end while the result is still behind the cinematic.
             if (before.state.turns_remaining == 1 and (confirmation or action.kind is ActionKind.END_TURN)
                     and not self.recognition('ProduceRecognitionHealthFlag', image)
-                    and _battle_dialog_header(image) is None):
+                    and battle_dialog_header(image) is None):
                 return self.poll(lambda frame: read(frame, after_timeout=True), 'tower-final-result',
                                  duration=EXAM_STALL_TIMEOUT)
             return None

@@ -11,6 +11,8 @@ import numpy as np
 
 from .live_core.receipts import checked_job
 
+_MAX_ROWS = 40
+
 
 def low_move_layout(image):
     if getattr(image, 'shape', None) != (1280, 720, 3):
@@ -19,14 +21,25 @@ def low_move_layout(image):
     return float(probe.mean()) >= 200 and float(probe.std()) <= 6
 
 
+def _row_y(row):
+    return 569 + 147 * row
+
+
 def visible_move_cells(count, offset):
-    for row in range(min(40, (count + 3) // 4)):
-        y = 569 + 147 * row - offset
+    for row in range(min(_MAX_ROWS, (count + 3) // 4)):
+        y = _row_y(row) - offset
         if 560 <= y <= 1040:
             for column, x in enumerate((139, 286, 433, 580)):
                 slot = row * 4 + column
                 if slot < count:
                     yield slot, (x - 59, y - 59, 118, 118)
+
+
+def move_viewport_at(slot, box):
+    """Recover the visible neighbours of an already measured, possibly scrolled cell."""
+    offset = _row_y(slot // 4) - (box[1] + box[3] // 2)
+    cells = dict(visible_move_cells(4 * _MAX_ROWS, offset))
+    return cells if cells.get(slot) == tuple(box) else {}
 
 
 def _view(image):

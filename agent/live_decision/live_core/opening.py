@@ -3,8 +3,9 @@
 from agent.route.battle_policy import CHINAI_PROFILE
 
 from .memory import ExamJournal
+from .dialogs import battle_dialog_header
 from .session import TargetChanged
-from ..exam_hud import battle_dialog_header, battle_choice_buttons
+from ..exam_hud import battle_choice_buttons
 from .visible_moves import VisibleMoves
 from .screen_receipt import snapshot
 

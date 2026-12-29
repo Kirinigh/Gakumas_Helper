@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from test_idol_road_playback import Battle, Engine, position
 
@@ -33,7 +34,7 @@ class Replay(Battle):
     def current_skip(self, frame, remaining):
         return (610 + self.sequence, 720, 60, 80) if frame.remain_turn == remaining else None
 
-    def pending_dialog_button(self, image, action):
+    def pending_dialog_button(self, image, action, *, slow=False):
         return self.dialog
 
     def click(self, point, *, purpose):
@@ -160,6 +161,19 @@ def test_counter_advances_before_hand_and_score_late_in_the_poll(route):
     assert b.durations == [32, 8] and b.taps() == ["tower-route-skip"]
 
 
+def test_extra_observation_after_timeout_cannot_even_dismiss_a_cover(route):
+    driver, b = route
+
+    def late_cover():
+        b.dialog = ((140, 1118, 120, 60), "auxiliary")
+        return None
+
+    b.turn_hint = 4
+    b.batches = [[(.1, None), (32., None)], [(32.1, late_cover), (35., b.after), (35.3, b.after)]]
+    assert feedback(driver).observation.score == 10
+    assert b.durations == [32, 8] and b.taps() == ["tower-route-skip"]
+
+
 def test_skip_payout_only_restores_stamina_at_timeout(route):
     driver, b = route
     payout = replace(b.before, observation=replace(b.before.observation, stamina=72))
@@ -177,6 +191,73 @@ def test_late_confirmation_gets_one_read_only_window(route):
         feedback(driver)
     assert b.taps() == ["tower-route-skip", "tower-confirm-action"]
     assert b.durations == [32, 8]
+
+
+@pytest.mark.parametrize(("phase", "purpose"), [
+    ("auxiliary", "tower-cancel-dialog"),
+    ("detail-close", "tower-close-detail"),
+])
+def test_replay_dismisses_a_stuck_cover_without_replaying_skip(route, phase, purpose):
+    driver, b = route
+    b.receipts = iter([102, 103])
+    b.capture = lambda: np.zeros((1280, 720, 3), np.uint8)
+    b.pending_dialog_button = lambda *_, **kw: ((140, 1118, 120, 60), phase) if b.now <= 1.2 else None
+    b.batches = [[(.1, None), (.5, None), (1.2, None), (1.3, b.after), (1.6, b.after)]]
+    assert feedback(driver).observation.turns == 4
+    assert b.taps() == ["tower-route-skip", purpose, purpose]
+    assert [e[0] for e in b.events] == [0., .1, 1.2]
+    assert [tap["job"] for tap in driver.inputs.pending["taps"]] == [101, 102, 103]
+    assert not driver.dialog_confirmed
+
+
+def test_dismissal_is_separate_from_the_one_confirmation(route):
+    driver, b = route
+    b.receipts = iter([102, 103, 104])
+    b.dialog = ((450, 1100, 120, 60), "dialog-confirm")
+    assert driver._confirm(b.capture())
+    b.sequence += 1
+    b.dialog = ((100, 1100, 120, 60), "auxiliary")
+    assert driver._confirm(b.capture())
+    b.sequence += 1
+    b.dialog = ((450, 1100, 120, 60), "dialog-confirm")
+    assert not driver._confirm(b.capture())
+    assert b.taps() == ["tower-route-skip", "tower-confirm-action", "tower-cancel-dialog"]
+    assert driver.dialog_confirmed and driver._route_skip is None
+
+
+def test_a_detail_retry_needs_a_new_frame_and_a_settled_close_region(route):
+    driver, b = route
+    b.receipts = iter([102, 103])
+    b.dialog = ((280, 1120, 160, 60), "detail-close")
+    image = np.zeros((1280, 720, 3), np.uint8)
+    assert driver._confirm(image)
+    b.now = 1.
+    assert driver._confirm(image.copy())
+    b.sequence += 1
+    changed = image.copy()
+    changed[1090:1210, 265:460] = 255
+    assert driver._confirm(changed)
+    assert b.taps() == ["tower-route-skip", "tower-close-detail"]
+    b.sequence += 1
+    settled = changed.copy()
+    settled[:950] = 255
+    assert driver._confirm(settled)
+    assert b.taps() == ["tower-route-skip", "tower-close-detail", "tower-close-detail"]
+
+
+@pytest.mark.parametrize("job", [None, 101])
+def test_unknown_cancel_job_prevents_a_second_input(route, job):
+    driver, b = route
+    b.receipts = iter([job, 103])
+    b.dialog = ((100, 1100, 120, 60), "auxiliary")
+    with pytest.raises(ValueError, match="回执"):
+        driver._confirm(b.capture())
+    b.sequence += 1
+    b.now = 5.
+    with pytest.raises(ValueError, match="回执"):
+        driver._confirm(b.capture())
+    assert b.taps() == ["tower-route-skip", "tower-cancel-dialog"]
+    assert driver.inputs.pending["sending"]["purpose"] == "tower-cancel-dialog"
 
 
 @pytest.mark.parametrize("reason", ["lost", "duplicate", "stale", "button", "health", "panel", "stop"])

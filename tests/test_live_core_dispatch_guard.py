@@ -102,6 +102,67 @@ def test_guard_refresh_rechecks_turn_button_and_foreground(guarded, host, refres
     assert guarded.attempt.confirmed is accepted
 
 
+@pytest.mark.parametrize('offset, expected', [(2, True), (41, False)])
+def test_skip_refresh_uses_the_current_button_rectangle(guarded, host, offset, expected):
+    region = (SKIP_BOX[0] + offset, *SKIP_BOX[1:])
+    host.refreshed = _frame()
+    host.context.run_recognition = lambda *_a, **_kw: NS(hit=True, best_result=NS(box=region))
+    host.current_skip = lambda img, _: region if img is host.refreshed else SKIP_BOX
+    guarded.last_image = host.image
+    guarded.attempt = ports.Attempt('skip', 0., frame=NS(remaining=3))
+    assert guarded.tap(*SKIP, phase='primary') == (1 if expected else None)
+    assert host.taps == ([SKIP] if expected else [])
+
+
+@pytest.mark.parametrize('target, expected', [((147, 1213), True), ((233, 1200), False), (None, False)])
+def test_drink_refresh_allows_the_same_icon_in_the_other_exam_row(guarded, host, target, expected):
+    point = (147, 1200)
+    host.refreshed = _frame()
+    host.current_drink_target = lambda img, *_: target if img is host.refreshed else point
+    guarded.last_image = host.image
+    guarded.attempt = ports.Attempt('drink:1', 0., frame=NS(remaining=3))
+    if isinstance(guarded, ports.NativePort):
+        guarded.box.pending_action = GameAction(ActionKind.USE_DRINK, source_slot=1, drink_id='22')
+    else:
+        guarded.reader.physical_slot = lambda *_: 1
+        guarded.reader.drink_point = lambda frame, slot: host.current_drink_target(frame.img)
+    assert guarded.tap(*point, phase='drink-open') == (1 if expected else None)
+    assert host.taps == ([point] if expected else [])
+
+
+@pytest.mark.parametrize('phase, title, label', [
+    ('dialog-confirm', 'ターン終了', 'くはい'), ('drink-use', 'Pドリンク詳細', '使う'),
+])
+@pytest.mark.parametrize('dx, expected', [(2, True), (50, False), (None, False)])
+def test_refreshed_text_control_must_still_cover_the_original_tap(
+        guarded, host, monkeypatch, phase, title, label, dx, expected):
+    import numpy as np
+
+    from agent.live_decision.live_core import dialogs
+
+    monkeypatch.setattr(ports, 'resolve_overlay', dialogs.resolve_overlay)
+    monkeypatch.setattr(exam, 'resolve_overlay', dialogs.resolve_overlay)
+    image = np.zeros((1280, 720, 3), np.uint8)
+    image[900:950, 30:690] = (0, 173, 255)
+    image[910:940, 50:170] = 255
+    host.refreshed = image
+    heading = title if dx is not None else '日付変更'
+    host.ocr = lambda *_a, **_kw: [NS(text=heading, box=(70, 908, 160, 28)),
+                                   NS(text=label, box=(460 + (dx or 0), 1146, 80, 28))]
+    guarded.last_image = host.image
+    if phase == 'drink-use':
+        guarded.attempt = ports.Attempt('drink:1', 0., phases={'drink-open'})
+        if isinstance(guarded, ports.NativePort):
+            guarded.box.pending_action = GameAction(ActionKind.USE_DRINK, source_slot=1, drink_id='22')
+    else:
+        guarded.attempt = ports.Attempt('skip', 0., phases={'primary'})
+    point = (500, 1160)
+    assert guarded.tap(*point, phase=phase) == (1 if expected else None)
+    host.refreshed = image.copy()
+    assert guarded.tap(*point, phase=phase) is None
+    assert host.taps == ([point] if expected else [])
+
+
 def test_withdrawn_close_is_not_a_receipt_and_real_close_is_not_repeated(guarded, host):
     panel = _frame(panel=DETAIL)
     guarded.last_image = panel
@@ -114,12 +175,48 @@ def test_withdrawn_close_is_not_a_receipt_and_real_close_is_not_repeated(guarded
     assert host.taps == [DETAIL.point]
 
 
+@pytest.mark.parametrize('reason', ['cancel-danger', 'drink-detail'])
+@pytest.mark.parametrize('after', ['same', 'gone', 'replaced', 'withdrawn', 'identical-capture'])
+def test_missed_cancel_rechecks_the_original_foreground(guarded, host, reason, after):
+    guarded.clock = lambda: host.now
+    host.result_page_ready = lambda _: False
+    phase = 'drink-cancel' if reason == 'drink-detail' else 'auxiliary'
+    if phase == 'drink-cancel':
+        guarded.attempt = ports.Attempt('drink:1', 0., phases={'drink-open'}, unavailable=True)
+    cancel = Overlay(phase, (210, 1160), reason)
+    image = guarded.last_image = host.refreshed = _frame(panel=cancel)
+    assert guarded.overlay(image)
+    host.now += .2
+    guarded.last_image = _frame(panel=cancel)
+    assert guarded.overlay(guarded.last_image)
+    assert host.taps == [cancel.point]
+    host.now += .9
+    panel = {'gone': None, 'replaced': Overlay('covered', None, 'dialog')}.get(after, cancel)
+    current = guarded.last_image if after == 'identical-capture' else _frame(panel=panel)
+    guarded.last_image = current
+    host.refreshed = _frame(panel=UPDATE) if after == 'withdrawn' else current
+    assert guarded.overlay(current) is (panel is not None)
+    assert host.taps == [cancel.point] * (2 if after == 'same' else 1)
+
+
 def test_refresh_of_same_animation_needs_no_selected_card(host):
     port = _screen(host)
     port.last_image = _frame(skip=False)
     host.refreshed = _frame(skip=False)
     port.animation(port.last_image)
     assert host.taps == [timing.STAGE_POINT]
+
+
+@pytest.mark.parametrize('reason, shift, expected', [
+    ('deck-list', 18, True), ('deck-list', 60, False), ('skill-detail', 18, False), ('effects', 18, False),
+])
+def test_only_deck_close_with_icon_uses_the_refreshed_label_bounds(guarded, host, reason, shift, expected):
+    current = Overlay.control('detail-close', (320, 1146, 80, 28), reason)
+    fresh = Overlay.control('detail-close', (320 + shift, 1146, 80, 28), reason)
+    image = guarded.last_image = _frame(panel=current)
+    host.refreshed = _frame(panel=fresh)
+    assert guarded.overlay(image)
+    assert host.taps == ([current.point] if expected else [])
 
 
 @pytest.mark.parametrize('reason', ['skill-detail', 'effects', 'deck-list'])

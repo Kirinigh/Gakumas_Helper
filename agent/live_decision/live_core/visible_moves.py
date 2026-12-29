@@ -9,11 +9,22 @@ import cv2
 
 from agent.live_decision.live_core.session import TargetChanged
 
-from .choices import MoveFooter, MoveCellRecheck, compact_label, move_tap_limit, rank_move_targets, is_move_limit_text
+from .choices import (
+    MOVE_LIMIT_CONFIRM,
+    MoveFooter,
+    MoveCellRecheck,
+    control_hits,
+    prompt_label,
+    compact_label,
+    move_tap_limit,
+    rank_move_targets,
+    is_move_limit_text,
+)
 from .choices import covers_point as _contains
+from .dialogs import battle_dialog_header
 from .receipts import tap_intent, checked_job, acknowledge_tap
-from ..exam_hud import battle_dialog_header, battle_choice_buttons
-from ..hif_choice_panel import CHOICE_BOXES, hif_choice_grid, _choice_selected_slot
+from ..exam_hud import battle_choice_buttons
+from ..hif_choice_panel import CHOICE_BOXES, hif_choice_grid, selected_move_form, _choice_selected_slot
 from ..hif_choice_scroll import low_move_layout, visible_move_cells
 from ..idol_road_formation import load_formation_thumbnail_matcher
 
@@ -84,20 +95,22 @@ def _cell_phase(count, previewed):
     return 'select-move-choice' if previewed else 'preview-move-choice'
 
 
-def _cells(image, *, required=None):
+def _cells(image, *, required=None, read_ocr=None, preselected=False):
     """Keep physical indices even across unknown faces, duplicates and clipped rows."""
     from agent.production.vision import deck
     matcher = load_formation_thumbnail_matcher()
     low = low_move_layout(image)
     count = len(CHOICE_BOXES)
-    slots = visible_move_cells(count, 0) if low else enumerate(CHOICE_BOXES)
-    cells = {}
+    boxes = dict(visible_move_cells(count, 0) if low else enumerate(CHOICE_BOXES))
+    marked = _choice_selected_slot(image, tuple(boxes.values())) if preselected else None
+    cells, missing = {}, {}
     visible_grid = False
-    for slot, box in slots:
+    for slot, box in boxes.items():
         if required is not None and slot not in required:
             continue
         try:
-            hif_choice_grid(image, expected_count=count, target_slot=slot, scroll_offset=0 if low else None)
+            hif_choice_grid(image, expected_count=count, target_slot=slot, scroll_offset=0 if low else None,
+                            allow_marked=required is not None or slot == marked)
         except ValueError:
             continue
         visible_grid = True
@@ -109,6 +122,12 @@ def _cells(image, *, required=None):
         wire = matcher.identify_deck_family(crop)
         if wire and grade is not None:
             cells[slot] = (wire, grade, box)
+        else:
+            missing[slot] = wire, grade
+    if detail := selected_move_form(image, boxes, missing, read_ocr):
+        slot, wire, grade = detail
+        cells[slot] = wire, grade, boxes[slot]
+        cells = dict(sorted(cells.items()))
     if not visible_grid and required is None:
         # The header can precede all card borders during a fade. The outer
         # owner will inspect a new frame, including if the page closes itself.
@@ -360,16 +379,17 @@ class VisibleMoves:
         if ('confirm-move-limit', None) in panel.sent:
             return ()
         rows = self.host.ocr(image, roi=(380, 1100, 280, 110))
-        return {tuple(row.box) for row in rows if re.fullmatch('[✓✔レ]?決定', compact_label(row.text))}
+        return control_hits(tuple(row.box) for row in rows
+                            if re.fullmatch(MOVE_LIMIT_CONFIRM, compact_label(row.text))).values()
 
     def _title(self, image):
         if battle_dialog_header(image) is not None:
             return ''
-        return compact_label(''.join(row.text for row in self.host.ocr(image, roi=(0, 25, 360, 65))))
+        return prompt_label(''.join(row.text for row in self.host.ocr(image, roi=(0, 25, 360, 65))))
 
     def _footer(self, image):
         rows = sorted(self.host.ocr(image, roi=(140, 1100, 520, 120)), key=lambda row: row.box[0])
-        label = compact_label(''.join(row.text for row in rows))
+        label = prompt_label(''.join(row.text for row in rows))
         return MoveFooter.parse(label) if '移動' in label else None
 
     def same_target(self, image, point, phase) -> bool:
@@ -423,7 +443,7 @@ class VisibleMoves:
                 if intent.get('retry') and footer.quota is None and buttons[1] is not None:
                     return False
                 slots = [slot]
-            cells = _cells(image, required=slots)
+            cells = _cells(image, required=slots, read_ocr=self.host.ocr)
             return all(cells.get(i) == panel.targets[i] for i in slots)
         except ValueError:
             return False
@@ -472,7 +492,7 @@ class VisibleMoves:
                 # cannot re-arm a confirmed grid as its counter fades.
                 if not dest or dest == panel.move.destination or footer.selected or button is not None:
                     return
-                cells = _cells(image)
+                cells = _cells(image, read_ocr=self.host.ocr)
                 # A deck-top choice can be the very first card on the next
                 # discard page. A newly reset quota distinguishes those pages
                 # even if the selected face has not changed. Never use an
@@ -486,7 +506,7 @@ class VisibleMoves:
                 # a reset control with a different grid. A cover is not a reset.
                 if footer.selected or (footer.selected is None and button is not None):
                     return
-                cells = _cells(image)
+                cells = _cells(image, read_ocr=self.host.ocr)
                 if not any(i in cells and cells[i][:2] != row[:2] for i, row in panel.targets.items()):
                     return
             panel = None
@@ -525,7 +545,8 @@ class VisibleMoves:
                 panel.quota = footer.quota
         if panel is None:
             if cells is None:
-                cells = _cells(image)
+                checked = footer.selected == 1 or (footer.quota is None and button is not None)
+                cells = _cells(image, read_ocr=self.host.ocr, preselected=move.maximum == 1 and checked)
             targets = _picks(move, cells)
             boxes = {i: row[2] for i, row in cells.items()}
             self.panel = panel = _Panel(move, targets, boxes, footer.quota)
@@ -534,7 +555,7 @@ class VisibleMoves:
                                destination=move.destination, visible=len(cells), targets=list(targets)))
         elif self._rebind or (button is not None and len(panel.targets) in (footer.selected, panel.selected)):
             # A full counter does not prove the selected cells still show the same forms.
-            cells = _cells(image, required=panel.targets)
+            cells = _cells(image, required=panel.targets, read_ocr=self.host.ocr)
             if any(cells.get(i) != card for i, card in panel.targets.items()):
                 raise ValueError('screen_move_target_changed')
             self._rebind = False
@@ -573,7 +594,7 @@ class VisibleMoves:
             elif phase == 'preview-move-choice' and ('select-move-choice', slot) in panel.sent:
                 return  # A preview that vanished after the check is not a new first tap.
             if cells is None:
-                cells = _cells(image, required=(slot,))
+                cells = _cells(image, required=(slot,), read_ocr=self.host.ocr)
             if cells.get(slot) != panel.targets[slot]:
                 raise ValueError('screen_move_target_changed')
             if phase is None:

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from agent.live_decision import idol_road_choice as choice
@@ -403,6 +404,71 @@ def test_one_selected_on_correct_observed_instance_only_needs_confirm(host, monk
     assert set(host.pending_record['pending']['choice_progress']['steps']) == {'confirm'}
 
 
+def _selected_grid(box):
+    image = np.zeros((1280, 720, 3), np.uint8)
+    x, y, w, h = box
+    image[y+12:y+h-12, x+12:x+w-12] = 220
+    for u in (x - 12, x + w + 4):
+        for v in (y - 12, y + h + 4):
+            image[v:v+8, x-12:x+w+12] = image[y-12:y+h+12, u:u+8] = (0, 140, 255)
+    return image
+
+
+@pytest.mark.parametrize('algorithm', ['uinet-2.1', 'recorded'])
+@pytest.mark.parametrize('slot, box', [(0, choice.CHOICE_BOXES[0]), (8, (80, 804, 118, 118)),
+                                     (20, (80, 804, 118, 118))])
+def test_move_reader_binds_the_selected_title_to_the_exact_cell(host, monkeypatch, algorithm, slot, box):
+    from agent.live_decision import idol_road_maa as tower
+    from agent.production.vision import deck
+
+    image = _selected_grid(box)
+    if slot:
+        image[440:476] = 240
+    host.algorithm = algorithm
+    host.native_rules = SimpleNamespace(cards={FORMS[8]: ['99'], FORMS[9]: ['591']})
+    host._move_thumbnail = tower.IdolRoadMaaBattle._move_thumbnail.__get__(host)
+    host.card_id = Mock(return_value=None)
+    matcher = SimpleNamespace(identify_deck_family=Mock(return_value=None), identify_target=Mock(return_value=None))
+    monkeypatch.setattr(tower, 'load_formation_thumbnail_matcher', lambda: matcher)
+    monkeypatch.setattr(deck, '_plus', lambda _: 1)
+    read = tower.IdolRoadMaaBattle.choice_card_id.__get__(host)
+    host.ocr = Mock(return_value=[SimpleNamespace(text='アイドル宣言＋', box=(190, 105, 230, 35))])
+    assert read(image, box, slot, {'99', '591'}) == '99'
+    host.ocr.assert_called_once_with(image, roi=(170, 95, 550, 65))
+    host.ocr.reset_mock()
+    other = box[0] + 147, *box[1:]
+    assert read(image, other, slot + 1, {'99', '591'}) is None
+    assert not host.ocr.called
+    assert read(image, box, slot, {'591'}) is None
+    assert read(image | _selected_grid(other), box, slot, {'99', '591'}) is None
+    matcher.identify_deck_family.return_value = FORMS[9][0]
+    assert read(image, box, slot, {'99'}) is None
+
+
+@pytest.mark.parametrize('counted', [False, True])
+def test_prechecked_move_no_longer_needs_its_unselected_rim(host, monkeypatch, counted):
+    from agent.live_decision import hif_choice_panel as panel
+
+    pixels = _selected_grid(choice.CHOICE_BOXES[0])
+    host.checked, host.quota = 1, 1 if counted else None
+    monkeypatch.setattr(choice, 'hif_choice_grid', lambda _, **kw: panel.hif_choice_grid(pixels, **kw))
+    monkeypatch.setattr(choice, '_choice_selected_slot', lambda _, boxes: panel._choice_selected_slot(pixels, boxes))
+    receipt = run(host, replace(MOVE, minimum=1))
+    assert receipt.slots == ((0, 'b'),)
+    assert host.events == [('confirm-move-choice', choice._center(CONFIRM))]
+    assert set(host.pending_record['pending']['choice_progress']['steps']) == {'confirm'}
+
+
+def test_an_already_marked_single_move_without_a_counter_is_not_toggled(host, monkeypatch):
+    host.quota = None
+    marker = choice.CHOICE_BOXES[0]
+    monkeypatch.setattr(choice, '_choice_selected_slot',
+                        lambda _, cells: cells.index(marker) if marker in cells else None)
+    receipt = run(host, replace(MOVE, minimum=1))
+    assert receipt.slots == ((0, 'b'),)
+    assert host.events == [('confirm-move-choice', choice._center(CONFIRM))]
+
+
 @pytest.mark.parametrize('minimum', [0, 1])
 def test_quota_above_rule_maximum_is_a_different_menu(host, minimum):
     host.quota = 2
@@ -614,6 +680,25 @@ def test_native_move_cannot_uncheck_a_cell_after_positive_count_on_prior_run(hos
     assert len(host.events) == 1
 
 
+@pytest.mark.parametrize('node,label', [
+    ('IdolRoadChoiceHeading', '強化'), ('IdolRoadChoiceCommit', '決定'),
+    ('IdolRoadChoiceFinish', 'キャンセル'), ('IdolRoadBattleConfirm', 'はい'),
+])
+@pytest.mark.parametrize('dx', [0, 3, 45, 140])
+def test_maa_choice_text_is_bound_to_one_physical_control(node, label, dx):
+    from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
+
+    roi = (20, 1100, 680, 150)
+    first = (320, 1130, 78, 36)
+    rows = [SimpleNamespace(text=label, box=box) for box in (first, (320 + dx, 1130, 78, 36))]
+    battle = SimpleNamespace(recognition=Mock(return_value=SimpleNamespace(filtered_results=rows)))
+    image = object()
+    box = IdolRoadMaaBattle.choice_text(battle, image, node, label, roi)
+    assert box == (first if dx <= 3 else None)
+    battle.recognition.assert_called_once_with(node, image, dict(
+        recognition='OCR', roi=list(roi), expected=f'^(?:{label})$'))
+
+
 def test_cancel_and_limit_have_distinct_receipts_and_no_external_executor(host, monkeypatch):
     from agent.production.vision import card_move
 
@@ -643,3 +728,102 @@ def test_target_menu_preserves_real_effect_and_strategy_selection(host, effect, 
     receipt = run(host, menu, requested=('a',), kind=kind)
     assert receipt.effect == menu.effect and receipt.slots == ((1, 'a'),)
     assert receipt.owner == 'run' and receipt.job_id == 102
+
+
+@pytest.mark.parametrize('effect', [11, 156])
+@pytest.mark.parametrize('counted', [False, True])
+@pytest.mark.parametrize('outcome', ['miss', 'late', 'lost-job', 'swapped', 'no-change'])
+def test_edit_rechecks_an_unselected_cell_once_and_keeps_the_real_jobs(
+        host, monkeypatch, effect, counted, outcome):
+    from agent.production.produce.card_ops import CARD_OP_TIMEOUT
+    from agent.live_decision.live_core.receipts import verify_choice_confirmation
+
+    _missed_move(host, monkeypatch, counted=counted)
+    host.title = '強化' if effect == 11 else '成長'
+    menu = replace(MOVE, effect=host.title, effect_type=effect, maximum=2 if counted else 1)
+    if counted:
+        host.quota = 2
+    tick = iter(range(100))
+    monkeypatch.setattr(choice, 'monotonic', lambda: next(tick))
+    click = host.click
+
+    def deliver(point, *, purpose):
+        result = click(point, purpose=purpose)
+        if len(host.events) == 1:
+            if outcome == 'swapped':
+                host.visible = ('11', '22')
+            elif outcome == 'late':
+                host.marked, host.checked = True, 1
+        if len(host.events) == 2 and outcome == 'lost-job':
+            return None
+        if len(host.events) == 2 and outcome == 'miss':
+            assert choice.monotonic() >= CARD_OP_TIMEOUT
+            host.marked, host.checked = True, 1
+        return result
+
+    host.click = deliver
+
+    def execute():
+        return run(host, menu, kind=ActionKind.CHOOSE_TARGET, confirm=lambda _: CONFIRM if host.marked else None)
+
+    if outcome in ('miss', 'late'):
+        receipt = execute()
+        verify_choice_confirmation(menu, host.pending_record['pending']['choice_progress'], receipt)
+        assert receipt.slots == ((0, 'b'),) and receipt.job_id == (103 if outcome == 'miss' else 102)
+        assert execute() == receipt
+        assert sum(p == 'confirm-move-choice' for p, _ in host.events) == 1
+        return
+    for _ in range(2):
+        with pytest.raises((TimeoutError, ValueError)):
+            execute()
+        host.pending_record = host.snapshots[-1]
+    assert len(host.events) == (1 if outcome == 'swapped' else 2)
+    assert all(p != 'confirm-move-choice' for p, _ in host.events)
+
+
+@pytest.mark.parametrize('restart', [False, True])
+def test_growth_preview_and_missed_check_have_separate_receipts(host, monkeypatch, restart):
+    _missed_move(host, monkeypatch, counted=True)
+    host.title, host.quota = '成長', 2
+    menu = replace(MOVE, effect='grow', effect_type=156, maximum=2)
+    tick = iter(range(100))
+    monkeypatch.setattr(choice, 'monotonic', lambda: next(tick))
+    click, poll = host.click, host.poll
+
+    def interrupt(probe, phase):
+        if phase == 'move-choice-count':
+            raise TimeoutError('between check and observation')
+        return poll(probe, phase)
+
+    def deliver(point, *, purpose):
+        result = click(point, purpose=purpose)
+        host.marked = True
+        if len(host.events) == 3:
+            host.checked = 1
+        return result
+
+    def execute():
+        return run(host, menu, kind=ActionKind.CHOOSE_TARGET, confirm=lambda _: CONFIRM if host.checked else None)
+
+    host.click = deliver
+    if restart:
+        host.poll = interrupt
+        with pytest.raises(TimeoutError, match='between check'):
+            execute()
+        host.pending_record, host.poll = host.snapshots[-1], poll
+    receipt = execute()
+    assert receipt.job_id == 104 and receipt.slots == ((0, 'b'),)
+    assert [p for p, _ in host.events] == [
+        'preview-move-choice', 'select-move-choice', 'select-move-choice', 'confirm-move-choice']
+    assert execute() == receipt and len(host.events) == 4
+
+
+@pytest.mark.parametrize('effect, title', [(11, '強化'), (156, '成長')])
+def test_empty_edit_grid_reobserves_without_a_speculative_preview(host, monkeypatch, effect, title):
+    host.title = title
+    host.image.shape = (1280, 720, 3)
+    menu = replace(MOVE, effect_type=effect, effect=title)
+    monkeypatch.setattr(choice, 'hif_choice_grid', Mock(side_effect=ValueError('not visible yet')))
+    with pytest.raises(choice.TargetChanged):
+        run(host, menu, kind=ActionKind.CHOOSE_TARGET)
+    assert not host.events and not host.snapshots

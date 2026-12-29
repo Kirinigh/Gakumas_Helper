@@ -1,7 +1,7 @@
 """Read the observed, single-page HIF retrieval grid without sending input.
 
 The 720 x 1280 layout is calibrated from the retained 871 selection page.
-Card identities come from the existing thumbnail reader, never from grid order.
+Use the physical thumbnail or its selected detail, never grid order, for identity.
 """
 
 import math
@@ -31,7 +31,7 @@ CHOICE_GRID_CLIP_BOTTOM = 1107
 CHOICE_CONFIRM_PATCHES = ((305, 1145, 25, 30), (425, 1145, 25, 30))
 
 
-def hif_choice_grid(frame, *, expected_count=None, target_slot=None, scroll_offset=None):
+def hif_choice_grid(frame, *, expected_count=None, target_slot=None, scroll_offset=None, allow_marked=False):
     """Read a complete visible prefix, independently of the deck's card count."""
     array = np.asarray(frame)
     if array.shape != (1280, 720, 3) or array.dtype != np.uint8:
@@ -77,7 +77,9 @@ def hif_choice_grid(frame, *, expected_count=None, target_slot=None, scroll_offs
                 bottom = joined_bottom
         present.append(top >= 72 and bottom >= 72)
     if target_slot is not None:
-        if not present[0]:
+        # A preview or existing selection can shrink inside the orange corners.
+        # The caller still has to bind the identity at that physical location.
+        if not present[0] and not (allow_marked and _choice_selected_slot(array, boxes) == 0):
             raise ValueError('HIF choice target is not visible in its bound slot')
         # The other boxes are the existing layout, not newly observed identities.
         if scroll_offset is None:
@@ -148,6 +150,30 @@ def _choice_selected_slot(frame, boxes):
     if len(marked) > 1:
         raise ValueError('HIF choice selected brackets are not unique')
     return marked[0] if marked else None
+
+
+def selected_move_form(frame, boxes, missing, read_ocr):
+    """Hiro's selected-cell detail fallback. Never lend the title to a neighbour."""
+    if not missing or read_ocr is None or not isinstance(frame, np.ndarray):
+        return None
+    try:
+        index = _choice_selected_slot(frame, tuple(boxes.values()))
+    except ValueError:
+        return None  # No unique cell owns this title.
+    if index is None or (slot := tuple(boxes)[index]) not in missing:
+        return None
+    from agent.production.vision import deck
+
+    left, top, right, bottom = deck.DETAIL_BOX
+    rows = read_ocr(frame, roi=(left, top, right - left, bottom - top))
+    title = ''.join(row.text for row in sorted(rows, key=lambda row: row.box[0]))
+    detail = deck.card_from_name(title) if title else None
+    if not detail:
+        return None
+    family, grade = missing[slot]
+    if family not in (None, detail['card_id']) or grade not in (None, detail['upgrade']):
+        return None
+    return slot, detail['card_id'], detail['upgrade']
 
 
 def _choice_confirm_enabled(frame):

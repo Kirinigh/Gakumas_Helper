@@ -284,7 +284,7 @@ class ScreenReader:
                 return drink.slot
         return None
 
-    def decide(self, frame, memory, *, advisor=None):
+    def decide(self, frame, memory, *, advisor=None, force_skip=False):
         from agent.production import contracts
         from agent.production.brain import cards as brain_cards
         from agent.production.brain import rules as brain_rules
@@ -307,6 +307,10 @@ class ScreenReader:
         state.drinks = [drink_view(slot, drink) for slot, (drink, _) in frame.bottles.items()]
         self.last_state = state
         self._decision_turn = frame.remaining
+        if force_skip:
+            # Hiro's three-miss recovery is independent of a card suggestion.
+            # Retain the observed turn without creating a proposal for a different action.
+            return 'skip' if 'skip' not in state.blocked else None
         pick = None
         if advisor is not None:
             from .advisor_view import screen_view

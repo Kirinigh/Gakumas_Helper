@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
+from agent.live_decision import hif_choice_panel
 from agent.production.state import catalog, knowledge
 from agent.production.vision import deck, card_move
 from agent.live_decision.live_core import visible_moves as moves
@@ -17,6 +18,8 @@ DECLARATION = 'p_card-00-men-2_012'
 FIRST = (80, 510, 118, 118)
 NINTH = (80, 804, 118, 118)
 OK = (300, 1130, 120, 60)
+READ_CELLS = moves._cells
+READ_CATALOG = catalog.catalog
 
 
 def _effect(position, minimum, maximum, source='deck_grave'):
@@ -206,6 +209,33 @@ def test_title_only_optional_move_waits_for_own_under_limit_prompt(page):
     assert [r['frame'] for r in page.moves.receipts] == ['no predecessor', 'one tap selected', 'limit']
 
 
+@pytest.mark.parametrize('dx', [2, 32])
+def test_partial_limit_same_physical_button_read_twice_including_the_guard(page, dx):
+    page.title, page.footer = '山札の一番上へ移動', 'キャンセル 0/2 移動'
+    del page.cells[0]
+    assert page.read('first')
+    page.footer, page.enabled = '1/2 移動', True
+    assert page.read('selected')
+    page.bubble, page.prompt = False, '上限まで選択せず実行しますか？'
+    ocr, tap = page.ocr, page.moves.tap
+
+    def duplicate(image, *, roi):
+        rows = ocr(image, roi=roi)
+        if roi == (380, 1100, 280, 110):
+            rows.append(NS(text='く決定', box=(500 + dx, 1141, 46, 38)))
+        return rows
+
+    def guarded(x, y, *, phase):
+        assert page.moves.same_target(page.image, (x, y), phase)
+        return tap(x, y, phase=phase)
+
+    page.ocr, page.moves.tap = duplicate, guarded
+    assert page.read('limit') and page.read('still visible')
+    expected = [('confirm-move-limit', 523, 1159)] if dx == 2 else []
+    assert page.taps[2:] == expected
+    assert len(page.moves.receipts) == len(page.taps)
+
+
 def test_same_face_cells_multi_select_and_overlay_resume(page):
     page.title, page.footer = '手札へ移動', '0/2 移動'
     page.cells[0] = (DECLARATION, 1, FIRST)
@@ -218,6 +248,21 @@ def test_same_face_cells_multi_select_and_overlay_resume(page):
     assert page.read('move')
     assert page.taps == [('preview-move-choice', 139, 569), ('preview-move-choice', 139, 863),
                          ('confirm-move-choice', 360, 1160)]
+
+
+@pytest.mark.parametrize('button, expected', [
+    ('く決定', True), ('✓レ决定', True), ('購入決定', False), ('購入して決定', False), ('決定する', False)])
+def test_move_label_and_limit_prompt_keep_the_same_ocr_tolerance(page, button, expected):
+    page.title, page.footer = '山札の一番上へ移动', 'キャンセル 0/2 移动'
+    del page.cells[0]
+    assert page.read('first')
+    assert page.moves.panel is not None and page.moves.panel.move.destination == 2
+    page.footer, page.enabled = '1/2 移動', True
+    assert page.read('selected')
+    page.bubble, page.prompt, page.button = False, 'スキルカード选择确认', button
+    assert page.read('limit') and page.read('same dialog')
+    assert len(page.taps) == 2 + expected
+    assert [p for p, *_ in page.taps].count('confirm-move-limit') == expected
 
 
 def test_two_different_moves_rebind_current_grid(page):
@@ -277,7 +322,8 @@ def test_quota_rechecks_only_selected_cells_when_button_lights(page, monkeypatch
     assert page.read('button disabled')
     reads = []
 
-    def target_cells(image, *, required):
+    def target_cells(image, *, required, read_ocr):
+        assert read_ocr is page.ocr
         reads.append(tuple(required))
         return {i: page.cells[i] for i in required}
 
@@ -463,6 +509,125 @@ def _restart(page, raw):
     new.restore(json.loads(json.dumps(raw)))
     assert new.snapshot() == raw
     page.moves = new
+
+
+def _mark_card(image, box):
+    x, y, w, h = box
+    image[y-8:y+h+8, x-8:x+w+8] = 180
+    image[y+13:y+h-13, x+13:x+w-13] = 255
+    for u in (x - 12, x + w + 4):
+        for v in (y - 12, y + h + 4):
+            image[v:v+8, x-12:x+w+12] = image[y-12:y+h+12, u:u+8] = (0, 140, 255)
+
+
+@pytest.mark.parametrize('footer', ['移動', '1/1 移動'])
+def test_first_move_frame_can_already_have_a_shrunken_selected_card(page, monkeypatch, footer):
+    page.image = np.zeros((1280, 720, 3), np.uint8)
+    _mark_card(page.image, moves.CHOICE_BOXES[8])
+    with pytest.raises(ValueError, match='not visible'):
+        moves.hif_choice_grid(page.image, expected_count=20, target_slot=8)
+    page.footer, page.enabled = footer, True
+    monkeypatch.setattr(moves, '_cells', READ_CELLS)
+    monkeypatch.setattr(moves, '_choice_selected_slot', hif_choice_panel._choice_selected_slot)
+    monkeypatch.setattr(deck, '_plus', lambda _: 1)
+    monkeypatch.setattr(moves, 'load_formation_thumbnail_matcher', lambda: NS(identify_deck_family=lambda _: DECLARATION))
+    assert page.read('selected') and page.read('fading')
+    assert page.taps == [('confirm-move-choice', 360, 1160)]
+
+
+@pytest.mark.parametrize('box', [NINTH, moves.CHOICE_BOXES[8]])
+@pytest.mark.parametrize('restart', [False, True])
+@pytest.mark.parametrize('lost', ['family', 'grade'])
+def test_missing_selected_thumbnail_uses_the_current_detail_only(page, monkeypatch, box, restart, lost):
+    page.cells = {8: (DECLARATION, 1, box)}
+    page.footer = '0/1 移動'
+    assert page.read('preview')
+    if restart:
+        _restart(page, page.moves.snapshot())
+    page.image = np.zeros((1280, 720, 3), np.uint8)
+    if box == NINTH:
+        page.image[440:476] = 240
+    _mark_card(page.image, box)
+    page.footer, page.enabled = '1/1 移動', True
+    monkeypatch.setattr(catalog, 'catalog', READ_CATALOG)
+    monkeypatch.setattr(moves, '_cells', READ_CELLS)
+    monkeypatch.setattr(moves, '_choice_selected_slot', hif_choice_panel._choice_selected_slot)
+    monkeypatch.setattr(deck, '_plus', lambda _: None if lost == 'grade' else 1)
+    matcher = NS(identify_deck_family=lambda _: None if lost == 'family' else DECLARATION)
+    monkeypatch.setattr(moves, 'load_formation_thumbnail_matcher', lambda: matcher)
+    detail, prior, tap = 'アイドル宣言＋', page.ocr, page.moves.tap
+
+    def ocr(frame, *, roi):
+        if roi == (170, 95, 550, 65):
+            return [NS(text=detail, box=(191, 108, 160, 35))]
+        return prior(frame, roi=roi)
+
+    def guarded(x, y, *, phase):
+        nonlocal detail
+        assert phase == 'confirm-move-choice'
+        for detail in ('巻き返し+', 'アイドル宣言', 'アイドル宣言++', '', 'アイドル'):
+            assert not page.moves.same_target(page.image, (x, y), phase)
+        detail = 'アイドル宣言＋'
+        assert page.moves.same_target(page.image, (x, y), phase)
+        return tap(x, y, phase=phase)
+
+    page.ocr, page.moves.tap = ocr, guarded
+    assert page.read('selected') and page.read('fading')
+    assert [r['job'] for r in page.moves.receipts] == [41, 42]
+    assert [r['phase'] for r in page.moves.receipts] == ['preview-move-choice', 'confirm-move-choice']
+
+
+@pytest.mark.parametrize('box', [NINTH, moves.CHOICE_BOXES[8]])
+@pytest.mark.parametrize('counted', [True, False])
+@pytest.mark.parametrize('restart', [True, False])
+def test_marked_shrunken_choice_rebinds_its_real_face_without_another_tap(
+        page, monkeypatch, box, counted, restart):
+    page.cells = {8: (DECLARATION, 1, box)}
+    page.footer = '0/1 移動' if counted else '移動'
+    assert page.read('first')
+    if restart:
+        _restart(page, page.moves.snapshot())
+    page.image = image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    if box == NINTH:
+        image[440:476] = 240
+    x, y, w, h = box
+    image[y:y+h, x:x+w] = 180
+    image[y+13:y+h-13, x+13:x+w-13] = 255
+    # Remove the unselected horizontal edges but leave a readable face.
+    image[y-8:y, x:x+w] = image[y+h:y+h+8, x:x+w] = 180
+    page.footer, page.enabled = ('1/1 移動' if counted else '移動'), True
+    monkeypatch.setattr(moves, '_cells', READ_CELLS)
+    monkeypatch.setattr(moves, '_choice_selected_slot', hif_choice_panel._choice_selected_slot)
+    monkeypatch.setattr(deck, '_plus', lambda _: 1)
+    matcher = NS(identify_deck_family=lambda _: DECLARATION)
+    monkeypatch.setattr(moves, 'load_formation_thumbnail_matcher', lambda: matcher)
+    assert not READ_CELLS(image, required=[8])
+    for u in (x - 12, x + w + 4):
+        for v in (y - 12, y + h + 4):
+            image[v:v+8, x-12:x+w+12] = image[y-12:y+h+12, u:u+8] = (0, 140, 255)
+    assert moves._choice_selected_slot(image, (box,)) == 0
+    with pytest.raises(ValueError, match='not visible'):
+        moves.hif_choice_grid(image, expected_count=20, target_slot=8, scroll_offset=0 if box == NINTH else None)
+    dispatch = page.moves.tap
+
+    def guarded(cx, cy, *, phase):
+        assert phase == 'confirm-move-choice'
+        def check():
+            return page.moves.same_target(page.image, (cx, cy), phase)
+
+        with monkeypatch.context() as change:
+            change.setattr(matcher, 'identify_deck_family', lambda _: 'other')
+            assert not check()
+        with monkeypatch.context() as change:
+            change.setattr(deck, '_plus', lambda _: 0)
+            assert not check()
+        assert check()
+        return dispatch(cx, cy, phase=phase)
+
+    page.moves.tap = guarded
+    assert page.read('selected') and page.read('fading')
+    assert [r['job'] for r in page.moves.receipts] == [41, 42]
+    assert page.taps[-1] == ('confirm-move-choice', 360, 1160)
 
 
 def test_restore_before_page_then_selected_and_confirmed_jobs(page):

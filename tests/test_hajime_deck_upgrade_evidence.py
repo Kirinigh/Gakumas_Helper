@@ -664,6 +664,26 @@ def test_recover_held_combat_deck_confirms_unoccluded_close(monkeypatch, combat_
     assert taps == ([(522, 1158)] if end == 'count-changed' else [(522, 1158), (360, 1160)])
 
 
+@pytest.mark.parametrize('source', ['page', 'button'])
+def test_combat_deck_close_with_icon_obeys_the_visible_button_and_total(monkeypatch, source):
+    image = object()
+    monkeypatch.setattr(deck, 'is_deck_list', lambda frame: frame is image)
+    monkeypatch.setattr(deck, 'read_deck_size', lambda _: 24)
+    hits = [('× 閉じる', .99, (310, 1148, 390, 1172))]
+    monkeypatch.setattr(ops, 'ocr_boxes', lambda _: hits if source == 'page' else [])
+    monkeypatch.setattr(ocr, 'screen_texts', lambda *_: [
+        ocr.Text(text, ocr.Box(*box), score) for text, score, box in hits])
+    point = hiro_exam_deck._deck_close_point
+    assert point(image, total=24) == (350, 1160)
+    assert point(object(), total=24) is None
+    assert point(image, total=25) is None
+    assert point(image, total=24, proposed=(100, 1160)) is None
+    hits.append(('閉じる', .99, (390, 1148, 450, 1172)))
+    assert point(image, total=24) is None
+    hits[:] = [('× 閉じる', .99, (310, 530, 390, 554))]
+    assert point(image, total=24) is None
+
+
 @pytest.mark.parametrize('outcome', ['miss', 'changed', 'failed', 'covered'])
 def test_held_deck_retries_only_the_visible_close_on_the_same_list(monkeypatch, outcome):
     ticks, taps = [0.], []
