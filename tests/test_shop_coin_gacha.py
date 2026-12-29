@@ -57,7 +57,10 @@ def _context(enabled, *frames):
             if values is None:
                 return None
             results = [SimpleNamespace(text=value) for value in values]
-        return SimpleNamespace(hit=bool(results), filtered_results=results)
+        detail = SimpleNamespace(hit=bool(results), filtered_results=results)
+        if name == "ShoppingCoinGachaBuy":
+            detail.all_results = getattr(frame, "raw_titles", results)
+        return detail
 
     nodes = {f"ShoppingCoinGacha{key}Gacha" for key in enabled}
     return SimpleNamespace(
@@ -126,6 +129,83 @@ def test_gacha_unconfirmed_pair_never_clicks_or_scrolls(shop, problem):
     assert shop.ShoppingCoinGachaAuto().run(context, None)
     context.tasker.controller.post_click.assert_not_called()
     context.run_task.assert_not_called()
+
+
+def _event_header():
+    # 2026-12-28: no filtered title. Only the second banner's reward label fits in the OCR region.
+    frame = _page()
+    frame.raw_titles = [
+        SimpleNamespace(text="TVCM放映記念コインガシャ", box=[72, 623, 263, 23], score=0.999),
+        SimpleNamespace(text="ピックアップ報酬", box=[130, 703, 161, 21], score=0.999),
+        SimpleNamespace(text="ピックアップ報酬", box=[73, 1043, 167, 27], score=0.999),
+    ]
+    frame.buttons.append(SimpleNamespace(box=[266, 865, 191, 66]))
+    return frame
+
+
+@pytest.mark.parametrize("balance,buy", [(["所持", "8"], False), (["所持", "10"], True), (None, False)])
+def test_gacha_scrolls_past_tall_event_then_checks_friend_on_fresh_frame(shop, balance, buy):
+    first = _event_header()
+    second = _page(("フレンドガシャ（毎", 620, balance), ("センスガシャ", 1058, ["所持999"]))
+    context = _context({"Friend"}, first, second)
+    assert shop.ShoppingCoinGachaAuto().run(context, None)
+    assert [call.args[0] for call in context.run_task.call_args_list] == (
+        ["ShoppingNextPage", "ShoppingCoinGachaDecide"] if buy else ["ShoppingNextPage"]
+    )
+    counts = [call for call in context.run_recognition.call_args_list if call.args[0] == "ShoppingCoinGachaCount"]
+    assert len(counts) == 1 and counts[0].args[1] is second
+    if buy:
+        context.tasker.controller.post_click.assert_called_once_with(361, 620)
+    else:
+        context.tasker.controller.post_click.assert_not_called()
+
+
+def test_gacha_two_visible_buttons_only_read_the_lower_friend_balance(shop):
+    # Second 720x1279 frame from 2026-12-28: activity has 0, friend has 8.
+    second = _page()
+    second.titles = [SimpleNamespace(text="フレンドガシャ（毎", box=[78, 887, 260, 31])]
+    second.buttons = [SimpleNamespace(box=[266, y, 191, 66]) for y in (521, 970)]
+    second.balances = {(293, 588, 158, 34): ["所持", "0"], (293, 1037, 158, 34): ["所持", "8"]}
+    context = _context({"Friend"}, _event_header(), second)
+    assert shop.ShoppingCoinGachaAuto().run(context, None)
+    context.run_task.assert_called_once_with("ShoppingNextPage")
+    context.tasker.controller.post_click.assert_not_called()
+    counts = [call for call in context.run_recognition.call_args_list if call.args[0] == "ShoppingCoinGachaCount"]
+    assert [call.kwargs["pipeline_override"]["ShoppingCoinGachaCount"]["roi"] for call in counts] == [[293, 1037, 158, 34]]
+    shop.logger.info.assert_any_call("好友硬币数量为8，不足10，跳过购买")
+
+
+@pytest.mark.parametrize("problem", ["no_title", "no_next_banner", "weak", "missing", "duplicate", "off_center", "activity_only"])
+def test_gacha_navigation_requires_clear_banner_evidence_and_a_regular_target(shop, problem):
+    frame = _event_header()
+    if problem == "no_title":
+        frame.raw_titles.pop(0)
+    elif problem == "no_next_banner":
+        frame.raw_titles.pop()
+    elif problem == "weak":
+        frame.raw_titles[-1].score = 0.4
+    elif problem == "missing":
+        frame.buttons.clear()
+    elif problem == "duplicate":
+        frame.buttons.append(SimpleNamespace(box=[266, 460, 191, 66]))
+    elif problem == "off_center":
+        frame.buttons[0].box[0] = 10
+    context = _context({"Activity"} if problem == "activity_only" else {"Friend"}, frame)
+    assert shop.ShoppingCoinGachaAuto().run(context, None)
+    context.tasker.controller.post_click.assert_not_called()
+    context.run_task.assert_not_called()
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_gacha_event_navigation_never_repeats_or_buys_an_unknown_event(shop, failed):
+    frame = _event_header()
+    frame.raw_titles[0].text = "周年記念コインガシャ"
+    context = _context({"Friend", "Activity"}, frame, frame)
+    if failed:
+        context.run_task.return_value = None
+    assert shop.ShoppingCoinGachaAuto().run(context, None) is (not failed)
+    context.run_task.assert_called_once_with("ShoppingNextPage")
+    context.tasker.controller.post_click.assert_not_called()
 
 
 def test_gacha_refreshes_after_purchase_and_skips_consumed_pool(shop):

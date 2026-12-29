@@ -20,12 +20,31 @@ class ShoppingCoinGachaAuto(CustomAction):
         "Anomaly": ("非凡", ("アノマリーガシャ", "非凡扭蛋")),
     }
 
-    def _buttons_by_pool(self, context: Context, image) -> dict[str, tuple[int, int]]:
+    @staticmethod
+    def _next_banner_visible(titles, buttons, image) -> bool:
+        # 高版活动卡片没有「期限」。原始 OCR 仅作翻页证据，不提供可点击的池名或坐标。
+        if len(buttons.filtered_results) != 1:
+            return False
+        x, y, w, h = buttons.filtered_results[0].box
+        if not x <= image.shape[1] // 2 < x + w:
+            return False
+        labels = [row for row in titles.all_results if row.score >= 0.9]
+        return any("コインガシャ" in row.text and row.box[1] + row.box[3] < y for row in labels) and any(
+            "ピックアップ報酬" in row.text and row.box[1] > y + h + 34 for row in labels
+        )
+
+    def _scan_page(self, context: Context, image, *, allow_event_scroll: bool) -> dict[str, tuple[int, int]] | None:
+        """返回可定位的卡池。空字典仅允许翻页，None 表示画面不明，停止。"""
         titles = context.run_recognition("ShoppingCoinGachaBuy", image)
-        if not titles or not titles.hit:
-            return {}
+        if not titles or (not titles.hit and not allow_event_scroll):
+            return None
         buttons = context.run_recognition("ShoppingCoinButton", image)
         if not buttons or not buttons.hit:
+            return None
+        if not titles.hit:
+            if not self._next_banner_visible(titles, buttons, image):
+                return None
+            logger.info("限定扭蛋下方还有卡池，翻页后重新识别")
             return {}
 
         matches = {}
@@ -45,7 +64,7 @@ class ShoppingCoinGachaAuto(CustomAction):
             if len(keys) == 1:
                 key = keys.pop()
                 matches.setdefault(key, set()).add((cx, cy))
-        return {key: next(iter(points)) for key, points in matches.items() if len(points) == 1}
+        return {key: next(iter(points)) for key, points in matches.items() if len(points) == 1} or None
 
     @staticmethod
     def _balance(context: Context, image, cx: int, cy: int) -> int | None:
@@ -76,8 +95,8 @@ class ShoppingCoinGachaAuto(CustomAction):
             if image is None:
                 logger.warning("未取得扭蛋画面，停止兑换")
                 return False
-            buttons = self._buttons_by_pool(context, image)
-            if not buttons:
+            buttons = self._scan_page(context, image, allow_event_scroll=page == 1 and remaining != {"Activity"})
+            if buttons is None:
                 break
             for key, (cx, cy) in sorted(buttons.items(), key=lambda item: item[1][1]):
                 if key not in remaining:
