@@ -427,11 +427,11 @@ def test_pinned_hiro_shop_loop_only_dispatches_one_drop_then_a_separate_order(mo
     monkeypatch.setattr(rt.session, 'observe_complete', observe)
     monkeypatch.setattr(rt.session, 'left_page', lambda *args: None)
     monkeypatch.setattr(rt.session, 'record', record)
-    monkeypatch.setattr(hiro_module('brain.plugin_gate'), 'produce_decide', campaign.produce_decide)
     monkeypatch.setattr(hiro_module('produce.shop'), 'execute_shop', normal)
     token = chinai77._active.set(campaign)
     try:
-        core.on_consult(None)
+        with hiro_module('brain.plugin_gate').bind(produce_decide=campaign.produce_decide):
+            core.on_consult(None)
     finally:
         chinai77._active.reset(token)
     assert chosen == [14, 5, 11] and len(rt.sent) == 3

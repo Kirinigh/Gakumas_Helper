@@ -280,13 +280,11 @@ def _slots(frame, set_no, *, rt=None):
     if [row.get('slot') for row in seen] != list(range(4)) or any(type(row['slot']) is not int for row in seen):
         raise MemoryReadError('未读齐四格回忆')
     found = set()
-    for pos, raw in enumerate(seen):
-        row = raw
-        if not row.get('known') and not row.get('empty') and not row.get('plan_mismatch'):
-            from .hif_memory_icons import realign
+    from .hif_memory_icons import observe
 
-            row = realign(frame.img, raw, icons) or raw
-            seen[pos] = row
+    for pos, raw in enumerate(seen):
+        row = observe(frame.img, raw, icons)
+        seen[pos] = row
         card = row.get('card')
         if row.get('plan_mismatch'):
             _icon_view(rt, set_no, raw, row, 'plan_warning')
@@ -532,8 +530,8 @@ def _custom_icon_matches(icons, memory, crop, read, expected):
     return best <= limit and float(distance[~same].min()) - best >= margin
 
 
-def _entry(picker, pages, expected, *, tracker=None, overview_asset=None):
-    from .hif_memory_icons import detail_pattern
+def _entry(picker, pages, expected, *, tracker=None, overview_asset=None, overview_tile=None):
+    from .hif_memory_icons import detail_known, detail_pattern
 
     memory = hiro_module('vision.memory')
     icons = hiro_module('vision.memory_icons')
@@ -549,10 +547,13 @@ def _entry(picker, pages, expected, *, tracker=None, overview_asset=None):
     crop = first.img[y1:y2, x1:x2]
     icon = icons.read_icon(crop)
     customized = memory._customized(first.img)
-    if icon.get('card') != expected or not (
-            icon.get('known')
-            or customized is True and _custom_icon_matches(icons, memory, crop, icon, expected)
-            or customized is False and detail_pattern(icons, crop, icon, overview_asset)):
+    if icon.get('known'):
+        confirmed = detail_known(icons, crop, icon)
+    elif customized is True:
+        confirmed = _custom_icon_matches(icons, memory, crop, icon, expected)
+    else:
+        confirmed = customized is False and detail_pattern(icons, crop, icon, overview_asset, overview_tile)
+    if icon.get('card') != expected or not confirmed:
         raise MemoryReadError('详情大图标与回忆槽位不符')
     if row.get('timing') not in ('start', 'mid'):
         raise MemoryReadError('未确认回忆赠牌发放时机')
@@ -591,8 +592,12 @@ def _inspect(rt, frame, row, set_no, reference, *, tracker=None):
     if _check_illustration(frame.img, slot, second.img, picker) != position:
         raise MemoryReadError('翻页时选中回忆发生变化')
     _icon_view(rt, set_no, row, row, 'detail_page_' + str(other))
+    # Use the original verified frame, to which the observed offset belongs.
+    x, y, right, bottom = hiro_module('vision.memory_icons').STEP3_ICONS[slot]
+    dx, dy = row.get('dx', 0), row.get('dy', 0)
+    tile = reference[0][y+dy:bottom+dy, x+dx:right+dx]
     entry = _entry(picker, {page: first, other: second}, row['card'], tracker=tracker,
-                   overview_asset=row.get('asset'))
+                   overview_asset=row.get('asset'), overview_tile=tile)
     _dispatch_once(rt, cancel, lambda cur: same_page(cur, second, other, cancel), lambda: rt.device.tap(*cancel))
     for _ in range(12):
         rt.sleep(0.35)

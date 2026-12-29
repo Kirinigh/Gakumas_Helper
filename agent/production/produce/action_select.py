@@ -33,9 +33,9 @@ def _rest(clock):
     deadline = clock() + REST_TIMEOUT
     # 切入确认步骤时重新取当前位置，避免沿用已经消失的按钮。
     while (button := confirm.find(ops.read_frame(device.screenshot))) is not None:
-        ops.dispatch(device.click, button.center)
         if clock() >= deadline:
             raise TimeoutError('休息确认框仍显示')
+        ops.dispatch(device.click, button.center)
         sleep(.5)
 
 

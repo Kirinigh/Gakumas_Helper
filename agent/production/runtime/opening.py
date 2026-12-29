@@ -527,6 +527,13 @@ def step3(rt, *, set_no, plan=None):
     rt.drive(advance, STEP_TIMEOUT, '回忆确认后进入开局确认')
 
 
+def _on_use_row(frame, match):
+    """Hiro 的加成勾选框紧挨同一行的「使う」，选拔和本战的行高不同。"""
+    x, y = match.rect.center
+    return any('使' in row.text and abs(row.rect.center.y - y) <= 15 and 0 < row.rect.center.x - x < 70
+               for row in frame.texts)
+
+
 def _set_checkbox(rt, key, want, *, locate=None, submit=None):
     from agent.production.vision.ui_templates import checkbox_checked
 
@@ -536,16 +543,12 @@ def _set_checkbox(rt, key, want, *, locate=None, submit=None):
         if attempt:
             rt.sleep(.3)
         frame = rt.screen.shot()
-        use = [row.rect.center for row in frame.texts if '使' in row.text]
-        if use:
+        if any('使' in row.text for row in frame.texts):
             break
     else:
         raise ResumeBlocked('加成栏读不到「使う」，未点开始')
     target = (locate or nav.find)(frame, key, threshold=.6)
-    if target is None:
-        return
-    center = target.rect.center
-    if not any(abs(pos.y - center.y) <= 15 and 0 < pos.x - center.x < 70 for pos in use):
+    if target is None or not _on_use_row(frame, target):
         return
     checked = checkbox_checked(frame.img, target)
     if checked is None or checked == want:
@@ -739,22 +742,16 @@ def start(rt, timeout=STEP_TIMEOUT):
     else:
         checked(rt, name=_START)
     deadline = rt.clock() + 5
-    skip_chosen = False
     while rt.clock() < deadline:
         frame, handled = rt.tick()
         if handled is None and not _shown(frame, _START):
-            if checked is None:
-                for name in ('Produce.RadioTextSkipCommu', 'Common.ButtonConfirmNoIcon'):
-                    if (button := nav.find(frame, name)) is not None:
-                        nav.tap_match(rt, button)
-            elif (radio := nav.find(frame, 'Produce.RadioTextSkipCommu')) is not None:
-                # A different confirmation can arrive while the start animation fades.
-                if not skip_chosen:
-                    nav.tap_match(rt, radio)
-                    skip_chosen = True
-                elif (button := nav.find(frame, 'Common.ButtonConfirmNoIcon')) is not None:
+            radio = nav.find(frame, 'Produce.RadioTextSkipCommu')
+            if radio is not None:
+                nav.tap_match(rt, radio)
+            # The package flow owns only the skip prompt, not a later unrelated 決定.
+            if checked is None or radio is not None:
+                if (button := nav.find(frame, 'Common.ButtonConfirmNoIcon')) is not None:
                     nav.tap_match(rt, button)
-                    break
         rt.sleep(.3)
 
 

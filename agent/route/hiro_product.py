@@ -31,7 +31,7 @@ from agent.live_decision.high_score.policy_factory import uses_hif_transaction, 
 
 from .hiro_hif import _read_ocr, run_hiro_hif_campaign
 from .hiro_exam import play_cultivation_exam
-from .hiro_opening import HiroOpening, start_ap_quote, at_produce_scenario, formation_opening_options
+from .hiro_opening import HiroOpening, start_ap_quote, _physical_readings, at_produce_scenario, formation_opening_options
 from .hiro_hif_exam import (
     play_hif_exam,
     read_finals_result,
@@ -340,9 +340,10 @@ def select_finals_memory(rt, master, expected):
                 raise ResumeBlocked('未确认选中的回忆属于指定偶像卡，未派发确认。')
             roi = (235, 1025, 245, 125)
             labels = vision_ocr.screen_texts(frame.img, roi)
-            targets = {tuple(row.rect.center) for row in labels if row.text.strip().upper() == 'OK'}
+            hits = (('OK', row.rect) for row in labels if row.text.strip().upper() == 'OK')
+            targets = [rect.center for _, rect in _physical_readings(hits)]
             if len(targets) == 1:
-                return rt.device.tap(*targets.pop())
+                return rt.device.tap(*targets[0])
             if targets or (button := _match(frame.img, 'ok_1', roi)) is None:
                 raise ResumeBlocked('当前画面没有选拔回忆列表的 OK 按钮，未派发确认。')
             left, top, width, height = button

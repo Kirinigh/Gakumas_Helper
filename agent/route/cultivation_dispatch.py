@@ -146,7 +146,7 @@ class RouteReceipts:
                 session._nia_menu_receipt = row
         return result
 
-    def cancel_action(self, runtime, option, point):
+    def cancel_action(self, runtime, option, point, *, reselect=False):
         """Keep the original day choice until a fresh menu confirms its cancellation."""
         row = self.pending
         # The interrupt has already observed this same dialog again after TAP_GAP_S.
@@ -159,6 +159,9 @@ class RouteReceipts:
             runtime.device.tap(*point)
             return True
         cancel = row['cancel'] = dict(job_id=None, sdk_success=None)
+        if reselect:
+            # A resumed rest/lesson prompt is cancelled to decide again, not to ban that option.
+            cancel['reselect'] = True
         self.persist()
         before = self.device.last_dispatch
         runtime.device.tap(*point)
@@ -176,14 +179,16 @@ class RouteReceipts:
             return False
         return _different_choice(row, choice.option, choice.attr)
 
-    def reward_changed(self, frame, fields=None):
+    def reward_changed(self, frame=None, fields=None):
         """Compare the original offer with this frame, including a same-page successor."""
         from agent.production.vision import extract as vision_extract
 
         row = self.pending
-        if not row or row['page'] != 'SELECT_CARD' or frame is None:
+        if not row or row['page'] != 'SELECT_CARD':
             return False
         if not fields or not (fields.get('options') or fields.get('candidates')):
+            if frame is None:
+                return False
             fields, _ = vision_extract.extract('SELECT_CARD', frame.img)
         return _changed_offer(row.get('offer'), _reward_cards(fields or {}))
 
@@ -230,6 +235,9 @@ class RouteReceipts:
             cancel = row.get('cancel') if hit.name == 'ACTION_SELECT' else None
             if cancel is not None and getattr(frame, 'has_dialog', None) is not False:
                 return True
+            if cancel and cancel.get('reselect') and _acknowledged(cancel):
+                self.clear()
+                return False
             if hit.name == 'ACTION_SELECT' and current is None:
                 # A fast classification often has only the page name. A new
                 # day can return directly to this menu, especially after rest.
@@ -383,19 +391,6 @@ def route_handlers(rt, core, trace, resume_panel):
     receipts = getattr(device, 'route_receipts', None)
     guard_pages = set(rt.handlers) - _EXAM - {'home'}
     returned = False
-    rest_prompt = runtime_interrupts.rest_confirm
-
-    def rest_confirm(frame, runtime):
-        # On a fresh invocation Hiro has no last_decision and cancels the
-        # lingering prompt. In the same task it would confirm it again.
-        row = receipts.pending if receipts else None
-        if (row and row.get('option') == 'rest' and frame.has_dialog
-                and '休み確認' in str((frame.dialog or {}).get('title') or '')):
-            return '等待已提交的休息确认关闭'
-        return rest_prompt(frame, runtime)
-
-    if rest_prompt in getattr(rt, 'interrupts', ()):
-        rt.interrupts = tuple(rest_confirm if fn is rest_prompt else fn for fn in rt.interrupts)
 
     def reconsider(runtime, handler, frame, hit, row):
         # A restart may have lost the cancellation's in-memory effect. Keep the
@@ -502,6 +497,11 @@ def route_handlers(rt, core, trace, resume_panel):
                 core.rec.log('exam_retry', exam=label, retry_kind=kind, finals=trace.mode == 'main')
             receipts.clear()
         if receipts and receipts.awaiting(runtime.session, frame, hit):
+            row = receipts.pending
+            if (page == 'SELECT_CARD' and row['page'] == page and _acknowledged(row)
+                    and getattr(core, '_last_pick', None)):
+                # Let the normal reader recognise fading subsets, never resubmit a pending pick.
+                return handler(runtime, frame, hit)
             return loop.STAY
         if page != 'ACTION_SELECT':
             core.reset_no_action_wait()

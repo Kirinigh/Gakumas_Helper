@@ -943,7 +943,7 @@ def test_qualifier_confirmation_is_reserved_before_dispatch_and_uses_maa_receipt
                    failed=True, label='qualify-2')
     rt, core, _, _ = _runtime(tmp_path, 'qualify', pytest.fail, report=dict(route_pending=pending), retry=True)
     def click(self, *_args, **_kw):
-        assert self.RETRY_CONFIRM_TAPS == 1
+        assert self.RETRY_CONFIRM_TAPS == hiro_module('produce.hif').HifCore.RETRY_CONFIRM_TAPS == 3
         assert rt.device.writes[-1]['route_pending']['phase'] == 'retrying'
         rt.device.tap(440, 1120)
         return 'ticket'

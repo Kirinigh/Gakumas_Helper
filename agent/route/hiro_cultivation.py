@@ -1261,10 +1261,6 @@ def _new_runtime(rt, trace, *, mode, difficulty, skin, main_attr, play_exam, fal
     Core.op_failed = {}
     Core.retries_used = {}
     Core.main_attr = main_attr
-    if mode in ('qualify', 'main'):
-        # The confirmation consumes a free attempt or ticket. A lingering
-        # dialog is not permission to submit that confirmation a second time.
-        Core.RETRY_CONFIRM_TAPS = 1
     core = Core(scenario='main' if mode == 'main' else 'qualify', idol=skin)
     if main_attr in ('Vo', 'Da', 'Vi'):
         session.state.produce = {**(session.state.produce or {}), 'main_attr': main_attr}

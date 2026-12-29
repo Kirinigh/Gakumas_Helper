@@ -271,9 +271,10 @@ def _buy(r, item, purchased, confirm_reader=_read_dialog):
     r.snap(before, 'open')
     points = read_p(before, r.ocr)
     baseline = button_sv(before, EXCHANGE_BTN)[1]
+    # 货格来自本页读数。底栏颜色用于等回店，不是点选本格的前提。
     if not (selected(before, center) and orange_lit(before, EXCHANGE_BTN)):
-        if not shelf_shown(before):
-            return r.result(False, '货架未显示', page_after=None)
+        if cancel_visible(before):
+            return r.result(False, '弹窗仍在，未选择货架格', page_after=None)
         r.tap(center)
     picked = r.wait(before, timeout=LIT_TIMEOUT, done=lambda im: selected(im, center) and orange_lit(im, EXCHANGE_BTN, baseline))
     r.snap(picked.img, 'picked')
@@ -330,8 +331,8 @@ def _service(r, name, services, card_id=None, choose_card=None, deck_size=None):
     image = r.shoot()
     if offer.get('used') or find_text(r.ocr(image), ('交換済',), region=SERVICE_USED_REGION[name]):
         return r.result(False, f'「{label}」{SERVICE_USED}')
-    if not shelf_shown(image):
-        return r.result(False, '货架未显示', page_after=None)
+    if cancel_visible(image):
+        return r.result(False, '弹窗仍在，未开启服务', page_after=None)
     r.tap(SERVICE_TAP[name])
     opened, image = r.until(cancel_visible, SERVICE_TIMEOUT)
     r.snap(image, f'{kind}-dialog')
@@ -376,14 +377,11 @@ def _leave(r, *, interval):
         nonlocal next_press
         if r.clock() < next_press or not cancel_visible(image):
             return
-        labels = r.ocr(image)
-        point = find_text(labels, END_CONFIRM_TEXTS, region=(360, 1080, 720, 1240))
-        if point is None and (find_text(labels, ('相談終了確認', 'インターバル終了確認')) or orange_lit(image, CONFIRM_BTN)):
-            point = CONFIRM_TAP
-        if point:
-            r.snap(image, 'end-confirm')
-            r.tap(point)
-            next_press = r.clock() + SKIP_EVERY
+        # 已按「終了」或已识别原结束框，左侧白色按钮就是 Hiro 的弹窗依据。
+        point = find_text(r.ocr(image), END_CONFIRM_TEXTS, region=(360, 1080, 720, 1240))
+        r.snap(image, 'end-confirm')
+        r.tap(point or CONFIRM_TAP)
+        next_press = r.clock() + SKIP_EVERY
 
     for attempt in range(1 if interval else 1 + END_RETAPS):
         if attempt or not in_dialog:
@@ -465,15 +463,16 @@ def _reroll(r, scope, info):
 
     def tick(image):
         nonlocal jewel, confirmed, last
-        if jewel or r.clock() - last < SKIP_EVERY:
+        # 货架已经变化时只等第二次观察，不能把后页的 OK 当成刷新确认。
+        if streak or r.clock() - last < SKIP_EVERY:
             return
         boxes = r.ocr(image)
         if find_text(boxes, JEWEL_WORDS):
             jewel = True
             r.snap(image, 'reroll-jewel')
             _cancel_refresh(r, boxes)
-        elif not confirmed:
-            # 按钮仍在不能证明服务端未扣 P。两段观察共用同一个派发状态。
+        elif not jewel:
+            # 已点过只决定是否延长等待。按 Hiro 跟进当前确认框，不重开刷新或改为接受钻石。
             button = find_text(boxes, REROLL_CONFIRM, region=REROLL_DIALOG_BUTTONS)
             if button or reroll_dialog(boxes):
                 r.snap(image, 'reroll-confirm')

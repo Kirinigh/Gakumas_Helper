@@ -362,6 +362,45 @@ def test_departed_event_cannot_claim_an_abandoned_preview_as_submitted(host):
     assert core.s.verify.call_count == 1
 
 
+@pytest.mark.parametrize('first_selected', [None, 542])
+def test_same_event_rechecks_a_late_selection_before_confirmation(host, monkeypatch, first_selected):
+    core, state = host
+    rows = [dict(index=0, text='前の選択', center=(360, 542)), dict(index=1, text='次の選択', center=(360, 742))]
+    monkeypatch.setattr(hif.ops, 'ocr_boxes', lambda _: [(item['text'],) for item in rows])
+    selected = [first_selected] + ([542] if first_selected else []) + [742]
+    monkeypatch.setattr(core, '_selected_y', Mock(side_effect=selected))
+    action = Action.event_select(1)
+    core.s.verify.side_effect = [ExecutionResult(action, False, page_after='EVENT_CHOICE'),
+                                 ExecutionResult(action, True, page_after='ACTION_SELECT', retries=1)]
+    result = core._act(lambda: core._confirm_preview(rows, 1), action,
+                       page_before='EVENT_CHOICE', taps=[], trust_commit=False)
+    assert result.ok and result.retries == 1
+    assert state.taps == [(360, 742)] * (2 if first_selected else 1)
+    assert [call.kwargs['retries'] for call in core.s.verify.call_args_list] == [0, 1]
+
+
+@pytest.mark.parametrize('pages', [('EVENT_CHOICE', 'ACTION_SELECT'), ('EVENT_CHOICE',) * 3])
+def test_unconfirmed_preview_never_claims_a_later_transition_or_exceeds_budget(host, pages):
+    core, state = host
+    action = Action.event_select(1)
+    core.s.verify.side_effect = [ExecutionResult(action, page != 'EVENT_CHOICE', page_after=page) for page in pages]
+    submit = Mock(return_value=False)
+    result = core._act(submit, action, page_before='EVENT_CHOICE', taps=[], trust_commit=False)
+    assert not result.ok and not state.taps
+    assert submit.call_count == core.s.verify.call_count == len(pages)
+
+
+@pytest.mark.parametrize('left', [False, True])
+def test_missing_button_on_retry_only_checks_the_earlier_submission(host, left):
+    core, _ = host
+    action = Action.event_select(1)
+    core.s.verify.side_effect = [ExecutionResult(action, False, page_after='STUDY'),
+                                 ExecutionResult(action, left, page_after='ACQUIRE' if left else 'STUDY')]
+    submit = Mock(side_effect=[None, ValueError('button gone')])
+    result = core._act(submit, action, page_before='STUDY', taps=[], trust_commit=False)
+    assert result.ok == left and submit.call_count == 2
+
+
 def test_partial_event_does_not_confirm_a_rejected_selection(host, monkeypatch):
     core, state = host
     click = Mock(return_value=False)

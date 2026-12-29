@@ -191,6 +191,9 @@ def resolve_overflow(discard, *, receive_indexes=None, held=None, incoming=None,
             return run.result(False, error)
     if scrolled:
         _, (new, owned) = _scroll(run, swipe, back=True)
+        # 滑回后能看到的行数可能变了。策略未指定槽位时，取当前最下面一瓶。
+        if receive_indexes is None:
+            take = [len(new) - 1]
         if not new or any(i >= len(new) for i in take):
             return run.result(False, '滑回去后没找到新饮料那一行')
     for i in take:
@@ -401,7 +404,8 @@ def _confirm_discard(run, frame, before, slots):
         sent_now = False
         if not find_text(rows, DETAIL_TITLE + CONFIRM_TITLE) and (confirmed or occupied(image, slots) == before - 1):
             return True
-        if not confirmed and (point := _yes(rows)):
+        # 迟到的确认框也会吞下第一次点击。按本帧仍在的按钮跟进，关框后在上面返回。
+        if point := _yes(rows):
             sent_now = find_text(rows, CONFIRM_TITLE) is not None
             run.snap(image, 'discard-confirm')
             run.tap(point)

@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from itertools import pairwise, combinations
 from contextlib import ExitStack
 
 from agent.production.vision import ocr
@@ -52,9 +53,17 @@ def formation_opening_options(formation, plan):
 
 def _memory_columns(frame, expected, context=None):
     """Read the selected memory in attribute order, on the same frame as the confirmation."""
-    from .prestart_memory import read_confirm_memory
+    from .prestart_memory import _CONFIRM_COLUMNS, _number, read_confirm_memory
 
-    rows = [dict(text=row.text, box=row.rect.xywh) for row in frame.texts if hasattr(row.rect, 'xywh')]
+    # Preserve the column reader's own region. A second read of the same
+    # number must not turn a known (possibly wrong) column into a missing one.
+    rows = []
+    for left, right in _CONFIRM_COLUMNS:
+        hits = {(value, row.rect): row.text for row in frame.texts if hasattr(row.rect, 'xywh')
+                and left <= row.rect.center.x < right and 475 <= row.rect.center.y < 510
+                and (value := _number(row.text)) is not None}
+        for value, rect in _physical_readings(hits):
+            rows.append(dict(text=hits[value, rect], box=rect.xywh))
     stats = read_confirm_memory(None, frame.img, rows)
     if context is not None and stats != tuple(map(int, expected)):
         # The rightmost number can lose its last digit in whole-screen OCR (1591 → 159).
@@ -82,29 +91,53 @@ def _unique_start(frame, name):
     return hits[0] if len(hits) == 1 else None
 
 
+def _physical_readings(hits):
+    """Only coalesce identical readings when every box covers every centre."""
+    from agent.live_decision.live_core.choices import covers_point
+
+    groups = {}
+    for value, rect in hits:
+        groups.setdefault(value, []).append(rect)
+    for value, rects in groups.items():
+        if len(rects) > 1 and all(covers_point(r.xywh, peer.center) for r in rects for peer in rects):
+            yield value, rects[0]
+        else:
+            for rect in rects:
+                yield value, rect
+
+
 def _price_on_button(rows):
     """Join only horizontally adjacent fragments on the same AP line, retaining the arrow."""
-    atoms = []
+    hits = []
     for row in rows:
         x, y = row.rect.center
         if not (175 <= x <= 545 and 1035 <= y <= 1190 and .8 <= row.conf <= 1):
             continue
         token = ''.join(unicodedata.normalize('NFKC', row.text).split()).upper()
         if re.fullmatch(r'(?:AP)?[0-9→]+', token):
-            atoms.append((row.rect.x1, row.rect.x2, y, token))
+            hits.append((token, row.rect))
+    # A complete read may overlap two or three fragments. It must neither
+    # split their line nor hide a different price underneath.
+    hits.sort(key=lambda item: item[1].x1)
     prices = []
-    atoms.sort()
-    for i, (left, right, y, text) in enumerate(atoms):
-        for j in range(i, min(i + 3, len(atoms))):
-            if j != i:
-                start, end, cy, fragment = atoms[j]
-                if abs(y - cy) > 8 or not -2 <= start - right <= 18:
-                    break
-                text, right = text + fragment, end
-            match = re.fullmatch(r'(?:AP)?([0-9]{1,3})→([0-9]{1,3})', text)
-            if match and left >= 150 and right <= 570:
-                prices.append(tuple(map(int, match.groups())))
-    return prices
+    for size in (1, 2, 3):
+        for parts in combinations(hits, size):
+            tokens, boxes = zip(*parts)
+            left, right = boxes[0].x1, boxes[-1].x2
+            y = boxes[0].center.y
+            if left < 150 or right > 570 or any(abs(b.center.y - y) > 8 for b in boxes):
+                continue
+            if any(not -2 <= b.x1 - a.x2 <= 18 for a, b in pairwise(boxes)):
+                continue
+            # Never skip a separate digit or arrow between two fragments.
+            if any(a.x2 <= r.x1 and r.x2 <= b.x1 and abs(r.center.y - y) <= 8
+                   for a, b in pairwise(boxes) for _, r in hits):
+                continue
+            match = re.fullmatch(r'(?:AP)?([0-9]{1,3})→([0-9]{1,3})', ''.join(tokens))
+            if match:
+                rect = ocr.Box(left, min(b.y1 for b in boxes), right, max(b.y2 for b in boxes))
+                prices.append((tuple(map(int, match.groups())), rect))
+    return [price for price, _ in _physical_readings(prices)]
 
 
 def _package_price(frame, cost):
@@ -126,8 +159,9 @@ def _matches_memory(frame, memory):
 
     for value, (left, right) in zip(memory, _CONFIRM_COLUMNS, strict=True):
         def read(rows):
-            return [n for row in rows if left <= row.rect.center.x < right and 470 <= row.rect.center.y <= 520
-                    and .8 <= row.conf <= 1 and (n := _number(row.text)) is not None]
+            hits = ((n, row.rect) for row in rows if left <= row.rect.center.x < right
+                    and 470 <= row.rect.center.y <= 520 and .8 <= row.conf <= 1 and (n := _number(row.text)) is not None)
+            return [number for number, _ in _physical_readings(hits)]
 
         values = read(frame.texts)
         if not values:

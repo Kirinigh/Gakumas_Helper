@@ -17,6 +17,9 @@ from agent.production.runtime.frame import Frame
 
 END = shop.END_TAP
 GO = (517, 1155)
+# In the late case the left white pill is present throughout the shop's 5s wait.
+# Hiro tap_end uses the right fallback before the labelled interrupt takes over.
+EARLY_GO = [shop.CONFIRM_TAP] * 5
 
 
 class Interval:
@@ -82,7 +85,7 @@ def test_end_confirmation_survives_handover_from_shop_to_runtime(monkeypatch, la
     visit = Interval(monkeypatch, late=late)
     result = visit.leave()
     assert result.ok and result.page_after == 'HIF_EXAM_BRIEFING'
-    assert visit.taps == [END] + [GO] * (4 if late else 10)
+    assert visit.taps == [END] + (EARLY_GO + [GO] * 4 if late else [GO] * 10)
     assert result.taps == [list(tap) for tap in visit.taps]
     assert all(b > a for a, b in zip(visit.times[1:], visit.times[2:]))
     assert visit.now >= visit.next_at
@@ -97,21 +100,22 @@ def test_lingering_confirmation_keeps_normal_stop_notice(monkeypatch):
     assert visit.rt.interval_exit_wait is None
 
 
-def test_uncertain_late_confirmation_is_not_retried_or_counted(monkeypatch):
+@pytest.mark.parametrize('unknown', [shop.CONFIRM_TAP, GO])
+def test_uncertain_late_confirmation_is_not_retried_or_counted(monkeypatch, unknown):
     visit = Interval(monkeypatch, late=True)
 
     def send(x, y):
         job = visit.tap(x, y)
-        if (x, y) == GO:
+        if (x, y) == unknown:
             raise DeviceError('unknown')
         return job
 
     visit.rt.raw_device.tap = send
     with pytest.raises(DeviceError, match='unknown'):
         visit.leave()
-    assert visit.taps == [END, GO]
+    assert visit.taps == [END] + (EARLY_GO if unknown == GO else []) + [unknown]
     assert not getattr(visit.rt, 'interval_end_count', 0)
-    assert visit.rt.interval_exit_wait is None
+    assert getattr(visit.rt, 'interval_exit_wait', None) is None
 
 
 def test_unobserved_exit_times_out_without_blocking_the_next_visit(monkeypatch):
@@ -124,4 +128,4 @@ def test_unobserved_exit_times_out_without_blocking_the_next_visit(monkeypatch):
     visit.taps.clear()
     visit.next_at, visit.late = visit.now + 12., True
     assert visit.leave().ok
-    assert visit.taps == [END] + [GO] * 4
+    assert visit.taps == [END] + EARLY_GO + [GO] * 4

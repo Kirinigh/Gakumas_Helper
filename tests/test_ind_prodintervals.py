@@ -263,15 +263,34 @@ def test_known_recovery_dialog_falls_back_to_its_button_but_missing_shelf_does_n
 
 
 @pytest.mark.parametrize('returned', [True, False])
-def test_already_open_recovery_requires_shelf_return_not_a_blank_frame(returned):
+def test_existing_recovery_sheet_closing_hands_off_to_the_next_status_read(returned):
     s = Screen()
     s.frame = 'dialog'
     s.images.update(dialog=_frame(), back=_frame(shelf=returned))
     s.labels.update(dialog=[('体力回復確認', 300, 480), ('回復する', 513, 1160)])
     s.next['dialog', (513, 1160)] = 'back'
     action = Action(BUY, dict(service='recover'))
-    assert s.run(action).ok is returned
+    result = s.run(action)
+    assert result.ok and result.page_after == iv.PAGE
+    assert s.elapsed < iv.SETTLE_TIMEOUT
     assert s.taps == [(513, 1160)]
+
+
+@pytest.mark.parametrize('amounts,buttons', [
+    (['+2', '+2', '+2'], [iv.RECOVER_PLUS] * 4),
+    (['+2', '+2', '+4'], [iv.RECOVER_PLUS] * 3),
+    (['+6', '+4'], [iv.RECOVER_PLUS, iv.RECOVER_MINUS]),
+    (['+5', '+4'], [iv.RECOVER_PLUS, iv.RECOVER_MINUS]),
+    (['+3'], [iv.RECOVER_PLUS]),
+    ([''], [iv.RECOVER_PLUS]),
+])
+def test_amount_keeps_up_to_three_visible_corrections_after_initial_presses(amounts, buttons):
+    s = Screen()
+    reads = iter(amounts)
+    run = Obj(tap=s.taps.append, sleep=s.sleep, shoot=lambda: _boxes((next(reads), 350, 770)), ocr=lambda frame: frame)
+    iv._set_amount(run, 2)
+    assert s.taps == buttons
+    assert s.elapsed == pytest.approx(len(buttons) * iv.RECOVER_STEP_WAIT)
 
 
 @pytest.mark.parametrize('case', ['recover', 'stale', 'upgrade', 'selected'])

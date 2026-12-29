@@ -54,6 +54,7 @@ class Stage:
         self.device_error = hiro_module('devices.base').DeviceError
         self.clicks, self.records, self.preflight = [], [], []
         self.tiles, self.ticked, self.desired = {}, set(), OFF.copy()
+        self.checkboxes = {key: ui.tpl(key).slice_rect for key in (NOTE, PT)}
         self.boost_taps = []
         self.words = []
         self.checkout = HiroOpening(costs={'qualify': COST, 'main': COST}, persist=self.persist, refill=False)
@@ -76,7 +77,7 @@ class Stage:
         if name == self.missing:
             return
         template = self.ui.tpl(name)
-        x, y, w, h = template.slice_rect
+        x, y, w, h = self.checkboxes.get(name, template.slice_rect)
         if name in (NORMAL, DIRECT):
             x += self.shift
             y += self.shift
@@ -108,7 +109,7 @@ class Stage:
             self.text('衣装', 80, 710)
             self.text('アイテム', 96, 921)
             for key in (NOTE, PT):
-                x, y, w, h = self.ui.tpl(key).slice_rect
+                x, y, w, h = self.checkboxes[key]
                 self.text('使う', x + w, y + h // 2 - 11, 40)
         if self.show_memory and self.segment == 'main':
             for n, value in enumerate(self.memory):
@@ -125,7 +126,7 @@ class Stage:
 
     def tap(self, x, y):
         for key in (NOTE, PT):
-            left, top, w, h = self.ui.tpl(key).slice_rect
+            left, top, w, h = self.checkboxes[key]
             if (left + w // 2, top + h // 2) == (x, y):
                 assert not self.records and not self.clicks
                 self.boost_taps.append(key)
@@ -339,6 +340,18 @@ def test_missing_sdk_job_never_confirms_a_paid_start(stage, job):
 @pytest.mark.parametrize('parts, valid', [
     ([('１００', 295, 1100, 42), ('→', 343, 1102, 18), ('８０', 368, 1102, 31)], True),
     ([('AP １００→', 278, 1102, 77), ('８０', 358, 1101, 35)], True),
+    ([('100→80', 295, 1102, 124), ('１００ → ８０', 297, 1101, 124)], True),
+    ([('100→80', 295, 1102, 124), ('ＡＰ１００→８０', 275, 1102, 144)], True),
+    ([('100→80', 295, 1102, 124), ('100→', 297, 1102, 73), ('80', 371, 1102, 41)], True),
+    ([('AP100→', 273, 1102, 85), ('100→80', 295, 1102, 124), ('80', 359, 1102, 54)], True),
+    ([('AP75→', 273, 1102, 85), ('100→80', 295, 1102, 124), ('55', 359, 1102, 54)], False),
+    ([('100→80', 295, 1102, 124), ('100→', 297, 1140, 73), ('80', 371, 1140, 41)], False),
+    ([('100', 295, 1100, 42), ('→', 350, 1102, 18), ('→', 355, 1101, 18), ('80', 389, 1102, 32)], True),
+    ([('100', 295, 1100, 42), ('→', 339, 1100, 7), ('→', 347, 1100, 7), ('80', 355, 1102, 32)], False),
+    ([('100', 295, 1100, 42), ('→', 343, 1102, 18), ('→', 345, 1101, 18), ('80', 368, 1102, 31)], True),
+    ([('100→80', 295, 1102, 124), ('100→80', 297, 1140, 124)], False),
+    ([('100→80', 295, 1102, 124), ('75→55', 297, 1101, 124)], False),
+    ([('100→80', 295, 1102, 124), ('100→80', 296, 1110, 124), ('100→80', 297, 1118, 124)], False),
     ([('100→80', 310, 1102, 90, .21)], False),
     ([('100→80', 10, 1102, 90)], False),
     ([('100→', 260, 1101, 62), ('80', 334, 1175, 50)], False),
@@ -350,11 +363,27 @@ def test_ocr_fragments_require_one_exact_price_line(stage, parts, valid):
     stage.extra = parts
     if valid:
         stage.launch()
+        assert len(stage.clicks) == 1 and len(stage.records) == 2
         assert stage.records[-1]['qualify']['quoted_ap'] == {'before': 100, 'after': 80, 'cost': 20}
     else:
         with pytest.raises(stage.blocked):
             stage.launch()
         assert stage.records == stage.clicks == []
+
+
+@pytest.mark.parametrize('stage', ['main', 'direct'], indirect=True)
+@pytest.mark.parametrize('case', ['overlap', 'separate', 'conflict', 'wrong_column'])
+def test_memory_columns_distinguish_duplicate_reads_from_different_values(stage, case):
+    stage.extra = [('1771' if case == 'conflict' else MEMORY[0],
+                    480 if case == 'wrong_column' else 367, 506 if case == 'separate' else 485, 75)]
+    if case == 'overlap':
+        stage.launch()
+        assert len(stage.clicks) == 1 and len(stage.records) == 2
+        assert stage.records[-1]['main']['job_id'] == 47
+    else:
+        with pytest.raises(stage.blocked):
+            stage.launch()
+        assert stage.clicks == stage.records == []
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
@@ -454,6 +483,37 @@ def test_plain_next_cannot_land_on_a_visible_ap_button(stage, monkeypatch):
     assert not stage.records and not stage.clicks and not stage.rt.device._tap_checks
 
 
+@pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
+def test_start_follows_the_visible_skip_prompt_without_confirming_a_later_dialog(stage, monkeypatch):
+    find, dispatch = stage.opening.nav.find, stage.tap
+    radio, confirm = (215, 815), (360, 933)
+    prompt = []
+
+    def locate(frame, name, **kwargs):
+        if stage.paid is not None:
+            if name == 'Produce.RadioTextSkipCommu':
+                return NS(rect=NS(center=radio)) if len(prompt) < 4 else None
+            if name == 'Common.ButtonConfirmNoIcon':
+                return NS(rect=NS(center=confirm))
+        return find(frame, name, **kwargs)
+
+    def send(x, y):
+        if (x, y) not in (radio, confirm):
+            return dispatch(x, y)
+        assert stage.records[-1][stage.segment]['sdk_success'] is True
+        prompt.append(((x, y), stage.sequence))
+        return 47 + len(prompt)
+
+    monkeypatch.setattr(stage.opening.nav, 'find', locate)
+    monkeypatch.setattr(stage, 'tap', send)
+    stage.launch()
+    # The first confirmation did not close the prompt. The next dialog has only 決定.
+    assert [point for point, _ in prompt] == [radio, confirm, radio, confirm]
+    assert prompt[0][1] == prompt[1][1] < prompt[2][1] == prompt[3][1]
+    assert len(stage.clicks) == 1 and len(stage.records) == 2
+    assert stage.records[-1][stage.segment]['job_id'] == 47
+
+
 @pytest.mark.parametrize('stage', ['main', 'direct'], indirect=True)
 def test_verify_actual_finals_idol_after_slow_preflight_before_receipt(stage):
     frames = []
@@ -496,11 +556,11 @@ def test_direct_finals_preserves_native_assist_confirmation_after_one_charge(sta
     assert len(stage.records) == 2 and stage.records[-1]['main']['job_id'] == 47
 
 
-def _add_checkbox(stage, monkeypatch, kind, left, top):
-    # A stronger replica of the false hit on the right edge of 編成詳細.
-    # Never import a user's screenshot into the test suite.
+def _add_checkbox(stage, monkeypatch, kind, left, top, *, width=None):
+    # Use a whole template or just its left edge, never a user's screenshot.
     original = stage.screenshot
     tile = cv2.imdecode(np.fromfile(stage.ui.PACK / stage.ui.tpl(kind).file, np.uint8), cv2.IMREAD_COLOR)
+    tile = tile[:, :width]
 
     def screenshot():
         image = original()
@@ -509,6 +569,64 @@ def _add_checkbox(stage, monkeypatch, kind, left, top):
         return image
 
     monkeypatch.setattr(stage, 'screenshot', screenshot)
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
+@pytest.mark.parametrize('kind', [NOTE, PT])
+@pytest.mark.parametrize('toggle', ['off', 'enable', 'disable'])
+def test_weak_off_row_patch_cannot_mask_the_labelled_pair(stage, monkeypatch, kind, toggle):
+    # A weak grey patch near (630, 1024) in qualifying is a real control in finals.
+    if stage.segment == 'qualify':
+        stage.checkboxes = {NOTE: (519, 968, 27, 26), PT: (607, 967, 27, 26)}
+        noise_y = 1024
+    else:
+        stage.checkboxes = {NOTE: (531, 1009, 27, 26), PT: (619, 1009, 27, 26)}
+        noise_y = 973
+    x, _, _, h = stage.checkboxes[kind]
+    _add_checkbox(stage, monkeypatch, kind, x + 10, noise_y - h // 2, width=8)
+    _add_checkbox(stage, monkeypatch, PT, 664, 1080)
+    if toggle == 'disable':
+        stage.ticked.add(kind)
+    stage.desired['note_boost' if kind == NOTE else 'pt_boost'] = toggle == 'enable'
+    hits = stage.ui.tpl(kind).find_all(stage.screenshot(), threshold=.60)
+    assert any(m.rect.center.y == noise_y and .60 <= m.score < .80 for m in hits)
+    stage.launch()
+    assert stage.boost_taps == ([] if toggle == 'off' else [kind])
+    assert len(stage.clicks) == 1 and len(stage.records) == 2
+    assert stage.records[-1][stage.segment]['job_id'] == 47
+
+
+@pytest.mark.parametrize('stage', ['qualify', 'main'], indirect=True)
+@pytest.mark.parametrize('case', ['other_use', 'same_row', 'straddle', 'missing', 'misaligned'])
+def test_weak_hit_never_replaces_a_missing_or_conflicting_control(stage, monkeypatch, case):
+    x, y = dict(same_row=(650, 1014), straddle=(617, 1047)).get(case, (617, 960))
+    _add_checkbox(stage, monkeypatch, PT, x, y, width=8)
+    if case == 'other_use':
+        stage.extra = [('使う', 648, y + 2, 40)]
+    elif case in ('missing', 'misaligned'):
+        stage.missing = PT
+        if case == 'misaligned':
+            _add_checkbox(stage, monkeypatch, PT, 617, 1011)
+    stage.desired['note_boost'] = True
+    assert any(.60 <= m.score < .80 for m in stage.ui.tpl(PT).find_all(stage.screenshot(), threshold=.60))
+    with pytest.raises(stage.blocked):
+        stage.launch()
+    assert not stage.boost_taps and not stage.clicks and not stage.records
+
+
+@pytest.mark.parametrize('stage', ['direct'], indirect=True)
+@pytest.mark.parametrize('labels', [False, True])
+def test_direct_finals_only_resolves_weak_noise_with_both_use_labels(stage, monkeypatch, labels):
+    _add_checkbox(stage, monkeypatch, PT, 617, 960, width=8)
+    stage.extra = [('使う', 546, 1015, 40)]
+    if labels:
+        stage.extra.append(('使う', 634, 1015, 40))
+        stage.launch()
+        assert len(stage.clicks) == 1 and not stage.boost_taps
+    else:
+        with pytest.raises(stage.blocked):
+            stage.launch()
+        assert not stage.boost_taps and not stage.clicks and not stage.records
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)

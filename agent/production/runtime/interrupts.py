@@ -46,15 +46,16 @@ def _recently(rt, key, gap=TAP_GAP_S):
     return bool(last and last[0] == key and _now(rt) - last[1] < gap)
 
 
-def _send(rt, key, point, message, *, gap=TAP_GAP_S, after=None, cancel_option=None):
+def _send(rt, key, point, message, *, gap=TAP_GAP_S, after=None, cancel_option=None, reselect=()):
     """同一个框淡出期间不连点。记录在派发成功后更新，供轮间等外部回执使用。"""
     if _recently(rt, key, gap):
         return f'{message}，刚点过，等框关'
     if point is None:
         return None
-    receipts = getattr(getattr(rt, 'raw_device', None), 'route_receipts', None) if cancel_option else None
-    if receipts and receipts.pending and receipts.pending.get('page') == 'ACTION_SELECT':
-        if not receipts.cancel_action(rt, cancel_option, point):
+    receipts = getattr(getattr(rt, 'raw_device', None), 'route_receipts', None) if cancel_option or reselect else None
+    row = receipts.pending if receipts else None
+    if row and row.get('page') == 'ACTION_SELECT' and (cancel_option or row.get('option') in reselect):
+        if not receipts.cancel_action(rt, cancel_option or row['option'], point, reselect=bool(reselect)):
             return '等待已提交的行动取消确认关闭'
     else:
         rt.device.tap(*point)
@@ -507,7 +508,8 @@ def rest_confirm(frame, rt):
     if '休み確認' in _title(frame):
         rest = _choice(rt).get('option') == 'rest'
         word, backup = ('休む', REST_CONFIRM_REST) if rest else ('キャンセル', REST_CONFIRM_CANCEL)
-        return _send(rt, 'rest_confirm', _exact_button(frame, word, backup), f'休み確認，点「{word}」')
+        return _send(rt, 'rest_confirm', _exact_button(frame, word, backup), f'休み確認，点「{word}」',
+                     reselect=() if rest else ('rest',))
 
 
 def decision_confirm(frame, rt):
@@ -525,7 +527,8 @@ def decision_confirm(frame, rt):
         go = _choice(rt).get('option') in ('training', 'class')
         pos = _exact_button(frame, '開始する', LESSON_CONFIRM_START) if go else _cancel(frame, LESSON_CONFIRM_CANCEL, bottom=True)
         action = '開始する' if go else 'キャンセル'
-        return _send(rt, 'decision_confirm', pos, f'レッスン開始確認，点「{action}」')
+        return _send(rt, 'decision_confirm', pos, f'レッスン開始確認，点「{action}」',
+                     reselect=() if go else ('training', 'class'))
 
 
 def _mark_param_capped(rt, attr):

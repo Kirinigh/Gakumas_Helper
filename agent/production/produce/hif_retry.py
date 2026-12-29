@@ -199,17 +199,27 @@ class RetryPages:
             self.s.note(f'{label} 点再挑戦后出现通信エラー：这次不算再挑戦')
         return True
 
-    def _confirm_retry(self, label, point, kind):
+    def _confirm_retry(self, label, point, kind, receipt):
         from . import hif
+        from ..loop.errors import ResumeBlocked
 
         def send():
             return hif.ops.dispatch(hif.device.click, point)
 
         receipts = getattr(self, 'route_receipts', None)
+        if receipt is not None:
+            # 仅本次确认循环可跟进仍在显示的按钮，续档不从旧报告取得补按权。
+            if receipts.pending is not receipt:
+                raise ResumeBlocked('再挑戦确认已经交回，不能继续本次点击')
+            before = receipts.device.last_dispatch
+            send()
+            receipts.accept(receipt, before, point)
+            return receipt
         if receipts and (self.s.trace.mode == 'main' or self.s.trace.mode == 'qualify' and receipts.pending):
             page = 'HIF_FINALS_RANKING' if self.s.trace.mode == 'main' else 'HIF_EXAM_RESULT'
-            return receipts.submit(self.s, page, send, point=point, retry=(label, kind))
-        return send()
+            receipts.submit(self.s, page, send, point=point, retry=(label, kind))
+            return receipts.pending
+        send()
 
     def _click_retry(self, label, btn, texts, *, free_only=False, require_cost=False):
         from . import hif
@@ -223,6 +233,7 @@ class RetryPages:
         quote = _Quote()
         hif.ops.dispatch(hif.device.click, btn.rect.center)
         deadline = hif.time.monotonic() + self.RETRY_CONFIRM_WAIT
+        receipt = None
         submitted, last = 0, float('-inf')
         while hif.time.monotonic() < deadline:
             hif.sleep(.8)
@@ -237,11 +248,20 @@ class RetryPages:
             if submitted >= self.RETRY_CONFIRM_TAPS:
                 # 已提交的确认只等关闭，不让后继页面的免费提示替换本次报价。
                 continue
-            if any(contains(words, name) for name in self.RETRY_JEWEL):
+            jewel = any(contains(words, name) for name in self.RETRY_JEWEL)
+            if receipt is not None:
+                # 弹窗淡出时可能只剩按钮。沿用首次报价，明确换价或余额已变时只核实原操作。
+                current = _Quote()
+                current.update(boxes, words)
+                if (jewel or current.kind and current.kind != quote.kind
+                        or current.tickets and quote.tickets and current.tickets != quote.tickets):
+                    break
+            elif jewel:
                 _cancel(boxes)
                 self.s.note(f'{label} 再挑戦要消耗ジュエル，已取消')
                 return None
-            quote.update(boxes, words)
+            else:
+                quote.update(boxes, words)
             if free_only and quote.kind == 'ticket':
                 _cancel(boxes)
                 self.s.note(f'{label} 再挑戦要用再挑戦チケット，已取消（只用免费次数）')
@@ -252,7 +272,7 @@ class RetryPages:
                 continue
             if hif.time.monotonic() - last < 1.5:
                 continue
-            self._confirm_retry(label, confirm.rect.center, quote.kind)
+            receipt = self._confirm_retry(label, confirm.rect.center, quote.kind, receipt)
             submitted += 1
             last = hif.time.monotonic()
         if not submitted:

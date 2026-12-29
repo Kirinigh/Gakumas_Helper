@@ -160,38 +160,46 @@ def _read_start_items(frame, segment, *, setting=False):
         start = None
     if start is None:
         raise ValueError(explain)
-    centers = []
+    weak = []
     result = {}
     for name in _BOOSTS:
-        # The bundled search regions overlap the bottom action bar. In
-        # particular the 編成詳細 button can resemble the Pt checkbox.
-        # Exclude only hits wholly in the footer before testing uniqueness.
-        # Keep any hit straddling the boundary so that it still blocks.
-        matches = [m for m in ui.tpl(name).find_all(frame.img, threshold=.60)
-                   if m.rect.y1 < start.rect.y1]
+        matches = []
+        for box in ui.tpl(name).find_all(frame.img, threshold=.60):
+            rect = box.rect
+            if rect.y1 >= start.rect.y1:
+                continue  # 編成詳細 can match the Pt checkbox.
+            if rect.y2 >= start.rect.y1:
+                raise ValueError(explain)
+            checked = ui.checkbox_checked(frame.img, box)
+            if type(checked) is not bool:
+                raise ValueError(explain)
+            if not checked:
+                # A partially obscured tick is neither an empty box nor background.
+                roi = frame.img[rect.y1:rect.y2, rect.x1:rect.x2]
+                hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+                orange = cv2.inRange(hsv, (10, 50, 50), (25, 255, 255))
+                if orange.mean() / 255 > .15 or hsv[..., 1].mean() > 45:
+                    raise ValueError(explain)
+                if box.score < .80:
+                    weak.append(box)
+                    continue
+            matches.append((box, checked))
         if len(matches) != 1:
             label = '笔记' if name.endswith('NoteBoost') else '支援强化 Pt'
             issue = '有多个候选' if matches else '未识别到'
             raise ValueError(f'HIF 开局：{label}勾选框{issue}，已在提交 AP 前停止。')
-        box = matches[0]
-        rect = box.rect
-        if rect.y2 >= start.rect.y1:
-            raise ValueError(explain)
-        centers.append(tuple(rect.center))
-        checked = ui.checkbox_checked(frame.img, box)
-        if checked is False:
-            # Hiro also returns False for partially obscured ticks. Require a clear empty box.
-            roi = frame.img[rect.y1:rect.y2, rect.x1:rect.x2]
-            hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-            orange = cv2.inRange(hsv, (10, 50, 50), (25, 255, 255))
-            if box.score < .80 or orange.mean() / 255 > .15 or hsv[..., 1].mean() > 45:
-                raise ValueError(explain)
-        if type(checked) is not bool:
-            raise ValueError(explain)
-        result[name] = (box, checked)
-    (left, y1), (right, y2) = centers
+        result[name] = matches[0]
+    (left, y1), (right, y2) = (box.rect.center for box, _ in result.values())
     if abs(right - left - 88) > 6 or abs(y1 - y2) > 4:
         raise ValueError(explain)
+    if weak:
+        # A bright patch below the qualifier row can occupy the finals checkbox position.
+        # Only discard weak grey hits outside the uniquely labelled pair and any other use row.
+        if not all(opening._on_use_row(frame, box) for box, _ in result.values()):
+            raise ValueError(explain)
+        if any(opening._on_use_row(frame, box) or any(abs(box.rect.center.y - y) <= 4 for y in (y1, y2))
+               for box in weak):
+            raise ValueError(explain)
     return result
 
 

@@ -422,10 +422,6 @@ def confirm_change_dialog(img, run=None):
     return True
 
 
-class _SelectionConflict(Exception):
-    """授业的详情与卡格不能同时成立。"""
-
-
 @dataclass
 class _Exchange:
     run: ops.Run
@@ -434,6 +430,7 @@ class _Exchange:
     cards: list
     card_id: str | None
     level: int | None
+    conflict: bool = False
 
     @property
     def key(self):
@@ -441,7 +438,9 @@ class _Exchange:
 
     def cancel(self, *, missing=False, count=False, snap=False):
         global LAST_MISSING
-        if self.card_id:
+        if self.conflict:
+            log.warning('授业换卡详情与卡格冲突，取消本次选择')
+        elif self.card_id:
             if count:
                 _STAGE2_CANCELS[self.key] = _STAGE2_CANCELS.get(self.key, 0) + 1
             if missing:
@@ -491,12 +490,13 @@ class _Exchange:
         if initial:
             options['expect'] = cell['card_id'] if cell.get('guessed') else None
         read = deck.read_card_dialog(device.screenshot(), self.layout['area'], **options)
+        selected = read.get('selected_card') or {}
         if read.get('agree') is False:
-            if not self.layout['event']:
-                raise _SelectionConflict
-            selected = read.get('detail') or {'card_id': '?'}
-        else:
-            selected = read.get('selected_card') or {}
+            if self.layout['event']:
+                selected = read.get('detail') or {'card_id': '?'}
+            else:
+                self.conflict = True
+                selected = {}
         if initial:
             self.run.snap(device.screenshot(), 'stage2-picked')
         return selected, read
@@ -560,21 +560,25 @@ class _Exchange:
             return self.cancel(missing=missing, count=True, snap=True)
         selected, read = self.inspect(cell, initial=True)
         cid, level = cell['card_id'], cell.get('upgrade')
-        if cell.get('guessed') and selected.get('card_id') != cid:
-            return self.cancel(missing=True)
 
         def matches(observed):
             return observed.get('card_id') == cid and _level_matches(observed, level)
 
+        # 授业卡图认反时，详情可指出点错了哪张，沿用同屏候选补看。
+        # 冲突本身不能证明选中或缺牌，只有新预览核实目标才可提交。
+        preview = selected or read.get('detail') or {}
+        if not cell.get('guessed') and preview.get('card_id') and not matches(preview):
+            for alternative in self.alternatives(cell, read, preview):
+                observed, _ = self.inspect(alternative)
+                if matches(observed):
+                    selected = observed
+                    break
+        if self.conflict and not matches(selected):
+            return self.cancel()
+        if cell.get('guessed') and selected.get('card_id') != cid:
+            return self.cancel(missing=True)
         if selected.get('card_id') and not matches(selected):
-            if not cell.get('guessed'):
-                for alternative in self.alternatives(cell, read, selected):
-                    observed, _ = self.inspect(alternative)
-                    if matches(observed):
-                        selected = observed
-                        break
-            if not matches(selected):
-                return self.cancel(missing=selected.get('card_id') != cid, count=True)
+            return self.cancel(missing=selected.get('card_id') != cid, count=True)
         if not self.commit():
             return False
         # 只有授业的选中详情可补强卡格等级。外出共用删除页的详情栏，
@@ -609,11 +613,7 @@ def change_stage2(self, index=0, card_id=None, cancel=False, remove_index=None, 
     exchange = _Exchange(run, frame, layout, cards, card_id, remove_upgrade)
     if cancel:
         return exchange.cancel(snap=True)
-    try:
-        return exchange.execute(index, remove_index)
-    except _SelectionConflict:
-        log.warning('授业换卡详情与卡格冲突，取消本次选择')
-        return exchange.cancel()
+    return exchange.execute(index, remove_index)
 
 
 SKIP_CONFIRM_WAIT = 3.

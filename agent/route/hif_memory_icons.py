@@ -10,6 +10,8 @@ import math
 import cv2
 import numpy as np
 
+from .hif_memory_art import for_gallery
+
 _RADIUS = 4  # 720 x 1280 client pixels. Stay on the same 87 px skill tile.
 _OFFSETS = sorted(((x, y) for y in range(-_RADIUS, _RADIUS + 1)
                    for x in range(-_RADIUS, _RADIUS + 1)), key=lambda pos: pos[0]**2 + pos[1]**2)
@@ -91,18 +93,106 @@ def _gallery(icons):
     return gallery
 
 
-def detail_pattern(icons, crop, read, overview_asset):
-    """Recheck the fixed, unbadged detail crop independently of the overview position."""
-    if (read.get('known') is not False or read.get('method') != 'render'
-            or not overview_asset or read.get('asset') != overview_asset
+def detail_known(icons, crop, read):
+    """A missing true family can create a spurious lead on the detail page too."""
+    if not read.get('known'):
+        return False
+    if read.get('method') != 'render':
+        return True
+    index = for_gallery(_gallery(icons))
+    if index is None:
+        return True
+    pixels = icons._lab(crop, icons.ICON)
+    return index.agrees(iter([pixels]), read['card'], icons.THRESHOLDS['render'][0])
+
+
+def detail_pattern(icons, crop, read, overview_asset, overview_tile=None):
+    """The caller already verified the exact printed name and absence of a badge."""
+    if (read.get('known') is not False or read.get('method') != 'render' or not read.get('asset')
             or crop.shape != (148, 148, 3) or crop.dtype != np.uint8
             or cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).std() < icons.MIN_STD):
         return False
     gallery = _gallery(icons)
     if gallery is None:
         return False
-    sample = icons._lab(crop, icons.ICON)[gallery[3]]
-    return _pattern_match(sample[None], gallery, read) is not None
+    pixels = icons._lab(crop, icons.ICON)
+    index = for_gallery(gallery)
+    card = read.get('card')
+    variant = index.variant(pixels, card) if index is not None else None
+    small = observed = None
+    if index is not None and overview_tile is not None:
+        if overview_tile.shape != (87, 87, 3) or overview_tile.dtype != np.uint8:
+            return False
+        small = icons._lab(overview_tile, icons.ICON)
+        observed = index.variant(small, card)
+    same = (read['asset'] == overview_asset and variant in (None, overview_asset)
+            and observed in (None, overview_asset))
+    if same and _pattern_match(pixels[None, gallery[3]], gallery, read) is not None:
+        return True
+    if index is None:
+        return False
+    hit = index.identify(pixels[None])
+    if not hit or hit.card != card:
+        return False
+    if same and hit.asset == overview_asset:
+        return True
+    # Some costumes differ only outside the central strokes. Compare both
+    # full galleries and both palette votes without relying on a nearest name.
+    if not variant or hit.asset not in (None, variant) or observed != variant:
+        return False
+    other = index.identify(small[None])
+    return bool(other and other.card == card and other.asset in (None, variant))
+
+
+def observe(image, raw, icons):
+    """Read one slot without changing the shared gallery reader or its thresholds."""
+    row = raw
+    if not raw.get('known') and not raw.get('empty') and not raw.get('plan_mismatch'):
+        row = realign(image, raw, icons) or raw
+    if (row.get('empty') or row.get('plan_mismatch') or not row.get('card') or not row.get('asset')
+            or row.get('method') != 'render' or type(row.get('slot')) is not int or row['slot'] not in range(4)
+            or not isinstance(image, np.ndarray) or image.shape != (1280, 720, 3) or image.dtype != np.uint8):
+        return row
+    try:
+        left, top, right, bottom = icons.STEP3_ICONS[row['slot']]
+        if ((right-left, bottom-top) != (87, 87) or left < _RADIUS or top < _RADIUS
+                or right+_RADIUS > 720 or bottom+_RADIUS > 1280):
+            return row
+        if icons._plan_mismatch(image, (left, top, right, bottom)):
+            return dict(row, plan_mismatch=True, known=False)
+        index = for_gallery(_gallery(icons))
+        if index is None:
+            return row
+        limit, margin = icons.THRESHOLDS['render']
+
+        def tile(dx, dy):
+            return image[top+dy:bottom+dy, left+dx:right+dx]
+
+        def views():
+            if row.get('realigned'):
+                yield icons._lab(tile(row['dx'], row['dy']), icons.ICON)
+            for dx, dy in _OFFSETS:
+                yield icons._lab(tile(dx, dy), icons.ICON)
+
+        if row.get('known'):
+            return row if index.agrees(views(), row['card'], limit) else dict(row, known=False)
+        samples = np.stack(list(views()))
+        match = index.identify(samples)
+        if match is None or (row['card'] != match.card and row['margin'] >= margin):
+            return row
+        dx, dy = _OFFSETS[match.position]
+        if icons._plan_mismatch(image, (left+dx, top+dy, right+dx, bottom+dy)):
+            return dict(row, plan_mismatch=True, known=False)
+        crop = tile(dx, dy)
+        if icons._contrast(crop) < icons.EMPTY_STD:
+            return row
+        fresh = icons.read_icon(crop)
+        if fresh.get('method') != 'render' or fresh.get('card') != match.card:
+            return row
+        name = match.asset if match.asset == fresh.get('asset') else None
+        return dict(fresh, asset=name, known=True, slot=row['slot'], realigned=True, dx=dx, dy=dy)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OSError, cv2.error):
+        return row
 
 
 def realign(image, row, icons):

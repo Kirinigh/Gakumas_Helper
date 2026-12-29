@@ -484,6 +484,27 @@ def test_selected_event_relocates_same_option_if_first_double_press_did_not_leav
         assert result['ok'] and result['retries'] == 1
 
 
+def test_initial_choice_waits_for_selection_in_one_decision_and_one_receipt(run):
+    options = _event_fields(['授業のあと', '好きな一曲'])
+    with run() as (day, patch):
+        patch.setattr(hiro_module('vision.classify'), 'option_regions',
+                      lambda _: [Obj(center=(240, 780)), Obj(center=(240, 900))])
+        patch.setattr(day.core, '_preview_event_effects', lambda _: 0)
+        patch.setattr(day.hif.ops, 'ocr_boxes', lambda _: [(row['text'],) for row in options['choices']])
+        selected = iter([780, 780, 900])
+        patch.setattr(day.core, '_selected_y', lambda _: next(selected))
+        day.actions['EVENT_CHOICE'] = day.contracts.Action.event_select(1)
+        day.s.classify = lambda: ('EVENT_CHOICE' if len(day.inputs.taps) < 2 else 'ACQUIRE', 'produce')
+        assert day.observe('INITIAL_CHOICE', options) == 'done'
+        assert day.decisions == ['EVENT_CHOICE'] and day.inputs.taps == [(240, 900)] * 2
+        assert day.inputs.route_receipts.pending['job_id'] == 2
+        assert day.recorded('EVENT_CHOICE')[-1]['execution']['ok']
+        report = day.inputs.writes[-1]
+    with run(report=report) as (day, _):
+        assert day.observe('INITIAL_CHOICE', options) == 'stay'
+        assert not day.inputs.taps and not day.decisions
+
+
 @pytest.mark.parametrize('page', ['STUDY', 'OUTING', 'INITIAL_CHOICE'])
 def test_event_enters_handler_rechecks_options_and_returns_before_next_choice(run, page):
     scene = 'EVENT_CHOICE' if page == 'INITIAL_CHOICE' else page
@@ -580,7 +601,7 @@ def test_nia_sales_place_expansion_start_and_two_distinct_topics_from_one_day(ru
         assert day.inputs.taps == [(240, 900)]
 
 
-def test_rest_polls_visible_confirmation_only_within_the_original_action(run):
+def test_rest_finishes_visible_confirmation_but_reentry_cancels_without_replaying_rest(run):
     with run() as (day, patch):
         _rest(day, patch, lingering=True)
         assert day.observe('ACTION_SELECT', _menu(1), after='TRANSITION') == 'done'
@@ -593,7 +614,33 @@ def test_rest_polls_visible_confirmation_only_within_the_original_action(run):
         patch.setattr(pages, 'read_dialog', lambda _: dict(kind='other', title='休み確認'))
         day.show('DIALOG', {})
         day.rt.tick()
-        assert not day.inputs.taps  # The interrupt layer must not press Cancel either.
+        assert day.inputs.taps == [(236, 1161)] and not day.decisions
+        assert day.inputs.route_receipts.pending['cancel']['job_id'] == 1
+        patch.setattr(pages, 'dialog_header', lambda _: None)
+        patch.setattr(hiro_module('vision.action_buttons'), 'available_actions', lambda _: [])
+        day.actions['ACTION_SELECT'] = day.contracts.Action.produce_next('shop')
+        assert day.observe('ACTION_SELECT', _menu(1, 'consult')) == 'done'
+        assert day.inputs.taps == [(236, 1161)] + [(150, 900)] * 3
+        assert day.inputs.route_receipts.pending['option'] == 'shop'
+
+
+def test_still_visible_rest_prompt_uses_last_decision_and_current_button(run):
+    with run() as (day, patch):
+        _rest(day, patch)
+        assert day.observe('ACTION_SELECT', _menu(1), after='TRANSITION') == 'done'
+        pages = hiro_module('vision.pages')
+        ocr = hiro_module('vision.ocr')
+        patch.setattr(pages, 'dialog_header', lambda _: (90, 110))
+        patch.setattr(pages, 'read_dialog', lambda _: dict(kind='other', title='休み確認'))
+        patch.setattr(hiro_module('runtime.frame'), 'screen_texts',
+                      lambda _: [ocr.Text('休む', ocr.Box(500, 1090, 540, 1130))])
+        day.rt.tick()
+        day.rt.tick()
+        assert day.inputs.taps == [(150, 900), (510, 1150), (520, 1110)]
+        day.sleep(1.5)
+        day.rt.tick()
+        assert day.inputs.taps[2:] == [(520, 1110)] * 2
+        assert day.decisions == ['ACTION_SELECT']
 
 
 def test_fresh_reward_continues_after_a_recovered_identical_offer(run):
@@ -673,6 +720,76 @@ def test_real_overflow_handler_unchecks_existing_before_taking_new_and_records_o
         event, = [e for e in day.s.state.ledger if e.kind == 'DRINK_DISCARD']
         assert event.args['index'] == 1
         assert day.recorded('PDRINK_MAX')[0]['execution']['ok']
+
+
+@pytest.mark.parametrize('mode', ['qualify', 'main', 'hajime', 'nia'])
+@pytest.mark.parametrize('ids', [(OLD, NEW, THIRD), (OLD, None, THIRD), (NEW,)])
+def test_recent_reward_subset_dismisses_animation_without_another_decision(run, mode, ids):
+    with run(mode) as (day, patch):
+        offer = _offers(day, patch)
+        assert day.observe('SELECT_CARD', offer) == 'done'
+        receipt = day.inputs.route_receipts.pending
+        original = day.inputs.taps.copy()
+        assert day.observe('SELECT_CARD', _offers(day, patch, selected=0, ids=ids)) == 'done'
+        assert day.inputs.taps == original + [day.core.RESIDUAL_TAP]
+        assert day.inputs.route_receipts.pending is receipt and receipt['job_id'] == 2
+        assert day.decisions == ['SELECT_CARD']
+        assert [e.kind for e in day.s.state.ledger].count('CARD_ACQUIRE') == 1
+        distinct = _offers(day, patch, ids=(OLD, 'p_card-03-act-2_067', THIRD))
+        assert day.observe('SELECT_CARD', distinct) == 'done'
+        assert day.inputs.taps[-2:] == original
+        assert [e.kind for e in day.s.state.ledger].count('CARD_ACQUIRE') == 2
+
+
+@pytest.mark.parametrize('expired', [True, False])
+def test_unknown_or_expired_pending_offer_is_not_a_new_choice_or_animation(run, expired):
+    with run('nia') as (day, patch):
+        assert day.observe('SELECT_CARD', _offers(day, patch)) == 'done'
+        if expired:
+            day.sleep(day.core.RESIDUAL_PICK_S)
+        ids = (OLD, NEW, THIRD) if expired else (None, None, None)
+        assert day.observe('SELECT_CARD', _offers(day, patch, ids=ids)) == 'stay'
+        assert day.inputs.taps == [(310, 935), day.hif.ops.RECEIVE_TAP]
+        assert day.decisions == ['SELECT_CARD']
+
+
+def test_reward_reader_can_resolve_a_new_offer_after_a_partial_classifier_hit(run):
+    with run('qualify') as (day, patch):
+        assert day.observe('SELECT_CARD', _offers(day, patch)) == 'done'
+        partial = _offers(day, patch, ids=(OLD, None, THIRD))
+        next_card = 'p_card-03-act-2_067'
+        _offers(day, patch, ids=(OLD, next_card, THIRD))
+        assert day.observe('SELECT_CARD', partial) == 'done'
+        assert day.inputs.taps == [(310, 935), day.hif.ops.RECEIVE_TAP] * 2
+        assert day.s.state.produce['deck'][-1]['card_id'] == next_card
+        assert day.inputs.route_receipts.pending['job_id'] == 4
+
+
+@pytest.mark.parametrize('slow', [False, True])
+def test_unverified_new_claim_does_not_inherit_previous_offer_animation(run, slow):
+    with run('qualify') as (day, patch):
+        assert day.observe('SELECT_CARD', _offers(day, patch)) == 'done'
+        next_offer = _offers(day, patch, ids=(OLD, 'p_card-03-act-2_067', THIRD))
+        fast = day.hif.ops.fast_acquire
+
+        def pending(point):
+            if slow:
+                return False
+            fast(point)
+            return None
+
+        patch.setattr(day.hif.ops, 'fast_acquire', pending)
+        patch.setattr(day.core, '_settings_dialog', lambda _: False)
+        patch.setattr(hiro_module('produce.card_ops'), 'card_select_commit', lambda rect: fast(rect.center))
+        patch.setattr(day.core, '_confirm_acquire', lambda: 1)
+        assert day.observe('SELECT_CARD', next_offer, after='SELECT_CARD') == 'done'
+        receipt = day.inputs.route_receipts.pending
+        assert receipt['job_id'] == 4 and not day.recorded('SELECT_CARD')[-1]['execution']['ok']
+        assert day.observe('SELECT_CARD', _offers(day, patch, ids=(OLD, None, THIRD))) == 'stay'
+        assert day.inputs.route_receipts.pending is receipt
+        assert day.inputs.taps == [(310, 935), day.hif.ops.RECEIVE_TAP] * 2
+        assert day.decisions == ['SELECT_CARD'] * 2
+        assert [e.kind for e in day.s.state.ledger].count('CARD_ACQUIRE') == 1
 
 
 def test_confirmed_reward_animation_is_advanced_without_another_choice(run):

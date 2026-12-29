@@ -197,6 +197,56 @@ def test_conflicting_lesson_selection_cancels_without_receipt(dev, monkeypatch):
     assert card_ops.LAST_CHANGED is None
 
 
+@pytest.mark.parametrize('alternative', ['confirmed', 'conflict', 'wrong'])
+def test_lesson_wrong_detail_rechecks_the_twin_before_cancelling(dev, monkeypatch, alternative):
+    cells = [_cell('a', 1), _cell('b', 0, 1)]
+    first = dict(selected=0, agree=False, detail=_cell('b'))
+    second = {
+        'confirmed': dict(selected=1, agree=True, selected_card=_cell('a', 1, 1)),
+        'conflict': dict(selected=1, agree=False, detail=_cell('a', 1, 1)),
+        'wrong': dict(selected=1, agree=True, selected_card=_cell('b', 0, 1)),
+    }[alternative]
+
+    def read():
+        if len(dev.taps) == 1:
+            return first
+        if alternative == 'confirmed':
+            cells[1] = second['selected_card']
+        return second
+
+    _exchange(dev, monkeypatch, cells, read)
+    dev.read = lambda: 'grid' if len(dev.taps) < 3 else 'gone'
+    accepted = alternative == 'confirmed'
+    assert card_ops.change_stage2(None, card_id='a', remove_upgrade=1) is accepted
+    assert dev.taps == [(140, 740), (287, 740), (520, 1161) if accepted else card_ops.CHANGE_CANCEL_TAP]
+    assert card_ops.LAST_CHANGED == (dict(card_id='a', upgrade=1) if accepted else None)
+    assert not card_ops._STAGE2_CANCELS and card_ops.LAST_MISSING is None
+
+
+def test_conflicting_alternative_does_not_hide_later_readable_cell(dev, monkeypatch):
+    cells = [_cell('a'), _cell('b', 0, 1), _cell(None, None, 2)]
+    reads = iter([dict(selected=0, agree=False, detail=_cell('b')),
+                  dict(selected=1, agree=False, detail=_cell('a')),
+                  dict(selected=2, selected_card=_cell('a'))])
+    _exchange(dev, monkeypatch, cells, lambda: next(reads))
+    dev.read = lambda: 'grid' if len(dev.taps) < 4 else 'gone'
+    assert card_ops.change_stage2(None, card_id='a')
+    assert dev.taps == [(140, 740), (287, 740), (434, 740), (520, 1161)]
+    assert card_ops.LAST_CHANGED == dict(card_id='a', upgrade=0)
+
+
+@pytest.mark.parametrize('locating', [True, False])
+def test_unresolved_preview_never_counts_as_a_missing_copy(dev, monkeypatch, locating):
+    cells = [_cell(None, None)] if locating else [_cell('a'), _cell(None, None, 1)]
+    reads = iter(([dict(selected_card=_cell('b'))] if not locating else [])
+                 + [dict(agree=False, detail=_cell('a'))])
+    _exchange(dev, monkeypatch, cells, lambda: next(reads))
+    assert not card_ops.change_stage2(None, card_id='a')
+    assert dev.taps[-1] == card_ops.CHANGE_CANCEL_TAP
+    assert not card_ops._STAGE2_CANCELS and card_ops.LAST_MISSING is None
+    assert card_ops.LAST_CHANGED is None
+
+
 def test_unresolved_outing_does_not_tap_cancel(dev, monkeypatch):
     _exchange(dev, monkeypatch, [_cell('b')], lambda: {}, event=True)
     assert not card_ops.change_stage2(None, card_id='a')

@@ -269,6 +269,18 @@ def test_schedule_choice_uses_three_presses_then_waits_for_transition(monkeypatc
     assert scene.elapsed == pytest.approx(1.1 if template else 1.7)
 
 
+def test_rest_confirmation_checks_deadline_before_another_press(monkeypatch):
+    scene = Scene(*(['confirm'] * 22))
+    marker = Obj(exists=lambda _: True, find=lambda _: Obj(center=(510, 1150)))
+    monkeypatch.setattr(action_select, 'tpl', lambda _: marker)
+    monkeypatch.setattr(action_select, 'device', Obj(screenshot=scene.shot, click=scene.tap))
+    monkeypatch.setattr(action_select, 'sleep', scene.sleep)
+    with pytest.raises(TimeoutError):
+        action_select.action_commit(Obj(option='rest'), clock=scene.clock)
+    assert scene.elapsed == pytest.approx(10.)
+    assert scene.points == [(510, 1150)] * 20
+
+
 def test_schedule_choice_stops_on_unconfirmed_device_input(monkeypatch):
     scene = Scene()
     def click(x, y):

@@ -184,7 +184,9 @@ class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, Ev
     def _act(self, commit, action, *, page_before, taps, expect=None, trust_commit=True, same_page_changed=None):
         """日程按钮未消失或事件双击后仍在原页时，在本次选择内按原上限补按。"""
         attempts = 1 + TAP_RETRIES if page_before == _ACTION or not trust_commit else 1
+        submitted_once = False
         for attempt in range(attempts):
+            retry_selection = not trust_commit and attempt + 1 < attempts
             try:
                 submitted = commit() is not False
             except TimeoutError as error:
@@ -194,15 +196,19 @@ class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, Ev
                 if not attempt or trust_commit:
                     raise
                 # 重找事件按钮时可能已经离页，复核上一次操作，不把识别错误当作成功。
+                retry_selection = False
                 submitted = False
             result = self.s.verify(action, page_before=page_before, taps=taps, expect=expect,
                                    retries=attempt, left_ok=trust_commit and submitted is True)
             if submitted is False:
-                if attempt and result.ok:
+                if submitted_once and result.ok:
                     return result
-                return replace(result, ok=False, error=f'{page_before} 未提交本次动作')
-            if result.ok:
+                # 预览选中态可能晚于点击。仍在原事件时由 commit 重读选项和选中态。
+                if not retry_selection or result.page_after != page_before or result.ok:
+                    return replace(result, ok=False, error=f'{page_before} 未提交本次动作')
+            elif result.ok:
                 return result
+            submitted_once = submitted_once or submitted is True
             if submitted and result.page_after == page_before and same_page_changed and same_page_changed():
                 return replace(result, ok=True, expected_transition=True, error=None)
             if submitted and trust_commit:

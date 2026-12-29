@@ -122,7 +122,8 @@ def _clear_recover_dialog(r, *, accept):
     point = (find_text(boxes, '回復する', region=DIALOG_BUTTONS) if accept
              else find_text(boxes, 'キャンセル', region=shop.CANCEL_TEXT_REGION))
     r.tap(point or ((500, 1160) if accept else (220, 1160)))
-    closed, _ = r.until(lambda im: not _recover_dialog(r.ocr(im)) and (not accept or shop.shelf_shown(im)), SETTLE_TIMEOUT)
+    # 已经打开的回復框只等关框。体力和 P 点由下一次状态读取提供。
+    closed, _ = r.until(lambda im: not _recover_dialog(r.ocr(im)), SETTLE_TIMEOUT)
     return closed
 
 
@@ -136,21 +137,19 @@ def _recover_times(hp0, p0, target_hp):
 
 
 def _set_amount(r, times):
-    """首次从一格加量，随后按读到的 +N 修正；到上限不足一格时不补按。"""
-    steps = times - 1
-    corrected = set()
-    for _ in range(3):
+    """首次从一格加量，随后最多三轮按当前 +N 修正。相同读数也可能是上一按没有生效。"""
+    def move(steps):
         for _ in range(abs(steps)):
             r.tap(RECOVER_PLUS if steps > 0 else RECOVER_MINUS)
             r.sleep(RECOVER_STEP_WAIT)
+
+    move(times - 1)
+    for _ in range(3):
         amount = next((int(text[1:]) for text in _numbers(r.ocr(r.shoot()), RECOVER_AMOUNT_BAND)
                        if re.fullmatch(r'[+＋]\d+', text)), None)
-        if amount is None or amount in corrected:
+        if amount is None or not (steps := (times * RECOVER_HP - amount) // RECOVER_HP):
             break
-        corrected.add(amount)
-        steps = int((times * RECOVER_HP - amount) / RECOVER_HP)
-        if not steps:
-            break
+        move(steps)
 
 
 def _confirm(r, labels, *, wait_first=False):

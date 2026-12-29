@@ -251,12 +251,17 @@ class RewardPages:
 
         target = _center(choice)
         received = None
+        closed = False
 
         def submit():
-            nonlocal received
+            nonlocal received, closed
+            # 新一组已经开始领取，不能把两组共有的卡当成上一组残影。
+            if getattr(self, "_last_pick", None):
+                self._last_pick = None
             received = hif.ops.fast_acquire(target)
             if received is False and self._settings_dialog("SELECT_CARD"):
                 received = hif.ops.fast_acquire(target)
+            closed = received is True
             if received is False:
                 selected = card_ops.card_select_commit(choice.rect)
                 confirmed = self._confirm_acquire()
@@ -266,10 +271,12 @@ class RewardPages:
         result = self._act(submit, Action.activate_effect(index), page_before="SELECT_CARD", taps=[list(target)])
         if result.ok and received is False:
             return replace(result, ok=False, error="「受け取る」一直是灰的，没领到卡")
-        if result.ok:
+        # 快速路径已见按钮关闭时，即使页面名未变也允许消退同组残影。
+        # 仅有点击回执或慢速选中不证明关闭，入账仍用实际转场结果。
+        if result.ok or (closed and result.page_after == "SELECT_CARD"):
             self._last_pick = (ids, hif.time.monotonic())
-            if received is not False:
-                self._remember_card(getattr(choice.card, "_id", None))
+        if result.ok:
+            self._remember_card(getattr(choice.card, "_id", None))
         return result
 
     def on_select_card(self, ctx=None):
@@ -280,6 +287,14 @@ class RewardPages:
         if offer is None:
             return
         image, fields, options, suggested, ids = offer
+        # 判页时可能只认出部分候选。补读后也必须确认换组，不能让旧领取再触发一次决策。
+        receipts = getattr(self, "route_receipts", None)
+        if receipts and (receipts.pending or {}).get("page") == "SELECT_CARD":
+            if not receipts.reward_changed(fields=fields):
+                from ..runtime.loop import STAY
+
+                return STAY
+            receipts.clear()
         size = len(options)
         obs, decision = self._reward_choice("SELECT_CARD", image, fields, size)
         self._note_fallback("SELECT_CARD", decision)

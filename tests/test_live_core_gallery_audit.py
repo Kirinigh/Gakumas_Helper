@@ -1,0 +1,234 @@
+"""Offline gallery coverage must not become a guessed card or item identity."""
+
+import json
+import zipfile
+
+import cv2
+import numpy as np
+import pytest
+
+from tools.deployment.compact_runtime import icons, support_features
+from tools.task275.live_core_gallery_audit import (
+    _drink_keys,
+    bound_cards,
+    enabled_ids,
+    card_catalog,
+    icon_coverage,
+    indexed_cards,
+    item_templates,
+    rental_options,
+    support_coverage,
+    rendered_coverage,
+)
+
+
+def _card(wire, art, *, grade=0, character=False):
+    return dict(id=wire, assetId=art, upgradeCount=grade, isCharacterAsset=character)
+
+
+def test_role_suffix_only_covers_declared_families_and_retains_missing_variants():
+    cards = [_card("one", "act", character=True), _card("two", "sup"), _card("three", "ido")]
+    names, _ = card_catalog(cards, [{"id": "tower-hkne"}, {"id": "tower-hmsz"}])
+    labels = ["act-hmsz", "act-nasr", "sup-hkne", "ido", "ido_mid-hkne-01"]
+    result = indexed_cards(names, labels, [0, 1, 2, 0, 3])
+    assert result["families"] == 2
+    assert result["missing_families"] == ["two"]
+    assert result["missing_keys"] == ["act-hkne", "sup"]
+    assert result["extra_keys"] == ["act-nasr", "ido_mid-hkne-01", "sup-hkne"]
+    assert result["shared_across_families"] == [("one", "three")]
+
+
+def test_role_variants_sharing_pixels_do_not_inflate_family_count():
+    names, _ = card_catalog([_card("one", "men", character=True)], [{"id": "tower-amao"}, {"id": "tower-ttmr"}])
+    result = indexed_cards(names, ["men-amao", "men-ttmr"], [4, 4])
+    assert result["families"] == 1
+    assert result["shared_across_families"] == []
+
+
+@pytest.mark.parametrize("other", [_card("two", "art"), _card("one", "art"), _card("one", "another", grade=1)])
+def test_conflicting_master_never_creates_an_alias(other):
+    with pytest.raises(ValueError):
+        card_catalog([_card("one", "art"), other], [{"id": "tower-hkne"}])
+
+
+def test_gkh_binding_needs_enabled_id_asset_and_exact_grade():
+    forms = {("master", 0): "art", ("hidden", 0): "ref"}
+    classification = [
+        dict(business_id=1, internal_id="master", asset_id="art", upgraded=False),
+        dict(business_id=2, internal_id="other", asset_id="art", upgraded=False),
+        dict(business_id=3, internal_id="master", asset_id="other", upgraded=False),
+        dict(business_id=4, internal_id="master", asset_id="art", upgraded=True),
+        dict(business_id=5, internal_id="hidden", asset_id="ref", upgraded=False),
+    ]
+    result = bound_cards(forms, classification, {"1", "2", "3", "4"})
+    assert result["by_family"] == {"master": ["1"]}
+    assert result["unbound"] == ["2", "3", "4"]
+    assert result["missing_families"] == ["hidden"]
+
+
+def test_gallery_reads_only_active_ids_and_rejects_inconsistent_states(tmp_path):
+    path = tmp_path / "gallery.npz"
+    rows = [dict(business_id=1, upgraded=False), dict(business_id=2, upgraded=True)]
+    np.savez(path, card_ids=["1", "1", "2"], reference_enabled=[True, True, False], upgrade_counts=[0, 0, 1])
+    assert enabled_ids(path, rows) == {"1"}
+    assert enabled_ids(path, rows, masked=True) == {"1"}
+    np.savez(path, card_ids=["1"], upgrade_counts=[0])
+    assert enabled_ids(path, rows, masked=True) == {"1"}
+    np.savez(path, card_ids=["1", "1"], reference_enabled=[True, False])
+    with pytest.raises(ValueError, match="Mixed"):
+        enabled_ids(path, rows)
+    np.savez(path, card_ids=["1"], reference_enabled=[True], upgrade_counts=[1])
+    with pytest.raises(ValueError, match="grade"):
+        enabled_ids(path, rows)
+
+
+def test_icon_coverage_keeps_hidden_and_non_exam_gaps_separate():
+    items = [
+        dict(assetId="shared", libraryHidden=False, isExamEffect=True, isUpgraded=grade)
+        for grade in (False, True)
+    ] + [
+        dict(assetId="hidden", libraryHidden=True, isExamEffect=True),
+        dict(assetId="produce", libraryHidden=False, isExamEffect=False),
+        dict(assetId="missing", libraryHidden=False, isExamEffect=True),
+    ]
+    result = icon_coverage(items, {"shared", "missing-thumb"})
+    assert result["covered"] == 1
+    assert result["extra"] == ["missing-thumb"]
+    assert result["missing"] == ["hidden", "missing", "produce"]
+    assert result["missing_visible"] == ["missing", "produce"]
+    assert result["missing_visible_exam"] == ["missing"]
+
+
+def test_drink_catalog_needs_loose_or_packaged_source_and_unique_assets(tmp_path):
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    (pack / "tea.png").touch()
+    (tmp_path / "1.png").touch()
+    manifest = tmp_path / "manifest.json"
+    files = {"1": "water.png", "2": "tea.png", "3": "latte.png"}
+    manifest.write_text(json.dumps(dict(ids=list(files), source_files=files)), encoding="utf-8")
+    assert _drink_keys(tmp_path, pack) == {"water", "tea"}
+    files["3"] = "tea.png"
+    manifest.write_text(json.dumps(dict(ids=list(files), source_files=files)), encoding="utf-8")
+    with pytest.raises(ValueError, match="Inconsistent"):
+        _drink_keys(tmp_path, pack)
+
+
+def test_memory_requires_real_loaded_images_and_keeps_distinct_families():
+    names = {"red": "one", "blue": "two", "white": "three"}
+    images = np.zeros((2, 48, 48, 3), np.uint8)
+    other = {"hand": {"by_family": {"three": ["5"]}}}
+    missing = rendered_coverage(names, set(names.values()), None, other)
+    assert missing["physical"] == 0 and missing["families"] == 0
+    actual = rendered_coverage(names, set(names.values()), (["red", "blue"], images), other)
+    assert actual["physical"] == 1 and actual["families"] == 2
+    assert actual["shared_across_families"] == [("one", "two")]
+    assert actual["other_references"] == {"three": ["hand"]}
+    assert actual["missing_visible"] == ["three"]
+    images[0, -1, -1, 2] = 1
+    assert rendered_coverage(names, set(), (["red", "blue"], images), {})["physical"] == 2
+    with pytest.raises(ValueError, match="memory"):
+        rendered_coverage(names, set(), (["red", "blue"], images[:, :12]), {})
+
+
+def _tile(level):
+    image = np.full((48, 96, 4), level, np.uint8)
+    image[:, :, 3] = 255
+    image[:, :32, :3] = 254
+    return cv2.imencode(".png", image)[1].tobytes()
+
+
+def _support(tmp_path):
+    loose, bank = tmp_path / "original", tmp_path / "bank"
+    loose.mkdir()
+    bank.mkdir()
+    rows, metadata = [], {}
+    for i in (1, 2):
+        card = dict(id=f"s_card-2-{i:04}", name=f"skill{i}", type="SupportCardType_Dance", rarity="SR")
+        stem = f"img_general_csprt-2-{i:04}_thumb-landscape"
+        metadata[stem] = card
+        (loose / (stem + ".png")).write_bytes(_tile(i * 60))
+        rows.append(dict(card, assetId=f"csprt-2-{i:04}", supportCardLevelLimitId="sr"))
+    levels = [dict(id="sr", rank=f"SupportCardLevelLimitRank__{n}" if n else "SupportCardLevelLimitRank_Unknown",
+                   levelLimit=30 + 5*n) for n in range(5)]
+    support_features(sorted(loose.glob("*.png"), reverse=True), bank / "support_features.npz")
+    (bank / "index.json").write_text(json.dumps(metadata), encoding="utf-8")
+    return loose, bank, rows, levels
+
+
+def test_support_crosschecks_per_view_by_key_even_when_generation_order_differs(tmp_path):
+    loose, bank, rows, levels = _support(tmp_path)
+    good = support_coverage(bank, rows, levels, source=loose)
+    assert good["bound"] == 2
+    assert good["source_differences"] == {"hiro": [], "masked": [], "qualifier": []}
+    key = "img_general_csprt-2-0002_thumb-landscape"
+    (loose / (key + ".png")).write_bytes(_tile(8))
+    changed = support_coverage(bank, rows, levels, source=loose)
+    assert changed["source_differences"] == {"hiro": [key], "masked": [key], "qualifier": [key]}
+
+
+def test_support_index_cannot_supply_missing_art_metadata_or_levels(tmp_path):
+    loose, bank, rows, levels = _support(tmp_path)
+    rows[0]["rarity"] = "SSR"
+    first = "img_general_csprt-2-0001_thumb-landscape"
+    report = support_coverage(bank, rows, levels)
+    assert report["missing_ids"] == [rows[0]["id"]]
+    assert report["field_conflicts"] == {first: ["rarity"]}
+    assert len(support_coverage(bank, rows, levels[:-1])["invalid_limits"]) == 2
+    with pytest.raises(ValueError, match="level"):
+        support_coverage(bank, rows, [*levels, levels[0]])
+    (loose / "index.json").write_bytes((bank / "index.json").read_bytes())
+    (loose / (first + ".png")).unlink()
+    report = support_coverage(loose, rows, levels)
+    assert report["index_without_pixels"] == [first] and report["bound"] == 1
+
+
+def test_support_dropdown_cannot_override_pool_or_repeat_a_card(monkeypatch):
+    from agent.route import hif_rental
+
+    monkeypatch.setattr(hif_rental, "_HIF11_CARDS", {"a", "b"})
+    cases = [{"name": "none"}, {"name": "custom"}]
+    for name, target in (("a", "a"), ("a", "a"), ("c", "b")):
+        cases.append(dict(name=name, pipeline_override={"ProduceHifRentalSettings": {"attach": {"support_id": target}}}))
+    cards = [dict(id="a", planType="A"), dict(id="b", planType="B")]
+    result = rental_options(cases, cards, [], "A")
+    assert result["missing_options"] == ["b"] and result["extra_options"] == ["c"]
+    assert result["inconsistent_options"] == ["a", "c"]
+    assert result["unavailable"] == ["b"]
+
+
+@pytest.mark.parametrize("hud", [False, True])
+def test_item_templates_use_real_masks_and_every_size(tmp_path, hud):
+    pictures = [tmp_path / (label + ".png") for label in ("abc", "def")]
+    for i, path in enumerate(pictures):
+        image = np.zeros((80, 80, 4), dtype=np.uint8)
+        image[10:70, 10:70] = (i * 80, 100, 120, 255)
+        path.write_bytes(cv2.imencode(".png", image)[1].tobytes())
+    packed = tmp_path / "packed"
+    packed.mkdir()
+    icons(pictures, packed / ("hud.library" if hud else "pitem.library"), hud=hud)
+    if hud:
+        entries = [dict(asset_name="abc", business_id=6), dict(asset_name="abc", business_id=7)]
+        (packed / "crosswalk.json").write_text(json.dumps(entries), encoding="utf-8")
+    else:
+        (packed / "index.json").write_text('{"abc": "name"}', encoding="utf-8")
+    keys, report = item_templates(packed, hud=hud)
+    assert keys == {"abc", "def"}
+    assert report["pixels_without_declaration"] == ["def"]
+    assert all(not values for values in report["unusable_by_size"].values())
+    assert ("52" in report["unusable_by_size"]) == hud
+
+
+def test_item_metadata_without_pixels_stays_missing(tmp_path):
+    (tmp_path / "index.json").write_text('{"old": "name"}', encoding="utf-8")
+    keys, result = item_templates(tmp_path)
+    assert not keys and result["declared_without_pixels"] == ["old"]
+
+
+@pytest.mark.parametrize(("order", "reason"), [(["icon", "icon"], "index"), (["icon"], "Unpaired")])
+def test_bad_item_order_or_lost_view_does_not_count_as_installed(tmp_path, order, reason):
+    with zipfile.ZipFile(tmp_path / "pitem.library", "w") as archive:
+        archive.writestr("order.json", json.dumps(order))
+        archive.writestr("44/icon", _tile(3))
+    with pytest.raises(ValueError, match=reason):
+        item_templates(tmp_path)

@@ -381,8 +381,8 @@ def _lit_frames(closed, roi):
     return sim, core, runtime
 
 
-@pytest.mark.parametrize("closed", [False, True])
-def test_bound_offer_reader_and_host_submit_once_even_when_lit_button_lingers(monkeypatch, closed):
+@pytest.mark.parametrize("closed,lingers", [(False, True), (True, False), (True, True)])
+def test_bound_offer_reader_and_host_submit_once_even_when_lit_button_lingers(monkeypatch, closed, lingers):
     """实际宿主、任务绑定、字段提取和领取操作。只在内存里模拟牌格、按钮和回执。"""
     from agent.production.master import Card
     from agent.production.vision import extract, card_select
@@ -390,6 +390,9 @@ def test_bound_offer_reader_and_host_submit_once_even_when_lit_button_lingers(mo
     from agent.production.produce import hif
 
     sim, core, runtime = _lit_frames(closed, ops.RECEIVE_ROI)
+    if lingers:
+        core.s.verify.side_effect = lambda action, **kw: ExecutionResult(
+            action, False, taps=kw["taps"], page_after="SELECT_CARD")
     options = [CardOption(row.rect, Card(row.card._id, 0, row.card._id.upper())) for row in sim.options]
     read = Mock(return_value=options)
     monkeypatch.setattr(hif, "_acquire_overlay", lambda _: None)
@@ -407,7 +410,11 @@ def test_bound_offer_reader_and_host_submit_once_even_when_lit_button_lingers(mo
     assert base.call_count == 1 and read.call_count == 2
     assert [o["card_id"] for o in sim.frames[0][2]["options"]] == ["a", "b", "c"]
     assert sim.taps == [(290, 650), ops.RECEIVE_TAP]
-    if closed:
+    if closed and lingers:
+        assert not sim.last.ok and not sim.deciders.farm_picked
+        assert core._last_pick[0] == ("a", "b", "c")
+        core.s.verify.assert_called_once()
+    elif closed:
         assert sim.last.ok and sim.deciders.farm_picked == {"b": 1}
         assert core.s.verify.call_count == 1 and core.s.verify.call_args.kwargs["retries"] == 0
     else:

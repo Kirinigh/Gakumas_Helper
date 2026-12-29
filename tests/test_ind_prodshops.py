@@ -91,6 +91,45 @@ def test_selection_requires_correct_cell_and_lit_button(frames):
     assert shop.LIT_TIMEOUT <= store.now < shop.LIT_TIMEOUT + .2
 
 
+def test_readable_shelf_item_does_not_need_idle_footer_colour_before_selection(monkeypatch, frames):
+    store = Store(frames)
+    # Footer is slightly dim during entry. The cell, subsequent selection and confirmation are unchanged.
+    frames['idle'] = frames['idle'].copy()
+    _paint(frames['idle'], shop.END_PILL, 10, 211)
+    assert not shop.shelf_shown(frames['idle'])
+    monkeypatch.setattr(deck, 'read_confirm_dialog', lambda *_a, **_k: EXPECTED)
+    result = store.run()
+    assert result.ok
+    assert store.taps == [POS, shop.EXCHANGE_TAP, shop.CONFIRM_TAP, shop.SKIP_TAP]
+
+
+@pytest.mark.parametrize('name', ['delete', 'upgrade'])
+def test_service_uses_its_availability_and_used_mark_instead_of_footer_colour(monkeypatch, frames, name):
+    store = Store(frames)
+    frames['idle'] = frames['idle'].copy()
+    _paint(frames['idle'], shop.END_PILL, 10, 211)
+    assert not shop.shelf_shown(frames['idle'])
+    store.transitions[shop.SERVICE_TAP[name]] = 'dialog'
+
+    def edit(kind, *_args, **kw):
+        assert kind == ('enhance' if name == 'upgrade' else 'remove')
+        store.state = 'paid'
+        return True
+
+    monkeypatch.setattr(card_ops, '_card_op', edit)
+    assert store.run(args=dict(service=name), fields=dict(services={name: dict(available=True)})).ok
+    assert store.taps == [shop.SERVICE_TAP[name]]
+
+
+@pytest.mark.parametrize('args', [dict(index=6), dict(service='delete'), dict(service='upgrade')])
+def test_unrelated_dialog_still_covers_a_known_shelf(monkeypatch, frames, args):
+    store = Store(frames)
+    store.state = 'dialog'
+    monkeypatch.setattr(deck, 'confirm_kind', lambda *_a, **_k: 'other')
+    assert not store.run(args=args).ok
+    assert not store.taps
+
+
 @pytest.mark.parametrize('shelf', [[], [dict(ITEM, center=None)], [dict(ITEM, purchased=True)], [ITEM, ITEM]])
 def test_invalid_shelf_never_selects(frames, shelf):
     store = Store(frames)
@@ -367,8 +406,59 @@ def test_lingering_refresh_confirmation_is_not_a_new_purchase(frames, scope, arr
                    store.tap, lambda: store.now, store.sleep, ocr=store.read)
     result = shop._reroll(run, scope, dict(available=True, price=10))
     assert result.ok is bool(arrival)
-    assert store.taps == [refresh, shop.REROLL_OK_TAP] + ([] if arrival else [shop.REROLL_CANCEL_TAP])
+    # Hiro polls every .15 s, following the original modal at >= 1 s intervals,
+    # including the grace period. Never initiate another refresh.
+    count = 12 if arrival else 20
+    assert store.taps == [refresh] + [shop.REROLL_OK_TAP] * count + ([] if arrival else [shop.REROLL_CANCEL_TAP])
+    assert [t for t, p in store.events if p == shop.REROLL_OK_TAP] == pytest.approx([1.05 * i for i in range(count)])
     assert store.now >= (arrival or shop.REROLL_TIMEOUT + shop.REROLL_GRACE)
+
+
+@pytest.mark.parametrize('scope', ['interval', 'consult'])
+@pytest.mark.parametrize('jewel', [False, True])
+def test_refresh_rechecks_visible_confirmation_without_reselecting_the_shelf(frames, scope, jewel):
+    store = Store(frames)
+    refresh = shop.REROLL_TAP[scope]
+    store.labels['idle'].append(_box('リフレッシュ', *refresh))
+    moved = (193, 1148) if jewel else (509, 1144)
+    store.transitions = {refresh: 'dialog', moved: 'idle' if jewel else 'after'}
+
+    def labels(image):
+        if store.state != 'dialog':
+            return store.read(image)
+        rows = [_box('リフレッシュ確認', 200, 620)]
+        if jewel:
+            rows += [_box('ジュエル', 360, 780), _box('更新する', *shop.REROLL_OK_TAP),
+                     _box('キャンセル', *(moved if len(store.events) > 1 else shop.REROLL_CANCEL_TAP))]
+        elif len(store.events) > 1:
+            # First only the title was visible. The second press tracks the newly readable button.
+            rows.append(_box('更新する', *moved))
+        return rows
+
+    launch = shop.Run(Action(ActionKind.REROLL, dict(scope=scope)), 'CONSULT' if scope == 'consult' else 'HIF_ROUND_INTERVAL',
+                      store.shot, store.tap, lambda: store.now, store.sleep, ocr=labels)
+    result = shop._reroll(launch, scope, dict(available=True))
+    assert result.ok is not jewel
+    assert store.taps == [refresh, shop.REROLL_CANCEL_TAP if jewel else shop.REROLL_OK_TAP, moved]
+    assert store.events[-1][0] == pytest.approx(1.05)
+
+
+def test_refresh_never_confirms_a_later_ok_when_the_shelf_has_changed(frames):
+    store = Store(frames)
+    refresh = shop.REROLL_TAP['consult']
+    store.labels['idle'].append(_box('リフレッシュ', *refresh))
+    store.labels['dialog'] = [_box('リフレッシュ確認', 200, 620)]
+    store.labels['after'] = [_box('OK', 480, 1150)]
+    store.transitions = {refresh: 'dialog'}
+
+    def screen():
+        if store.now >= 1.0:
+            store.state = 'after'
+        return frames[store.state]
+
+    store.shot = screen
+    assert store.run(ActionKind.REROLL, {}, dict(rerolls_left=1)).ok
+    assert store.taps == [refresh, shop.REROLL_OK_TAP]
 
 
 @pytest.mark.parametrize('interval', [False, True])
@@ -385,6 +475,22 @@ def test_lingering_end_confirmation_is_relocated_on_the_original_dialog(frames, 
     assert not result.ok and store.taps == [shop.END_TAP] + [shop.CONFIRM_TAP] * 5
     times = [t for t, point in store.events if point == shop.CONFIRM_TAP]
     assert all(b - a >= shop.SKIP_EVERY for a, b in zip(times, times[1:]))
+
+
+@pytest.mark.parametrize('interval', [False, True])
+def test_end_follows_its_own_dialog_when_the_confirm_label_and_colour_fade(frames, interval):
+    store = Store(frames)
+    _paint(frames['dialog'], shop.CONFIRM_BTN, 10, 140)
+    assert shop.cancel_visible(frames['dialog']) and not shop.confirm_shown(frames['dialog'])
+    store.transitions[shop.END_TAP] = 'dialog'
+    store.labels['dialog'] = []
+    if interval:
+        run = shop.Run(Action(ActionKind.INTERVAL_END), 'HIF_ROUND_INTERVAL', store.shot, store.tap,
+                       lambda: store.now, store.sleep, ocr=store.read)
+        result = shop.tap_end(run)
+    else:
+        result = store.run(ActionKind.SHOP_END, {})
+    assert result.ok and store.taps == [shop.END_TAP, shop.CONFIRM_TAP]
 
 
 def test_end_can_retry_an_ignored_opening_tap_on_the_original_shelf(frames):

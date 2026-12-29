@@ -98,6 +98,36 @@ def test_cap_follows_actual_alternative_through_restart_and_fresh_reread(day, mo
     assert resumed.inputs.taps == [(400, 840)] * 3
 
 
+@pytest.mark.parametrize('option', ['training', 'class'])
+def test_cancel_resumed_lesson_returns_to_day_without_declining_the_class(day, option):
+    initial = day('hajime')
+    _choose(initial, 'training')
+    report = initial.inputs.writes[-1]
+    report['route_pending']['option'] = option
+    sim = day('hajime', report)
+    _cancel(sim, 'レッスン開始確認')
+    assert sim.inputs.taps == [(200, 1130)]
+    assert sim.inputs.route_receipts.pending['cancel']['job_id'] == 1
+    assert not sim.s.state.produce.get('declined_options')
+    resumed = day('hajime', sim.inputs.writes[-1])
+    _choose(resumed, 'training')
+    assert resumed.inputs.taps == [(280, 840)] * 3
+    assert not resumed.s.state.produce.get('declined_options')
+    assert 'cancel' not in resumed.inputs.route_receipts.pending
+
+
+def test_unknown_lesson_cancellation_does_not_allow_another_action(day):
+    initial = day('hajime')
+    _choose(initial, 'training')
+    sim = day('hajime', initial.inputs.writes[-1])
+    sim.inputs.tap = lambda *point: sim.inputs.taps.append(point)
+    with pytest.raises(ResumeBlocked, match='回执'):
+        _cancel(sim, 'レッスン開始確認')
+    _cancel(sim, 'レッスン開始確認')
+    assert sim.observe('ACTION_SELECT', _menu('hajime')) == 'stay'
+    assert sim.inputs.taps == [(200, 1130)] and not sim.decisions
+
+
 @pytest.mark.parametrize('broken', ['stale', 'same_job', 'failed', 'wrong_point', 'invalid_job'])
 def test_unmatched_cancel_job_cannot_release_or_resend(day, broken):
     sim = day()
