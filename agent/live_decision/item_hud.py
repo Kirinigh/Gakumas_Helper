@@ -20,7 +20,7 @@ except ModuleNotFoundError:
 from .inventory import _inventory_ocr
 from .item_panel import resolve_item_descriptions, observe_item_description_transaction
 from .status_panel import StatusInspectionError, _normalize_status_text
-from .item_matching import shortlist, recover_badged_icon
+from .item_matching import shortlist, confirms_thin_art, conflicts_with_art, recover_badged_icon
 from .hif_capture_adapter import captured_at as frame_captured_at
 
 
@@ -147,6 +147,9 @@ def observe_frame(context, frame, layout, references, crosswalk):
         badge = read_badge(context, frame, gray, layout.top + 2 + shift)
         unbadged = badge["value"] is None and badge.get("edge_support", 99) <= 4 and not badge.get("reads")
         asset = _confirmed_icon(frame, references[layout.icon_size], ranked, unbadged=unbadged)
+        if asset and score - second >= .15 and conflicts_with_art(
+                frame, references[layout.icon_size], layout.left, layout.top + shift, asset, box):
+            asset = None
         if not asset and 0 < score < .50 and badge["value"] is not None:
             recovered = recover_badged_icon(frame, references[layout.icon_size], layout.left, layout.top + shift, layout.icon_size)
             if recovered:
@@ -210,6 +213,50 @@ def read_bound_item_uses(context, frame, directory, limited, *, layouts=(REGULAR
     return result
 
 
+def confirm_compact_art(frame, rows, references, crosswalk, metadata, run, directory):
+    """Confirm the idol illustration only on an already established compact rail."""
+    from .item_catalog import matches_idol_pair
+
+    plan = getattr(run, 'plan', None)
+    if (plan not in ('sense', 'logic', 'anomaly') or not getattr(run, 'idol', None)
+            or len(rows) != COMPACT.slots or rows[0]['accepted_asset'] or len(rows[0].get('candidates', ())) != 2):
+        return rows
+    row = rows[0]
+    badge = row['badge']
+    reads = badge.get('reads', ())
+    if (type(badge['value']) is not int or row['remaining_uses'] != badge['value']
+            or badge.get('edge_support', 0) < 6 or len(reads) < 2
+            or not any(.95 <= confidence <= 1 for _, confidence in reads)
+            or any(text != str(badge['value']) for text, _ in reads)):
+        return rows
+    (score, first, box), (second, rival, other) = row['top_assets']
+    x, y, n = COMPACT.left, COMPACT.top, COMPACT.icon_size
+    # The rival must peak outside the two-pixel pose tolerance but inside
+    # the search window. A peak clipped by the search boundary is unresolved.
+    if (not .50 <= second < score <= 1 or score - second >= .15 or tuple(box) != (x, y, n, n)
+            or not 2 < max(abs(other[0] - x), abs(other[1] - y)) < 4):
+        return rows
+    stage = {r['id']: r for r in metadata if r.get('mode') == 'stage'}
+    anchors = set()
+    for i, anchor in enumerate(rows[1:], 1):
+        key = anchor.get('p_item_id')
+        if not key:
+            continue
+        known = stage.get(key, {}).get('plan')
+        if known not in (plan, 'free'):
+            return rows
+        if known == plan and tuple(anchor['icon_box']) == (x, y + round(i * COMPACT.pitch), n, n):
+            anchors.add(key)
+    rivals = {stage.get(k, {}).get('plan') for k in crosswalk.get(rival, ())}
+    if len(anchors) < 2 or not rivals or not rivals <= {'sense', 'logic', 'anomaly'} - {plan}:
+        return rows
+    forms = [stage.get(k, {}) for k in row['candidates']]
+    if (confirms_thin_art(frame[y:y+n, x:x+n], references[n], first, rival)
+            and matches_idol_pair(run, directory.parent, forms, first, badge['value'])):
+        row.update(accepted_asset=first, artwork_only=True)
+    return rows
+
+
 def observe_default_item_slots(context, frame, *, directory, metadata):
     """Identify the layout by the different downstream icon positions."""
     if getattr(frame, "shape", ()) != (1280, 720, 3) or not (directory / "crosswalk.json").is_file():
@@ -232,7 +279,12 @@ def observe_default_item_slots(context, frame, *, directory, metadata):
         # positively matched icons in distinct later positions to bind slots.
         if sum(bool(row["accepted_asset"]) for row in rows[1:]) >= 2:
             candidates.append(rows)
-    return candidates[0] if len(candidates) == 1 else None
+    if len(candidates) != 1:
+        return None
+    if getattr(context, 'gkh_hif_client_size', None) != (359, 638):
+        return candidates[0]
+    run = getattr(context, 'gkh_hif_live_context', None)
+    return confirm_compact_art(frame, candidates[0], references, crosswalk, metadata, run, directory)
 
 
 def resolve_item_inventory(observed, metadata, compiled_catalog, *, plan, confirm):

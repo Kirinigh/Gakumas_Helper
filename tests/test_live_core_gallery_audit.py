@@ -114,9 +114,11 @@ def test_formation_art_is_counted_once_and_each_grade_still_needs_the_right_alia
     monkeypatch.setattr(formation, "_arena_memory_aliases", lambda d, plan: ({}, mapped[plan], {}))
     report = _formation_items(tmp_path, rows)
     assert report["shared_art"] == ["extra"] and report["shared_forms"] == 2
+    assert report["shared_bindings"] == {"0": ["one", "extra", "free", False], "1": ["two", "extra", "free", True]}
     assert not report["missing_visible_exam"] and not report["unbound"]
     mapped[formation.PlanType.LOGIC]["1"] = "one"
     assert _formation_items(tmp_path, rows)["unbound"] == ["1"]
+    assert "1" not in _formation_items(tmp_path, rows)["shared_bindings"]
     rows[0]["isUpgraded"] = True
     assert _formation_items(tmp_path, rows)["unbound"] == ["0", "1"]
     keys.clear()
@@ -197,6 +199,9 @@ def test_icon_coverage_keeps_hidden_and_non_exam_gaps_separate():
     ]
     result = icon_coverage(items, {"shared", "missing-thumb"})
     assert result["covered"] == 1
+    assert (result["visible"], result["covered_visible"]) == (3, 1)
+    mixed = icon_coverage(items, {"shared", "hidden"})
+    assert (mixed["covered"], mixed["covered_visible"]) == (2, 1)
     assert result["extra"] == ["missing-thumb"]
     assert result["missing"] == ["hidden", "missing", "produce"]
     assert result["missing_visible"] == ["missing", "produce"]
@@ -244,7 +249,8 @@ def test_reader_mismatch_does_not_hide_behind_the_archived_labels(monkeypatch):
     names = {"card-hrnm": "skill"}
     assert indexed_cards(names, ["card-hrnm"], [0])["families"] == 1
     views = loaded_views(names, {"skill", "missing"}, None)
-    assert views["grid"] == {"labels": 1, "families": 1, "missing_visible": ["missing"]}
+    assert views["grid"] == {"labels": 1, "families": 1, "visible": 2, "covered_visible": 1,
+                             "missing_visible": ["missing"]}
     assert views["hand"]["labels"] == 0
     items = {"covered": 12, "sources": {"declared_without_pixels": [], "unusable_by_size": {"44": []}}}
     support = dict(field_conflicts={}, invalid_limits=[], index_without_pixels=[], pixels_without_index=[],
@@ -273,6 +279,15 @@ def test_reader_role_gaps_are_not_carried_over_to_the_family_only_grid(monkeypat
     assert "missing_role_keys" not in views["grid"]
 
 
+def test_rendered_visibility_counts_distinct_visible_families_including_unindexed_ones():
+    names = {"primary": "a", "other-role": "a", "unlisted": "b"}
+    gallery = (list(names), np.zeros((3, 48, 48, 3), np.uint8))
+    report = rendered_coverage(names, {"a", "new"}, gallery, {})
+    assert report["families"] == 2 and report["labels"] == 3
+    assert (report["covered_visible"], report["visible"]) == (1, 2)
+    assert report["missing_visible"] == ["new"]
+
+
 def test_coverage_changes_show_equal_count_swaps_without_assuming_old_report_coverage():
     icons = {key: {"missing_visible": []} for key in ("hiro_items", "gkh_items", "hiro_drinks", "gkh_drinks")}
 
@@ -292,6 +307,30 @@ def test_coverage_changes_show_equal_count_swaps_without_assuming_old_report_cov
         "cultivation_items.local_text_conflicts": {"added": [], "removed": [123]},
     }
     assert coverage_changes(b, b) == {"changes": {}, "not_compared": []}
+
+
+def test_same_size_p_item_changes_are_visible_without_conflating_counts_and_ids():
+    def snapshot(grade, limit, native):
+        paired = {
+            "item_text": {"missing_ids": []},
+            "formation_items": {"missing_visible_exam": [], "unbound": [],
+                                "shared_bindings": {"5": ["id", "art", "sense", grade]}},
+            "cultivation_items": {"owned_counters": {"id": ["art", limit]},
+                                  "review": {"master_only": [native]}},
+        }
+        icons = {name: {"missing_visible": []} for name in ("hiro_items", "gkh_items", "hiro_drinks", "gkh_drinks")}
+        return dict(**icons, support={"missing_ids": []}, readers={}, gkh={}, paired=paired)
+
+    old, now = snapshot(False, 3, 10), snapshot(True, 2, 20)
+    changes = coverage_changes(old, now)["changes"]
+    assert changes["formation_items.shared_bindings"]["removed"] == [("5", "id", "art", "sense", False)]
+    assert changes["cultivation_items.owned_counters"] == {
+        "removed": [("id", "art", 3)], "added": [("id", "art", 2)]}
+    assert changes["cultivation_items.master_only"] == {"removed": [10], "added": [20]}
+    del old["paired"]["cultivation_items"]["owned_counters"]
+    del old["paired"]["formation_items"]["shared_bindings"]
+    assert coverage_changes(old, now)["not_compared"] == [
+        "cultivation_items.owned_counters", "formation_items.shared_bindings"]
 
 
 def _tile(level):

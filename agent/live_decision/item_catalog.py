@@ -2,7 +2,9 @@
 
 import csv
 import json
+import sqlite3
 from pathlib import Path
+from zipfile import BadZipFile
 from functools import lru_cache
 
 if __package__.startswith('agent.'):
@@ -224,6 +226,52 @@ def detail_binding(local, reference, classification, artwork):
             and not (native['isUpgraded'] and title == local.get('name', '') + '+')):
         return None
     return _normalize_status_text(title), _normalize_status_text(''.join(paragraphs))
+
+
+@lru_cache(maxsize=1)
+def _idol_tables(version):
+    tables = read_master_tables('Character', 'IdolCard')
+    if version != _master_version():
+        raise ValueError('Cultivation master changed during idol lookup')
+    return tables
+
+
+def matches_idol_pair(run, directory, forms, asset, remaining):
+    """Check both grades against the observed idol version without selecting a grade."""
+    from .hif_profiles import supported_hif_identity
+    from .item_supplements import counter_rule
+    from .idol_road_formation import find_idol_card
+
+    if (len(forms) != 2 or {form.get('upgraded') for form in forms} != {'TRUE', 'FALSE'}
+            or type(remaining) is not int or remaining < 0):
+        return False
+    try:
+        profile = supported_hif_identity(run.idol, run.plan)
+        tables = _idol_tables(_master_version())
+        card = find_idol_card(profile.idol, profile.song, characters=tables['Character'], idol_cards=tables['IdolCard'])
+        if not card or card['beforeLevelLimitProduceItemId'] or card['afterLevelLimitProduceItemId']:
+            return False
+        catalogue = _classification(directory)
+        text = directory / 'p_item_detail_text.json'
+        bodies = _indexed(text, file_version(text), 'rows', 'id')
+        ids = {form['id'] for form in forms}
+        for form in forms:
+            key = form['id']
+            entry = catalogue[key]
+            native = _official(entry)
+            wire = card['afterProduceItemId' if entry['upgraded'] else 'beforeProduceItemId']
+            body = bodies.get(key, {})
+            if ({key, str(entry.get('paired_business_id'))} != ids or form['sourceType'] != 'pIdol'
+                    or not wire or native.get('id') != wire or native.get('originIdolCardId') != card['id']
+                    or native.get('planType') != card['planType'] or form['plan'] != run.plan
+                    or not detail_binding(form, body, entry, asset)):
+                return False
+            limit = counter_rule(entry, body, native)
+            if type(limit) is not int or remaining > limit:
+                return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, BadZipFile):
+        return False
 
 
 def resolve_detail_alias(row, candidates, compiled_catalog, plan, matched):

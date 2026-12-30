@@ -248,17 +248,153 @@ def test_template_views_are_reused_but_required_ids_and_missing_competitors_are_
         hud.load_hud_references(tmp_path, {'2'})
 
 
-def sidebar(layout, asset, dx=0, dy=0):
+def sidebar(layout, asset, dx=0, dy=0, *, background=180):
     pixels = cv2.imread(str(ICONS / 'official-art' / (asset + '.webp')), cv2.IMREAD_UNCHANGED)
     n = layout.icon_size
     icon = cv2.resize(pixels, (n, n), interpolation=cv2.INTER_AREA)
     alpha = icon[:, :, 3:].astype(np.float32) / 255
-    frame = np.full((1280, 720, 3), 180, np.uint8)
+    frame = np.full((1280, 720, 3), background, np.uint8)
     x, y = layout.left + dx, layout.top + dy
-    frame[y:y+n, x:x+n] = np.rint(icon[:, :, :3]*alpha + 180*(1-alpha)).astype(np.uint8)
+    frame[y:y+n, x:x+n] = np.rint(icon[:, :, :3]*alpha + frame[y:y+n, x:x+n]*(1-alpha)).astype(np.uint8)
     cv2.circle(frame, (697, layout.top+2), 12, (49, 49, 49), -1)
     cv2.putText(frame, '2', (692, layout.top+8), 0, .55, (255, 255, 255), 1, cv2.LINE_AA)
     return frame
+
+
+@pytest.mark.parametrize(('icon', 'dx', 'dy', 'expected'), [
+    ('2-041', 0, 0, None), ('2-041', 4, -4, None),
+    ('2-117', 0, 0, '2-117'), ('2-117', -4, 4, '2-117'),
+])
+def test_scaled_icon_cannot_borrow_an_unrelated_edge_or_grade(monkeypatch, icon, dx, dy, expected):
+    layout = hud.COMPACT
+    refs, mapping = hud.load_hud_references(ICONS, frozenset())
+    source = sidebar(layout, 'img_general_pitem_' + icon)
+    x, y, n = layout.left, layout.top, layout.icon_size
+    small = cv2.resize(source[y:y+n, x:x+n], (28, 28), interpolation=cv2.INTER_AREA)
+    frame = np.full_like(source, 180)
+    frame[y+dy:y+dy+n, x+dx:x+dx+n] = cv2.resize(small, (n, n), interpolation=cv2.INTER_NEAREST)
+    badge = Mock(return_value=dict(value=1, reads=[('1', .99)], edge_support=9))
+    monkeypatch.setattr(hud, 'read_badge', badge)
+    row = hud.observe_frame(None, frame, layout, refs, mapping)[0]
+    assert row['accepted_asset'] == ('img_general_pitem_' + expected if expected else None)
+    assert row['p_item_id'] is None and row['remaining_uses'] == 1
+    assert badge.call_count == layout.slots
+
+
+@pytest.mark.parametrize(('layout', 'icon', 'expected'), [
+    (hud.COMPACT, '2-073', None), (hud.COMPACT, '2-067', '2-067'), (hud.REGULAR, '0-015', '0-015'),
+])
+def test_colour_veto_needs_strong_evidence_even_at_the_search_edge(monkeypatch, layout, icon, expected):
+    refs, mapping = hud.load_hud_references(ICONS, frozenset())
+    source = sidebar(layout, 'img_general_pitem_' + icon, background=(235, 215, 205))
+    frame = np.roll(source, (4, -4), axis=(0, 1))
+    monkeypatch.setattr(hud, 'read_badge', lambda *_: dict(value=2, reads=[('2', .99)], edge_support=9))
+    row = hud.observe_frame(None, frame, replace(layout, slots=1), refs, mapping)[0]
+    assert tuple(row['icon_box'][:2]) == (layout.left - 4, layout.top + 4)
+    assert row['accepted_asset'] == ('img_general_pitem_' + expected if expected else None)
+
+
+def lit_rail(art='3-313'):
+    """Synthetic low-resolution rail with a bright background and two independent anchors."""
+    source = cv2.imread(str(ICONS / 'official-art' / f'img_general_pitem_{art}.webp'), cv2.IMREAD_UNCHANGED)
+    icon = cv2.resize(source, (44, 44), interpolation=cv2.INTER_AREA)
+    alpha = icon[:, :, 3].astype(np.float32) / 255
+    alpha = (.65 * alpha + .35 * cv2.erode(alpha, np.ones((3, 3), np.uint8)))[:, :, None]
+    colour = np.clip((icon[:, :, :3].astype(np.float32) - 128) * 1.15 + 128, 0, 255)
+    bg = (255, 143, 141)
+    pixels = colour * alpha + np.array(bg, np.float32) * (1-alpha)
+    tile = cv2.warpAffine(pixels, np.float32([[52/44, 0, 3], [0, 52/44, 3]]), (58, 58), borderValue=bg)
+    small = np.full((638, 359, 3), bg, np.uint8)
+    small[120:149, 321:350] = np.rint(cv2.resize(cv2.GaussianBlur(tile, (0, 0), .55), (29, 29), interpolation=cv2.INTER_AREA))
+    frame = cv2.resize(small, (720, 1280), interpolation=cv2.INTER_AREA)
+    cv2.circle(frame, (697, 246), 13, (130, 130, 130), -1)
+    cv2.putText(frame, '3', (692, 252), 0, .55, (255, 255, 255), 1, cv2.LINE_AA)
+    for top, name in ((300, '3-136'), (356, '3-322')):
+        anchor = sidebar(replace(hud.COMPACT, top=top), 'img_general_pitem_' + name)
+        frame[top:top+52, 647:699] = anchor[top:top+52, 647:699]
+    return frame
+
+
+def test_lit_first_slot_only_adds_art_after_layout_and_preserves_detail(monkeypatch):
+    frame = lit_rail()
+    run = SimpleNamespace(idol='篠澤広(ガラクタロード)', plan='sense')
+    context = SimpleNamespace(gkh_hif_live_context=run, gkh_hif_client_size=(359, 638))
+
+    def read(_context, _frame, _gray, y):
+        value = {246: 3, 302: 1, 358: 1}.get(y)
+        return dict(value=value, reads=[(str(value), .99), (str(value), .87)] if value else [], edge_support=9 if value else 0)
+
+    badge = Mock(side_effect=read)
+    monkeypatch.setattr(hud, 'read_badge', badge)
+    refs, crosswalk = hud.load_hud_references(ICONS, {'442', '443'})
+    before = hud.observe_frame(context, frame, hud.COMPACT, refs, crosswalk)
+    assert before[0]['accepted_asset'] is None
+    assert [r['p_item_id'] for r in before[1:]] == ['295', '426', None, None]
+    badge.reset_mock()
+    result = hud.observe_default_item_slots(context, frame, directory=ICONS, metadata=META)
+    assert badge.call_count == hud.REGULAR.slots + hud.COMPACT.slots
+    first = result[0]
+    assert first == before[0] | dict(accepted_asset='img_general_pitem_3-313', artwork_only=True)
+    assert first['candidates'] == ['442', '443'] and first['p_item_id'] is None and first['remaining_uses'] == 3
+    assert result[1:] == before[1:] and not any(r['accepted_asset'] for r in result[3:])
+    compiled = compile_item_catalog(ITEMS, plan_type=PlanType.SENSE)
+    for key in first['candidates']:
+        detail = resolve(page(key, count=3), 'sense')
+        confirm = Mock(return_value=([detail], [dict(accepted=True, complete_list=True, returned_unchanged=True)]))
+        items, sources, _ = hud.resolve_item_inventory([first], META, compiled, plan='sense', confirm=confirm)
+        confirm.assert_called_once_with()
+        assert items == (detail,) and sources == ['detail']
+    context.gkh_hif_client_size = (480, 854)
+    assert hud.observe_default_item_slots(context, frame, directory=ICONS, metadata=META) == before
+
+
+def test_lit_art_requires_current_idol_both_grades_and_matching_silhouette(monkeypatch, tmp_path):
+    run = SimpleNamespace(idol='篠澤広(ガラクタロード)', plan='sense')
+    frame = lit_rail()
+    refs, crosswalk = hud.load_hud_references(ICONS, set())
+    badge = dict(value=3, reads=[('3', .99), ('3', .86)], edge_support=9)
+    monkeypatch.setattr(hud, 'read_badge', lambda *_: badge)
+    first, *anchors = hud.observe_frame(None, frame, hud.COMPACT, refs, crosswalk)
+
+    def added(image=frame, *, head=first, tail=anchors, session=run, icons=ICONS, mapping=crosswalk):
+        rows = hud.confirm_compact_art(image, [head.copy(), *tail], refs, mapping, META, session, icons)
+        return rows[0]['accepted_asset']
+
+    assert added() == 'img_general_pitem_3-313'
+    assert not added(session=None)
+    assert not added(session=SimpleNamespace(idol=run.idol, plan='anomaly'))
+    assert not added(session=SimpleNamespace(idol='十王星南(「ねえ、言っちゃうよ。」)', plan='sense'))
+    assert not added(tail=[anchors[0] | dict(p_item_id=None), *anchors[1:]])
+    assert not added(tail=[anchors[0] | dict(icon_box=(649, 300, 52, 52)), *anchors[1:]])
+    assert not added(head=first | dict(candidates=['442']))
+    assert not added(head=first | dict(badge=badge | dict(reads=[('3', .99), ('2', .91)])))
+    assert not added(head=first | dict(badge=dict(value=None, reads=[], edge_support=0), remaining_uses=None))
+    for value in (0, 4):
+        evidence = dict(value=value, reads=[(str(value), .99)] * 2, edge_support=9)
+        assert bool(added(head=first | dict(badge=evidence, remaining_uses=value))) is (value == 0)
+    (score, art, box), (second, rival, other) = first['top_assets']
+    for pair in ([(second, art, box), (second, rival, other)], [(score, art, box), (second, rival, box)],
+                 [(score, art, box), (second, rival, (643, 244, 52, 52))]):
+        assert not added(head=first | dict(top_assets=pair))
+    for keys in ([], ['295'], ['75'], ['999999']):
+        assert not added(mapping=crosswalk | {rival: keys})
+    for image in (np.zeros_like(frame), lit_rail('2-090'), np.roll(frame, 6, axis=1),
+                  cv2.addWeighted(frame, .9, lit_rail('3-320'), .1, 0),
+                  cv2.addWeighted(lit_rail('3-268'), .5, lit_rail('3-270'), .5, 0)):
+        assert not added(image)
+    blocked = frame.copy()
+    blocked[244:265, 647:699] = 180
+    assert not added(blocked)
+    shutil.copyfile(DATA / 'p_item_classification.json', tmp_path / 'p_item_classification.json')
+    path = tmp_path / 'p_item_detail_text.json'
+    shutil.copyfile(DATA / path.name, path)
+    assert added(icons=tmp_path / 'icons')
+    data = json.loads(path.read_bytes())
+    data['rows'] = [r for r in data['rows'] if r['id'] != 443]
+    overwrite(path, data)
+    assert not added(icons=tmp_path / 'icons')
+    monkeypatch.setattr(item_catalog, '_idol_tables', Mock(side_effect=FileNotFoundError))
+    assert not added()
 
 
 @pytest.mark.parametrize('layout,art,keys', [

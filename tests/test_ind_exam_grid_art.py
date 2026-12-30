@@ -221,5 +221,6 @@ def test_exam_art_coverage_counts_a_second_framing_once_per_family(gallery, monk
     views = loaded_views(names, {"one", "two"}, None)
     assert views["grid"]["missing_visible"] == ["two"]
     assert views["exam_cell_art"] == {
-        "labels": 4, "families": 2, "missing_visible": [], "missing_role_keys": [_KEY + "-shro"]}
+        "labels": 4, "families": 2, "visible": 2, "covered_visible": 2,
+        "missing_visible": [], "missing_role_keys": [_KEY + "-shro"]}
     assert views["memory_art"]["labels"] == 3

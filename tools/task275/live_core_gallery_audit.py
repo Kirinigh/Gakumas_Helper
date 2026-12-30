@@ -114,6 +114,13 @@ def enabled_ids(path, classification, *, masked=False):
         return enabled
 
 
+def _visible_coverage(visible, loaded):
+    # The gallery can legitimately contain hidden items and role variants.
+    # Neither belongs in the numerator for the visible catalogue.
+    missing = visible - loaded
+    return {"visible": len(visible), "covered_visible": len(visible) - len(missing), "missing_visible": sorted(missing)}
+
+
 def icon_coverage(rows, keys):
     missing = [row for row in rows if row["assetId"] not in keys]
     assets = {row["assetId"] for row in rows}
@@ -122,7 +129,7 @@ def icon_coverage(rows, keys):
         "covered": len(assets & keys),
         "extra": sorted(keys - assets),
         "missing": sorted(assets - keys),
-        "missing_visible": sorted({row["assetId"] for row in missing if not row["libraryHidden"]}),
+        **_visible_coverage({row["assetId"] for row in rows if not row["libraryHidden"]}, keys),
         "missing_visible_exam": sorted({row["assetId"] for row in missing
                                         if not row["libraryHidden"] and row.get("isExamEffect") is True}),
     }
@@ -141,7 +148,7 @@ def rendered_coverage(names, visible, gallery, bound):
         unique = np.unique(packed, return_inverse=True)[1].reshape(-1).tolist()
     result = indexed_cards(names, labels, unique)
     result["physical"] = len(set(unique))
-    result["missing_visible"] = sorted(visible.intersection(result["missing_families"]))
+    result.update(_visible_coverage(visible, {names[label] for label in labels if label in names}))
     # An embedding with the right identity does not supply a rendered icon.
     result["other_references"] = {
         key: [view for view, entries in bound.items() if key in entries["by_family"]]
@@ -162,7 +169,7 @@ def loaded_views(names, visible, rendered):
             raise ValueError("Loaded gallery has inconsistent labels")
         binding = {deck.base_asset(k): v for k, v in names.items()} if by_base else names
         families = {binding[key] for key in labels if key in binding}
-        result = {"labels": len(labels), "families": len(families), "missing_visible": sorted(visible - families)}
+        result = {"labels": len(labels), "families": len(families), **_visible_coverage(visible, families)}
         # The grid reader strips role suffixes before returning its labels.
         if not by_base:
             result["missing_role_keys"] = sorted(roles.difference(labels))
@@ -201,8 +208,14 @@ def _coverage_sets(report):
         if "formation_items" in paired:
             groups["formation_items.missing_visible_exam"] = set(paired["formation_items"]["missing_visible_exam"])
             groups["formation_items.unbound"] = set(paired["formation_items"]["unbound"])
+        # Equal counts can hide a swapped grade, changed asset or new use
+        # limit. A report predating the binding fields cannot compare them.
+        for source, field in (("formation_items", "shared_bindings"), ("cultivation_items", "owned_counters")):
+            if field in paired.get(source, {}):
+                groups[f"{source}.{field}"] = {(key, *values) for key, values in paired[source][field].items()}
         review = paired["cultivation_items"]["review"]
-        for name in ("missing_master", "unresolved", "text_identity_conflicts", "local_without_body",
+        for name in ("missing_master", "master_only", "outside_active_inputs", "unresolved",
+                     "text_identity_conflicts", "local_without_body",
                      "local_text_conflicts", "owned_counter_only", "no_fixed_counter", "multiple_schedules"):
             groups["cultivation_items." + name] = set(review.get(name, ()))
     return groups
@@ -484,6 +497,7 @@ def _formation_items(assets, rows):
     aliases = {plan.value.lower(): formation._arena_memory_aliases(directory, plan)[1] for plan in PlanType}
     master = {row["id"]: row for row in rows}
     unbound = []
+    bindings = {}
     for row in extra:
         key, wire, art = str(row["business_id"]), row["official_id"], row["asset_name"]
         targets = aliases.values() if row["plan"] == "free" else (aliases.get(row["plan"], {}),)
@@ -492,8 +506,10 @@ def _formation_items(assets, rows):
                 or official.get("isUpgraded") is not row["upgraded"]
                 or any(mapping.get(key) != wire for mapping in targets)):
             unbound.append(key)
+        else:
+            bindings[key] = [wire, art, row["plan"], row["upgraded"]]
     return {**icon_coverage(rows, loaded), "loaded": len(loaded), "shared_art": sorted(images.keys() & loaded),
-            "shared_forms": len(extra), "unbound": sorted(unbound)}
+            "shared_forms": len(extra), "shared_bindings": bindings, "unbound": sorted(unbound)}
 
 
 def _paired(assets, candidate, node, original):

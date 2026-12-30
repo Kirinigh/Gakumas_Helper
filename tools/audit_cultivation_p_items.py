@@ -77,6 +77,7 @@ def audit(assets):
         groups[group].append(int(key))
     return dict(master=version[1], templates={str(n): len(bank) for n, bank in views.items()},
                 per_plan={plan: len(ids) for plan, ids in forms.items()},
+                owned_counters={wire: [asset, limit] for wire, (asset, limit) in sorted(extras.items())},
                 counts={k: len(ids) for k, ids in groups.items()},
                 review={k: ids for k, ids in groups.items() if k != 'local'})
 
