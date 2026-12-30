@@ -167,14 +167,14 @@ def test_sample_rechecks_only_an_explicitly_unsent_skip(run, monkeypatch, fault)
 
     def guarded(point, *, purpose, prepare, revalidate=None):
         assert purpose == 'tower-sample-skip'
-        # Only the prior, confirmed turns may be on disk before the final guard.
-        prior = run.store.pending(run.day)
-        assert (len(prior[1]['rows']) if prior else 0) == battle.state.index
+        # Sampling owns a live receipt journal, never a resumable partial hand.
+        assert run.store.pending(run.day) is None
         attempts.append(battle.state.index)
         if fault == 'twice' or (fault == 'withdrawn' and len(attempts) == 1):
             raise TargetChanged(purpose)
         prepare()
-        state = run.store.pending(run.day)[1]
+        assert run.store.pending(run.day) is None
+        state = run.current
         assert state['waiting'] and len(state['rows']) == battle.state.index + 1
         assert state['pending']['sending']['purpose'] == purpose
         if fault == 'after-intent':
@@ -189,11 +189,9 @@ def test_sample_rechecks_only_an_explicitly_unsent_skip(run, monkeypatch, fault)
     if fault in ('twice', 'after-intent'):
         with pytest.raises(ValueError if fault == 'twice' else TargetChanged):
             run._sample({})
-        pending = run.store.pending(run.day)
-        if fault == 'twice':
-            assert pending is None
-        else:
-            state = pending[1]
+        assert run.store.pending(run.day) is None
+        if fault == 'after-intent':
+            state = run.current
             assert state['waiting'] and 'sending' in state['pending'] and len(state['rows']) == 1
         assert attempts == ([0, 0] if fault == 'twice' else [0])
         assert not battle.events

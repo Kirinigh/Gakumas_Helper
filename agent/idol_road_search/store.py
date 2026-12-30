@@ -111,6 +111,9 @@ class Archive:
             self.db.executescript(_SCHEMA)
             for table in ("seeds", "checkpoint"):
                 self.db.execute(f"DELETE FROM {table} WHERE day<>? OR version<>?", (clock(), VERSION))
+            # Older clients journalled even the first unconfirmed deal. Such
+            # rows must not select a deck or block a new run after a restart.
+            self.db.execute("DELETE FROM checkpoint WHERE json_extract(state, '$.phase')='sample'")
         except (sqlite3.Error, ValueError, OSError):
             self.db.close()
             raise

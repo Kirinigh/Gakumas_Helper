@@ -70,6 +70,7 @@ FORMATION_SOURCE = (
     "tools/idol_road/pack_master.py", "tools/idol_road/route_import.py", "tools/idol_road/seedlock.rs",
     "tools/idol_road/engine/Cargo.toml", "tools/idol_road/engine/Cargo.lock", "tools/idol_road/engine/README.md",
     "tools/idol_road/engine/tower.patch",
+    "tools/idol_road/engine/src/search/review.rs",
     *(f"tools/idol_road/engine/src/{name}.rs" for name in ("branches", "main", "public", "replay", "search", "tower")),
 )
 FORMATION_TESTS = (

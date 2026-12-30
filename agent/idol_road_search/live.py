@@ -6,6 +6,7 @@ from agent.live_decision.idol_road_maa import _center
 from agent.live_decision.hiro_maa_device import hiro_maa_vision
 from agent.live_decision.live_core.choices import covers_point
 from agent.live_decision.live_core.session import TargetChanged
+from agent.live_decision.live_core.receipts import checked_job
 from agent.live_decision.idol_road_formation import read_formation_overview
 
 from .engine import Route
@@ -44,7 +45,12 @@ class Session:
 
     def _bind(self, state):
         self.current = state
-        self.player.inputs.bind(state, lambda: self.store.checkpoint(self.deck, self.day, state))
+        # A partial deal belongs only to this running attempt. Keep receipt
+        # checks in memory, then persist the first uniquely confirmed seed.
+        if state.get("phase") in (None, "sample"):
+            self.player.inputs.bind(state, None)
+        else:
+            self.player.inputs.bind(state, lambda: self.store.checkpoint(self.deck, self.day, state))
 
     def _withdraw(self, error, repeated, *, restore=None, **state):
         # Only an explicit withdrawal before the first tap disproves the saved
@@ -54,7 +60,7 @@ class Session:
                 or "sending" in pending or pending.get("taps") or "job" in pending):
             raise error
         if restore is not None:
-            # A withdrawn sample never reached the journal. Keep the last committed turn.
+            # A withdrawn tap cannot advance this attempt's observations.
             self._bind(restore)
         else:
             self._save(**state)
@@ -121,8 +127,7 @@ class Session:
                     return seed, observed
             if len(observed) >= self.engine.turns:
                 raise ValueError("未取得唯一种子，保留最后一回合")
-            # ReplayInputs writes the row and sending intent together after any
-            # guard refresh, before the controller operation. Until then it is provisional.
+            # Keep the prior hand and candidate set until the controller acknowledges the tap.
             previous = getattr(self, "current", resume)
             self._bind(dict(phase="sample", rows=data, waiting=True))
             try:
@@ -310,6 +315,15 @@ class Session:
 
     def _run(self, page, resume, plan):
         self.player._check_host()
+        if page == "formation" and resume.get("phase") == "sample" and resume.get("waiting"):
+            # The workflow has re-read and matched this formation. A SKIP belongs
+            # to the previous exam, never to a new challenge or its first deal.
+            pending = resume.get("pending", {})
+            taps = pending.get("taps", ())
+            if "sending" not in pending and taps and taps[0].get("purpose") == "tower-sample-skip":
+                for tap in taps:
+                    checked_job(tap.get("job"))
+                resume = {}
         phase = resume.get("phase")
         seed = self.store.seed(self.deck, self.day)
         if phase and phase != "sample" and (seed is None or resume["seed"] != seed):
@@ -346,7 +360,7 @@ class Session:
             turns_done = len(old) - 1
         elif phase == "sample" or self.options.relock or (mode == "auto" and seed is None):
             if page == "formation":
-                self._save("sample", rows=[], waiting=False)
+                self._bind(dict(phase="sample", rows=[], waiting=False))
                 self._challenge()
             previous_seed = seed
             seed, rows = self._sample(resume)

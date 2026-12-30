@@ -4,6 +4,7 @@
 //! Edit complete lines, then reorder adjacent turns of several different finalists.
 mod beam;
 mod edits;
+mod review;
 
 use crate::branches::{distinct, expand_turn, prefix, rank, Branch, Tail};
 use crate::{
@@ -101,6 +102,7 @@ struct Planner<'a> {
     mechanic: beam::Mechanic,
     stars: bool,
     archive: Vec<Line>,
+    orders: beam::Orders,
     // Star-first ranking can evict the published line from the 104 candidates
     // without improving its score. Retain the exact moves that passed replay.
     published: Line,
@@ -353,7 +355,7 @@ impl Planner<'_> {
                 .into_par_iter()
                 .map(|lane| {
                     let key = seed.wrapping_add((lane as u32).wrapping_mul(701));
-                    beam::explore(&self.root, key, lane, stop)
+                    beam::explore(&self.root, key, lane, stop, &self.orders)
                 })
                 .collect();
             for (trial, count) in trials {
@@ -402,12 +404,21 @@ impl Planner<'_> {
     }
 
     fn refine(&mut self, order: &mut TurnOrder, deadline: Instant, salt: u32) -> Result<()> {
+        let diversify = !self.stars && self.mechanic == beam::Mechanic::Review
+            && self.workers > 8 && beam::compounds(&self.root);
         let mut empty = 0;
         while deadline.saturating_duration_since(Instant::now()) >= Duration::from_millis(35) {
             let Some((sweep, turn)) = order.next() else {
                 break;
             };
             let jobs = self.turn_jobs(turn, Some(sweep), deadline);
+            // Snapshot the verified alternatives before the short screen can
+            // crowd the archive with siblings from its two expanded roots.
+            let alternatives = if diversify {
+                review::anchors(&self.root, &self.archive, turn, self.workers, deadline)
+            } else {
+                Vec::new()
+            };
             let seed = (97_315 + turn as u32 * 3_503)
                 .wrapping_add(salt)
                 .wrapping_add((sweep as u32).wrapping_mul(8_219));
@@ -421,7 +432,10 @@ impl Planner<'_> {
                 continue;
             }
             empty = 0;
-            let promoted: Vec<_> = slots.into_iter().map(|i| jobs[i].clone()).collect();
+            let mut promoted: Vec<_> = slots.into_iter().map(|i| jobs[i].clone()).collect();
+            if diversify {
+                review::diversify(&mut promoted, &alternatives, &jobs, &ranked, deadline);
+            }
             self.batch(
                 &promoted,
                 5100,
@@ -562,6 +576,7 @@ pub fn run(tower: &Tower, options: Budget) -> Result<()> {
         mechanic: options.mechanic,
         stars: options.stars,
         archive: Vec::new(),
+        orders: beam::Orders::default(),
         published: Line { rank: (0, -1), moves: Vec::new() },
         rollouts: 0,
         checked: 0,
@@ -675,6 +690,7 @@ mod tests {
             mechanic: beam::Mechanic::default(),
             stars: true,
             archive: Vec::new(),
+            orders: beam::Orders::default(),
             published: Line { rank: (0, -1), moves: vec![] },
             rollouts: 0,
             checked: 0,
@@ -734,6 +750,7 @@ mod tests {
             mechanic: beam::Mechanic::default(),
             stars: false,
             archive: Vec::new(),
+            orders: beam::Orders::default(),
             published: Line { rank: (0, -1), moves: vec![] },
             rollouts: 0,
             checked: 0,

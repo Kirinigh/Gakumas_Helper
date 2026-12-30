@@ -500,6 +500,20 @@ def test_maa_checks_ranges_after_parsing_options(name, value):
         Options.from_maa(SimpleNamespace(get_node_data=nodes.get), SimpleNamespace(custom_action_param={"mode": "auto"}))
 
 
+@pytest.mark.parametrize("phase", ["sample", "locked", "retry", "play", "settling"])
+def test_reopen_only_discards_interrupted_unlocked_sample(store, document, tmp_path, phase):
+    deck = store.save(document)
+    store.lock(deck, "today", 123)
+    state = dict(phase=phase, rows=[], pending={"sending": {"job": None}})
+    store.checkpoint(deck, "today", state)
+    with closing(Archive(root=tmp_path, clock=lambda: "today")) as opened:
+        assert opened.seed(deck, "today") == 123
+        if phase == "sample":
+            assert opened.pending("today") is None and opened.checkpoint_info() is None
+        else:
+            assert opened.pending("today") == (deck, state)
+
+
 def test_review_cannot_clear_a_newer_checkpoint(store, document, tmp_path):
     deck = store.save(document)
     store.checkpoint(deck, "today", dict(phase="play", in_flight=True))

@@ -305,6 +305,90 @@ def test_changed_seed_never_replays_or_searches(session):
     assert not session.battle.events.count("play")
 
 
+def _after_third_sample_skip(session, monkeypatch):
+    # Stop before locking T4 so the real journal still describes the T3 tap.
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "confirm", Mock(side_effect=InterruptedError))
+        with pytest.raises(InterruptedError):
+            session._sample({})
+    assert session.store.pending("today") is None
+    state = session.current
+    assert state["waiting"] and len(state["rows"]) == 3
+    assert state["pending"]["taps"][0]["purpose"] == "tower-sample-skip"
+    session.battle.events.clear()
+    return state
+
+
+def test_reentered_formation_discards_old_sample_rows_before_new_challenge(session, monkeypatch):
+    old = _after_third_sample_skip(session, monkeypatch)
+    # An obsolete three-card observation must never be compared with the new deal.
+    old["rows"][-1]["hand"] += (Face("stale", 1),)
+    confirm = Mock(return_value=[123])
+    monkeypatch.setattr(live, "confirm", confirm)
+    fresh = Session(SampleBattle(), session.store, session.deck, Engine(), "today", Options("auto"), Mock(), Mock())
+    fresh._run("formation", old, lambda: RECORD)
+    assert fresh.battle.events[:4] == ["tower-enter-challenge"] + ["tower-sample-skip"] * 3
+    assert fresh.battle.events.count("tower-enter-challenge") == 1
+    assert [row.turn for row in confirm.call_args.args[1]] == [1, 2, 3, 4]
+    assert all(len(row.hand) == 2 for row in confirm.call_args.args[1])
+    assert session.store.pending("today") is None
+
+
+def test_acknowledged_skip_inside_exam_still_waits_for_its_successor(session, monkeypatch):
+    old = _after_third_sample_skip(session, monkeypatch)
+    resumed = Session(session.battle, session.store, session.deck, Engine(), "today", Options("auto"), Mock(), Mock())
+    resumed._run("exam", old, lambda: RECORD)
+    assert session.battle.events == ["menu", "retry", "same"] + ["play"] * 5 + ["stop"]
+
+
+@pytest.mark.parametrize("fault", ["sending", "missing", "unknown", "challenge"])
+def test_formation_cannot_repeat_unresolved_sample_input(session, monkeypatch, fault):
+    old = _after_third_sample_skip(session, monkeypatch)
+    journal = old["pending"]
+    if fault == "sending":
+        journal["sending"] = dict(phase="dialog", job=None)
+    elif fault == "missing":
+        journal["taps"].clear()
+    elif fault == "unknown":
+        journal["taps"][0]["job"] = None
+    else:
+        journal["taps"][0].update(phase="challenge", purpose="tower-enter-challenge")
+        old.update(rows=[], waiting=False)
+    with pytest.raises(ValueError, match="未重新进场|回执"):
+        session._run("formation", old, Mock())
+    assert not session.battle.events and session.store.pending("today") is None
+
+
+@pytest.mark.parametrize("at_challenge", [True, False])
+def test_incomplete_sampling_never_creates_a_resume_or_dummy_seed(session, monkeypatch, at_challenge):
+    def stop(*args, **kwargs):
+        assert session.store.pending("today") is None
+        assert session.store.seed(session.deck, "today") is None
+        raise InterruptedError
+
+    if at_challenge:
+        monkeypatch.setattr(session.battle, "click", stop)
+    else:
+        monkeypatch.setattr(live, "confirm", stop)
+    with pytest.raises(InterruptedError):
+        session._run("formation", {}, Mock())
+    assert session.store.checkpoint_info() is None
+    assert session.store.db.execute("SELECT count(*) FROM seeds").fetchone() == (0,)
+    assert session.store.db.execute("SELECT count(*) FROM best").fetchone() == (0,)
+    assert session.battle.events.count("tower-sample-skip") == (0 if at_challenge else 3)
+
+
+def test_cancelled_relock_preserves_last_verified_route(session, monkeypatch):
+    session.store.lock(session.deck, "today", 123)
+    session.store.publish(session.deck, "today", 123, "score", RECORD, Mock(document=session.deck.document))
+    session.options = Options("auto", relock=True)
+    monkeypatch.setattr(live, "confirm", Mock(side_effect=InterruptedError))
+    with pytest.raises(InterruptedError):
+        session._run("formation", {}, Mock())
+    assert session.store.pending("today") is None
+    assert session.store.best(session.deck, "today", 123, "score") == RECORD
+
+
 def test_sample_search_retry_and_play_one_route(session):
     session._run("formation", {}, lambda: RECORD)
     assert session.battle.events == ["tower-enter-challenge"] + ["tower-sample-skip"] * 3 + ["menu", "retry", "same"] + ["play"] * 5 + ["stop"]

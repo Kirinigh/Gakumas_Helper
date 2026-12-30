@@ -9,6 +9,7 @@ use super::{FastEngine, Instant, Line, Move};
 use crate::branches::{action_children, distinct};
 use features::{Features, Priority};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub(super) use features::compounds;
@@ -197,20 +198,50 @@ fn trim(nodes: &mut Vec<Candidate<Priority>>, width: usize) {
     nodes.retain(|_| it.next().unwrap());
 }
 
+const LIMIT: usize = 3072;
+const ALTERNATE_NOISE: f32 = 0.025;
+
+/// All opening passes in one planner start from the same immutable root.
+/// With zero noise the width alone determines the entire expansion, even
+/// across batches. Reserve that order once and vary only redundant passes.
+pub(super) struct Orders(Box<[AtomicBool]>);
+
+impl Default for Orders {
+    fn default() -> Self {
+        Self((0..=LIMIT).map(|_| AtomicBool::new(false)).collect())
+    }
+}
+
+impl Orders {
+    fn noise(&self, width: usize, requested: f32) -> f32 {
+        if requested == 0. && self.0[width].swap(true, Ordering::Relaxed) {
+            ALTERNATE_NOISE
+        } else {
+            requested
+        }
+    }
+}
+
+fn pilot(lane: usize) -> (usize, f32, f32) {
+    let width = [64, 48, 80, 96][lane % 4];
+    let offset = [0., 0.015, 0., 0.035][lane % 4];
+    // Keep the original first four lanes independent of worker start order.
+    let initial = if lane >= 4 && offset == 0. { ALTERNATE_NOISE } else { offset };
+    (width, offset, initial)
+}
+
 /// Start with a small, complete search and scale the next frontier to
 /// measured throughput. Bound storage per worker even for very long budgets.
-pub(super) fn explore(root: &FastEngine, seed: u32, lane: usize, stop: Instant) -> (Option<Line>, u64) {
-    const LIMIT: usize = 3072;
+pub(super) fn explore(
+    root: &FastEngine, seed: u32, lane: usize, stop: Instant, orders: &Orders,
+) -> (Option<Line>, u64) {
     let mut beam = Beam::new(root, seed, stop);
     let mut best = None;
-    // Offset pilot widths and perturb only the ordering of candidates.
-    let mut width = [64, 48, 80, 96][lane % 4];
-    let offset = [0., 0.015, 0., 0.035][lane % 4];
-    let mut noise = offset;
+    let (mut width, offset, mut noise) = pilot(lane);
     while stop.saturating_duration_since(Instant::now()) >= Duration::from_millis(10) {
         let start = Instant::now();
         let previous = beam.finishes;
-        beam.expand(root, width, noise, &mut best);
+        beam.expand(root, width, orders.noise(width, noise), &mut best);
         if previous == beam.finishes {
             break;
         }

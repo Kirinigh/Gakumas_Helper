@@ -117,7 +117,7 @@ def test_third_turn_does_not_archive_or_skip_the_three_card_animation(sample):
     _, rows = run._sample(prior)
     assert [len(row.hand) for row in rows] == [3, 4, 4, 3]
     assert rows[2].hand[1] == rows[2].hand[3]
-    assert all(len(batch) < 3 or batch[2] == 4 for batch in saved)
+    assert saved == [[3, 4, 4, 3]]
     assert b.inputs == [('tower-frame-7', 'tower-sample-skip', (664, 782))]
 
 
@@ -135,7 +135,7 @@ def test_changed_layout_before_dispatch_restarts_the_uncommitted_turn(sample, ch
         b.refresh.append(image(FOUR))
     _, rows = run._sample(prior)
     assert [len(row.hand) for row in rows] == [3, 4, 4, 3]
-    assert saved == [[3, 4, 4], [3, 4, 4], [3, 4, 4, 3]]
+    assert saved == [[3, 4, 4, 3]]
     assert b.inputs == [('tower-frame-7' if change == 'refresh' else 'tower-frame-6',
                          'tower-sample-skip', (664, 782))]
     if change != 'refresh':
@@ -210,7 +210,7 @@ def test_repeated_draw_changes_do_not_use_up_the_guard_withdrawal_or_reset_timeo
     run._sample(prior)
     assert b.polls == [('采样 T3', 32), ('采样 T4', 32)]
     assert b.inputs == [('tower-frame-12', 'tower-sample-skip', (664, 782))]
-    assert all(batch[2] == 4 for batch in saved)
+    assert saved == [[3, 4, 4, 3]]
 
 
 def test_late_guard_binds_the_actual_dispatch_frame(sample):
@@ -249,7 +249,7 @@ def test_arriving_copy_does_not_count_as_the_first_stable_read(sample):
     b.frames = [image(ARRIVING)] + [image(FOUR)] * 3 + [image(THREE, turns=15)] * 3
     run._sample(prior)
     assert b.inputs == [('tower-frame-4', 'tower-sample-skip', (664, 782))]
-    assert saved == [[3, 4, 4], [3, 4, 4], [3, 4, 4, 3]]
+    assert saved == [[3, 4, 4, 3]]
 
 
 def test_slow_or_disappearing_deal_never_locks_a_partial_turn(sample):

@@ -49,7 +49,7 @@ fn beam_time_is_part_of_the_worker_budget_and_leaves_independent_starts() {
 fn cutoff_returns_no_partial_candidate_and_no_equal_replacement() {
     let tower = replay::reorder::tests::simple(1);
     let root: FastEngine = tower.start().unwrap();
-    let (line, n) = explore(&root, 5, 0, Instant::now());
+    let (line, n) = explore(&root, 5, 0, Instant::now(), &Orders::default());
     assert!(line.is_none());
     assert_eq!(n, 0);
     let mut beam = Beam::new(&root, 5, Instant::now() + Duration::from_secs(5));
@@ -64,6 +64,37 @@ fn cutoff_returns_no_partial_candidate_and_no_equal_replacement() {
     let (empty, n) = continue_line(&root, &line, Mechanic::Focus, 3, Instant::now());
     assert!(empty.is_none());
     assert_eq!(n, 0);
+}
+
+#[test]
+fn one_deterministic_order_per_width_without_stealing_the_original_lanes() {
+    let orders = Orders::default();
+    let mut changed = Vec::new();
+    for lane in (0..16).rev() {
+        let (width, offset, initial) = pilot(lane);
+        assert_eq!(width, [64, 48, 80, 96][lane % 4]);
+        let actual = orders.noise(width, initial);
+        if actual != offset {
+            assert_eq!(actual, ALTERNATE_NOISE);
+            changed.push(lane);
+        }
+    }
+    assert_eq!(changed, [14, 12, 10, 8, 6, 4]);
+    assert_eq!(orders.noise(64, 0.), ALTERNATE_NOISE);
+    assert_eq!(orders.noise(80, 0.), ALTERNATE_NOISE);
+    assert_eq!(orders.noise(96, 0.), 0.);
+    assert_eq!(orders.noise(LIMIT, 0.04), 0.04);
+    assert_eq!(orders.noise(LIMIT, 0.), 0.);
+    assert_eq!(orders.noise(LIMIT, 0.), ALTERNATE_NOISE);
+    assert_eq!(Orders::default().noise(64, 0.), 0.);
+}
+
+#[test]
+fn parallel_passes_keep_exactly_one_unperturbed_expansion_at_a_measured_width() {
+    use rayon::prelude::*;
+    let orders = Orders::default();
+    let plain = (0..64).into_par_iter().filter(|_| orders.noise(179, 0.) == 0.).count();
+    assert_eq!(plain, 1);
 }
 
 fn board_with_deck(deck: [&str; 4], turns: i32) -> FastEngine {
@@ -167,6 +198,58 @@ fn encore_rechecks_each_effect_but_not_the_original_manual_play_requirement() {
     assert_eq!(state.block(), 15);
     state.step(-1).unwrap();
     assert_eq!(state.block(), 15);
+}
+
+#[test]
+fn review_promotes_alternative_inventories_without_displacing_leaders_or_a_unique_slot() {
+    use crate::search::review;
+    use crate::branches::Branch;
+    let make = |deck, action| Branch {
+        state: board_with_deck(deck, 3),
+        moves: vec![Move { action, selects: vec![] }],
+        turn_start: 0,
+    };
+    let base = make(["build", "other", "hit", "source"], 0);
+    let held = make(["build", "other", "hit", "status"], 1);
+    let mut active = held.clone();
+    play(&mut active.state, "status");
+    active.moves[0].action = 2;
+    let combo = make(["status", "status", "source", "other"], 3);
+    let mut wave = vec![base.clone(); 16];
+    wave[12] = held.clone();
+    let saved = [held, active];
+    let jobs = [base.clone(), combo];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    review::diversify(&mut wave, &saved, &jobs, &[0, 1], deadline);
+    let actions: Vec<_> = wave.iter().map(|b| b.moves[0].action).collect();
+    assert_eq!(&actions[..12], &[0; 12]);
+    assert_eq!(actions[12..], [1, 2, 3, 0]);
+    for size in [8, 16] {
+        let mut unchanged = vec![base.clone(); size];
+        let stop = if size == 8 { deadline } else { Instant::now() };
+        review::diversify(&mut unchanged, &saved, &jobs, &[1], stop);
+        assert!(unchanged.iter().all(|b| b.moves == base.moves));
+    }
+}
+
+#[test]
+fn archived_review_alternatives_stop_at_the_same_turn_and_replay_their_prefix() {
+    let root = board_with_deck(["build", "other", "hit", "status"], 3);
+    let status = (0..root.hand_len()).find(|&i| root.hand_card_id(i) == "status").unwrap() as i32;
+    let line = |actions: &[i32]| Line {
+        moves: actions.iter().map(|&action| Move { action, selects: vec![] }).collect(),
+        rank: (0, 0),
+    };
+    let archive = [line(&[-1, -1, -1]), line(&[-1, -1, -1]), line(&[status, -1, -1, -1])];
+    let stop = Instant::now() + Duration::from_secs(5);
+    let options = crate::search::review::anchors(&root, &archive, 1, 16, stop);
+    assert_eq!(options.len(), 2);
+    for b in options {
+        assert_eq!(b.state.turn(), 2);
+        let from_root = prefix(&root, &b.moves, i32::MAX).unwrap();
+        assert_eq!(from_root.state.exact_tt_key(true), b.state.exact_tt_key(true));
+    }
+    assert!(crate::search::review::anchors(&root, &archive, 3, 16, stop).is_empty());
 }
 
 #[test]
