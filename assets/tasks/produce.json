@@ -6326,12 +6326,41 @@
             "Hiro 自动选择主属性",
             "Hiro 自动选择支援卡",
             "Hiro 自动选择回忆",
-            "Hiro 复用助手编成"
+            "Hiro 固定编成位"
           ],
           "pipeline_override": {
             "ProduceHifAutoFormationSettings": {
               "attach": {
                 "auto": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Hiro 固定编成位": {
+      "type": "switch",
+      "label": "$Hiro 固定编成位",
+      "description": "$Hiro 固定编成位说明",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "No",
+          "option": ["Hiro 复用助手编成"],
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "reserved_slots": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "reserved_slots": true
               }
             }
           }

@@ -135,7 +135,8 @@ def entry(monkeypatch, tmp_path):
     monkeypatch.setattr(menu, 'check_memory_totals', lambda *_: None)
     monkeypatch.setattr(hiro_module('vision.support_screens'), 'read_support_formation', support_page)
     monkeypatch.setattr(hiro_module('vision.memory_icons'), 'read_step3_icons', memory_icons)
-    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda _: [text('19/20', 120, 270)])
+    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda _: [text(
+        f"{18 if options.get('reserved_slots', True) else 19}/20", 120, 270)])
     monkeypatch.setattr(hiro_module('brain.formation_plan'), 'build', plan)
     monkeypatch.setattr(hiro_module('produce.formation_survey'), 'survey', survey)
     monkeypatch.setattr(hiro_module('produce.prep_steps'), 'select_set', select_set)
@@ -169,6 +170,7 @@ def entry(monkeypatch, tmp_path):
 @pytest.mark.parametrize('mode, produce, family', [
     ('qualify', 'produce-007', 'hif'), ('hajime', 'produce-003', 'hajime'), ('nia', 'produce-005', 'nia')])
 def test_selected_presets_reach_pinned_opening(entry, mode, produce, family):
+    entry.options['reserved_slots'] = False
     entry.report['produce'] = produce
     entry.run(mode)
     assert entry.writes == [family, 'support', 18, 'memory', 19]
@@ -189,12 +191,22 @@ def test_selected_presets_reach_pinned_opening(entry, mode, produce, family):
     assert entry.base == dict(support_set=4, memory_set=7, main_attr='Da', rental_attr='Da')
 
 
+@pytest.mark.parametrize('mode, produce, family', [
+    ('qualify', 'produce-007', 'hif'), ('hajime', 'produce-003', 'hajime'), ('nia', 'produce-005', 'nia')])
+def test_reserved_entry_does_not_search_for_blank_sets(entry, monkeypatch, mode, produce, family):
+    monkeypatch.setattr(hiro_module('produce.formation_survey'), 'survey', lambda *a, **kw: pytest.fail('Unexpected survey'))
+    entry.report['produce'] = produce
+    entry.run(mode)
+    assert entry.writes == [family, 'support', 18, 'memory', 18]
+    assert entry.selected == [(2, 18), (3, 18)] and entry.started == [4]
+
+
 @pytest.mark.parametrize('manual', ['support', 'memory'])
 def test_manual_half_and_manual_attribute_are_never_overwritten(entry, manual):
     entry.options.update(auto_main_attr=False, **{f'auto_{manual}': False, f'overwrite_{manual}': '13'})
     entry.run()
     assert manual not in entry.writes and manual not in entry.report['formation_plan']
-    assert entry.selected == [(2, 4 if manual == 'support' else 18), (3, 7 if manual == 'memory' else 19)]
+    assert entry.selected == [(2, 4 if manual == 'support' else 18), (3, 7 if manual == 'memory' else 18)]
     assert entry.report['formation_plan']['main_attr'] == 'Da'
     assert entry.calls[0]['fixed_main'] is True
 
@@ -249,7 +261,7 @@ def test_prepare_only_uses_the_same_choice_and_never_spends_ap(entry, monkeypatc
     args = dict(support_set='4', memory_set='7', attribute='Da')
     result = product.prepare_auto_qualifier(entry.context, ui, args, entry.report)
     assert result['status'] == 'prepared' and result['quoted_ap']['cost'] == cost
-    assert entry.selected == [(2, 18), (3, 19)] and entry.started == []
+    assert entry.selected == [(2, 18), (3, 18)] and entry.started == []
     assert 'starts' not in result
 
 

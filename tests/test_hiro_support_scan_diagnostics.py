@@ -62,7 +62,7 @@ def test_weak_or_conflicting_position_evidence_never_resolves_unknown_card(monke
     inventory, _, swipes, _ = _run(monkeypatch, [[unknown, unknown, unknown, fresh], [unknown]])
 
     assert len(swipes) == 2 and inventory['scan_finished'] and not inventory['complete']
-    assert not hiro_formation._usable_support_cache(inventory)
+    assert hiro_formation._usable_support_cache(inventory)  # Only the two known cards, never the unresolved cell.
     assert list(inventory['cards']) == ['a', 'b']
     diagnostic = inventory['scan_diagnostics']
     assert diagnostic['recovered'] == 0 and diagnostic['rereads'] == 3

@@ -365,7 +365,11 @@ def _support_pages(dev, read, tool):
     """Scan the current Maa list. Never open a second device or move a page with no cancel control."""
     from agent.production.produce.ops import dispatch
 
+    from .hiro_support_detail import supplement
+
     pages, seen = [], set()
+    known_levels = set()
+    last_detail_page = None
     idle = rereads = recovered = 0
 
     def observe():
@@ -392,6 +396,19 @@ def _support_pages(dev, read, tool):
                 break
             page, repaired = _merge_support_viewport(page, fresh)
             recovered += repaired
+            # The end-of-list check can observe the same viewport twice more.
+            # A missed detail should not keep reopening on that stationary tail.
+            view = (page.get('page'), tuple((c.get('col'), c.get('row_y'), c.get('support_card_id'), c.get('level'))
+                                            for c in page['cards']))
+            if view != last_detail_page:
+                last_detail_page = view
+                page = supplement(dev, page, observe, known_levels)
+                if page is None:
+                    break
+        else:
+            last_detail_page = None
+        known_levels.update(c['support_card_id'] for c in page['cards']
+                            if not c['partial'] and c.get('support_card_id') and _support_level_read(c))
         pages.append(page)
         ids = {c['support_card_id'] for c in page['cards'] if not c['partial'] and c.get('support_card_id')}
         idle = 0 if ids - seen else idle + 1
@@ -429,6 +446,9 @@ def scan_support_inventory(dev):
         diagnostics.update(stop=stop, duplicate_observations=duplicate_observations, adjacent_recovered=filled)
         if stop == 'end_observed' and originally_incomplete and not diagnostics['issues'] and not stationary_tail:
             diagnostics['issues'].append(dict(reason='adjacent_tail_unverified'))
+    detail_reads = sum(bool(c.get('detail')) for page in pages for c in page['cards'])
+    if detail_reads:
+        diagnostics['detail_recovered'] = detail_reads
     finished = diagnostics['stop'] == 'end_observed'
     # The planner defaults unknown levels to 1. Use only observed levels.
     known = {}
@@ -449,16 +469,26 @@ def scan_support_inventory(dev):
 
 
 def _usable_support_cache(supports):
-    if (not supports or not supports.get('cards') or supports.get('unknown') or supports.get('unread_levels')
-            or supports.get('source') == 'formations' or supports.get('scan_finished') is False):
+    """A finished list can have unread tiles. Only the observed cards go to the planner."""
+    if not supports or not supports.get('cards') or supports.get('source') == 'formations':
         return False
-    complete = supports.get('complete')
-    if complete is not None:
-        return complete is True
-    # Older Maa list scans had no complete flag. An unread row, a formation-only
-    # scan or reaching Hiro's screen cap still provides evidence of missing coverage.
+    if supports.get('scan_finished') is not None:
+        return supports['scan_finished']
+    # Older Maa lists include unknown tiles and a page count, without a separate end flag.
     screens = supports.get('screens')
     return type(screens) is not int or 0 < screens < _support_inventory_tool().LIST_MAX_SCREENS
+
+
+def _cached_supports(store):
+    supports = store.latest_raw('supports')
+    if not supports:
+        return None
+    # Legacy lists can contain cards without a level. The planner would assume level 1.
+    rows = supports.get('cards') or {}
+    known = {key: card for key, card in rows.items() if key and _support_level_read(card)}
+    if len(known) != len(rows):
+        return dict(supports, cards=known, complete=False)
+    return supports
 
 
 def _own_full_slots(root, mode, kind, rows):
@@ -621,12 +651,19 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
     options = inventory_options or {}
     inventory = report['formation_inventory'] = {'account_bound': account is not None}
     supports = memories = None
+    idol = skin.replace('i_card-skin-', 'i_card-')
     with _inventory_store(account) as store:
-        slots, blank_only = _qualifier_slots(dev, rt, screens.read_support_formation, consent or {}, mode=mode,
+        targets = dict(consent or {})
+        if options.get('reserved_slots', True) and any(kind not in targets for kind in what):
+            rows = store.latest('formations')[1] if slot_root is not None and store is not None else ()
+            for kind in what:
+                if kind not in targets:
+                    targets[kind] = planner.pick_reserved(slot_root, mode, kind, idol, rows)
+        slots, blank_only = _qualifier_slots(dev, rt, screens.read_support_formation, targets, mode=mode,
                                             previous_slots=slot_root if reuse_written else None, what=what)
         if 'support' in what:
-            supports = store.latest_raw('supports') if store is not None else None
             full_refresh = options.get('refresh_support') is True
+            supports = _cached_supports(store) if store is not None and not full_refresh else None
             if full_refresh or not _usable_support_cache(supports):
                 menu.open()
                 menu.ensure_mode(mode)
@@ -641,9 +678,7 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
                 inventory['supports'] = len(supports['cards'])
                 if not supports['scan_finished']:
                     raise ValueError('支援卡库存未确认扫到底，未提交自动编成。')
-                if not supports['complete'] and full_refresh:
-                    raise ValueError('支援卡全量刷新有未读卡，未提交自动编成。')
-                if store is not None and supports['complete']:
+                if store is not None and supports['cards']:
                     _save_inventory(store, 'supports', supports)
             else:
                 inventory['support_source'] = 'cache'
@@ -718,7 +753,7 @@ def build_qualifier_formation(rt, skin, formation, report, directory, *, consent
         changes = menu_module.run(dev, plan, mode, what=what, make_picker=make_picker,
             read_formation=screens.read_support_formation, read_list=screens.read_support_list, blank_only=blank_only)
     if slot_root and (written := {kind: slots[kind] for kind in slots if changes.get(kind)}):
-        planner.record_slots(slot_root, mode, written)
+        planner.record_slots(slot_root, mode, written, idol=idol)
     report['formation_changes'] = changes
     if advisor is not None and 'memory' in what:
         from agent.route.chinai77_formation import selected_memories

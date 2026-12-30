@@ -75,12 +75,12 @@ def _save_supports(cache, account=ACCOUNT):
         hiro_formation._save_inventory(store, 'supports', cache)
 
 
-@pytest.mark.parametrize('reason', ['unread', 'cap', 'formation-only'])
+@pytest.mark.parametrize('reason', ['cap', 'formation-only', 'unfinished'])
 def test_incomplete_legacy_support_snapshot_triggers_account_local_scan(formation_entry, monkeypatch, reason):
     legacy = {'cards': {SUPPORT: _card(SUPPORT)}, 'unknown': [], 'screens': 29}
     _save_supports(legacy, OTHER_ACCOUNT)
-    if reason == 'unread':
-        legacy = dict(legacy, unknown=[{'screen': 12, 'level': 40}])
+    if reason == 'unfinished':
+        legacy = dict(legacy, scan_finished=False, complete=False)
     elif reason == 'cap':
         legacy = dict(legacy, screens=hiro_formation._support_inventory_tool().LIST_MAX_SCREENS)
     else:
@@ -107,29 +107,71 @@ def test_incomplete_legacy_support_snapshot_triggers_account_local_scan(formatio
     assert list(formation_entry.entered[-1]['support_inventory']['cards']) == [SUPPORT]
 
 
+def test_existing_list_with_an_unknown_cell_needs_no_fresh_scan(formation_entry, monkeypatch):
+    # Previous Maa list snapshots have only cards, unknown and screens.
+    known = {SUPPORT: _card(SUPPORT)}
+    saved = dict(cards=known, unknown=[dict(screen=11, level=10, attr='Da')], screens=29)
+    _save_supports(saved)
+    swipes, clicks = _support_reads(monkeypatch, formation_entry.device, [_support_page(_card('other'))])
+    report = {}
+    formation_entry.run('support', report)
+    assert report['formation_inventory']['support_source'] == 'cache'
+    assert formation_entry.entered[-1]['support_inventory']['cards'] == known
+    assert not swipes and not clicks
+    with hiro_formation._inventory_store(ACCOUNT) as store:
+        assert store.latest_raw('supports') == saved and len(store.history('supports')) == 1
+
+
+def test_cached_missing_level_is_not_invented_or_used_for_planning(formation_entry, monkeypatch):
+    missing = 's_card-3-0002'
+    saved = dict(cards={SUPPORT: _card(SUPPORT), missing: _card(missing, None)}, screens=29, unread_levels=1)
+    _save_supports(saved)
+    swipes, clicks = _support_reads(monkeypatch, formation_entry.device, [_support_page(_card('other'))])
+    report = {}
+    formation_entry.run('support', report)
+    assert not swipes and not clicks
+    assert report['formation_inventory']['support_source'] == 'cache'
+    assert report['formation_inventory']['support_complete'] is False
+    assert formation_entry.entered[-1]['support_inventory']['cards'] == {SUPPORT: _card(SUPPORT)}
+    with hiro_formation._inventory_store(ACCOUNT) as store:
+        assert store.latest_raw('supports') == saved
+
+
+@pytest.mark.parametrize('refresh', [False, True])
 @pytest.mark.parametrize('unread_card', [_card(None), _card('s_card-3-0002', None)])
-def test_local_support_unread_is_usable_once_and_failed_explicit_refresh_keeps_cache(
-    formation_entry, monkeypatch, unread_card
+def test_finished_list_saves_observed_cards_for_next_run_even_with_gaps(
+    formation_entry, monkeypatch, unread_card, refresh
 ):
+    if refresh:
+        _save_supports(dict(cards={'old': _card('old')}, complete=True))
     page = _support_page(_card(SUPPORT), unread_card)
-    _support_reads(monkeypatch, formation_entry.device, [page])
+    swipes, clicks = _support_reads(monkeypatch, formation_entry.device, [page])
     report = {}
 
-    formation_entry.run('support', report)
+    formation_entry.run('support', report, refresh_support=refresh)
     assert report['formation_inventory']['support_source'] == 'scan'
     assert report['formation_inventory']['support_complete'] is False
     assert list(formation_entry.entered[-1]['support_inventory']['cards']) == [SUPPORT]
     assert formation_entry.written == [('support',)]
     with hiro_formation._inventory_store(ACCOUNT) as store:
-        assert store.latest_raw('supports') is None
+        saved = store.latest_raw('supports')
+        assert saved and saved['scan_finished'] and not saved['complete']
+        assert saved['scan_diagnostics']['issues']
+        assert list(saved['cards']) == [SUPPORT] and saved['cards'][SUPPORT]['level'] == 40
+        header, rows = store.latest('supports')
+        assert header['complete'] is False and [row['id'] for row in rows] == [SUPPORT]
 
-    trusted = {'cards': {SUPPORT: _card(SUPPORT)}, 'unknown': [], 'screens': 29, 'complete': True}
-    _save_supports(trusted)
-    with pytest.raises(ValueError, match='全量刷新有未读卡'):
-        formation_entry.run('support', report, refresh_support=True)
-    assert formation_entry.written == [('support',)]
+    assert len(swipes) == 2 and clicks[-1] == (640, 1170)
+    clicks.clear()
+    report = {}
+    formation_entry.run('support', report)
+    assert not clicks and len(swipes) == 2
+    assert report['formation_inventory']['support_source'] == 'cache'
+    assert report['formation_inventory']['support_complete'] is False
+    assert formation_entry.entered[-1]['support_inventory'] == saved
+    assert formation_entry.written == [('support',), ('support',)]
     with hiro_formation._inventory_store(ACCOUNT) as store:
-        assert store.latest_raw('supports') == trusted
+        assert store.latest_raw('supports') == saved and len(store.history('supports')) == 1 + int(refresh)
 
 
 def test_explicit_support_refresh_replaces_a_verified_same_account_snapshot(formation_entry, monkeypatch):
@@ -149,7 +191,11 @@ def test_explicit_support_refresh_replaces_a_verified_same_account_snapshot(form
 
 
 @pytest.mark.parametrize('end', ['screen-limit', 'end-without-cancel', 'lost-list'])
-def test_unverified_support_scan_stops_before_planning(formation_entry, monkeypatch, end):
+@pytest.mark.parametrize('refresh', [False, True])
+def test_unverified_support_scan_stops_before_planning(formation_entry, monkeypatch, end, refresh):
+    previous = dict(cards={SUPPORT: _card(SUPPORT)}, scan_finished=True, complete=False)
+    if refresh:
+        _save_supports(previous)
     if end == 'screen-limit':
         tool = hiro_formation._support_inventory_tool()
         pages = [_support_page(_card(f's_card-3-{number:04}')) for number in range(tool.LIST_MAX_SCREENS)]
@@ -160,10 +206,10 @@ def test_unverified_support_scan_stops_before_planning(formation_entry, monkeypa
     _support_reads(monkeypatch, formation_entry.device, pages)
 
     with pytest.raises(ValueError, match='未确认扫到底'):
-        formation_entry.run('support', {})
+        formation_entry.run('support', {}, refresh_support=refresh)
     assert formation_entry.entered == formation_entry.written == []
     with hiro_formation._inventory_store(ACCOUNT) as store:
-        assert store.latest_raw('supports') is None
+        assert store.latest_raw('supports') == (previous if refresh else None)
 
 
 @pytest.mark.parametrize('option', ['cache', 'incremental', 'full', 'failed'])

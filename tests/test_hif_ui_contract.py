@@ -243,7 +243,11 @@ def test_formation_settings_follow_active_ui_branch(variant, difficulty, formati
         "attribute": "Da",
     }
 
-    selection |= {"HIF 编成方式": "自动编成", manual_option: "Vi", reuse_switch: "Yes"}
+    selection |= {"HIF 编成方式": "自动编成", manual_option: "Vi"}
+    visible, attached = active(selection)
+    assert "Hiro 固定编成位" in visible and reuse_switch not in visible
+    assert attached[auto_node]["reserved_slots"] is True
+    selection |= {"Hiro 固定编成位": "No", reuse_switch: "Yes"}
     visible, attached = active(selection)
     assert {auto_option, support_switch, memory_switch, support_overwrite, memory_overwrite, reuse_switch} <= visible
     assert inventory_options <= visible
@@ -256,6 +260,7 @@ def test_formation_settings_follow_active_ui_branch(variant, difficulty, formati
         "overwrite_support": "{hiro_overwrite_support}",
         "overwrite_memory": "{hiro_overwrite_memory}",
         "reuse_written": True,
+        "reserved_slots": False,
         "refresh_support": False,
         "refresh_memory": "cache",
         "scan_before_start": False,

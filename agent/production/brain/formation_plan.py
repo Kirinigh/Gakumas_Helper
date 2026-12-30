@@ -17,6 +17,7 @@ from . import guides, formation, idol_know, support_rank, support_select
 
 PLAN_VERSION = 2
 USED_SLOTS = 'formation-slots.json'
+RESERVED_SETS = (18, 19, 20)
 _ATTRIBUTES = {'Vo': 'Vocal', 'Da': 'Dance', 'Vi': 'Visual'}
 
 
@@ -34,7 +35,26 @@ def recorded_slots(root, fam, what):
     return sorted(set(map(int, slots)))
 
 
-def record_slots(root, fam, sets):
+def pick_reserved(root, fam, kind, idol, rows=()):
+    """Hiro cmd_run.pick_reserved. The two tabs have independent slot numbers."""
+    history = (load(Path(root) / USED_SLOTS) or {}).get(fam, {}) if root else {}
+    owners = history.get('owners', {}).get(kind, {})
+    written = set(history.get(kind, ()))
+    blanks = {row['set'] for row in rows if row.get('mode') == fam and row.get('kind') == kind
+              and not row.get('carried') and row.get('filled') == 0}
+
+    def rank(number):
+        owner = owners.get(str(number))
+        if number in blanks and not owner:
+            return 0, 0, number
+        if owner and owner['idol'] != idol:
+            return 3, owner['at'], number
+        return (1 if number in written else 2), 0, number
+
+    return min(RESERVED_SETS, key=rank)
+
+
+def record_slots(root, fam, sets, *, idol=None):
     """The route passes only changes confirmed by the formation writer for this account."""
     path = Path(root) / USED_SLOTS
     data = load(path) or {}
@@ -44,6 +64,9 @@ def record_slots(root, fam, sets):
             used = set(map(int, record.get(kind) or ()))
             used.add(int(number))
             record[kind] = sorted(used)
+            if idol and number in RESERVED_SETS:
+                owners = record.setdefault('owners', {}).setdefault(kind, {})
+                owners[str(number)] = dict(idol=idol, at=time.time_ns())
     path.parent.mkdir(parents=True, exist_ok=True)
     scratch = path.with_suffix('.tmp')
     scratch.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
