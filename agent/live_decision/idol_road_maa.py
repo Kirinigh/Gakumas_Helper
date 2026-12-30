@@ -262,6 +262,13 @@ class TowerScreen:
     drinks: dict
     hud: hud.ExamHud | None = field(default=None, compare=False, repr=False)
 
+    def same_hand_positions(self, boxes):
+        """Use the tower's card centres and baselines, allowing one Hiro 8 px cell of jitter."""
+        return (len(self.observation.hand) == len(self.boxes) == len(boxes)
+                and all(abs(_center(old)[0] - _center(new)[0]) <= 8
+                        and abs(old[1] + old[3] - new[1] - new[3]) <= 8
+                        for old, new in zip(self.boxes, boxes, strict=True)))
+
     @property
     def visible_titles(self):
         """Only an unobscured suffix can disprove a permanent formation plus."""
@@ -1967,7 +1974,7 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return None
         # The hand reader also binds the turn, attribute, score and resources.
         # A second independent health icon is not part of Hiro's playable test.
-        return self._read_hand_frame(image, blocked_drink_slot, skip or HIRO_SKIP_BOX, boxes, playable, bound_slot)
+        return self._read_hand_frame(image, blocked_drink_slot, skip, boxes, playable, bound_slot)
 
     def read_recorded_preview(self, image, slot):
         """Read an already selected card only as evidence for the pending replay tap.
@@ -2078,7 +2085,8 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             return None
         drinks = tuple((i, row['drink_id']) for i, row in visible_bottles.items())
         available = tuple(i for i, row in visible_bottles.items() if row['available'] is True)
-        x, y, width, _ = skip
+        # A crop for the recovery number is not evidence that SKIP is visible.
+        x, y, width, _ = skip or HIRO_SKIP_BOX
         recovery = self.numbers(image, (x + 13, y + 9, width - 26, 33))
         inferred = recovery is None and isinstance(self.kernel, TowerCardKernel)
         if inferred:
@@ -2368,10 +2376,15 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
                       card_id=target_id, frame_id=self.frame_id))
         return replace(first, boxes=boxes, observation=replace(before, hand=observed)), actual, boxes[actual]
 
-    def current_skip(self, image, turns):
+    def current_skip(self, image, turns, *, sample=None):
         if turns is None or self.remaining_turns(image) != turns:
             return None
         skip = self.target('ProduceRecognitionSkipRound', image, HIF_SKIP_RECOGNITION)
+        if sample is not None:
+            if skip is None:
+                return None
+            boxes, _ = self.hand_boxes(image)
+            return skip if hand_row_ready(boxes) and sample.same_hand_positions(boxes) else None
         if skip is not None:
             return skip
         if (getattr(self, 'live_screen', None) is None or battle_choice_buttons(image)

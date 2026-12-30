@@ -39,6 +39,13 @@ def _played_card_floating(image):
     return vision_hand_slots.played_card_floating(image)
 
 
+@dataclass(frozen=True)
+class _SampleReady:
+    screen: TowerScreen
+    frame_id: str
+    point: tuple[int, int]
+
+
 @dataclass
 class _RouteSkip:
     """One acknowledged tap, valid only while observing that dispatch."""
@@ -316,9 +323,11 @@ class Playback:
         return official_cards().get(face, {}).get("category") == "ProduceCardCategory_ActiveSkill"
 
     def wait(self, purpose, *, expected=(), remaining=None, settlement=False, feedback_from=None):
+        """A remaining-turn request samples a deal. Route feedback uses expected frames."""
         self.inputs.require_submission()
         previous = None
         last = None
+        sample_boxes = ()
         battle = self.battle
         action = self.inputs.pending.get("action", {})
         drink = action.get("source_slot") if action.get("kind") == ActionKind.USE_DRINK else None
@@ -334,7 +343,7 @@ class Playback:
         unread_since = None
 
         def inspect(image):
-            nonlocal previous, last, transitioning, unread_since
+            nonlocal previous, last, transitioning, unread_since, sample_boxes
             self.check()
             now = time.monotonic()
             slow = unread_since is not None and now - unread_since >= SLOW_DIALOG
@@ -384,10 +393,12 @@ class Playback:
                 # A SKIP may already have restored stamina while the old
                 # turn number, score and hand are still on the screen.
                 transitioning = route_skip.change(screen) is not None
+            if remaining is not None and (screen.skip is None or screen.observation.turns != remaining
+                                          or not screen.observation.end_available):
+                previous = None
+                return None
             screen = self._overlaps(image, screen, expected)
             obs = screen.observation
-            if remaining is not None and obs.turns != remaining:
-                return None
             now = time.monotonic()
             key = (obs.turns, obs.attribute, obs.hand, obs.score, obs.stamina, obs.genki, obs.playable,
                    obs.drinks, obs.available_drinks)
@@ -406,8 +417,11 @@ class Playback:
             if settle_score and (not obs.frame_id or _played_card_floating(image)):
                 previous = None
                 return None
-            if previous is None or previous[0] != key:
+            if (previous is None or previous[0] != key
+                    or remaining is not None and not screen.same_hand_positions(sample_boxes)):
                 previous = key, now, obs.frame_id, 1
+                if remaining is not None:
+                    sample_boxes = screen.boxes
                 return None
             elapsed = now - previous[1]
             if settle_score:
@@ -420,6 +434,13 @@ class Playback:
                                 reads=previous[3], elapsed_ms=round(elapsed * 1000)))
             elif elapsed < .18:
                 return None
+            if remaining is not None:
+                # SKIP can appear between the initial deal and an extra draw.
+                # Reuse the pre-tap capture and the existing poll deadline, including on the lock turn.
+                ready = self._sample_ready(screen)
+                if ready is None:
+                    previous = None
+                return ready
             return screen
 
         def read(image):
@@ -479,34 +500,54 @@ class Playback:
             self._route_select = None
         self.pending_action = None
         self._dismissal = None
-        if hasattr(screen, "observation"):
+        if isinstance(screen, _SampleReady):
+            battle.live_screen = screen.screen
+        elif hasattr(screen, "observation"):
             battle.live_screen = screen
         return screen
 
-    def skip(self, screen):
-        if not screen.observation.end_available or screen.observation.frame_id != self.battle.frame_id:
-            raise TargetChanged("tower-sample-skip")
-        self.skip_current(screen.observation.turns)
+    def _sample_ready(self, screen):
+        battle = self.battle
+        if screen.observation.frame_id != battle.frame_id:
+            return None
+        fresh = battle.capture()
+        skip = battle.current_skip(fresh, screen.observation.turns, sample=screen)
+        if not skip or battle_choice_buttons(fresh) or battle_dialog_header(fresh) is not None:
+            return None
+        return _SampleReady(screen, battle.frame_id, _center(skip))
 
-    def _skip_at(self, image, remaining, point):
-        skip = self.battle.current_skip(image, remaining)
+    def skip(self, sample):
+        if sample.frame_id != self.battle.frame_id:
+            raise TargetChanged("tower-sample-skip")
+        self._before_input()
+        self._send_skip(sample.screen.observation.turns, "tower-sample-skip", sample.point, sample=sample.screen)
+
+    def _skip_at(self, image, remaining, point, *, sample=None):
+        skip = (self.battle.current_skip(image, remaining, sample=sample) if sample is not None
+                else self.battle.current_skip(image, remaining))
         return (skip and _contains(skip, point) and not battle_choice_buttons(image)
                 and battle_dialog_header(image) is None)
 
-    def skip_current(self, remaining, *, purpose="tower-sample-skip"):
+    def skip_current(self, remaining, *, purpose):
         self._before_input()
         battle = self.battle
         fresh = battle.capture()
         skip = battle.current_skip(fresh, remaining)
         if not skip or battle_choice_buttons(fresh) or battle_dialog_header(fresh) is not None:
             raise TargetChanged(purpose)
+        return self._send_skip(remaining, purpose, _center(skip))
+
+    def _send_skip(self, remaining, purpose, point, *, sample=None):
         self.pending_action = GameAction(ActionKind.END_TURN)
         self.dialog_confirmed = False
         self._dismissal = None
-        self.inputs.pending.update(action=asdict(self.pending_action), frame=battle.frame_id, remaining=remaining)
-        point = _center(skip)
-        return self.inputs.tap("skip", point, purpose,
-                               revalidate=lambda image: self._skip_at(image, remaining, point))
+
+        def bind_frame():
+            # A late guard refresh may have replaced the original pre-tap frame.
+            self.inputs.pending.update(action=asdict(self.pending_action), frame=self.battle.frame_id, remaining=remaining)
+
+        return self.inputs.tap("skip", point, purpose, prepare=bind_frame,
+                               revalidate=lambda image: self._skip_at(image, remaining, point, sample=sample))
 
     def _bind_menu(self, menu, selection, before):
         effect, effect_type, destination, minimum, maximum, options = menu

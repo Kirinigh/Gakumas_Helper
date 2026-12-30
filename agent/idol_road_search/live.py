@@ -46,14 +46,18 @@ class Session:
         self.current = state
         self.player.inputs.bind(state, lambda: self.store.checkpoint(self.deck, self.day, state))
 
-    def _withdraw(self, error, repeated, phase, **state):
+    def _withdraw(self, error, repeated, *, restore=None, **state):
         # Only an explicit withdrawal before the first tap disproves the saved
         # intent. A lost receipt (including a pending send) is never a miss.
         pending = self.player.inputs.pending
         if (error.args not in (("select-card",), ("open-drink",), ("tower-route-skip",), ("tower-sample-skip",))
                 or "sending" in pending or pending.get("taps") or "job" in pending):
             raise error
-        self._save(phase, **state)
+        if restore is not None:
+            # A withdrawn sample never reached the journal. Keep the last committed turn.
+            self._bind(restore)
+        else:
+            self._save(**state)
         self.player.pending_action = None
         if repeated:
             raise ValueError("点前画面连续变化，本步未派发") from error
@@ -81,7 +85,8 @@ class Session:
 
     def _read_sample(self, previous, waiting):
         number = len(previous) + 1 if waiting else max(1, len(previous))
-        screen = self.player.wait(f"采样 T{number}", remaining=self.engine.turns - number + 1)
+        sample = self.player.wait(f"采样 T{number}", remaining=self.engine.turns - number + 1)
+        screen = sample.screen
         obs = screen.observation
         row = Observation(number, ATTRS[obs.attribute], self.player.hand(screen))
         if number == 1:
@@ -91,39 +96,43 @@ class Session:
         if not previous or waiting:
             previous.append(row)
         self.report(f"T{number} {row.attribute}，" + "、".join(self.engine.name(face) for face in row.hand))
-        return screen
+        return sample
 
     def _sample(self, resume):
         rows = [Observation.decode(row) for row in resume.get("rows", [])]
         waiting = resume.get("waiting", False)
         candidates = None
+        repeated = False
         while True:
-            screen = self._read_sample(rows, waiting)
-            data = [asdict(row) for row in rows]
-            self._save("sample", rows=data, waiting=False)
-            if len(rows) >= min(4, self.engine.turns):
+            observed = rows.copy()
+            sample = self._read_sample(observed, waiting)
+            data = [asdict(row) for row in observed]
+            filtered = candidates
+            if len(observed) >= min(4, self.engine.turns):
                 try:
-                    candidates = confirm(self.engine, rows, self.options.threads, self.check, self.report, candidates)
+                    filtered = confirm(self.engine, observed, self.options.threads, self.check, self.report, candidates)
                 except MoreEvidence as error:
                     self.report(str(error))
-                if candidates and len(candidates) == 1:
-                    seed = candidates[0]
+                if filtered and len(filtered) == 1:
+                    seed = filtered[0]
                     self.store.lock(self.deck, self.day, seed)
                     self._save("locked", seed=seed, rows=data)
                     self.report(f"编成 {self.deck.number} 今日种子 {seed} 已保存")
-                    return seed, rows
-            if len(rows) >= self.engine.turns:
+                    return seed, observed
+            if len(observed) >= self.engine.turns:
                 raise ValueError("未取得唯一种子，保留最后一回合")
-            # Persist the intent first. If interrupted, require a later turn
-            # before another SKIP so an unacknowledged click cannot be doubled.
-            for repeated in (False, True):
-                self._save("sample", rows=data, waiting=True)
-                try:
-                    self.player.skip(screen)
-                    break
-                except TargetChanged as error:
-                    self._withdraw(error, repeated, "sample", rows=data, waiting=False)
-                    screen = self._read_sample(rows, False)
+            # ReplayInputs writes the row and sending intent together after any
+            # guard refresh, before the controller operation. Until then it is provisional.
+            previous = getattr(self, "current", resume)
+            self._bind(dict(phase="sample", rows=data, waiting=True))
+            try:
+                self.player.skip(sample)
+            except TargetChanged as error:
+                self._withdraw(error, repeated, restore=previous)
+                repeated = True
+                continue
+            rows, candidates = observed, filtered
+            repeated = False
             waiting = True
 
     def _finish_sample(self, seed, turns_done, *, rebuild, route=None):
@@ -219,7 +228,7 @@ class Session:
                     result = self.player.dispatch(exam, move, menus, screen, on_ready=ready)
                     break
                 except TargetChanged as error:
-                    self._withdraw(error, repeated, "play", seed=seed, route=snapshot, offset=index, in_flight=False)
+                    self._withdraw(error, repeated, phase="play", seed=seed, route=snapshot, offset=index, in_flight=False)
                     screen = self.player.wait(f"第 {index + 1} 步重读", expected=[before])
             if result:
                 return self._settle(seed, route, result)

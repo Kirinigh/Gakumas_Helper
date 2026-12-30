@@ -143,6 +143,18 @@ class Battle:
         return len(self.events)
 
 
+class SampleBattle(Battle):
+    boxes = ((155, 884, 192, 248), (373, 884, 192, 248))
+
+    def observe_live(self, image):
+        return replace(super().observe_live(image), boxes=self.boxes, skip=(640, 730, 40, 70))
+
+    def current_skip(self, image, remaining, *, sample=None):
+        if sample is not None and not sample.same_hand_positions(self.boxes):
+            return None
+        return super().current_skip(image, remaining)
+
+
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     tick = iter(range(500))
@@ -153,7 +165,7 @@ def session(tmp_path, monkeypatch):
         deck = store.save(dict(tower_id="tower_001-test", layer=1, mechanic="exam_review", exam={}, idol_card_id="test",
                                starting_stamina=70, max_stamina=70, produce_item_ids=[], score_bonus_permils={},
                                produce_cards=[dict(id="a", upgrade_count=1)]))
-        yield Session(Battle(), store, deck, Engine(), "today", Options("auto"), Mock(), Mock())
+        yield Session(SampleBattle(), store, deck, Engine(), "today", Options("auto"), Mock(), Mock())
 
 
 @pytest.mark.parametrize("effects", [("[]", "[]", None), (None, "[]")])

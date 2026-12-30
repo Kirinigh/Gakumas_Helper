@@ -6,14 +6,14 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from test_idol_road_playback import Battle, Engine, position
+from test_idol_road_playback import Engine, SampleBattle, position
 
 from agent.idol_road_search import playback
 from agent.idol_road_search.engine import Move
 from agent.live_decision.exam_loop import ExamNoProgress
 
 
-class Replay(Battle):
+class Replay(SampleBattle):
     def __init__(self):
         super().__init__()
         self.now = 0.
@@ -31,7 +31,7 @@ class Replay(Battle):
     def frame_id(self):
         return f"read-{self.sequence}"
 
-    def current_skip(self, frame, remaining):
+    def current_skip(self, frame, remaining, *, sample=None):
         return (610 + self.sequence, 720, 60, 80) if frame.remain_turn == remaining else None
 
     def pending_dialog_button(self, image, action, *, slow=False):
@@ -315,9 +315,9 @@ def test_resume_without_current_dispatch_cannot_send_skip(route):
 
 def test_same_turn_target_and_sample_never_arm_a_retry(route):
     driver, b = route
-    b.batches = [[(.1, b.before), (11., b.before)], [(12., b.before), (24., b.before)]]
+    b.batches = [[(.1, b.before), (11., b.before)], [(11.2, b.before), (11.5, b.before)], [(12., b.before), (24., b.before)]]
     driver.wait("unchanged turn", expected=[b.state.frame])
-    driver.skip(b.live_screen)
+    driver.skip(driver.wait("sample", remaining=b.before.observation.turns))
     with pytest.raises(ValueError, match="不符"):
         feedback(driver)
     assert b.taps() == ["tower-route-skip", "tower-sample-skip"]
