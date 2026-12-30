@@ -124,9 +124,9 @@ def test_sample_retry_blocks_hiro_danger_words(sample, word, where):
     dispatch.assert_called_once()
 
 
-@pytest.mark.parametrize("case", ["ordinary", "wrong-option", "radio", "title", "warning"])
+@pytest.mark.parametrize("case", ["ordinary", "wrong-option", "radio", "title", "warning", "scoped-warning"])
 def test_free_retry_requires_the_matching_sample_prompt(sample, case):
-    host, dialog, _, _ = sample
+    host, dialog, rows, _ = sample
     dispatch = host.click
     if case == "ordinary":
         host.algorithm = "uinet-2.1"
@@ -134,6 +134,9 @@ def test_free_retry_requires_the_matching_sample_prompt(sample, case):
         dialog["title"] = "購入"
     if case == "warning":
         dialog["body"] = "再挑戦しますか？"
+    if case in ("warning", "scoped-warning"):
+        # The scoped OCR rows supply the warning independently of the broad dialog text.
+        rows[:] = [row for row in rows if "破棄" not in row.text]
     purpose = "retry-same-formation" if case == "wrong-option" else "retry-rebuild-formation"
     with pytest.raises(ValueError, match="未点击"), exam.guarded_sample_retry(host, True):
         host.click((505, 1036) if case == "radio" else OPTION, purpose=purpose)

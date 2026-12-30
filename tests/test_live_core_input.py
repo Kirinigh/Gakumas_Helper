@@ -58,6 +58,9 @@ class Port:
     def signature(self, image):
         return image.hud
 
+    def selection_turn(self, image):
+        return image.hud[0][0] if image.hud else None
+
     def dialog_top(self, image):
         return image.dialog
 
@@ -94,16 +97,47 @@ def test_initial_select_uses_the_card_not_the_first_ocr_fragment(offsets):
 @pytest.mark.parametrize('hud', [
     ((4, 19, 8), HAND),
     ((4, None, None), None),
-    ((5, 19, 8), ((24, 145), (37, 145), (51, 145))),
-    ((None, 19, 8), HAND[:-1]),
-    ((5, 19, 8), ()),
 ])
-def test_same_select_cannot_confirm_on_a_new_turn_or_rearranged_hand(hud):
+def test_same_select_cannot_confirm_on_a_new_turn(hud):
     port = Port(lambda p: Screen(hud=hud, markers=SELECTED.markers))
     result = port.actions.play(READY, CARD)
     assert not result.confirmed and not result.unavailable
     assert port.taps == [('card-open', CARD, 7001)]
     assert port.now == .2
+
+
+@pytest.mark.parametrize('hud', [
+    ((5, 19, 8), ((24, 145), (37, 145), (51, 145))),
+    ((None, 19, 8), HAND[:-1]),
+    ((5, 19, 8), ()),
+])
+def test_retained_select_cannot_confirm_a_rearranged_hand(hud):
+    port = Port(lambda p: Screen(hud=hud, markers=SELECTED.markers))
+    assert not port.actions.play(SELECTED, CARD).confirmed
+    assert not port.taps
+
+
+@pytest.mark.parametrize('turn,point,marker,after', [
+    (8, (547, 1009), (574, 1130), ((17, 141), (44, 141), (72, 138))),
+    (7, (115, 1010), (139, 1129), ((17, 138), (44, 141), (71, 141))),
+])
+def test_target_select_confirms_on_first_hit_even_when_badges_cross_cells(turn, point, marker, after):
+    counters = (turn, 41, 6)
+    before = ((18, 141), (45, 141), (72, 141))
+    initial = Screen(hud=(counters, before))
+    selected = Screen(hud=(counters, after), markers=(marker,))
+    port = Port(lambda p: selected)
+    reads = []
+    port.signature = lambda image: reads.append(image) or image.hud
+    assert port.actions.play(initial, point).confirmed
+    assert reads == [initial]
+    assert port.taps == [('card-open', point, 7001), ('card-confirm', point, 7002)]
+    assert port.now == .2
+    # A SELECT already on screen still takes the original recovery path.
+    port = Port(lambda p: selected)
+    assert port.actions.play(Screen(hud=initial.hud, markers=(marker,)), point).confirmed
+    assert port.taps == [('card-confirm', point, 7001)]
+    assert port.now == .8
 
 
 @pytest.mark.parametrize('hud', [

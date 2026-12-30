@@ -945,12 +945,9 @@ class NativeTowerSession(NativeRuleSession):
                                and frame.frame_id != previous_frame.frame_id and frame.end_available
                                and frame.turns == previous_frame.turns - 1 == before.state.turns_remaining - 1
                                and predicted.current_turn == self.native.current_turn + 1)
-        confirmed_draw = confirmed_play or observed_turn_start
-        if (step is None and (self.unread_formation_cards != 0 or confirmed_draw)
-                and not predicted.ended and predicted.remain_turn == frame.turns):
-            learned = self._align_partial_formation(before, frame, predicted, confirmed_draw=confirmed_draw)
-            if learned:
-                step = self._match(before, action, frame, predicted, learned=learned)
+        if step is None:
+            step = self._match_visible_draw(before, action, frame, predicted,
+                                            confirmed_draw=confirmed_play or observed_turn_start)
         if (step is None and action.kind is ActionKind.PLAY_CARD and (frame.playable or frame.end_available)
                 and frame.turns == before.state.turns_remaining
                 and (predicted.ended or predicted.current_turn > self.native.current_turn)):
@@ -968,6 +965,17 @@ class NativeTowerSession(NativeRuleSession):
                 if step is not None:
                     self.observed_delta['actions_remaining'] = 1
         return step
+
+    def _match_visible_draw(self, before, action, frame, predicted, *, confirmed_draw):
+        """Learn only from a visible draw, on the same trial as normal reconciliation."""
+        if predicted.ended or predicted.remain_turn != frame.turns:
+            return None
+        if not confirmed_draw and self.unread_formation_cards == 0:
+            return None
+        learned = self._align_partial_formation(before, frame, predicted, confirmed_draw=confirmed_draw)
+        if learned:
+            return self._match(before, action, frame, predicted, learned=learned)
+        return None
 
     def _drink_draw_frame(self, before, frame, predicted):
         # Draw and AddCard both append to the right. Use Hiro's retained
@@ -2534,7 +2542,7 @@ class NativeTowerSession(NativeRuleSession):
         step = self._match(before, None, frame, rx)
         return step.request if step is not None else None
 
-    def observed_position(self, before, frame):
+    def observed_position(self, before, frame, *, allow_new_draw=True):
         """Rebuild a visible position reached without committing the pending action."""
         if ordered_drink_slots(frame.drinks) != ordered_drink_slots(before.drink_slots):
             return None
@@ -2573,6 +2581,13 @@ class NativeTowerSession(NativeRuleSession):
         else:
             return None
         step = self._match(before, None, frame, rx)
+        # A committed play may have been saved with just the surviving cards.
+        # Try the normal pools first. Only a new HIF turn can reveal an
+        # untracked deal here. No replay of the already settled action.
+        if (step is None and allow_new_draw and frame.turns == before.state.turns_remaining - 1
+                and self.exam['produce'] in ('produce-007', 'produce-008')
+                and rx.current_turn == self.native.current_turn + 1):
+            step = self._match_visible_draw(before, None, frame, rx, confirmed_draw=True)
         return step.request if step is not None else None
 
     def _match(self, before, action, frame, predicted, *, learned=0, unseen_created=0, require_observed_agreement=False,

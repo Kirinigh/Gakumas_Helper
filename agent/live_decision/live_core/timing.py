@@ -56,6 +56,11 @@ def same_position(first, second):
             and all(a is None or b is None or a == b for a, b in zip(before[1:], after[1:], strict=True)))
 
 
+def possible_turn_end(turns, hand, current_turns, current_hand, *, actions_remaining=1):
+    """One card left the hand but the next deal may not have arrived yet."""
+    return actions_remaining <= 1 and current_turns == turns and len(current_hand) + 1 == len(hand)
+
+
 class DrinkRecheck:
     """Hiro _confirm_drink_use: look for the current cover, then _screen_calm."""
 

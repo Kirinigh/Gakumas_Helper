@@ -2220,7 +2220,9 @@ class IdolRoadMaaBattle(BattleRecognitionMixin):
             played_values_match = step is not None and resources.isdisjoint(played_delta)
             passive = (frame.turns < previous.turns and (frame.stamina, frame.genki) ==
                        (previous.stamina, previous.genki))
-            request = self.native_session.observed_position(before, frame) if passive else None
+            # This is the counterfactual for a first tap without SELECT. It
+            # cannot learn cards to manufacture a second explanation for a play.
+            request = self.native_session.observed_position(before, frame, allow_new_draw=False) if passive else None
             passive_values_match = request is not None and resources.isdisjoint(self.native_session.observed_delta)
             if played_values_match == passive_values_match:
                 return None

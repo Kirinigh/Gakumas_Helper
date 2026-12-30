@@ -108,6 +108,7 @@ class Attempt:
     restored: bool = False
     physical_slot: int | None = None
     advised: bool = False
+    checked_survivors: bool = False
 
     @property
     def kind(self):
@@ -344,6 +345,27 @@ class ExamPort:
             self._recovery_mark = None
         return True
 
+    def settling_play(self, frame):
+        """One look past the surviving cards, before accepting a possible extra action."""
+        active = self.attempt
+        if (not active or active.checked_survivors or active.kind is not ActionKind.PLAY_CARD
+                or not active.confirmed):
+            return False
+        if getattr(frame, 'screen', None) is not None:
+            # A restored SELECT has a bound request but no pre-dispatch image.
+            before = self.host.live_screen.observation
+            check = timing.possible_turn_end(before.turns, before.hand, frame.remaining, frame.screen.observation.hand,
+                                             actions_remaining=self.box.request.state.actions_remaining)
+        else:
+            check = timing.possible_turn_end(active.frame.remaining, active.frame.signature[3],
+                                             frame.remaining, frame.signature[3])
+        active.checked_survivors = check
+        return check
+
+    def selection_turn(self, image):
+        read = getattr(self.host, 'remaining_turns', None)
+        return read(image) if read is not None else None
+
     def _selection_has_changed(self, image):
         # A played card can still cover its old SELECT before the HUD changes.
         # Reuse the same raised-card reader as ScreenReader, only on recovery.
@@ -559,10 +581,10 @@ class NativePort(ExamPort):
                 return None
             x, y = active.card_point
 
-        def check(img):
-            return self._same_selection(img) if self._recovery_mark else not self._selection_has_changed(img)
-
-        point = bridge.submit_tap((x, y), phase, same_hand=check if phase in ('card-confirm', *SELECT_RECOVERY) else None)
+        # The bridge already verifies the target and turn on a replaced frame.
+        # Only a recovery tap also needs the retained marker and original hand.
+        check = self._same_selection if self._recovery_mark and phase in ('card-confirm', *SELECT_RECOVERY) else None
+        point = bridge.submit_tap((x, y), phase, same_hand=check)
         if point is None:
             return None
         checked_job(bridge.last_job)
@@ -934,7 +956,9 @@ class ScreenPort(ExamPort):
         if phase == 'card-confirm':
             if self._recovery_mark:
                 return self._same_selection(image)
-            return not self._selection_has_changed(image) and selected_target(self.selects(image), point[0])
+            turns = self.attempt.frame.remaining
+            return (selected_target(self.selects(image), point[0])
+                    and (turns is None or self.selection_turn(image) in (None, turns)))
         if phase in ('drink-use', 'dialog-confirm'):
             return bool(hit and hit.phase == phase and hit.covers(point))
         # The movement code owns its physical grid. A refreshed frame must

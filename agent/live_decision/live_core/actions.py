@@ -49,14 +49,14 @@ def selection_changed(before, current, point):
     if not slots or not visible:
         return True  # An explicit empty hand differs from an unread strip.
     target = min(range(len(slots)), key=lambda i: abs(slots[i][0] * 8 - point[0]))
-    x, y = slots[target]
+    x, _ = slots[target]
     if abs(x * 8 - point[0]) > SELECT_DISTANCE:
         return True
-    others = slots[:target] + slots[target + 1:]
-    if visible == others:
-        return False
-    return not (len(visible) == len(slots) and visible[target][0] == x and visible[target][1] < y
-                and others == visible[:target] + visible[target + 1:])
+    # The same badge can cross an 8 px boundary when the card rises by one
+    # pixel. For a retained marker compare columns, not exact badge heights.
+    if len(visible) == len(slots) - 1:
+        slots = slots[:target] + slots[target + 1:]
+    return len(visible) != len(slots) or any(abs(a[0] - b[0]) > 1 for a, b in zip(slots, visible))
 
 
 class ExamActions:
@@ -79,11 +79,6 @@ class ExamActions:
         if not self._sent(point, phase):
             return ActionResult(False, False, f'{phase}-unacknowledged')
         return ActionResult(True, False, phase)
-
-    def _confirm_selection(self, before, image, point):
-        if before is not None and selection_changed(before, self.port.signature(image), point):
-            return ActionResult(False, False, 'select-position-changed')
-        return self._confirm(point, 'card-confirm')
 
     def _poll(self, seconds, interval):
         end = self.clock() + seconds
@@ -124,7 +119,9 @@ class ExamActions:
             image = self.port.capture()
             current = self.port.selects(image) if self._clear(image) else ()
             if bound_marker(current, x, previous=anchor) is not None:
-                return self._confirm_selection(before, image, point)
+                if before is not None and selection_changed(before, self.port.signature(image), point):
+                    return ActionResult(False, False, 'select-position-changed')
+                return self._confirm(point, 'card-confirm')
             return ActionResult(False, False, 'select-moved')
 
         before = self.port.signature(image)
@@ -140,7 +137,12 @@ class ExamActions:
                     return ActionResult(False, False, 'card-dialog')
                 markers = self.port.selects(image)
                 if selected_target(markers, x):
-                    return self._confirm_selection(before, image, point)
+                    # A fresh target SELECT is the confirmation cue. Its lift
+                    # moves neighbouring badges and can hide the selected one.
+                    if before is not None and before[0][0] is not None:
+                        if self.port.selection_turn(image) not in (None, before[0][0]):
+                            return ActionResult(False, False, 'select-position-changed')
+                    return self._confirm(point, 'card-confirm')
                 seen |= bool(markers)
             # A single tap can play the card. Only retry a demonstrably missed selection.
             if attempt or seen or image is None or before is None or not before[1]:

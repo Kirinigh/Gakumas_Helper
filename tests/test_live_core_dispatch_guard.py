@@ -345,7 +345,7 @@ def _selected(fid, *, markers=((243, 1100),), hand=('A', 'B'), turn=3, hp=8, gen
 
 
 @pytest.fixture
-def selected(guarded, host):
+def opened(guarded, host):
     port = guarded
     port.clock = lambda: host.now
     port.sleep = lambda seconds: setattr(host, 'now', host.now + seconds)
@@ -367,6 +367,7 @@ def selected(guarded, host):
         port.bridge.card_target = (185, 870, 110, 200)
         host.current_card_target = lambda img, screen, slot: (screen, slot, port.bridge.card_target)
         port.box.request.snapshot_id = 'initial'
+        port.box.request.state.actions_remaining = 1
         port.box.pending_action = GameAction(ActionKind.PLAY_CARD, card_instance_id='first', source_slot=0)
         port.box.reobserve_unsubmitted = lambda before, action, req: host.rebound.append(req.frame_id)
     else:
@@ -375,6 +376,12 @@ def selected(guarded, host):
     port.attempt = ports.Attempt('play:0', 0., port.recognize(before), card_point=(240, 970), layout=before.layout)
     assert port.tap(240, 970, phase='card-open') == 1
     host.image = host.refreshed = port.last_image = _selected('marked')
+    return port
+
+
+@pytest.fixture
+def selected(opened, host):
+    port = opened
     assert port.tap(240, 970, phase='card-confirm') == 2
     host.now = timing.SELECT_GRACE
     return port
@@ -385,6 +392,66 @@ def _observe(port, host, current, *, recheck=None, guard_frame=None):
     host.image = current if recheck is None else recheck
     host.refreshed = host.image if guard_frame is None else guard_frame
     return port.reconcile(port.recognize(current))
+
+
+@pytest.mark.parametrize('turn,markers,accepted', [(3, ((243, 1100),), True), (2, ((243, 1100),), False),
+                                                  (3, ((540, 1100),), False)])
+def test_fresh_select_guard_rebinds_the_target_without_another_hand_read(opened, host, turn, markers, accepted):
+    host.remaining_turns = lambda image: image.turn
+    host.refreshed = _selected('refresh', markers=markers, turn=turn)
+    opened._selection_has_changed = pytest.fail
+    assert bool(opened.tap(240, 970, phase='card-confirm')) == accepted
+    assert len(host.taps) == 1 + accepted
+
+
+@pytest.mark.parametrize('next_scene', ['deal', 'extra', 'direct', 'result'])
+def test_confirmed_card_survivors_do_not_commit_during_turn_end(selected, host, next_scene):
+    port = selected
+    if isinstance(port, ports.NativePort):
+        # A confirmation after restoring the SELECT no longer has the original image.
+        port.attempt.frame = None
+        port.bridge.feedback = NS(read=lambda img: img.state)
+        port.box.observe_transition = lambda *args: None
+    else:
+        port.reader.commit = lambda *args: None
+    short = _selected('survivor', hand=('B',), markers=())
+    after = _selected('next', hand=('C', 'D', 'E'), turn=2, markers=())
+    stable = _selected('extra', hand=('B',), markers=())
+    images = {'deal': [short, None, after], 'direct': [after],
+              'extra': [short, stable], 'result': [short]}[next_scene] + ['ranking']
+    captures, settled, gaps = [], [], []
+    read = iter(images)
+
+    def ended(image):
+        if image != 'ranking':
+            return False
+        if isinstance(port, ports.NativePort):
+            port.bridge.settlement = 'ranking'
+        else:
+            port.result = 'ranking'
+        return True
+
+    port.capture = lambda: captures.append(next(read)) or captures[-1]
+    port.overlay = lambda *_a, **_k: False
+    port.ended = ended
+    port.dispatch = pytest.fail
+    original = port.reconcile
+    port.reconcile = lambda frame: settled.append(frame.img) or original(frame)
+    driver = ExamLoop(port, clock=port.clock, sleep=gaps.append)
+    assert driver.run() == 'ranking'
+    assert settled == {'deal': [after], 'extra': [stable], 'direct': [after], 'result': []}[next_scene]
+    assert captures == images and len(host.taps) == 2
+    assert gaps[0] == (timing.POLL if next_scene == 'direct' else timing.STABLE_GAP)
+    assert gaps[1:] == [timing.POLL] * (len(images) - 2)
+
+
+def test_first_tap_and_known_extra_action_need_no_settle_read(opened, host):
+    assert not opened.settling_play(opened.recognize(_selected('first', hand=('B',), markers=())))
+    assert len(host.taps) == 1
+    if isinstance(opened, ports.NativePort):
+        opened.box.request.state.actions_remaining = 2
+        assert opened.tap(240, 970, phase='card-confirm') == 2
+        assert not opened.settling_play(opened.recognize(_selected('extra', hand=('B',), markers=())))
 
 
 @pytest.mark.parametrize('other, changed', [('B', False), (None, False), ('C', True)])

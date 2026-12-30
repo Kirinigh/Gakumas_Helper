@@ -3,6 +3,7 @@
 import json
 from types import SimpleNamespace as NS
 from dataclasses import asdict, replace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -28,8 +29,8 @@ VISIBLE = dict(enumerate(('656', '698', '703', '437', '433', '439', '850', '852'
                           '99', '591', '591', '590', '418', '518', '555', '422')))
 
 
-def host(path, owner):
-    battle = object.__new__(CultivationMaaExam)
+def host(path, owner, *, battle_type=CultivationMaaExam):
+    battle = object.__new__(battle_type)
     battle.entry = CultivationEntry('produce-008', 'i_card-hski-3-018', 47)
     battle.context = NS(tasker=NS(stopping=False))
     battle.sequence, battle.algorithm = 1, 'uinet-2.1'
@@ -38,11 +39,100 @@ def host(path, owner):
     battle.lesson = battle.lesson_base = None
     battle.card_confirmation = None
     battle._art = lambda: None
-    battle.exam_label = lambda _: 'r2'
+    if battle_type is CultivationMaaExam:
+        battle.exam_label = lambda _: 'r2'
     battle.log = lambda _: None
     battle.capture = object
     battle.click = lambda *_a, **_kw: pytest.fail('a restored transaction must not be sent again')
     return battle
+
+
+@pytest.mark.parametrize('produce,label', [('produce-007', 'qualify-1'), ('produce-008', 'r1')])
+@pytest.mark.parametrize('case', ['live', 'committed', 'known', 'pending'])
+def test_visible_deal_uses_one_native_hand_and_never_replays_the_previous_card(
+        tmp_path, monkeypatch, produce, label, case):
+    """Two survivors may be visible either before or after a position was saved."""
+    from agent.route.hiro_hif_exam import HifMaaExam
+
+    path = tmp_path / 'native-exam.json'
+    monkeypatch.setattr(policy_factory, 'build_battle_policy', lambda *_a, **_kw: policy_factory.NativePolicy(None, 2))
+    monkeypatch.setattr(exam_hud, 'battle_choice_buttons', lambda _: None)
+    monkeypatch.setattr('agent.live_decision.hiro_maa_exam._settled_exam_frame', lambda capture: capture())
+
+    def player(owner):
+        b = host(path, owner, battle_type=HifMaaExam)
+        b.entry = CultivationEntry(produce, 'i_card-amao-3-000', 45, (311, 173, 207))
+        b.label, b.live_screen = label, None
+        b.capture = Mock(side_effect=object)
+        return b
+
+    first = player('first')
+    first.configure_resources(None, PlanType.SENSE, 7, (5460, 9260, 7820), None)
+    survivors = TowerFrame('survivors', 7, 'visual', 95, 41, 6, ('379', '645'), (), (0, 1))
+    prior = (replace(survivors, frame_id='before', hand=('665', *survivors.hand), playable=(0, 1, 2))
+             if case == 'pending' else survivors)
+    first.live_screen = TowerScreen(prior, tuple((30 + i * 180, 900, 110, 200) for i in prior.playable), None, {})
+    first.observed_types.append(3)
+    first.deck_ids = (*prior.hand, '1', '3', '5', '7', '15', '17')
+    before = tower_opening(first.kernel, first.loadout, prior, first.deck_ids, native=True, partial_deck=True)
+    rules = first.native_session = first.native_rules.open(before, first.loadout, None, first.observed_types, item_uses={})
+    rules.exam.update(produce=produce, step='AUDITION_MID1')
+    first.save_committed_exam(before, prior)
+    saved = json.loads(path.read_bytes())
+    action = None
+    if case == 'pending':
+        action = next(a for a in rules.legal_actions(before, prior) if a.card_instance_id == 'formation:0')
+        taps = [dict(run='first', phase=phase, job=i, frame=f'tap-{i}', purpose='hiro-exam', point=[85, 1000])
+                for i, phase in enumerate(('card-open', 'card-confirm'), 1)]
+        saved['pending'] = dict(action=asdict(action), job=1, confirmed=2, run='first', taps=taps,
+                                card_target=saved['boxes'][0])
+        first._write_position(saved)
+    deal = replace(prior, frame_id='deal', turns=6, attribute='dance', hand=('666', '87', '705'), playable=(0, 1, 2))
+    trial = rules.trial(before, action, deal, observed_draws=True)
+    deal = replace(deal, score=trial.score, stamina=trial.stamina, genki=trial.block)
+    if case == 'known':
+        # Already bound draws must not even enter the registration fallback.
+        refs = rules._cards(trial, before.state)
+        deal = replace(deal, hand=tuple(refs[g].card_id for g in trial.zone('hand')))
+        monkeypatch.setattr(type(rules), '_align_partial_formation', pytest.fail)
+    if case == 'committed':
+        # Observing the next turn is not evidence that a first tap missed.
+        assert rules.observed_position(before, deal, allow_new_draw=False) is None
+        assert rules.observed_position(before, replace(deal, turns=5)) is None
+        assert rules.observed_position(before, replace(deal, turns=prior.turns)) is None
+        assert rules.observed_position(before, replace(deal, drinks=((0, '12'),))) is None
+        assert not rules.candidate
+    screens = [TowerScreen(survivors, (), None, {})] if case == 'pending' else []
+    screens.append(TowerScreen(deal, (), None, {}))
+    if case == 'live':
+        # The running loop has already read this frame. Give the policy
+        # its actual available moves without a capture, title scan or retry.
+        resumed = first
+        first.read_overlapping_forms = first.capture = pytest.fail
+        box = DecisionBox(rules, before, physical_drinks=True)
+        bridge = MaaExam(None, first, box, lambda req: rules.legal_actions(req, first.live_screen.observation))
+        state, source = bridge.read(bridge.recognized_frame(object(), screens[0]), NS(blocked=()))
+        assert source == 'screen' and state.candidates and box.request.snapshot_id == 'deal'
+    else:
+        resumed = player('resumed')
+        resumed.observe_live = Mock(side_effect=screens)
+        resumed.read_overlapping_forms = lambda image, fresh, *a, **kw: fresh
+        assert resumed.restore_committed_exam(label)
+        assert resumed.observe_live.call_count == resumed.capture.call_count == len(screens)
+        box = resumed._restored_exam_box
+    assert box.pending_action is None
+    current = json.loads(path.read_bytes())
+    assert current['frame'][:6] == [6, 'dance', deal.score, deal.stamina, deal.genki, list(deal.hand)]
+    assert current['observed_types'] == [3, 2] and not current.get('pending')
+    native = json.loads(current['native'])
+    assert len(native['play_log']) == int(case == 'pending')
+    assert len(native['cards']) == len(first.deck_ids) + (0 if case == 'known' else 3)
+    again = player('reloaded')
+    again.observe_live = Mock(return_value=TowerScreen(replace(deal, frame_id='again'), (), None, {}))
+    assert again.restore_committed_exam(label)
+    assert again.capture.call_count == again.observe_live.call_count == 1
+    assert again.native_session.native.zone('hand') == resumed.native_session.native.zone('hand')
+    assert len(again.native_session.native.cards_info()) == len(native['cards'])
 
 
 @pytest.fixture(scope='module')

@@ -856,6 +856,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         from .exam_loop import ExamSettlement
         from .hiro_maa_exam import _settled_exam_frame
         from .live_core.rules import require_position_rules
+        from .live_core.timing import possible_turn_end
         from .live_core.receipts import verify_pending_dispatch
         from .idol_road_navigation import TowerLoadoutCache
         from .high_score.decision_box import open_native_decision_box
@@ -882,6 +883,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         self._recovered_hand = ((state['turns_remaining'], state['stamina'], state['genki'], state['score']),
                                 tuple(saved['frame'][5]))
         pending = saved.get('pending')
+        prior = self._prior_frame(saved)
         image = self.capture()
         fresh = self.observe_live(image)
         panel = None
@@ -910,7 +912,12 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             if fresh is not None:
                 # A committed tap may still show the old counters for one capture.
                 # Reuse the existing read-only settle before declaring it unresolved.
-                if reread or not pending or not pending['job'] or pending.get('sending') or current != saved['frame']:
+                if reread or not pending or not pending['job'] or pending.get('sending'):
+                    break
+                if current != saved['frame'] and not (
+                        pending['confirmed'] and pending['action']['kind'] == ActionKind.PLAY_CARD.value
+                        and possible_turn_end(prior.turns, prior.hand, fresh.observation.turns, fresh.observation.hand,
+                                              actions_remaining=state['actions_remaining'])):
                     break
             elif self.result_page_ready(image):
                 result = self.read_result_page(image)
@@ -926,18 +933,22 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 image = _settled_exam_frame(self.capture)
                 fresh = self.observe_live(image)
         fresh_key = current
-        prior = self._prior_frame(saved)
-        grades = (self.verified_hand_grades(image, fresh, prior)
-                  if not pending and fresh_key is not None and saved['frame'][:7] != fresh_key[:7] else {})
-        deal = self._late_hif_deal(prior, fresh) if not pending and fresh is not None else None
-        if (fresh_key is None and not panel) or (
-                not pending and saved['frame'][:7] != fresh_key[:7] and not grades and not deal):
+        if fresh_key is None and not panel:
             raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
+        grades, deal = {}, None
         if pending:
             verify_pending_dispatch(pending, choice_panel=panel == 'choice')
+        elif saved['frame'][:7] != fresh_key[:7]:
+            # A turn can finish after the play was already saved. Let the
+            # normal idle observer reconcile that deal without another tap.
+            if not (exam['produce'] in ('produce-007', 'produce-008') and fresh.observation.turns == prior.turns - 1):
+                grades = self.verified_hand_grades(image, fresh, prior)
+                deal = self._late_hif_deal(prior, fresh)
+                if not grades and not deal:
+                    raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
         # A changed status icon also needs a transition from the saved frame.
         # Giving the restored box the new frame ID would reuse it on reobserve.
-        reobserve = not pending and (grades or deal or saved['frame'][9:] != fresh_key[9:])
+        reobserve = not pending and (saved['frame'][:7] != fresh_key[:7] or saved['frame'][9:] != fresh_key[9:])
         before = prior if pending or reobserve else fresh.observation
         self._restored_exam_box, self.native_session = open_native_decision_box(
             self.algorithm, self.native_rules, None, self.loadout, self.observed_types, item_uses={}, statuses=(),
@@ -975,7 +986,11 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 if current is None:
                     raise ValueError('上次考试的状态效果与当前画面无法对账。')
                 box.reobserve_idle(current)
-            self.live_screen = fresh
+                if current.state.turn != state['turn']:
+                    self._recovered_hand = None
+                self.accept_live_screen(fresh, current)
+            else:
+                self.live_screen = fresh
         self._saved_exam_frame = None
         self.save_committed_exam(self._restored_exam_box.request, self.live_screen.observation)
         self.log(dict(event='cultivation_exam_position_restored', exam=label, algorithm=self.algorithm,

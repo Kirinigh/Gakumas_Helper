@@ -57,6 +57,7 @@ class ExamLoop:
         self.force_skip = False
         self.last_turn = None
         self.missing_since = None
+        self.next_poll = timing.POLL
         self.last_progress = self.last_beat = self.clock()
 
     def _progress(self):
@@ -99,7 +100,8 @@ class ExamLoop:
         if self.port.result is not None:
             return None
         if index > 1:
-            self.sleep(timing.POLL)
+            self.sleep(self.next_poll)
+        self.next_poll = timing.POLL
         now = self.clock()
         self._check_idle(now)
         return now, self.port.capture()
@@ -119,6 +121,13 @@ class ExamLoop:
             return ExamCycle(ExamOutcome.RESULT, port.result)
         frame = port.recognize(image)
         if frame is not None and port.usable(frame):
+            # Hiro's stable-frame gap only on the ambiguous play transition.
+            # The next cycle handles dialogs, results and turn changes normally.
+            # Never promote the provisional hand to a committed position.
+            settle = getattr(port, 'settling_play', None)
+            if port.pending and settle is not None and settle(frame):
+                self.next_poll = timing.STABLE_GAP
+                return ExamCycle(ExamOutcome.REOBSERVE, None)
             return ExamCycle(ExamOutcome.PROGRESS, frame)
         return ExamCycle(ExamOutcome.REOBSERVE, sample)
 
