@@ -124,6 +124,23 @@ def test_illustration_only_sources_cannot_change_grid_or_replace_stock_and_share
     assert raw.load_sift(500, shared)[0] == ('a', 'b_mid-1', 'd')
 
 
+def test_replay_holds_affect_only_one_view_and_cannot_shadow_existing_rows(bank):
+    extra = bank / 'resources/game_data_extra'
+    image = np.random.default_rng(20).integers(0, 256, (256, 256, 3), np.uint8)
+    for subdir, name in [('skill_card_art', 'common'), ('skill_card_art_no_render', 'raw'),
+                         ('skill_card_art_no_cell', 'close'), ('skill_card_art_no_cell', 'a'),
+                         ('skill_card_art_no_cell', 'common')]:
+        _png(extra / subdir / (name + '.png'), image)
+    assert [p.stem for p in art.extra_paths()] == ['close', 'common']
+    for view in ('hand', 'enchant'):
+        assert art.gray(view)[0] == ['a', 'b_mid-1', 'close', 'common', 'd', 'raw']
+    labels, _ = art.colour_views()
+    assert labels == ['a', 'close', 'common', 'd', 'raw']
+    assert art.cell_labels(labels) == ['a', 'common', 'd', 'raw']
+    assert raw.load_grid(36)[0] == ['a', 'b_mid-1', 'd']
+    assert raw.load_sift(500)[0] == ('a', 'b_mid-1', 'd')
+
+
 def test_stock_source_and_custom_sources_stay_separate(bank):
     _png(bank / 'assets/pack/cards/my.png', np.full((256, 256, 3), 20, np.uint8))
     assert art._load('hand') is None

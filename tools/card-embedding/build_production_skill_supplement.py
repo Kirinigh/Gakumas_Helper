@@ -8,6 +8,13 @@ enchant, memory and exam illustration checks without changing grid votes.
 To keep a second framing for hand, enchant and exam illustration checks,
 pass --extra-view <label> and --stock-runtime. No stock replacement,
 display thumbnails, assumed role aliases, training or installation.
+
+--role-dataset <role_art directory> <producer manifest SHA-256> supplies
+old IDs with new role originals. Repeat for other batches. This input is
+for local validation only. It preserves the primary source gap report and
+never promotes an image into the classifier, grid or SIFT index. Repeat
+--defer-role <exact label> to hold out variants that failed paired replay.
+Use --hold-render or --hold-cell when the conflict affects just one view.
 """
 from __future__ import annotations
 
@@ -79,11 +86,15 @@ def verified_image(name, entry):
         return image.convert("RGB")
 
 
+def _hand_png(image):
+    output = io.BytesIO()
+    image.resize((256, 256), Image.Resampling.BILINEAR).save(output, format="PNG")
+    return output.getvalue()
+
+
 def png(name, entry):
     """Use the existing 256px hand geometry. The original alpha is outside the RGB readers."""
-    output = io.BytesIO()
-    verified_image(name, entry).resize((256, 256), Image.Resampling.BILINEAR).save(output, format="PNG")
-    return output.getvalue()
+    return _hand_png(verified_image(name, entry))
 
 
 def compare_existing(keys, sources):
@@ -330,17 +341,78 @@ def stock_views():
     return set(loaded[0]), grid
 
 
-def build(assets, lineage, datasets, output=None, *, verify=False, stock_runtime=None, extra_views=()):
+def role_images(batches, data, classification, bindings, enabled, occupied):
+    """Join validated original art to playable characters without requiring a tower floor."""
+    from skill_card_role_art import load_role_art
+
+    roles = {row["id"] for row in data["Character"] if row.get("isPlayable") is True}
+    active = {row["internal_id"] for row in classification["cards"]
+              if str(row["business_id"]) in enabled and not row["upgraded"]}
+    eligible = {row["assetId"] for row in data["ProduceCard"]
+                if row["upgradeCount"] == 0 and row["id"] in active and row["isCharacterAsset"]
+                and not row["libraryHidden"]}
+    originals = {}
+    for folder, pin in batches:
+        for name, payload in load_role_art(Path(folder), pin, classification, bindings).items():
+            if originals.setdefault(name, payload) != payload:
+                raise ValueError(f"Conflicting role originals: {name}")
+
+    result = {}
+    for name, payload in originals.items():
+        asset, role = name.rsplit("-", 1)
+        if name in occupied or role not in roles or asset not in eligible:
+            continue
+        with Image.open(io.BytesIO(payload), formats=["PNG", "WEBP"]) as image:
+            if image.width != image.height or image.width < 256:
+                raise ValueError(f"Invalid original role illustration: {name}")
+            if image.format == "PNG" and image.width == 256:
+                result[name] = payload
+            else:
+                result[name] = _hand_png(image.convert("RGB"))
+    return result, sorted(originals.keys() - result.keys())
+
+
+def add_role_trial(folders, report, sprites, deferred, hold_render=(), hold_cell=()):
+    render, cell = set(hold_render), set(hold_cell)
+    held = set(deferred) | (render & cell)
+    unknown = (held | render | cell) - sprites.keys()
+    if unknown:
+        raise ValueError(f"Unexpected deferred role: {sorted(unknown)}")
+    added = sprites.keys() - held
+    groups = {
+        "skill_card_art": added - render - cell,
+        "skill_card_art_no_render": added & render,
+        "skill_card_art_no_cell": added & cell,
+    }
+    for folder, labels in groups.items():
+        for label in sorted(labels):
+            folders.setdefault(folder, {})[label + ".png"] = sprites[label]
+    report["role_trial"] = {
+        "usage": "LOCAL_VALIDATION_ONLY",
+        "illustration_only": sorted(added), "deferred": sorted(held),
+        "hold_render": sorted(added & render), "hold_cell": sorted(added & cell),
+        "remaining": sorted(set(report["no_verified_source"]) - added),
+    }
+
+
+def build(assets, lineage, datasets, output=None, *, verify=False, stock_runtime=None, extra_views=(),
+          role_datasets=(), defer_roles=(), hold_render=(), hold_cell=()):
     if verify and output is None:
         raise ValueError("--verify needs --output")
-    data = read_master_tables("ProduceCard", "Tower")
+    if (defer_roles or hold_render or hold_cell) and not role_datasets:
+        raise ValueError("Deferring role views needs --role-dataset")
+    tables = ["ProduceCard", "Tower"]
+    if role_datasets:
+        tables.append("Character")
+    data = read_master_tables(*tables)
     classification = json.loads((assets / "data/skill_card_classification.json").read_bytes())
     bindings, sources, _ = source_inventory(classification, lineage, datasets)
     rows = classification["cards"]
     active = [enabled_ids(assets / "resource/base/model" / path, rows, masked=view == "masked")
               for view, path in GALLERIES.items()]
     stock, grid = stock_views()
-    report = inventory(data["ProduceCard"], data["Tower"], rows, set.intersection(*active),
+    enabled = set.intersection(*active)
+    report = inventory(data["ProduceCard"], data["Tower"], rows, enabled,
                        bindings, stock, set(grid[0]))
     report["appearance"] = compare_existing(report.pop("existing"), sources)
     requested = set(extra_views)
@@ -352,6 +424,11 @@ def build(assets, lineage, datasets, output=None, *, verify=False, stock_runtime
     folders = split_views(grid, files, report)
     if alternatives:
         folders["skill_card_views"] = alternatives
+    if role_datasets:
+        trial, skipped = role_images(role_datasets, data, classification, bindings, enabled, stock | sources.keys())
+        add_role_trial(folders, report, trial, defer_roles, hold_render, hold_cell)
+        report["role_trial"]["skipped"] = skipped
+        report["role_trial"]["manifests"] = [pin for _, pin in role_datasets]
     if output is not None:
         deliver_views(folders, output, verify)
     used = report["shared"] + report["illustration_only"]
@@ -366,11 +443,18 @@ if __name__ == "__main__":
     parser.add_argument("--assets", type=Path, default=Path("assets"))
     parser.add_argument("--stock-runtime", type=Path, help="Frozen runtime with original 256px cards and their existing manifest")
     parser.add_argument("--extra-view", action="append", default=[], help="Reviewed existing illustration with a different verified crop")
+    parser.add_argument("--role-dataset", action="append", nargs=2, default=[], metavar=("DIRECTORY", "SHA256"),
+                        help="Verified role_art_dir and role_manifest_sha256 from the extension builder")
+    parser.add_argument("--defer-role", action="append", default=[], help="Role label to withhold after offline review")
+    parser.add_argument("--hold-render", action="append", default=[], help="Withhold a role from framed memory icons")
+    parser.add_argument("--hold-cell", action="append", default=[], help="Withhold a role from exam colour confirmation")
     parser.add_argument("--lineage", type=Path, help="Existing source inventory from the recognition audit")
     parser.add_argument("--dataset", action="append", type=Path, default=[], help="Pinned raw recognition source")
     parser.add_argument("--output", type=Path, help="Optional isolated candidate directory")
     parser.add_argument("--verify", action="store_true", help="Compare an existing candidate, never overwrite it")
     args = parser.parse_args()
     print(json.dumps(build(args.assets, args.lineage, args.dataset, args.output, verify=args.verify,
-                           stock_runtime=args.stock_runtime, extra_views=args.extra_view),
+                           stock_runtime=args.stock_runtime, extra_views=args.extra_view,
+                           role_datasets=args.role_dataset, defer_roles=args.defer_role,
+                           hold_render=args.hold_render, hold_cell=args.hold_cell),
                      ensure_ascii=False, indent=2))

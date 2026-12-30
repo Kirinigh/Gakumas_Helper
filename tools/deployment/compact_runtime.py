@@ -79,9 +79,18 @@ def idol_features(files, destination):
     np.savez_compressed(destination, keys=[p.name for p in files], counts=np.asarray(counts), opencv=cv2.__version__)
 
 
-def support_features(files, destination):
+def support_features(files, destination, *, base=None):
+    """Generate all three views, optionally retaining an already compacted gallery."""
+    keys = []
     hiro, masked, qualifier = [], [], []
+    if base is not None:
+        keys.extend(base.keys)
+        check(set(keys) == base.index.keys(), "Incomplete base support artwork")
+        for name, target in (("hiro", hiro), ("masked", masked), ("qualifier", qualifier)):
+            rows = base.rows(name, blank=BADGE_BLANK if name == "masked" else None)
+            target.extend(rows[key] for key in keys)
     for path in files:
+        keys.append(path.stem)
         raw = path.read_bytes()
         image = decode(raw)
         height = int(image.shape[0] * .55)
@@ -96,7 +105,8 @@ def support_features(files, destination):
         masked.append(cv2.cvtColor(scaled, cv2.COLOR_BGR2GRAY))
         grey = cv2.cvtColor(decode(raw, cv2.IMREAD_COLOR)[:height], cv2.COLOR_BGR2GRAY)
         qualifier.append(cv2.resize(grey, (64, 20), interpolation=cv2.INTER_AREA))
-    np.savez_compressed(destination, keys=[p.stem for p in files], hiro=hiro, masked=masked,
+    check(len(keys) == len(set(keys)), "Duplicate support artwork")
+    np.savez_compressed(destination, keys=keys, hiro=hiro, masked=masked,
                         badge_blank=BADGE_BLANK, qualifier=qualifier, opencv=cv2.__version__)
 
 

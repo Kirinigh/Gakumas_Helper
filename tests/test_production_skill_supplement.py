@@ -46,6 +46,86 @@ def test_upgraded_reference_alone_does_not_supply_a_base_card(builder):
     assert not result["selected"] and result["no_verified_source"] == ["art"]
 
 
+@pytest.mark.parametrize("fault", [None, "conflict", "preview"])
+def test_multiple_verified_batches_can_add_playable_roles_before_their_first_tower(
+        builder, monkeypatch, tmp_path, fault):
+    import skill_card_role_art
+
+    active, other = "art-first", "art-second"
+    data = {
+        "ProduceCard": [dict(id=name, upgradeCount=0, assetId=name, isCharacterAsset=name != "shared",
+                             libraryHidden=name == "hidden") for name in ("art", "hidden", "disabled", "shared")],
+        "Character": [dict(id=role, isPlayable=role != "inactive") for role in ("first", "second", "inactive")],
+        "Tower": [{"id": "tower-old", "characterId": "old"}],
+    }
+    classification = {"cards": [
+        dict(business_id=i, internal_id=name, upgraded=plus)
+        for i, (name, plus) in enumerate([("art", False), ("hidden", False), ("disabled", True), ("shared", False)])
+    ]}
+    bindings = object()
+    payload = io.BytesIO()
+    size = 72 if fault == "preview" else 256
+    Image.new("RGBA", (size, size), (1, 2, 3, 255)).save(payload, format="PNG")
+    png = payload.getvalue()
+    payload = io.BytesIO()
+    Image.new("RGB", (512, 512), (45, 20, 31)).save(payload, format="WEBP", lossless=True)
+    webp = payload.getvalue()
+    skipped = ["art-inactive", "art-unknown", "hidden-first", "disabled-first", "shared-first"]
+
+    def read(folder, pin, cls, source):
+        assert cls is classification and source is bindings and folder == tmp_path / pin
+        if pin == "a":
+            return {active: png, **dict.fromkeys(skipped, png)}
+        return {active: webp if fault == "conflict" else png, other: webp}
+
+    monkeypatch.setattr(skill_card_role_art, "load_role_art", read)
+    batches = [(tmp_path / pin, pin) for pin in ("a", "b")]
+    args = (batches, data, classification, bindings, {"0", "1", "2", "3"})
+    if fault:
+        with pytest.raises(ValueError, match="Conflicting|Invalid original"):
+            builder.role_images(*args, set())
+    else:
+        files, excluded = builder.role_images(*args, set())
+        assert excluded == sorted(skipped) and set(files) == {active, other}
+        assert files[active] == png
+        with Image.open(io.BytesIO(files[other])) as image:
+            assert image.format == "PNG" and image.size == (256, 256) and image.getpixel((0, 0)) == (45, 20, 31)
+        retained, unused = builder.role_images(*args, {other})
+        assert retained == {active: png} and unused == sorted([*skipped, other])
+
+
+def test_role_trial_keeps_reviewed_holds_separate_from_primary_art_and_grid(builder):
+    names = ["one-new", "two-new", "other"]
+    report = {"no_verified_source": names}
+    folders = {"skill_cards": {"grid.png": b"shared"}, "skill_card_art": {"old.png": b"base"}}
+    trial = {"one-new": b"one", "two-new": b"two"}
+    with pytest.raises(ValueError, match="Unexpected deferred"):
+        builder.add_role_trial(folders, report, trial, ["old"])
+    with pytest.raises(ValueError, match="needs --role-dataset"):
+        builder.build(None, None, [], defer_roles=["two-new"])
+    builder.add_role_trial(folders, report, trial, ["two-new"])
+    assert folders == {"skill_cards": {"grid.png": b"shared"},
+                       "skill_card_art": {"old.png": b"base", "one-new.png": b"one"}}
+    assert report["no_verified_source"] == names
+    assert report["role_trial"] == {
+        "usage": "LOCAL_VALIDATION_ONLY",
+        "hold_render": [], "hold_cell": [],
+        "illustration_only": ["one-new"], "deferred": ["two-new"], "remaining": ["other", "two-new"],
+    }
+
+
+def test_conflicting_views_share_one_physical_original_per_role(builder):
+    trial = {"one": b"all", "two": b"unframed", "three": b"no cell", "four": b"deferred"}
+    folders, report = {}, {"no_verified_source": sorted(trial)}
+    builder.add_role_trial(folders, report, trial, [], ["two", "four"], ["three", "four"])
+    assert folders == {"skill_card_art": {"one.png": b"all"},
+                       "skill_card_art_no_render": {"two.png": b"unframed"},
+                       "skill_card_art_no_cell": {"three.png": b"no cell"}}
+    assert report["role_trial"]["remaining"] == ["four"]
+    assert report["role_trial"]["hold_render"] == ["two"]
+    assert report["role_trial"]["hold_cell"] == ["three"]
+
+
 def test_original_bytes_dimensions_and_name_must_match_before_scaling(builder, tmp_path):
     path = tmp_path / "pic.webp"
     Image.new("RGBA", (512, 512), (25, 3, 8, 223)).save(path, lossless=True)

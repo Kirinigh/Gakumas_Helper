@@ -265,6 +265,29 @@ def test_reader_mismatch_does_not_hide_behind_the_archived_labels(monkeypatch):
     assert inconsistencies(report) == ["support.source_differences.masked", "support.hif11.missing_options"]
 
 
+def test_offline_role_holds_explain_only_missing_views_with_decoded_art(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from agent.production.vision import deck, prebuilt_card_art
+
+    names = {"art-hkne": "one", "art-hrnm": "one", "art-hmsz": "one"}
+    templates = (["art-hkne", "art-hrnm"], np.ones((2, 6)))
+    monkeypatch.setattr(prebuilt_card_art, "gray", lambda key: templates)
+    monkeypatch.setattr(prebuilt_card_art, "art", lambda: templates)
+    monkeypatch.setattr(prebuilt_card_art, "extra_paths", lambda *, unframed: [
+        tmp_path / "skill_card_art_no_render/art-hkne.png", tmp_path / "skill_card_art_no_cell/art-hrnm.png",
+        tmp_path / "skill_card_art_no_render/art-hmsz.png",
+    ])
+    monkeypatch.setattr(deck, "_grid_art_index", lambda: None)
+    sides = SimpleNamespace(names=["art-hkne"], pixels=np.ones((1, 6)))
+    monkeypatch.setattr(deck, "_exam_cell_index", lambda: (sides, None))
+    views = loaded_views(names, {"one"}, (["art-hrnm"], np.ones((1, 6))))
+    assert views["memory_rendered"]["missing_role_keys"] == ["art-hkne", "art-hmsz"]
+    assert views["memory_rendered"]["withheld_role_keys"] == ["art-hkne"]
+    assert views["exam_cell_art"]["withheld_role_keys"] == ["art-hrnm"]
+    assert "withheld_role_keys" not in views["memory_art"]
+
+
 def test_reader_role_gaps_are_not_carried_over_to_the_family_only_grid(monkeypatch):
     from agent.production.vision import deck, prebuilt_card_art
 
@@ -367,6 +390,22 @@ def test_support_crosschecks_per_view_by_key_even_when_generation_order_differs(
     (loose / (key + ".png")).write_bytes(_tile(8))
     changed = support_coverage(bank, rows, levels, source=loose)
     assert changed["source_differences"] == {"hiro": [key], "masked": [key], "qualifier": [key]}
+
+
+def test_separate_support_sources_must_reproduce_all_views_once(tmp_path):
+    loose, bank, rows, levels = _support(tmp_path)
+    extra = tmp_path / "supplement"
+    extra.mkdir()
+    one = next(loose.glob("*.png"))
+    with pytest.raises(ValueError, match="No support PNGs"):
+        support_coverage(bank, rows, levels, source=[loose, extra])
+    payload = one.read_bytes()
+    one.rename(extra / one.name)
+    result = support_coverage(bank, rows, levels, source=[loose, extra])
+    assert result["bound"] == 2 and not any(result["source_differences"].values())
+    one.write_bytes(payload)
+    with pytest.raises(ValueError, match="Duplicate support artwork"):
+        support_coverage(bank, rows, levels, source=[loose, extra])
 
 
 def test_support_index_cannot_supply_missing_art_metadata_or_levels(tmp_path):

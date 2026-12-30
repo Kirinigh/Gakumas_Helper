@@ -2,8 +2,8 @@
 
 Run with python -m tools.task275.live_core_gallery_audit --assets assets.
 Only the exact master ID, art key and grade join a GKH reference to a card.
-Use --support-source with the original support PNG folder to compare all
-three views by key. The report does not enable or transfer any references.
+Repeat --support-source for separate original and supplemental support PNG
+folders to compare all three views by key. The report does not enable or transfer any references.
 Use --paired-candidate with a staged recognition inventory to also rebuild
 skill and customization tables in a temporary folder, compare native rules,
 check the four expanded galleries, and verify P-item text, artwork and
@@ -187,6 +187,16 @@ def loaded_views(names, visible, rendered):
     if index is not None:
         sides, _ = index
         views["exam_cell_art"] = summarize((sides.names, sides.pixels))
+    # Keep the reader gap visible. Explain a deliberate hold only if the
+    # unframed reader actually decoded that same role, not just a filename.
+    decoded = roles.difference(views["memory_art"]["missing_role_keys"])
+    if decoded:
+        paths = {p.stem: p.parent.name for p in prebuilt_card_art.extra_paths(unframed=True) if p.stem in decoded}
+        for view, folder in (("memory_rendered", "skill_card_art_no_render"),
+                             ("exam_cell_art", "skill_card_art_no_cell")):
+            held = [key for key in views.get(view, {}).get("missing_role_keys", []) if paths.get(key) == folder]
+            if held:
+                views[view]["withheld_role_keys"] = held
     return views
 
 
@@ -300,7 +310,15 @@ def _support_source(folder):
     """Rebuild all three exact views in memory, never an approximate thumbnail."""
     from tools.deployment.compact_runtime import support_features
 
-    files = sorted(folder.glob("*.png"))
+    if isinstance(folder, (list, tuple)):
+        files = []
+        for source in folder:
+            images = sorted(source.glob("*.png"))
+            if not images:
+                raise ValueError(f"No support PNGs at {source}")
+            files.extend(images)
+    else:
+        files = sorted(folder.glob("*.png"))
     if not files:
         return {view: {} for view in support_bank.VIEWS}
     with BytesIO() as stream:
@@ -610,7 +628,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path, default=Path("assets"))
     parser.add_argument("--display", type=Path, help="Optional complete 72px formation display gallery")
-    parser.add_argument("--support-source", type=Path, help="Original support PNG directory, compared in memory only")
+    parser.add_argument("--support-source", type=Path, action="append",
+                        help="Original support PNG directory, repeat for supplemental art")
     parser.add_argument("--check", action="store_true", help="Exit nonzero on unusable readers or inconsistent references")
     parser.add_argument("--paired-candidate", type=Path, help="Matching staged GKH recognition inventory")
     parser.add_argument("--rules-node", type=Path, help="Optional separate GKArenaTool data/runtime/node directory")

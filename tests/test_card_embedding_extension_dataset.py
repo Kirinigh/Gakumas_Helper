@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import io
 import sys
 import json
 import uuid
 import shutil
 import hashlib
+import zipfile
 import unittest
 import importlib.util
 from typing import Any
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -282,6 +285,314 @@ class ExtensionDatasetMaterializerTests(unittest.TestCase):
             catalog_revision="a" * 40,
             **source_options,
         )
+
+    def _role_case(self, *, mixed=False, roles=("zoe",), supplied=None):
+        """Two old grade rows, one deprecated alias and arbitrary future idol suffixes."""
+
+        def read(key):
+            return json.loads(self.paths[key].read_bytes())
+
+        catalog = read("catalog_path")
+        cards = read("pcard_path")
+        if not mixed:
+            catalog, cards = catalog[:2], cards[:2]
+        for row in cards[:2]:
+            row.update(isCharacterAsset=True, libraryHidden=False, isRefine=False)
+        _write_json(self.paths["catalog_path"], catalog)
+        _write_json(self.paths["pcard_path"], cards)
+        old = ["asset-old-nasr", "asset-old-vet"]
+        base_path = self.paths["base_dataset_manifest_path"]
+        mapping = base_path.parent / "crosswalk.json"
+        old_rows = json.loads(mapping.read_bytes())
+        for row in old_rows:
+            row.update(is_character_asset=True, asset_variants=old)
+        _write_json(mapping, old_rows)
+        art = base_path.parent / "art"
+        art.mkdir(exist_ok=True)
+        official = read("official_manifest_path")
+        objects = [r for r in official["assetBundleList"] if r["name"] == "asset-new"]
+        inventory = read("raw_art_inventory_path")
+        inventory["images"] = [r for r in inventory["images"] if mixed and r["asset_name"] == "asset-new"]
+        accepted = []
+        for name in old + ["asset-old-" + role for role in roles]:
+            value = hashlib.md5(name.encode(), usedforsecurity=False).hexdigest()
+            objects.append({"name": name, "objectName": name + "_pc", "size": 100, "md5": value})
+            if name not in old and supplied is not None and name.removeprefix("asset-old-") not in supplied:
+                continue
+            file = (art if name in old else self.paths["raw_art_root"]) / (name + ".webp")
+            Image.new("RGB", (512, 512), "#" + value[:6]).save(file, lossless=True)
+            item = {
+                "asset_name": name,
+                "path": file.name,
+                "sha256": _sha256(file),
+                "official_object_name": name + "_pc",
+                "official_bundle_md5": value,
+                "official_bundle_size": 100,
+            }
+            (accepted if name in old else inventory["images"]).append(item)
+        base = read("base_dataset_manifest_path")
+        base["art"] = {"root": "art", "count": len(accepted), "images": accepted}
+        base["mapping"]["crosswalk_sha256"] = _sha256(mapping)
+        _write_json(base_path, base)
+        gallery = read("base_gallery_manifest_path")
+        gallery["source"]["dataset_manifest_sha256"] = _sha256(base_path)
+        _write_json(self.paths["base_gallery_manifest_path"], gallery)
+        official["assetBundleList"] = objects
+        _write_json(self.paths["official_manifest_path"], official)
+        _write_json(self.paths["raw_art_inventory_path"], inventory)
+        self.role_catalog = self.root / "catalog.tables"
+        self.tables = {
+            "Character": [{"id": role, "isPlayable": role != "nasr"} for role in ("vet", "nasr", "zoe", "aya")],
+            "ProduceCard": cards[:2],
+        }
+        self._write_role_tables()
+        self.classification = {
+            "cards": [
+                {
+                    "business_id": r["business_id"],
+                    "internal_id": r["internal_id"],
+                    "asset_id": r["asset_id"],
+                    "name": r["catalog_name"],
+                    "upgraded": bool(r["upgrade_count"]),
+                    "source": {},
+                }
+                for r in old_rows
+            ]
+        }
+        self.bindings = {("p-card-old", grade): ("asset-old", True, set(old)) for grade in (0, 1)}
+
+    def _write_role_tables(self, revision="new-character"):
+        hashes = {}
+        with zipfile.ZipFile(self.role_catalog, "w") as archive:
+            for key, rows in self.tables.items():
+                data = b"".join((json.dumps([r["id"], r.get("upgradeCount", -1), i, r]) + "\n").encode() for i, r in enumerate(rows))
+                hashes[key] = hashlib.sha256(data).hexdigest()
+                archive.writestr(f"tables/{key}.jsonl", data)
+            snapshot = {"commit": revision, "table_counts": {key: len(rows) for key, rows in self.tables.items()}}
+            archive.writestr("stored-metadata.json", json.dumps([["snapshot", json.dumps(snapshot)], ["table_sha256", json.dumps(hashes)]]))
+
+    def _read_role_art(self, directory, pin):
+        from skill_card_role_art import load_role_art
+
+        return load_role_art(directory, pin, self.classification, self.bindings)
+
+    def test_role_only_adds_multiple_idols_without_issuing_icons_or_training_rows(self):
+        self._role_case(roles=("zoe", "aya"))
+        result = self._build("role-only", role_catalog=self.role_catalog)
+        self.assertEqual(result.extension_business_ids, ())
+        self.assertEqual(result.role_art_dir, result.output_dir)
+        self.assertFalse((result.output_dir / "icons").exists())
+        self.assertEqual(result.manifest["scope"], {"business_ids": [1, 2], "roles": ["aya", "zoe"]})
+        self.assertEqual(result.manifest["validation"]["status"], "LOCAL_VALIDATION_ONLY")
+        path = result.output_dir / "dataset_manifest.json"
+        with self.assertRaises(GALLERY.GalleryBuildError):
+            GALLERY.load_dataset_plan(path, source_domain=GALLERY.SOURCE_DOMAIN_OFFICIAL_RAW_ART)
+        rows = json.loads((result.role_art_dir / "crosswalk.json").read_bytes())
+        self.assertEqual([r["upgrade_count"] for r in rows], [0, 1])
+        for row in rows:
+            self.assertEqual(row["asset_variants"], ["asset-old-nasr", "asset-old-vet", "asset-old-aya", "asset-old-zoe"])
+        payloads = self._read_role_art(result.role_art_dir, _sha256(path))
+        self.assertEqual(set(payloads), {"asset-old-zoe", "asset-old-aya"})
+        for name, image in payloads.items():
+            self.assertEqual(image, (self.paths["raw_art_root"] / (name + ".webp")).read_bytes())
+        self.assertEqual(self.bindings["p-card-old", 0][2], {"asset-old-nasr", "asset-old-vet"})
+
+    def test_role_and_new_card_coexist_without_bypassing_new_card_checks(self):
+        self._role_case(mixed=True)
+        with self.assertRaisesRegex(MATERIALIZER.ExtensionDatasetError, "identity fields changed"):
+            self._build("missing-role-proof")
+        result = self._build("mixed", role_catalog=self.role_catalog)
+        self.assertEqual(result.extension_business_ids, (3, 4))
+        self.assertEqual(result.role_art_dir, result.output_dir / "role_art")
+        self.assertEqual(result.manifest["art"]["count"], 1)
+        self.assertEqual(result.manifest["icons"]["count"], 2)
+        info = result.manifest["sources"]["role_art"]
+        self.assertEqual(info["manifest_sha256"], _sha256(result.output_dir / info["path"]))
+        self.assertEqual(set(self._read_role_art(result.role_art_dir, info["manifest_sha256"])), {"asset-old-zoe"})
+        plan = GALLERY.load_dataset_plan(
+            result.output_dir / "dataset_manifest.json",
+            source_domain=GALLERY.SOURCE_DOMAIN_OFFICIAL_RAW_ART,
+            require_explicit_id_set=True,
+            inherited_business_ids=frozenset({1, 2}),
+        )
+        self.assertEqual(plan.business_ids, (3, 4))
+        (self.paths["fixed_icon_root"] / "4.png").unlink()
+        with self.assertRaisesRegex(MATERIALIZER.ExtensionDatasetError, "fixed PNG"):
+            self._build("no-icon", role_catalog=self.role_catalog)
+        self.assertFalse((self.root / "no-icon").exists())
+
+    def test_next_idol_inherits_exact_prior_bytes_and_cannot_delete_or_replace_a_role(self):
+        self._role_case()
+        prior = self._build("prior", role_catalog=self.role_catalog).role_art_dir
+        old_file = prior / "art/asset-old-zoe.webp"
+        pin = _sha256(prior / "dataset_manifest.json")
+        options = {"role_catalog": self.role_catalog, "base_role_art": (prior, pin)}
+        self._role_case(roles=("zoe", "aya"), supplied={"aya"})
+        next_batch = self._build("next", **options)
+        self.assertEqual(old_file.read_bytes(), (next_batch.role_art_dir / "art" / old_file.name).read_bytes())
+        for row in json.loads((next_batch.role_art_dir / "crosswalk.json").read_bytes()):
+            self.assertEqual(row["added_variants"], ["asset-old-zoe", "asset-old-aya"])
+        for label, roles, supplied in [("deleted", ("aya",), {"aya"}), ("replace", ("aya", "zoe"), {"aya", "zoe"}), ("empty", ("zoe",), set())]:
+            self._role_case(roles=roles, supplied=supplied)
+            with self.subTest(label=label), self.assertRaises(MATERIALIZER.ExtensionDatasetError):
+                self._build(label, **options)
+        self._role_case(roles=("zoe", "aya"), supplied={"aya"})
+        old_file.write_bytes(b"changed")
+        with self.assertRaisesRegex(MATERIALIZER.ExtensionDatasetError, "SHA-256"):
+            self._build("tampered", **options)
+
+    def test_role_rejects_changed_grade_hidden_asset_inactive_character_and_missing_proof(self):
+        for label in ("unknown", "inactive", "hidden", "moved", "missing", "renamed", "non-role", "refinement"):
+            self._role_case()
+            row = self.tables["ProduceCard"][1]
+            if label == "unknown":
+                self.tables["Character"][2]["id"] = "other"
+            elif label == "inactive":
+                self.tables["Character"][2]["isPlayable"] = False
+            elif label == "missing":
+                self.tables["ProduceCard"].pop()
+            else:
+                row.update(
+                    {
+                        "hidden": {"libraryHidden": True},
+                        "moved": {"assetId": "other"},
+                        "renamed": {"name": "other"},
+                        "non-role": {"isCharacterAsset": False},
+                        "refinement": {"isRefine": True},
+                    }[label]
+                )
+            self._write_role_tables()
+            with self.subTest(label=label), self.assertRaises(MATERIALIZER.ExtensionDatasetError):
+                self._build(label, role_catalog=self.role_catalog)
+            self.assertFalse((self.root / label).exists())
+        self._role_case(supplied=set())
+        with self.assertRaisesRegex(MATERIALIZER.ExtensionDatasetError, "Missing verified original"):
+            self._build("no-image", role_catalog=self.role_catalog)
+
+    def test_role_rejects_previous_image_drift_and_non_role_identity_changes(self):
+        original = {key: self.paths[key].read_bytes() for key in ("catalog_path", "pcard_path")}
+        for fault in ("old-bytes", "lost-alias", "raw-bytes", "swapped-id", "old-object", "old-title"):
+            self._role_case()
+            official = json.loads(self.paths["official_manifest_path"].read_bytes())
+            objects = official["assetBundleList"]
+            if fault == "old-bytes":
+                (self.paths["base_dataset_manifest_path"].parent / "art/asset-old-vet.webp").write_bytes(b"wrong")
+            elif fault == "raw-bytes":
+                (self.paths["raw_art_root"] / "asset-old-zoe.webp").write_bytes(b"wrong")
+            elif fault == "lost-alias":
+                objects[:] = [o for o in objects if o["name"] != "asset-old-nasr"]
+            elif fault == "old-object":
+                next(o for o in objects if o["name"] == "asset-old-vet")["objectName"] = "changed"
+            else:
+                catalog = json.loads(self.paths["catalog_path"].read_bytes())
+                cards = json.loads(self.paths["pcard_path"].read_bytes())
+                if fault == "old-title":
+                    catalog[0]["name"] = cards[0]["name"] = "改変"
+                else:
+                    cards[0]["id"] = "wrong"
+                _write_json(self.paths["catalog_path"], catalog)
+                _write_json(self.paths["pcard_path"], cards)
+            _write_json(self.paths["official_manifest_path"], official)
+            with self.subTest(fault=fault), self.assertRaises(MATERIALIZER.ExtensionDatasetError):
+                self._build(fault, role_catalog=self.role_catalog)
+            # The next subcase starts from fresh accepted identities.
+            for key, body in original.items():
+                self.paths[key].write_bytes(body)
+
+    def test_pinned_sprite_original_and_new_official_role_survive_master_change(self):
+        self._role_case(supplied=set())
+        self.tables["Tower"] = [{"id": f"tower-{k}", "characterId": k} for k in ("vet", "zoe")]
+        self._write_role_tables()
+        directory = self.root / "sprites"
+        directory.mkdir()
+        manifest = directory / "dataset_manifest.json"
+        archive = directory / "skill_cards.zip"
+        members = {}
+        with zipfile.ZipFile(archive, "w") as z:
+            for suffix, color in [("vet", "blue"), ("zoe", "red")]:
+                name = f"asset-old-{suffix}.png"
+                data = io.BytesIO()
+                Image.new("RGBA", (256, 256), color).save(data, format="PNG")
+                raw = data.getvalue()
+                z.writestr(name, raw)
+                members["skill_cards/" + name] = {"size": len(raw), "md5": hashlib.md5(raw, usedforsecurity=False).hexdigest()}
+        _write_json(manifest, {"version": "new-character", "files": members})
+        # Import through the same path as the builder, including direct unittest invocation.
+        with self.assertRaisesRegex(MATERIALIZER.ExtensionDatasetError, "sprite release"):
+            self._build("wrong-version", role_catalog=self.role_catalog, role_sprites=directory)
+        from skill_card_role_art import formation
+
+        with patch.multiple(
+            formation,
+            SPRITE_MASTER="new-character",
+            SPRITE_MANIFEST=_sha256(manifest).lower(),
+            SPRITE_ARCHIVE=_sha256(archive).lower(),
+            SPRITE_DATASET="kaa-game-data/skill_cards@new-character",
+        ):
+            prior = self._build("first", role_catalog=self.role_catalog, role_sprites=directory).role_art_dir
+            pin = _sha256(prior / "dataset_manifest.json")
+            self.assertEqual(self._read_role_art(prior, pin), {"asset-old-zoe": raw})
+            archive.write_bytes(b"damaged")
+            with self.assertRaisesRegex(MATERIALIZER.ExtensionDatasetError, "archive SHA-256 mismatch"):
+                self._build("wrong-payload", role_catalog=self.role_catalog, role_sprites=directory)
+            self._role_case(roles=("zoe", "aya"), supplied={"aya"})
+            self._write_role_tables("future")
+            result = self._build("later", role_catalog=self.role_catalog, base_role_art=(prior, pin))
+            restored = self._read_role_art(result.role_art_dir, _sha256(result.role_art_dir / "dataset_manifest.json"))
+            self.assertEqual(restored["asset-old-zoe"], raw)
+            self.assertEqual(restored["asset-old-aya"], (self.paths["raw_art_root"] / "asset-old-aya.webp").read_bytes())
+
+    def test_rehashed_display_thumbnail_cannot_supply_the_256px_role_reader(self):
+        self._role_case()
+        photo = self.paths["raw_art_root"] / "asset-old-zoe.webp"
+        Image.new("RGB", (72, 72), "orange").save(photo, lossless=True)
+        inventory_path = self.paths["raw_art_inventory_path"]
+        inventory = json.loads(inventory_path.read_bytes())
+        inventory["images"][0]["sha256"] = _sha256(photo)
+        _write_json(inventory_path, inventory)
+        with self.assertRaisesRegex(MATERIALIZER.ExtensionDatasetError, "Invalid role illustration"):
+            self._build("thumbnail", role_catalog=self.role_catalog)
+        self.assertFalse((self.root / "thumbnail").exists())
+
+    def test_role_reader_refuses_wrong_parent_grade_pin_and_tampered_files(self):
+        self._role_case()
+        folder = self._build("batch", role_catalog=self.role_catalog).role_art_dir
+        pin = _sha256(folder / "dataset_manifest.json")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self._read_role_art(folder, "0" * 64)
+        self.bindings["p-card-old", 1][2].remove("asset-old-nasr")
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self._read_role_art(folder, pin)
+        self.bindings["p-card-old", 1][2].add("asset-old-nasr")
+        self.classification["cards"][1]["upgraded"] = False
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self._read_role_art(folder, pin)
+        self.classification["cards"][1]["upgraded"] = True
+        extra = folder / "art/unexpected.png"
+        extra.write_bytes(b"extra")
+        with self.assertRaisesRegex(ValueError, "surplus"):
+            self._read_role_art(folder, pin)
+        extra.unlink()
+        (folder / "art/asset-old-zoe.webp").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self._read_role_art(folder, pin)
+
+    def test_role_publish_retries_a_windows_lock_but_never_replaces_a_competing_directory(self):
+        staged = self.root / "staged"
+        staged.mkdir()
+        expected = self.root / "published"
+        busy = PermissionError("sharing violation")
+        busy.winerror = 5
+        with patch.object(MATERIALIZER.os, "replace", side_effect=[busy, None]) as publish, patch.object(MATERIALIZER.time, "sleep"):
+            MATERIALIZER._finish_dataset(staged, expected)
+            self.assertEqual(publish.call_count, 2)
+        with patch.object(MATERIALIZER.os, "replace", side_effect=busy) as publish, patch.object(
+            MATERIALIZER.time, "sleep", side_effect=lambda _: expected.mkdir()
+        ):
+            with self.assertRaises(FileExistsError):
+                MATERIALIZER._finish_dataset(staged, expected)
+            self.assertEqual(publish.call_count, 1)
+        self.assertTrue(staged.is_dir())
 
     def test_happy_path_emits_gallery_extension_contract(self) -> None:
         result = self._build("candidate")

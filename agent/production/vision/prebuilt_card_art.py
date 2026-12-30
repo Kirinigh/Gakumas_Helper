@@ -114,11 +114,16 @@ def render_archive() -> Path | None:
         return None
 
 
-def extra_paths(stock_names: list[str] | None = None) -> list[Path]:
-    """卡面补图供同帧插画核对，不加入牌组灰度索引或特征投票。"""
+def extra_paths(stock_names: list[str] | None = None, *, unframed=False) -> list[Path]:
+    """默认返回可渲染的补图，核对原插画时另包含不适合加框的图。"""
     try:
         source = assets.source()
-        folders = source.game_data_extra('skill_cards'), source.game_data_extra('skill_card_art')
+        folders = [source.game_data_extra('skill_cards'), source.game_data_extra('skill_card_art')]
+        # A raw portrait can resolve a hand or exam cell while competing
+        # with another rendition after the memory frame is drawn.
+        if unframed:
+            folders.append(source.game_data_extra('skill_card_art_no_render'))
+        folders.append(source.game_data_extra('skill_card_art_no_cell'))
         if not any(folders):
             return []
         if stock_names is None:
@@ -137,6 +142,16 @@ def extra_paths(stock_names: list[str] | None = None) -> list[Path]:
     except OSError as exc:
         _log.warning('卡面补图不可读，%s', exc)
         return []
+
+
+def cell_labels(names):
+    """Omit only the actual supplemental rows withheld from the exam colour vote."""
+    held = assets.source().game_data_extra('skill_card_art_no_cell')
+    if held is None:
+        return names
+    # A namesake in this directory must never hide an existing stock row.
+    omitted = {p.stem for p in extra_paths(unframed=True) if p.parent == held}
+    return [name for name in names if name not in omitted]
 
 
 def images(paths):
@@ -192,7 +207,7 @@ def _expanded(key):
     if stock is None:
         return None
     names, pixels = stock
-    additions = extra_paths(names)
+    additions = extra_paths(names, unframed=True)
     if key == 'memory':
         keep = [pos for pos, name in enumerate(names) if '_mid-' not in name]
         names = [names[pos] for pos in keep]

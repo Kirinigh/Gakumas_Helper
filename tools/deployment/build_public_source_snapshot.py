@@ -209,6 +209,8 @@ PUBLIC_TEST_ALLOWLIST = (
     "tests/test_archive_reuse.py",
     "tests/test_component_inventory.py",
     "tests/test_public_runtime_sources.py",
+    "tests/test_support_card_updates.py",
+    "tests/test_support_gallery_update.py",
     "tests/test_idol_road_sample_ready.py",
     "tests/test_ind_exam_grid_art.py",
     "tests/test_live_shared_item_art.py",
@@ -745,7 +747,9 @@ def _copy_tree(source_root: Path, output: Path, relative: str) -> None:
         source,
         destination,
         ignore=lambda _directory, names: {
-            name for name in names if name == "__pycache__" or name.endswith((".pyc", ".pyo"))
+            name for name in names
+            if name == "__pycache__" or name.endswith((".pyc", ".pyo"))
+            or (relative == "tools/card-embedding" and name.casefold() == "support-sources")
         },
     )
 
@@ -877,6 +881,8 @@ def _rewrite_pyproject(path: Path, *, version: str, repository: str) -> None:
 
 def _is_allowlisted_public_file(relative: Path) -> bool:
     normalized = relative.as_posix()
+    if normalized.casefold().startswith("tools/card-embedding/support-sources/"):
+        return False
     # These packages contain only code. A saved receipt or an exam frame
     # can have no private metadata and still be a user's session data.
     code_roots = ("agent/live_decision/live_core/", "agent/route/", "agent/production/")

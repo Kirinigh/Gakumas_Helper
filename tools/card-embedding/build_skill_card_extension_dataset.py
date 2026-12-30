@@ -5,6 +5,14 @@ decoded-master, official-manifest, raw-art, and fixed-icon inputs, then emits th
 small EXTENSION dataset consumed by ``build_card_embedding_gallery.py``.
 Accepted historical rows are compared with the accepted dataset lineage so an
 upstream rewrite cannot silently pass as a new-card batch.
+
+Pass --role-catalog <catalog.tables> to accept *additive* role illustrations
+on existing IDs. Supply verified official originals in the raw inventory or
+--role-sprites <frozen archive directory> for a pinned offline supplement.
+Role art has its own manifest, never a fixed UI or training class. A mixed
+batch puts that manifest under role_art/, a role-only batch at the root.
+For the next character, pass --base-role-art DIR SHA256 to retain the
+last verified role batch without downloading or reclassifying its images.
 """
 
 from __future__ import annotations
@@ -15,10 +23,12 @@ import re
 import csv
 import sys
 import json
+import time
 import uuid
 import zlib
 import shutil
 import hashlib
+import zipfile
 import argparse
 import unicodedata
 from typing import Any, Iterable, Sequence
@@ -93,6 +103,7 @@ class ExtensionDatasetResult:
     output_dir: Path
     manifest: dict[str, Any]
     extension_business_ids: tuple[int, ...]
+    role_art_dir: Path | None = None
 
 
 def sha256_file(path: Path) -> str:
@@ -457,6 +468,7 @@ def _load_base_crosswalk_lineage(
 def _compare_base_identity(
     base_rows: dict[int, dict[str, Any]],
     current: dict[int, CardMapping],
+    role_changes: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     corrections = []
     for business_id, baseline in base_rows.items():
@@ -464,6 +476,32 @@ def _compare_base_identity(
         if mapping is None:
             raise ExtensionDatasetError(f"accepted business ID disappeared from catalog: {business_id}")
         candidate = mapping.crosswalk_row()
+        previous = baseline["asset_variants"]
+        if role_changes is not None and candidate["asset_variants"] != previous:
+            # Compare every frozen field even when a new character is present.
+            # A title correction must not mask a simultaneous role reassignment.
+            if (
+                baseline["is_character_asset"] is not True
+                or not mapping.is_character_asset
+                or not isinstance(previous, list)
+                or not previous
+                or not all(isinstance(n, str) for n in previous)
+                or len(set(previous)) != len(previous)
+                or not set(previous) < set(mapping.asset_variants)
+                or any(
+                    type(baseline[k]) is not type(candidate[k]) or baseline[k] != candidate[k] for k in IDENTITY_FIELDS if k != "asset_variants"
+                )
+            ):
+                raise ExtensionDatasetError(f"accepted business ID {business_id} is not a pure role addition")
+            added = sorted(set(mapping.asset_variants) - set(previous))
+            role_changes.append(
+                {
+                    **candidate,
+                    "asset_variants": [*previous, *added],
+                    "added_variants": added,
+                }
+            )
+            continue
         try:
             correction = compare_identity(baseline, candidate)
         except ValueError as error:
@@ -579,16 +617,7 @@ def _business_scope(ids: Sequence[int]) -> dict[str, Any]:
     return scope
 
 
-def _copy_inputs(
-    *,
-    temporary: Path,
-    mappings: Sequence[CardMapping],
-    official_assets: dict[str, dict[str, Any]],
-    raw_inventory: dict[str, Any],
-    raw_art_root: Path,
-    fixed_icon_root: Path,
-    provisional_shared_from: dict[int, int] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _raw_inventory(raw_inventory: dict[str, Any]) -> dict[str, dict[str, Any]]:
     images = raw_inventory.get("images")
     duplicates = raw_inventory.get("duplicates", [])
     if not isinstance(images, list) or not all(isinstance(row, dict) for row in images):
@@ -601,6 +630,19 @@ def _copy_inputs(
         if not isinstance(name, str) or name in inventory_by_name:
             raise ExtensionDatasetError("raw-art inventory contains duplicate/invalid asset names")
         inventory_by_name[name] = row
+    return inventory_by_name
+
+
+def _copy_inputs(
+    *,
+    temporary: Path,
+    mappings: Sequence[CardMapping],
+    official_assets: dict[str, dict[str, Any]],
+    inventory_by_name: dict[str, dict[str, Any]],
+    raw_art_root: Path,
+    fixed_icon_root: Path,
+    provisional_shared_from: dict[int, int] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
 
     required_assets = {variant for mapping in mappings for variant in mapping.asset_variants}
     if set(inventory_by_name) != required_assets:
@@ -667,14 +709,64 @@ def _copy_inputs(
     return art_records, sorted(icon_records, key=lambda row: str(row["class_name"]))
 
 
+def _role_files(changes, catalog, sprites, official, inventory, raw_root, lineage, previous, mixed):
+    """Check the prior material in place. Never reissue it as part of the delta."""
+    module_root = str(Path(__file__).resolve().parent)
+    if module_root not in sys.path:
+        sys.path.insert(0, module_root)
+    from skill_card_role_art import role_files
+
+    added = {name for row in changes for name in row["added_variants"]}
+    existing = {name for row in changes for name in row["asset_variants"]} - added
+    seen = set()
+    for path in lineage:
+        art = _load_object(path, label="base dataset").get("art", {})
+        for image in art.get("images", []):
+            name = image["asset_name"]
+            if name in existing:
+                if official[name].get("state") in {"REMOVE", "DELETE"}:
+                    raise ExtensionDatasetError(f"accepted role asset was removed: {name}")
+                folder = _resolve_inside(path.parent, art["root"], label="base art")
+                _verify_raw_art(image, folder, official[name])
+                seen.add(name)
+    if seen != existing:
+        raise ExtensionDatasetError(f"missing accepted role art: {sorted(existing - seen)[:5]}")
+
+    originals = {}
+    for name in sorted(added & inventory.keys()):
+        source, record = _verify_raw_art(inventory.pop(name), raw_root, official[name])
+        originals[name] = source.read_bytes(), record
+    try:
+        return role_files(changes, catalog, sprites, official, originals, previous, mixed)
+    except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile) as error:
+        raise ExtensionDatasetError(f"role art: {error}") from error
+
+
+def _finish_dataset(staged: Path, output: Path) -> None:
+    """Match the badge builder's bounded Windows retry without importing OpenCV."""
+    for attempt in range(3):
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(output)
+        try:
+            os.replace(staged, output)
+            return
+        except PermissionError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 2 or not staged.is_dir() or output.exists():
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
 def build_extension_dataset(
     *,
     catalog_path: Path,
     pcard_path: Path,
     official_manifest_path: Path,
-    raw_art_inventory_path: Path,
-    raw_art_root: Path,
-    fixed_icon_root: Path,
+    raw_art_inventory_path: Path | None = None,
+    raw_art_root: Path | None = None,
+    fixed_icon_root: Path | None = None,
+    role_catalog: Path | None = None,
+    role_sprites: Path | None = None,
+    base_role_art: tuple[Path, str] | None = None,
     base_gallery_manifest_path: Path,
     base_dataset_manifest_paths: Sequence[Path],
     output_dir: Path,
@@ -695,6 +787,10 @@ def build_extension_dataset(
         raise ExtensionDatasetError("catalog repository must be explicit GitHub provenance")
     if (fixed_icon_provenance_path is None) != (published_ui_original_root is None):
         raise ExtensionDatasetError("fixed-icon provenance and published-UI original root must be supplied together")
+    if (raw_art_inventory_path is None) != (raw_art_root is None):
+        raise ExtensionDatasetError("raw-art inventory and root must be supplied together")
+    if (role_sprites or base_role_art) and role_catalog is None:
+        raise ExtensionDatasetError("role art requires --role-catalog")
     catalog_revision = catalog_revision.lower()
     output_dir = output_dir.resolve()
     if output_dir.exists():
@@ -725,7 +821,7 @@ def build_extension_dataset(
     extension_ids = tuple(value for value in catalog_ids if value not in base_id_set)
     expected_extension_ids = tuple(range(max(base_ids) + 1, max(catalog_ids) + 1))
     gap_proof = None
-    if not extension_ids or extension_ids != expected_extension_ids:
+    if (not extension_ids and role_catalog is None) or extension_ids != expected_extension_ids:
         if disabled_reference_proof_root is None or not extension_ids:
             raise ExtensionDatasetError(
                 "catalog delta is not a non-empty contiguous append-only extension; "
@@ -755,8 +851,17 @@ def build_extension_dataset(
     official_assets = _official_assets(official_manifest)
     mappings = build_crosswalk(catalog, _load_pcard(pcard_path), official_assets)
     current_by_id = {mapping.business_id: mapping for mapping in mappings}
-    catalog_name_corrections = _compare_base_identity(base_rows, current_by_id)
+    changes = []
+    catalog_name_corrections = _compare_base_identity(base_rows, current_by_id, changes if role_catalog is not None else None)
     extension_mappings = tuple(current_by_id[value] for value in extension_ids)
+    if not extension_ids and not changes:
+        raise ExtensionDatasetError("no new business IDs or role illustrations")
+    if extension_ids and (fixed_icon_root is None or raw_art_root is None):
+        raise ExtensionDatasetError("new business IDs require raw-art inventory, raw-art root and fixed-icon root")
+    if not extension_ids and (fixed_icon_provenance_path or disabled_reference_proof_root or catalog_name_corrections):
+        raise ExtensionDatasetError("a role-only batch cannot change fixed icons, disabled IDs or titles")
+    if (role_sprites or base_role_art) and not changes:
+        raise ExtensionDatasetError("no matching role illustrations for supplied inputs")
 
     fixed_icon_source = {
         "repository": catalog_repository,
@@ -787,16 +892,46 @@ def build_extension_dataset(
         except PublishedUiReferenceError as error:
             raise ExtensionDatasetError(f"fixed-icon provenance: {error}") from error
 
-    raw_inventory = _load_object(raw_art_inventory_path, label="raw-art inventory")
+    inventory = _raw_inventory(_load_object(raw_art_inventory_path, label="raw-art inventory")) if raw_art_inventory_path else {}
+    input_hashes = {
+        "catalog_sha256": sha256_file(catalog_path),
+        "decoded_pcard_sha256": sha256_file(pcard_path),
+        "official_manifest_sha256": sha256_file(official_manifest_path),
+        "base_gallery_manifest_sha256": sha256_file(base_gallery_manifest_path),
+        "base_dataset_manifest_sha256s": [sha256_file(path) for path in base_dataset_manifest_paths],
+    }
+    if raw_art_inventory_path:
+        input_hashes["raw_art_inventory_sha256"] = sha256_file(raw_art_inventory_path)
+    if changes:
+        files, role_manifest = _role_files(changes, role_catalog, role_sprites, official_assets, inventory, raw_art_root,
+                                           base_dataset_manifest_paths, base_role_art, bool(extension_ids))
+        if not extension_ids and inventory:
+            raise ExtensionDatasetError("surplus raw art in role-only inventory")
+        role_manifest["dataset_revision"] = dataset_revision
+        role_manifest["sources"].update(input_hashes, catalog_revision=catalog_revision, role_catalog_sha256=sha256_file(role_catalog))
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_dir.parent / f".{output_dir.name}.tmp-{uuid.uuid4().hex}"
     temporary.mkdir()
+    role_dir = None
     try:
+        if changes:
+            subdir = temporary / "role_art" if extension_ids else temporary
+            role_dir = output_dir / subdir.relative_to(temporary)
+            (subdir / "art").mkdir(parents=True)
+            for file_name, payload in files.items():
+                (subdir / "art" / file_name).write_bytes(payload)
+            _write_json(subdir / "crosswalk.json", sorted(changes, key=lambda row: row["business_id"]))
+            role_manifest["mapping"] = {"crosswalk_path": "crosswalk.json", "crosswalk_sha256": sha256_file(subdir / "crosswalk.json")}
+            _write_json(subdir / "dataset_manifest.json", role_manifest)
+            if not extension_ids:
+                _finish_dataset(temporary, output_dir)
+                return ExtensionDatasetResult(output_dir, role_manifest, (), role_dir)
+            input_hashes["role_art"] = {"path": "role_art/dataset_manifest.json", "manifest_sha256": sha256_file(subdir / "dataset_manifest.json")}
         art_records, icon_records = _copy_inputs(
             temporary=temporary,
             mappings=extension_mappings,
             official_assets=official_assets,
-            raw_inventory=raw_inventory,
+            inventory_by_name=inventory,
             raw_art_root=raw_art_root.resolve(),
             fixed_icon_root=fixed_icon_root.resolve(),
             provisional_shared_from={
@@ -810,14 +945,6 @@ def build_extension_dataset(
             crosswalk_path,
             [mapping.crosswalk_row() for mapping in extension_mappings],
         )
-        input_hashes = {
-            "catalog_sha256": sha256_file(catalog_path),
-            "decoded_pcard_sha256": sha256_file(pcard_path),
-            "official_manifest_sha256": sha256_file(official_manifest_path),
-            "raw_art_inventory_sha256": sha256_file(raw_art_inventory_path),
-            "base_gallery_manifest_sha256": sha256_file(base_gallery_manifest_path),
-            "base_dataset_manifest_sha256s": [sha256_file(path) for path in base_dataset_manifest_paths],
-        }
         if fixed_icon_provenance_path is not None:
             input_hashes["fixed_icon_provenance_sha256"] = sha256_file(fixed_icon_provenance_path)
         manifest = {
@@ -891,7 +1018,7 @@ def build_extension_dataset(
         if gap_proof is not None:
             manifest["sources"]["disabled_reference_gap_proof"] = gap_proof
         _write_json(temporary / "dataset_manifest.json", manifest)
-        os.replace(temporary, output_dir)
+        _finish_dataset(temporary, output_dir)
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
@@ -899,6 +1026,7 @@ def build_extension_dataset(
         output_dir=output_dir,
         manifest=manifest,
         extension_business_ids=extension_ids,
+        role_art_dir=role_dir,
     )
 
 
@@ -911,9 +1039,12 @@ def main() -> int:
     parser.add_argument("--catalog", type=Path, required=True)
     parser.add_argument("--pcard", type=Path, required=True)
     parser.add_argument("--official-manifest", type=Path, required=True)
-    parser.add_argument("--raw-art-inventory", type=Path, required=True)
-    parser.add_argument("--raw-art-root", type=Path, required=True)
-    parser.add_argument("--fixed-icon-root", type=Path, required=True)
+    parser.add_argument("--raw-art-inventory", type=Path)
+    parser.add_argument("--raw-art-root", type=Path)
+    parser.add_argument("--fixed-icon-root", type=Path)
+    parser.add_argument("--role-catalog", type=Path, help="verified catalog.tables with Character and ProduceCard for existing IDs")
+    parser.add_argument("--role-sprites", type=Path, help="pinned KAA originals for local role-art validation only")
+    parser.add_argument("--base-role-art", nargs=2, metavar=("DIR", "SHA256"), help="retain the previous verified role batch")
     parser.add_argument("--fixed-icon-provenance", type=Path)
     parser.add_argument("--published-ui-original-root", type=Path)
     parser.add_argument("--disabled-reference-proof-root", type=Path)
@@ -937,6 +1068,9 @@ def main() -> int:
             raw_art_inventory_path=args.raw_art_inventory,
             raw_art_root=args.raw_art_root,
             fixed_icon_root=args.fixed_icon_root,
+            role_catalog=args.role_catalog,
+            role_sprites=args.role_sprites,
+            base_role_art=(Path(args.base_role_art[0]), args.base_role_art[1]) if args.base_role_art else None,
             base_gallery_manifest_path=args.base_gallery_manifest,
             base_dataset_manifest_paths=_paths(args.base_dataset_manifest),
             output_dir=args.output_dir,
@@ -955,6 +1089,10 @@ def main() -> int:
                 "manifest": str(result.output_dir / "dataset_manifest.json"),
                 "extension_business_ids": list(result.extension_business_ids),
                 "validation": result.manifest["validation"]["status"],
+                **({
+                    "role_art_dir": str(result.role_art_dir),
+                    "role_manifest_sha256": sha256_file(result.role_art_dir / "dataset_manifest.json"),
+                } if result.role_art_dir else {}),
             },
             ensure_ascii=False,
         )

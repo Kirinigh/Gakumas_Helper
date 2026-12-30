@@ -201,12 +201,12 @@ def match_grid_card(crop):
 def _exam_cell_index():
     """Secondary exam evidence, kept out of the shared grid and SIFT vote."""
     from .enchant_art import CELL_MASK, Sides
-    from .prebuilt_card_art import colour_views
+    from .prebuilt_card_art import cell_labels, colour_views
 
     gallery = colour_views()
     if not gallery:
         return None
-    sides = Sides.build(gallery[0], gallery, mask=CELL_MASK)
+    sides = Sides.build(cell_labels(gallery[0]), gallery, mask=CELL_MASK)
     return (sides, CELL_MASK) if sides is not None else None
 
 

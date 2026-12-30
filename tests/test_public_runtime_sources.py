@@ -62,3 +62,19 @@ def test_skill_card_sync_and_offline_checks_are_source_only():
     for name in ("tests/steps.jsonl", "tests/test_live_core_private.py", "tools/task275/live_core_replay.py",
                  "tools/sync_skill_card_catalog.local.py", "tools/task275/catalog.tables"):
         assert not snapshot._is_allowlisted_public_file(Path(name))
+
+
+def test_local_support_inputs_are_excluded_from_source_exports(tmp_path):
+    folder = Path("tools/card-embedding")
+    assets = folder / "support-sources" / "pc-sample"
+    (tmp_path / assets).mkdir(parents=True)
+    (tmp_path / assets / "source.json").write_text("{}", encoding="utf-8")
+    script = folder / "check_support_card_updates.py"
+    (tmp_path / script).write_bytes(b"")
+    output = tmp_path / "export"
+    snapshot._copy_tree(tmp_path, output, folder.as_posix())
+    assert (output / script).is_file()
+    assert not (output / folder / "support-sources").exists()
+    assert not snapshot._is_allowlisted_public_file(assets / "source.json")
+    assert not snapshot._is_allowlisted_public_file(assets / "originals/card.png")
+    assert snapshot._is_allowlisted_public_file(script)
