@@ -38,7 +38,9 @@ internal sealed partial class ArenaPlanner : SukiWindow
     private ArenaComparison? _scores;
     private string _engine;
     private int _plan, _reference, _stage, _slot, _count = 1, _mode = 2;
-    private bool _closed, _dirty, _confirmClose, _confirmDelete;
+    private bool _closed, _dirty, _confirmDelete;
+    private readonly Grid _surface = new();
+    private Border? _confirmation;
     private CancellationTokenSource? _work;
 
     private ArenaPlan Current => _plans[_plan];
@@ -71,7 +73,8 @@ internal sealed partial class ArenaPlanner : SukiWindow
         _status.Name = "PlannerStatus";
         var page = Rows("*,Auto", _body, Columns("*,Auto", _status, _actions));
         page.Margin = new Thickness(18, 10, 18, 14);
-        Content = page;
+        _surface.Children.Add(page);
+        Content = _surface;
         Opened += (_, _) => _ = LoadLocal();
         Closed += (_, _) =>
         {
@@ -81,18 +84,19 @@ internal sealed partial class ArenaPlanner : SukiWindow
         };
         Closing += (_, e) =>
         {
-            if (!_dirty || _closed) return;
+            if (_closed || !_dirty && _applyPending == null) return;
             e.Cancel = true;
+            if (_confirmation != null) { ContinueEditing(); return; }
             _work?.Cancel();
-            _confirmClose = true;
-            Footer();
+            ConfirmClose();
         };
         KeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape) return;
-            if (_work != null) _work.Cancel();
-            else if (_picking) Results();
-            else if (_confirmClose) { _confirmClose = false; Footer(); }
+            e.Handled = true;
+            if (_confirmation != null) ContinueEditing();
+            else if (_work != null) _work.Cancel();
+            else if (_picker != null) ReturnFromPicker();
             else Close();
         };
     }
@@ -175,15 +179,6 @@ internal sealed partial class ArenaPlanner : SukiWindow
             buttons.Add(ActionButton("PlannerRetry", L("重试", "重試"), () => _ = LoadLocal()));
             return;
         }
-        if (_confirmClose)
-        {
-            _status.Text = L("方案有未保存的改动。", "方案有未儲存的變更。");
-            buttons.Add(ActionButton("PlannerContinue", L("继续编辑", "繼續編輯"), () =>
-            { _confirmClose = false; Footer(); }));
-            buttons.Add(ActionButton("PlannerDiscard", L("放弃改动", "放棄變更"), () => { _dirty = false; Close(); }));
-            buttons.Add(ActionButton("PlannerSaveClose", L("保存并关闭", "儲存並關閉"), () => { if (Save()) Close(); }, true));
-            return;
-        }
         if (string.IsNullOrEmpty(_status.Text))
             _status.Text = L("试算方案独立保存，日常挑战仍用己方存档。", "試算方案獨立儲存，日常挑戰仍用己方存檔。");
         var train = ActionButton("PlannerTrain", L("送去练卡", "送去練卡"), () => _ = Train());
@@ -193,6 +188,51 @@ internal sealed partial class ArenaPlanner : SukiWindow
         buttons.Add(train);
         buttons.Add(ActionButton("PlannerSave", L("保存方案", "儲存方案"), () => Save()));
         buttons.Add(ActionButton("PlannerRun", L($"试算 {_plans.Count} 套", $"試算 {_plans.Count} 套"), () => _ = Calculate(), true));
+    }
+
+    private void ContinueEditing()
+    {
+        if (_confirmation == null) return;
+        _surface.Children.Remove(_confirmation);
+        _confirmation = null;
+        _surface.Children[^1].IsEnabled = true;
+    }
+
+    private void ConfirmClose()
+    {
+        var keep = ActionButton("PlannerContinue", L("继续编辑", "繼續編輯"), ContinueEditing, true);
+        var discard = ActionButton("PlannerDiscard", L("放弃改动", "放棄變更"), () =>
+        {
+            _dirty = false;
+            _applyPending = null;
+            Close();
+        });
+        var message = Text(_applyPending != null
+            ? L("保存时将选用当前卡片，并保存全部方案。", "儲存時將選用目前卡片，並儲存所有方案。")
+            : L("关闭前保存所有方案的改动吗？", "關閉前儲存所有方案的變更嗎？"), 14);
+        var save = ActionButton("PlannerSaveClose", L("保存并关闭", "儲存並關閉"), () =>
+        {
+            _applyPending?.Invoke();
+            if (Save()) Close();
+            else message.Text = _status.Text;
+        }, true);
+        discard.Classes.Remove("Basic");
+        discard.Foreground = Brush.Parse(ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? "#FFADAB" : "#AC2E2A");
+        save.Background = Brush.Parse("#235CC6");
+        save.Foreground = Brushes.White;
+        var buttons = Columns("Auto,*,Auto,Auto", keep, new Border(), discard, save);
+        var heading = Columns("*,Auto", Text(L("方案尚未保存", "方案尚未儲存"), 19, true),
+            Mini("DismissClose", "×", ContinueEditing));
+        var content = Rows("Auto,Auto,Auto", heading, message, buttons);
+        content.RowSpacing = 19;
+        var card = Panel(content, 22);
+        card.HorizontalAlignment = HorizontalAlignment.Center;
+        card.VerticalAlignment = VerticalAlignment.Center;
+        card.Width = 458;
+        _surface.Children[^1].IsEnabled = false;
+        _confirmation = new Border { Name = "PlannerUnsaved", Background = Brush.Parse("#80081224"), Child = card };
+        _surface.Children.Add(_confirmation);
+        keep.Focus();
     }
 
     private bool Save()
@@ -246,12 +286,12 @@ internal sealed partial class ArenaPlanner : SukiWindow
     private void Changed(bool draft = true)
     {
         _dirty |= draft;
-        _confirmDelete = _confirmClose = false;
+        _confirmDelete = false;
         bool hadScores = _scores != null;
         _scores = null;
         if (hadScores && _left.Children.Count > 1) _left.Children[1] = Positions();
         _status.Text = draft ? L("方案尚未保存。", "方案尚未儲存。") : "";
-        if (!_picking) Results();
+        Results();
         Footer();
     }
 

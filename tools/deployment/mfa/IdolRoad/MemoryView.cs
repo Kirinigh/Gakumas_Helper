@@ -105,7 +105,8 @@ internal static class MemoryView
             .Replace("ビジュアル", "视觉").Replace("參數", "参数").Replace("ターン", "回合")
             .Replace("パラメータ", "参数").ToUpperInvariant();
 
-    internal static Control Picture(SkillCardArt art, MemoryChoice? item, MemoryForm? form, string role, int size)
+    internal static Control Picture(SkillCardArt art, MemoryChoice? item, MemoryForm? form, string role, int size,
+        string? fallback = null)
     {
         if (form?.Asset is { Length: > 0 } asset && (!form.Character || role.Length != 0))
         {
@@ -121,10 +122,42 @@ internal static class MemoryView
         };
         var tag = stat.Length > 0 ? stat : item?.Rarity is { Length: > 0 } rarity ? rarity
             : item?.Kind == "exam" ? "考" : "?";
-        var label = Text(tag, tag.Length > 4 ? 10 : 14, true);
+        var label = Text(fallback ?? tag, fallback != null ? 11 : tag.Length > 4 ? 10 : 14, true);
+        label.TextAlignment = TextAlignment.Center;
+        label.MaxLines = size < 40 ? 2 : 3;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
         label.HorizontalAlignment = HorizontalAlignment.Center;
         return new Border { Width = size, Height = size, CornerRadius = new CornerRadius(8),
-            Background = Brush.Parse(tint), Child = label };
+            HorizontalAlignment = HorizontalAlignment.Center, Background = Brush.Parse(tint), Child = label };
+    }
+
+    internal static string CardDetails(MemoryChoice? card, MemoryForm? form, string name, MemoryGoal? goal = null)
+    {
+        if (card == null || form == null) return goal?.Value ?? name;
+        bool item = card.Stat == "P";
+        var lines = new List<string> { goal == null ? name : MemoryPicker.SlotSummary(goal, form) };
+        var origin = item ? card.Kind : form.Origin;
+        var notes = new[] { card.Rarity, Plan(card.Plan), Header(card.Kind),
+            origin is "support" or "idol" && !item ? Header(origin) : "", card.Source };
+        lines.Add(string.Join("  ·  ", notes.Where(n => n.Length > 0)));
+        if (!item && form.Cost != null)
+        {
+            string limit = form.Limit > 0 ? $"  ·  定制 ≤{form.Limit}" : "";
+            lines.Add($"成本 {form.Cost}{limit}" + (form.Unique ? L("  ·  限 1 张", "  ·  限 1 張") : ""));
+        }
+        if (goal is { Pin.Length: > 0 }) lines.Add(L($"仅{goal.Pin}回忆", $"僅{goal.Pin}回憶"));
+        if (!string.IsNullOrWhiteSpace(form.Description)) lines.Add(form.Description);
+        return string.Join("\n", lines);
+    }
+
+    internal static Grid TargetIcon(SkillCardArt art, MemoryChoice? choice, MemoryForm? form, string role,
+        MemoryGoal goal, int size, bool editor = false, bool minimum = false)
+    {
+        var picture = Picture(art, choice, form, role, size, goal.Name);
+        var times = goal.Levels.Sum(c => c - '0');
+        string flag = goal.Group == "stage" ? (minimum ? "≥" : "×") + goal.Quantity : goal.Pin;
+        return CardPreview.Marked(picture, form?.Grade == 1 || form?.ItemUpgraded == true, times, goal.Either ? "均可" : null,
+            flag, editor ? "ArenaSlotBadge" : null);
     }
 
     internal static Button Tile(Control content, string label, Action choose, bool selected = false)

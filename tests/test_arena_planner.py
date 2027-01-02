@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.arena_winrate import _planner_catalog as choices
 from agent.arena_winrate import _planner_simulation as plan
 from agent.arena_winrate.stages import ContestStageCatalog
 from agent.arena_winrate._planner_catalog import Library, PlannerError, _load_archive
@@ -243,3 +244,41 @@ def test_secondary_first_worksheet_keeps_order_for_scoring_only(library):
     library.owners[98]["idolId"] = 2
     with pytest.raises(PlannerError, match="其他角色"):
         import_link(library, raw)
+
+
+def test_editor_uses_the_actual_cap_without_changing_the_simulation_catalog(library, tmp_path, monkeypatch):
+    art = {1002: dict(name="Tuned+", internal_id="k", asset_id="test", upgraded=True)}
+    monkeypatch.setattr(choices, "_art_index", lambda kind: art if kind == "skill_card" else {})
+    row = {"name": "Tuned+", "maxCustomizeCount": 1}
+    monkeypatch.setattr(choices, "_editor_cards", lambda: {"k": row})
+
+    def editor_card():
+        return next(c for c in library.choices(tmp_path / "no-save")["cards"] if c["id"] == 1002)
+
+    assert editor_card()["groups"] == [{"17": 1}]
+    assert editor_card()["branches"] == [17]
+    assert library.catalog.legal_customization_groups(1002, expected_count=2) == ({"17": 2},)
+    row["name"] = "Unrelated+"
+    assert editor_card()["groups"] == [{"17": 1}, {"17": 2}]
+    assert choices._prices(dict(price="40,70", max=2)) == [40, 70]
+    assert choices._prices(dict(price=70, max=1)) == [70]
+    assert choices._prices(dict(price="?", max=1)) == []
+
+
+def test_form_pairs_require_unique_compatible_versions(library):
+    base = dict(id=11, name="A", plan="logic", rarity="SSR", owner=2, source="pIdol", upgraded=False)
+    plus = dict(base, id=48, name="A+", upgraded=True)
+
+    def pair(rows, art=None, item=True):
+        values = deepcopy(rows)
+        choices._pair_forms(values, library.catalog, art or {}, item=item)
+        return [v.get("pairId") for v in values]
+
+    assert pair([plus, base]) == [11, 48]
+    assert pair([plus]) == [None]
+    for key, value in (("source", "support"), ("owner", 3), ("plan", "sense"), ("rarity", "R")):
+        assert pair([base, dict(plus, **{key: value})]) == [None, None]
+    assert pair([base, plus, dict(base, id=72)]) == [None] * 3
+    assert pair([base, plus], {11: dict(paired_business_id=18)}) == [None, None]
+    assert pair([base, plus], item=False) == [None, None]
+    assert pair([dict(base, id=i, owner=i) for i in (406, 407, 408)]) == [None] * 3

@@ -3,8 +3,6 @@
 import re
 import sys
 import json
-import base64
-import zipfile
 from pathlib import Path
 
 if __name__ == '__main__':
@@ -85,23 +83,6 @@ def _idols(master, records):
                    stamina=row['produceStamina'])
 
 
-def _item_art(assets):
-    """Read the same 66 px icons as the local P-item matcher, once for each shared asset."""
-    from agent.production.vision.assets import icon_dir
-
-    directory = icon_dir('pitem')
-    if not directory:
-        return {}
-    pictures = {}
-    try:
-        with zipfile.ZipFile(directory / 'pitem.library') as bank:
-            for asset in set(json.loads(bank.read('order.json'))) & assets:
-                pictures[asset] = base64.b64encode(bank.read(f'66/{asset}')).decode('ascii')
-    except (OSError, ValueError, zipfile.BadZipFile, KeyError):
-        pass  # An optional thumbnail cannot change the list of targets.
-    return pictures
-
-
 def _items(master, book):
     supports = {row['id']: row['name'] for row in master.rows('SupportCard')}
     idols = {row['id']: row['name'] for row in master.rows('IdolCard')}
@@ -114,9 +95,28 @@ def _items(master, book):
         kind = 'support' if item.support else 'idol' if item.idol else 'scenario'
         source = supports.get(item.support) or idols.get(item.idol) or ''
         rows.append(dict(name=name, kind=kind, source=source, asset=item.asset, owner=item.idol or '',
+                         upgraded=bool(row['isUpgraded']),
                          plan=_PLANS.get(row['planType'].split('_')[-1], 0),
                          description=description_text(row['produceDescriptions'])))
     return sorted(rows, key=lambda r: (r['kind'] != 'support', r['kind'] == 'idol', r['plan'], r['name']))
+
+
+def _item_pictures(items, book):
+    """Use the simulator's icon sources, without constructing a simulator or changing item IDs."""
+    from agent.arena_winrate._planner_catalog import _art_index, item_icons
+
+    assets = {r['asset'] for r in items if r['asset']}
+    references = {}
+    for number, entry in _art_index('p_item').items():
+        official = (entry.get('source') or {}).get('official') or {}
+        key = official.get('assetId')
+        item = book.items.get(compact(entry.get('name') or ''))
+        if (item and item.item_id == official.get('id') and item.asset == key
+                and compact(official.get('name') or '') == compact(entry['name'])
+                and entry.get('upgraded') is official.get('isUpgraded') is False
+                and entry.get('reference_available') is True and type(number) is int):
+            references.setdefault(key, set()).add(number)
+    return item_icons(assets, {next(iter(ids)): asset for asset, ids in references.items() if len(ids) == 1})
 
 
 def choices(master, records):
@@ -156,7 +156,7 @@ def choices(master, records):
                 switches=[dict(left=book.cards[p.left, 0], right=book.cards[p.right, 0], level=p.level) for p in PAIRS
                           if (p.left, 0) in book.cards and (p.right, 0) in book.cards],
                 idols=list(_idols(master, records)), ranks=[capacity(rank) for rank in RANKS],
-                item_art=_item_art({item['asset'] for item in items}),
+                item_art=_item_pictures(items, book),
                 ordinary=[_ordinary(body) for body in sorted(book.ordinary)], hif=hif)
 
 

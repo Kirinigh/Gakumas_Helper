@@ -104,15 +104,12 @@ internal sealed partial class ArenaPlanner
                         var entry = (side < 0 ? _items : _cards).GetValueOrDefault(n);
                         var group = side < 0 ? null : result.Member.CustomizationGroups[side][index];
                         string tuning = group?.Count > 0 ? Effects(group) : "";
-                        var text = Short(entry?.Name ?? "—", 12, group?.Count > 0);
-                        text.TextAlignment = Avalonia.Media.TextAlignment.Center;
-                        var icon = WithUpgrade(Art(entry, side < 0, 43, "—", actor.Role), entry, group?.Values.Sum() ?? 0);
-                        icon.Width = 80;
-                        var cell = new StackPanel { Spacing = 3, Children = { icon, text } };
-                        if (entry != null) ToolTip.SetTip(cell, entry.Name + "\n" + tuning);
-                        return cell;
+                        var icon = WithCardState(Art(entry, side < 0, CardPreview.ImportSize, "—", actor.Role),
+                            entry, group?.Values.Sum() ?? 0);
+                        var info = entry == null ? null : CardInfo(entry) + (tuning.Length > 0 ? "\n" + tuning : "");
+                        return CardPreview.Cell(icon, entry?.Name ?? "—", info);
                     }).ToArray();
-                    review.Children.Add(Columns("58,*", Text(caption, 13, true), Equal(slots)));
+                    review.Children.Add(CardPreview.Strip(caption, slots));
                 }
                 review.Children.Add(Columns("Auto,*,Auto,183", Text(L("位置", "位置"), 13), target,
                     Text(L("全队支援", "全隊支援"), 13), bonus));

@@ -180,7 +180,7 @@ def test_start_task_binds_selected_card_policy_and_exam_host(task, monkeypatch, 
         if policy is not None:
             from agent.live_decision.high_score import exam_models
 
-            apply(nodes, options, 'HIF 选拔出牌策略', policy[0])
+            apply(nodes, options, 'HIF 全程选拔出牌策略', policy[0])
             apply(nodes, options, 'HIF 本战网络模型', policy[1])
             # This test drives the task and routing. Separate provider tests
             # exercise the weight and the actual simulator without Maa input.
@@ -188,7 +188,7 @@ def test_start_task_binds_selected_card_policy_and_exam_host(task, monkeypatch, 
     if mode in ('main', 'qualify', 'full'):
         apply(nodes, options, 'HIF 锁种跟踪', 'Yes')
     apply(nodes, options, '高级调试设置')
-    apply(nodes, options, 'Hiro 培育演出')
+    apply(nodes, options, '培育演出方式')
     assert local_data.config_from_action_params(nodes['LocalDataConfigureProduce']['custom_action_param']).mode == 'off'
     name, = nodes['LocalDataConfigureProduce']['next']
     node = nodes[name]

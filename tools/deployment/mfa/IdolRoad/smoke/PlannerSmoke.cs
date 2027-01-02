@@ -8,6 +8,8 @@ using MFAAvalonia.ViewModels.Pages;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
@@ -35,7 +37,7 @@ internal static partial class Program
         window.Show();
         T Find<T>(string name) where T : Control => Controls<T>(window).Single(x => x.Name == name);
         bool Has(string name) => Controls<Control>(window).Any(c => c.Name == name);
-        string Status() => Find<TextBlock>("PlannerStatus").Text ?? "";
+        string Status() => Controls<TextBlock>(window).FirstOrDefault(c => c.Name == "PlannerStatus")?.Text ?? "";
         void Check(bool ok, string step)
         {
             if (!ok) throw new InvalidOperationException(step + " " + Status());
@@ -83,11 +85,61 @@ internal static partial class Program
         Choose("ArenaPick0_0", 424);
         Choose("ArenaPick1_0", 812);
         Choose("ArenaPick1_1", 87);
-        Tap("ArenaPick1_1");
-        Find<ComboBox>("PickEnhancement").SelectedIndex = 1;
-        Pump(120);
+        var slotPoint = Find<Button>("ArenaPick1_1").TranslatePoint(new Point(30, 30), window)!.Value;
+        window.MouseMove(slotPoint);
+        window.MouseDown(slotPoint, MouseButton.Left);
+        window.MouseUp(slotPoint, MouseButton.Left);
+        Pump(350);
+        var gallery = Find<ScrollViewer>("PickGallery");
+        Check(!Has("PickNext") && !Has("PickPrev") && !Has("PickChoice86") && Has("PickChoice87"), "paired tile");
+        int full = Controls<Button>(window).Count(b => b.Name?.StartsWith("PickChoice") == true);
+        Check(full > 12 && gallery.ScrollBarMaximum.Y > 0, "continuous gallery");
+        Check(ToolTip.GetTip(Find<Button>("PickChoice87")) is TextBlock tip
+            && tip.Text!.Contains("シュプレヒコール+") && tip.Text.Contains("#86"), "both descriptions");
+        var first = Find<Button>("PickChoice87");
+        window.MouseMove(first.TranslatePoint(new Point(30, 30), window)!.Value);
+        WaitFor(() => ToolTip.GetIsOpen(first), "hover for details");
+        Capture("hover");
+        var bar = Controls<ScrollBar>(window).Single(v => v.Orientation == Avalonia.Layout.Orientation.Vertical
+            && v.GetVisualAncestors().Contains(gallery));
+        var thumb = bar.GetVisualDescendants().OfType<Thumb>().First(b => b.IsEffectivelyVisible);
+        Point Center() => thumb.TranslatePoint(new Point(thumb.Bounds.Width / 2, thumb.Bounds.Height / 2), window)!.Value;
+        window.MouseMove(Center());
+        Pump(220);
+        var start = Center();
+        var end = start + new Vector(0, bar.Bounds.Height);
+        window.MouseDown(start, MouseButton.Left);
+        window.MouseMove(start + new Vector(0, 16), RawInputModifiers.LeftMouseButton);
+        window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+        window.MouseUp(end, MouseButton.Left);
+        Pump(260);
+        Check(gallery.Offset.Y >= gallery.ScrollBarMaximum.Y - 1
+            && Controls<Button>(window).Count(b => b.Name?.StartsWith("PickChoice") == true) == full,
+            "scroll to end without another page");
+        Capture("gallery-end");
+        gallery.Offset = default;
+        Pump(170);
+        Tap("PickMore39");
+        Check(!Find<Button>("PickMore32").IsEnabled && Find<TextBlock>("PickBudget").Text!.Contains("1/1"),
+            "card-specific limit");
+        Find<ComboBox>("PickState").SelectedIndex = 0;
+        Pump(140);
+        Check(!Has("PickBudget") && !Has("PickMore39"), "no tuning on a normal card");
+        Find<ComboBox>("PickState").SelectedIndex = 1;
+        Pump(150);
+        Check(Find<TextBlock>("PickLevel39").Text == "1/1", "restore draft after switching form");
+        Tap("PickReset");
+        Tap("PickMore32");
+        Tap("PickLess32");
+        Tap("PickMore39");
         Capture("picker");
         Tap("PickApply");
+        Tap("ArenaPick0_0");
+        Check(Find<ComboBox>("PickState").ItemCount == 2, "paired item");
+        Find<ComboBox>("PickState").SelectedIndex = 1;
+        Pump(150);
+        Capture("items");
+        Tap("PickBack");
         Tap("PlanCopy");
         Set("ArenaValue0", "2500");
         Find<ComboBox>("PlannerSamples").SelectedIndex = 0;
@@ -100,6 +152,14 @@ internal static partial class Program
         Check((int?)sheet.SelectToken("plans[0].stages[0][0].params[0]") == 2300
             && (int?)sheet.SelectToken("plans[1].stages[0][0].params[0]") == 2500
             && !File.Exists(archive), "isolated draft");
+        Check((int?)sheet.SelectToken("plans[0].stages[0][0].pItemIds[0]") == 424
+            && (int?)sheet.SelectToken("plans[0].stages[0][0].customizationGroups[0][1]['39']") == 1, "no stale state");
+        Tap("ArenaPick1_1");
+        Set("PlannerSearch", "#86");
+        Tap("PickChoice86");
+        Check(Find<ComboBox>("PickState").SelectedIndex == 0, "exact base id");
+        Tap("PickBack");
+        Check(Has("ScoreMean0"), "cancel discarded scores");
         Find<ComboBox>("PlannerEngine").SelectedIndex = 1;
         Pump(120);
         Check(!Has("ScoreMean0"), "engine invalidation");
@@ -119,13 +179,42 @@ internal static partial class Program
             "handoff does not save or overwrite a draft");
         window.Close();
         Pump(120);
+        Check(Has("PlannerUnsaved") && !Find<Button>("PlannerRun").IsEffectivelyEnabled, "unsaved modal");
+        Capture("unsaved");
+        Tap("PlannerContinue");
+        Check(!Has("PlannerUnsaved") && Has("PlanC"), "continue keeps draft");
+        window.Close();
+        Pump(120);
         Tap("PlannerDiscard");
         using var next = Open();
         next.Show();
         WaitFor(() => Controls<Button>(next).Any(c => c.Name == "PlanB"), "restored copy");
         if (Controls<TextBox>(next).Single(c => c.Name == "ArenaValue0").Text != "2300" || File.Exists(archive))
             throw new InvalidOperationException("Reloaded the wrong draft");
+        void PressNext(string name)
+        {
+            var b = Controls<Button>(next).Single(c => c.Name == name);
+            if (!b.IsEffectivelyEnabled) throw new InvalidOperationException(name);
+            b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(180);
+        }
+        PressNext("ArenaPick1_1");
+        Controls<ComboBox>(next).Single(c => c.Name == "PickState").SelectedIndex = 0;
+        Pump(140);
         next.Close();
+        Pump(140);
+        next.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+        Pump(120);
+        if (!Controls<Button>(next).Single(c => c.Name == "PickApply").IsEffectivelyEnabled)
+            throw new InvalidOperationException("Escape should return to the draft");
+        next.Close();
+        Pump(170);
+        PressNext("PlannerSaveClose");
+        var stored = JObject.Parse(File.ReadAllText(draft));
+        if (next.IsVisible || (int?)stored.SelectToken("plans[0].stages[0][0].skillCardIdGroups[0][1]") != 86
+            || stored.SelectToken("plans[0].stages[0][0].customizationGroups[0][1]")?.HasValues != false
+            || !JToken.DeepEquals(stored.SelectToken("plans[1]"), sheet.SelectToken("plans[1]")))
+            throw new InvalidOperationException("Close must save exactly the normal form and leave the other plan intact");
         File.Delete(draft);
         Console.WriteLine("Planner controls passed " + language);
     }
@@ -201,7 +290,18 @@ internal static partial class Program
         int Count() => Directory.Exists(files) ? Directory.GetFiles(files, "*.txt").Length : 0;
         int before = Count();
         var edit = Editor();
+        var transferred = Controls<Button>(edit).Where(b => b.Name == "ArenaItemPreview").ToArray();
+        check(transferred.Count(b => ((string)b.Tag!).StartsWith("pitems:")) == 4
+            && transferred.Count(b => ((string)b.Tag!).StartsWith("support_items:")) == 3
+            && transferred.All(b => b.GetVisualDescendants().OfType<Image>().Any()
+                && ToolTip.GetTip(b) is TextBlock tip && tip.Text!.Contains(((string)b.Tag!).Split(':')[1])),
+            "The training editor must show four main and three qualifying item icons with matching details");
+        check(Controls<Button>(edit).Count(b => b.Name == "ArenaSlot") == 12
+            && Controls<TextBlock>(edit).Count(t => t.Name == "ArenaSlotBadge") == 5,
+            "The training preview must preserve both rows and all customized cards");
         Capture(edit, "training");
+        Press(edit, "MemoryTab_support_items");
+        Capture(edit, "qualifier");
         Press(edit, "MemoryCancel");
         WaitFor(Ready, "cancel training");
         check(Count() == before && Find<TextBox>(window, "ArenaValue0").Text == "1800", "wrong plan or cancel wrote file");
@@ -277,8 +377,11 @@ internal static partial class Program
             && targets.Split('；').Count(s => s.EndsWith("@主")) == 6
             && targets.Split('；').Count(s => s.EndsWith("@副")) == 6
             && targets.Contains("のんびりすやすや+[0,1,1]@副")
-            && values["pitems"]?.ToString().Split('；').Length == 4
+            && (string?)values["pitems"] == "すべてを賭けた輝き；悔しさの象徴；めちゃかわプリ；とろけた時間"
+            && (string?)values["support_items"] == "悔しさの象徴；めちゃかわプリ；とろけた時間"
+            && values["minimum_items"]?.ToString() == "2"
             && values["tickets"]?.ToString() == "0" && values["retries"]?.ToString() == "0"
+            && data.SelectToken("ProduceCampaignCountSettings.attach.runs")?.ToString() == "1"
             && job.Option![1].SubOptions!.Single(t => t.Name == "使用体力药").Index == 1, "queued training options");
     }
 }

@@ -108,7 +108,8 @@ class RetryPages:
     RETRY_CONFIRM = ('再挑戦する', '決定', 'はい', 'OK')
     RETRY_JEWEL = ('ジュエル',)
     RETRY_CONFIRM_WAIT = RETRY_EFFECT_WAIT = 15.
-    RETRY_CONFIRM_TAPS = MAX_RETRIES_PER_EXAM = 3
+    RETRY_CONFIRM_TAPS = 3
+    DEFAULT_RETRIES = 3
     RETRY_GAP_MAX = .3
     RANKING_REPEAT_MAX = 20
     exam_resume_label = _retry_pending = _retry_declined = _last_final_page = None
@@ -179,10 +180,10 @@ class RetryPages:
 
     def retry_cap(self):
         try:
-            value = int(preferences.get('GKH_RETRY_MAX') or self.MAX_RETRIES_PER_EXAM)
+            value = int(preferences.get('GKH_RETRY_MAX') or self.DEFAULT_RETRIES)
         except ValueError:
-            return self.MAX_RETRIES_PER_EXAM
-        return max(0, min(value, self.MAX_RETRIES_PER_EXAM))
+            return self.DEFAULT_RETRIES
+        return max(0, value)
 
     def _retry_gap_max(self):
         try:
@@ -229,9 +230,9 @@ class RetryPages:
 
         remaining = hif.screen_retries_left(labels)
         cap = self.retry_cap()
-        # 当天的剩余次数不能反推出这一场用了几次。收紧本场上限时另查记录。
-        if cap == self.MAX_RETRIES_PER_EXAM and remaining is not None and remaining <= self.MAX_RETRIES_PER_EXAM:
-            used = self.MAX_RETRIES_PER_EXAM - remaining
+        # 仅默认三次可按原规则换算。自定义上限按本场回执计数，画面无余次则不重试。
+        if cap == self.DEFAULT_RETRIES and remaining is not None and remaining <= self.DEFAULT_RETRIES:
+            used = self.DEFAULT_RETRIES - remaining
         elif remaining == 0:
             self.s.note(f'{label} 当天的再挑戦次数用完（画面あと0回），不再挑戦')
             return False

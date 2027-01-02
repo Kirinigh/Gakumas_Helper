@@ -30,10 +30,75 @@ internal sealed class CultivationControls : StackPanel
         return mode is not ("初" or "初 LEGEND");
     }
 
+    // Saved queues keep inactive branches too. Move the old choices before
+    // TaskLoader expands the active menu, so changing modes preserves the other ones.
+    private static void UpgradeMenu(Option parent)
+    {
+        if (parent.SubOptions is not { Count: > 0 } items) return;
+        foreach (var field in items)
+        {
+            if (field.Name == "Hiro 培育演出")
+            {
+                field.Name = "培育演出方式";
+                field.Index = field.Index is >= 1 and <= 5 ? field.Index - 1 : 0;
+            }
+            else if (field.Name == "HIF 选拔出牌策略")
+            {
+                field.Name = parent.Name == "HIF 全程方案" ? "HIF 全程选拔出牌策略" : "HIF 仅选拔出牌策略";
+                field.Index = field.Index > 0 ? field.Index - 1 : null;
+            }
+            else if (field.Name == "导入编成方案" && parent.Name == "HIF 编成方式")
+            {
+                var plan = field.Data?.GetValueOrDefault("blueprint");
+                field.Name = "高级编成设置";
+                field.Index = string.IsNullOrEmpty(plan) ? 0 : 1;
+                field.SubOptions = [new Option { Name = "导入编成方案", Data = field.Data }];
+                field.Data = null;
+            }
+            UpgradeCount(field);
+            UpgradeMenu(field);
+        }
+    }
+
+    private static void UpgradeCount(Option field)
+    {
+        if (field.Index is not int index || field.Data is { Count: > 0 }) return;
+        string key, value;
+        switch (field.Name)
+        {
+            case "培育次数":
+            case "整局培育次数":
+                key = "produce_times";
+                var entered = field.SubOptions?.Find(c => c.Name == "手动输入培育次数")?.Data?.GetValueOrDefault(key);
+                value = index switch
+                {
+                    >= 0 and <= 5 => (index + 1).ToString(),
+                    6 => "0", // Only the former infinity choice may start unlimited runs.
+                    7 when uint.TryParse(entered, out var n) && n > 0 => n.ToString(),
+                    _ => "1"
+                };
+                break;
+            case "普通租借刷新次数":
+                key = "rental_refreshes";
+                value = index switch { 0 => "10", 2 => "0", _ => "3" };
+                break;
+            case "每场再挑战上限":
+                key = "exam_retries";
+                value = index is >= 0 and <= 3 ? (3 - index).ToString() : "3";
+                break;
+            default:
+                return;
+        }
+        field.Index = null;
+        field.SubOptions = null;
+        field.Data = new() { [key] = value };
+    }
+
     // Maa stores numeric indices, including inactive children. The renamed card
     // field distinguishes a saved custom preset from the old fourth choice.
     internal static void Migrate(Option option)
     {
+        if (option.Name == "培育难度") UpgradeMenu(option);
         if (option.Name == "Hiro 自动选择回忆" && option.SubOptions is { Count: > 0 } children
             && !children.Any(c => c.Name == "回忆扫描方式"))
         {
@@ -97,7 +162,7 @@ internal sealed class CultivationControls : StackPanel
             ToolTip.SetTip(edit, title);
             Children.Add(edit);
         }
-        EditRow(L("日程顺序", "日程順序"), route, L("沿用原日程", "沿用原日程"), false);
+        EditRow(L("日程顺序", "日程順序"), route, L("按日程策略选择", "按日程策略選擇"), false);
         EditRow(L("优先卡牌", "優先卡牌"), cards, L("按牌表选择", "按牌表選擇"), true);
         void Rule(string name, string title, string[] labels)
         {
@@ -234,7 +299,7 @@ internal sealed class CultivationPicker : SukiWindow
         var right = Panel(RoadView.Rows("Auto,*,Auto", header, _list,
             Text(L("拖动序号或点箭头调整，越靠上越优先。", "拖動序號或點箭頭調整，越靠上越優先。"), 12, muted: true)), 13);
         var hint = cards ? L("普通版和强化版共用顺序。未命中时按所选牌表判断。", "普通版和強化版共用順序。未命中時按所選牌表判斷。")
-                         : L("按顺序取当天可选的行动。没有命中时沿用原日程。", "按順序取當天可選的行動。沒有符合時沿用原日程。");
+                         : L("按顺序取当天可选的行动。没有命中时按日程策略选择。", "按順序取當天可選的行動。沒有符合時按日程策略選擇。");
         var cancel = RoadView.Button(L("取消", "取消"), () => Close(false));
         cancel.Name = "StrategyCancel";
         var save = RoadView.Button(L("保存顺序", "儲存順序"), () => Close(true), true);
@@ -281,7 +346,7 @@ internal sealed class CultivationPicker : SukiWindow
         }
         if (_order.Count == 0)
         {
-            var empty = Text(_library == null ? L("从左侧添加行动，留空沿用原日程。", "從左側加入行動，留空沿用原日程。")
+            var empty = Text(_library == null ? L("从左侧添加行动，留空按日程策略选择。", "從左側加入行動，留空按日程策略選擇。")
                 : L("从左侧选牌，留空按牌表判断。", "從左側選牌，留空按牌表判斷。"), 14, muted: true);
             empty.Margin = new Thickness(6, 24);
             _selected.Children.Add(empty);

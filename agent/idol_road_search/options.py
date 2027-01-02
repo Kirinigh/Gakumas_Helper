@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 
-OPENINGS = {"deep": "四层搜索", "mixed": "三、四层各半", "legacy": "旧版二、三层配比"}
+OPENINGS = {"deep": "四层搜索", "mixed": "三、四层各半", "legacy": "二、三层混合（3∶1）"}
 
 
 def _mapping(value):

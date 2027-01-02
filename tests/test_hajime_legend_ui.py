@@ -60,6 +60,7 @@ def test_legend_preserves_the_existing_difficulty_and_preset_defaults():
     presets = load('assets/tasks/preset.json')['preset']
     one_click = next(preset for preset in presets if preset['name'] == '一键培育')
     assert all(task['option']['培育难度'] == '初' and task['option']['「初」难度'] == 'PRO'
+               and task['option']['培育次数'] == {'produce_times': '3'} and task['option']['使用体力药'] == 'No'
                for task in one_click['task'])
 
 

@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using static MFAAvalonia.Helper.MemoryView;
@@ -44,14 +45,18 @@ internal sealed partial class MemoryPicker
             ? string.Join(" · ", selected.Select(g => g.Pin == "" ? L("目标", "目標") :
                 g.Pin + L("面目标", "面目標")).Distinct())
             : bridge ? L("过渡卡", "過渡卡") : form?.Unique == true ? L("仅 1 张", "僅 1 張") : L("可重复", "可重複");
-        var lines = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-        lines.Children.Add(Text(title, 13, true));
-        lines.Children.Add(Short(conflict ? L("目标互斥", "目標互斥") : detail, 12, conflict, !conflict));
-        var tile = Tile(Columns("40,*", Picture(_art, item, form, _role, 40), lines),
-            title + " · " + detail, () => LocateSwitch(title), selected.Length > 0);
+        string state = conflict ? L("目标互斥", "目標互斥") : detail;
+        var art = Picture(_art, item, form, _role, 58, title);
+        var icon = CardPreview.Marked(art, false, 0, conflict ? "!" :
+            selected.Length > 0 ? "✓" : bridge ? L("过渡", "過渡") : "");
+        var tile = Tile(icon, title + " · " + state, () => LocateSwitch(title), selected.Length > 0);
+        var info = item == null ? title : string.Join("\n\n", item.Forms.Select(f => CardDetails(item, f, f.Name)));
+        CardPreview.Details(tile, $"{state}\n{info}");
+        if (conflict) tile.BorderBrush = Brush.Parse("#E05641");
         tile.Name = "ArenaSwitchCard";
         tile.Tag = title;
-        tile.Padding = new Thickness(7, 6);
+        tile.HorizontalContentAlignment = HorizontalAlignment.Center;
+        tile.Padding = new Thickness(3);
         return tile;
     }
 
@@ -73,17 +78,20 @@ internal sealed partial class MemoryPicker
         var pairs = _library.Switches.Where(p => !plan.HasValue || _library.Find("arena_stage", p.Left)?.Plan == plan)
             .OrderByDescending(p => Targets(p.Left).Length + Targets(p.Right).Length > 0)
             .ThenBy(p => p.Level).ToArray();
-        var levelHeader = Text("PLv", 13, true);
-        levelHeader.HorizontalAlignment = HorizontalAlignment.Center;
-        area.Children.Add(Columns("*,64,*",
-            Text(L("原卡", "原卡"), 13, true), levelHeader, Text(L("切换后", "切換後"), 13, true)));
+        var grid = new UniformGrid { Columns = 2, VerticalAlignment = VerticalAlignment.Top };
+        grid.SizeChanged += (_, _) => grid.Columns = Math.Max(1, (int)(grid.Bounds.Width / 218));
         foreach (var pair in pairs)
         {
             bool conflict = Targets(pair.Left).Length > 0 && Targets(pair.Right).Length > 0 && SwitchConflict() != null;
-            var level = Text($"↔  {pair.Level}", 13, true);
-            level.HorizontalAlignment = HorizontalAlignment.Center;
-            area.Children.Add(Columns("*,64,*", SwitchCard(pair.Left, conflict), level, SwitchCard(pair.Right, conflict)));
+            var level = Text($"PLv\n{pair.Level}\n→", 12, true);
+            level.TextAlignment = TextAlignment.Center;
+            var pairRow = Columns("*,32,*", SwitchCard(pair.Left, conflict), level, SwitchCard(pair.Right, conflict));
+            pairRow.ColumnSpacing = 4;
+            var box = Panel(pairRow, 6);
+            box.Margin = new Thickness(3);
+            grid.Children.Add(box);
         }
+        area.Children.Add(grid);
         return area;
     }
 

@@ -201,3 +201,17 @@
          if (!string.IsNullOrWhiteSpace(description))
          {
              // 先按 interface 协议解析 $i18n、路径和 URL，确保 task.description 与其它 desc 行为一致。
+--- a/MFAAvalonia/Extensions/MaaFW/MaaInterface.cs
++++ b/MFAAvalonia/Extensions/MaaFW/MaaInterface.cs
+@@ -342,7 +342,11 @@
+             var cloned = JsonConvert.DeserializeObject<Dictionary<string, Dictionary<string, JToken>>>(
+                 JsonConvert.SerializeObject(PipelineOverride)
+             );
+
+             if (cloned == null) return "{}";
++            // The classic route is unlimited when max_hit is absent. Zero here
++            // is the user's explicit request, not a zero-hit pipeline node.
++            if (inputValues.GetValueOrDefault("produce_times") == "0" && cloned.ContainsKey("ProduceCampaignCountSettings"))
++                cloned.Remove("ProduceLoop");
+
+             var typeMap = GetTypeMap();

@@ -170,7 +170,9 @@ def test_training_uses_edited_member_and_keeps_sides_or_reports_reassignment(tmp
                 rarity='SSR', effects='score+=1', sourceType='pIdol', pIdolId=140)
     referenced = {code for card in cards for code in card['availableCustomizations'].split(',')}
     customs = json.loads((assets / 'customizations.json').read_bytes())
-    tables = dict(skill_cards=cards, p_items=[item], p_idols=[dict(id=140, idolId=7, title='ガラクタロード')],
+    supports = {73: '悔しさの象徴', 363: 'めちゃかわプリ', 141: 'とろけた時間'}
+    tools = [dict(item, id=k, name=v, sourceType='support', pIdolId='', plan='free') for k, v in supports.items()]
+    tables = dict(skill_cards=cards, p_items=[item, *tools], p_idols=[dict(id=140, idolId=7, title='ガラクタロード')],
                   idols=[dict(id=7, name='篠澤広')], customizations=[c for c in customs if str(c['id']) in referenced],
                   stages=[dict(id=221+i, season=58, stage=i+1, type='contest', plan='sense', preview=False, effects='',
                                criteria='0.2,0.4,0.4', turnCounts='3,3,6', firstTurns='1,0,0') for i in range(3)])
@@ -182,13 +184,16 @@ def test_training_uses_edited_member_and_keeps_sides_or_reports_reassignment(tmp
     link = SHARE.replace('442-73-363-141', '442')
     data = transfer(dict(params, action='import', link=link), lib)['member']
 
-    def train():
+    def train(*selected):
         before = json.dumps(data)
         result = transfer(dict(params, action='training', member=data), lib)
         assert result['primary'] == HIRO and json.dumps(data) == before
         fields = result['options']
         assert fields['attempts'] == fields['tickets'] == fields['retries'] == '0'
-        assert fields['pitems'] == item['name'] and 'hp' not in fields
+        names = [supports[k] for k in selected]
+        assert fields['pitems'] == '；'.join([item['name'], *names]) and 'hp' not in fields
+        assert fields['support_items'] == '；'.join(names)
+        assert fields['minimum_items'] == str(min(2, len(names)))
         assert fields['partner'] == HIRO and fields['grade'] == 'exact'
         return fields, result['notice']
 
@@ -199,8 +204,16 @@ def test_training_uses_edited_member_and_keeps_sides_or_reports_reassignment(tmp
     options, note = train()
     assert not note and options['arena'] == 'pair' and '存在感+@副' in options['arena_stage']
     assert options['arena_stage'].count('@主') == options['arena_stage'].count('@副') == 6
+    data['pItemIds'] = [442, 0, 363, 0]
+    one, _ = train(363)
+    assert prepare_job(catalog(), HIRO, one).training.minimum_items == 1
+    data['pItemIds'] = [442, 73, 363, 141]
+    all_items, _ = train(*supports)
+    first = prepare_job(catalog(), HIRO, all_items)
+    assert first.training.minimum_items == 2 and len(first.training.support) == 3
     data['skillCardIdGroups'][0][4] = 0
-    options, note = train()
+    options, note = train(*supports)
+    assert not prepare_job(catalog(), HIRO, options).training.support
     assert options['arena'] == 'reverse' and '先练副面' in note
     assert options['arena_stage'].count('@副') == 6 and options['arena_stage'].count('@主') == 5
     assert 'アイドル宣言' not in options['arena_stage']

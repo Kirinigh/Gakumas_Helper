@@ -16,9 +16,9 @@ from agent.live_decision.high_score.shuki_search import _canonical
 @pytest.mark.parametrize('variant', ['produce', 'produce_cn'])
 def test_hif_trial_settings_keep_other_selections_inactive(variant, key):
     config = {'培育难度': 'HIF Hiro 全流程', 'HIF 全程方案': 'custom', 'HIF 本战网络模型': key,
-              'HIF 选拔出牌策略': 'shuki-v1'}
+              'HIF 全程选拔出牌策略': 'shuki-v1'}
     active, nodes = active_settings(variant, config)
-    assert {'HIF 选拔出牌策略', 'HIF 本战网络模型'} <= active
+    assert {'HIF 全程选拔出牌策略', 'HIF 本战网络模型'} <= active
     assert nodes['ProduceHiroHifFinalsSettings']['battle_policy'] == key
     assert nodes['ProduceHifQualifierBattleSettings']['algorithm'] == 'shuki-v1'
     for override, want in [({'HIF Hiro 本战策略': '快速'}, 'fast'), ({'HIF 全程方案': 'chinai-77'}, 'chinai-77')]:
@@ -28,7 +28,7 @@ def test_hif_trial_settings_keep_other_selections_inactive(variant, key):
     solo = {'培育难度': 'HIF（提前支持）', 'HIF 推进模式': 'HIF UINet 2.1'}
     for update, want in [({}, 'uinet-2.1'), ({'HIF 本战网络模型': key}, key)]:
         active, nodes = active_settings(variant, solo | update)
-        assert 'HIF 选拔出牌策略' not in active
+        assert 'HIF 全程选拔出牌策略' not in active
         assert nodes['ProduceHiroHifFinalsSettings']['battle_policy'] == want
     for locale in ('zh-CN', 'zh-Hant'):
         table = load(f'lang/{locale}.json')

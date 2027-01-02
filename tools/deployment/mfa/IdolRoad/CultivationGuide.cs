@@ -359,7 +359,7 @@ internal sealed class GuideEditor : SukiWindow
                 if (!locked)
                 {
                     if (!options.Contains("rest")) options.Add("rest");
-                    var items = new[] { L("沿用原版", "沿用原版") }.Concat(options.Select(Activity)).ToArray();
+                    var items = new[] { L("按攻略选择", "按攻略選擇") }.Concat(options.Select(Activity)).ToArray();
                     string? changed = Editable ? days.Value<string>(key) : null;
                     var combo = Select("GuideDay_" + key, items, changed == null ? 0 : options.IndexOf(changed) + 1, index =>
                     {

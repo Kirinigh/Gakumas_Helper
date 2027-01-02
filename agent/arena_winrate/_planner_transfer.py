@@ -140,8 +140,13 @@ def _training(member, library, stage, *, gk_root=None):
     partner = owners.get(1, primary) if paired else ""
     if owners.get(0, primary) != primary:
         raise PlannerError("主回忆固有卡与专属道具的练卡角色不一致。")
+    # Match the training editor's “从主面添加”. The signature P item can't
+    # drop from a support event, and a single support can only count once.
+    supports = items[1:]
+    minimum = min(2, len({book.items[name].support for name in supports}))
     fields = dict(mode="all", arena="pair" if paired else "main", partner=partner, grade="exact",
                   rank="SSS", sub_rank="SSS", pitems="；".join(items),
+                  support_items="；".join(supports), minimum_items=str(minimum),
                   attempts="0", tickets="0", retries="0", keep="manual", switch_mode="off")
     fields["arena_stage"] = "；".join(
         title + ("@" + "主副"[cell[0]] if paired else "") for title, cell in zip(titles, cells, strict=True)
@@ -160,7 +165,7 @@ def _training(member, library, stage, *, gk_root=None):
         # Only accept a rearrangement if the normal preflight passes with all goals.
         fields.update(arena="pair", arena_stage="；".join(titles))
         prepare_job(master, primary, fields)
-        notes.append("原主副分配不满足练卡限制，已保留全部卡片和强化并重新分配。")
+        notes.append("原分配超出练卡限制，已保留全部卡片和定制并重新分配。")
     else:
         if fields["arena"] == "reverse":
             notes.append("副回忆目标较多，先练副面以保留原分配。")

@@ -40,7 +40,7 @@ def _env_int(name, default, *, minimum=0):
 
 
 FALLBACK_ON = True
-RENTAL_REFRESHES = 10
+RENTAL_REFRESHES = 3
 
 
 @contextmanager

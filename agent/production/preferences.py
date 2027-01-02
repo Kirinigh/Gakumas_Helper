@@ -38,10 +38,14 @@ def bind(values):
         _settings.reset(token)
 
 
+def _count(value):
+    text = str(value)
+    return text if text.isascii() and text.isdecimal() else '3'
+
+
 def task_options(options, *, finals=False):
     """Only active controls reach this map. Explicit defaults override inherited values."""
     values = options if options.get('custom') is True else {}
-    cap = str(values.get('retries'))
     gap = str(values.get('gap')) if finals else None
     wait = str(values.get('wait'))
     wait = wait if wait in ('30', '60', '120', '180', '300') else '60'
@@ -60,7 +64,7 @@ def task_options(options, *, finals=False):
         'GKH_NIA_RETRY': '1',
         'GKH_HAJIME_NIA_CARD_PICK': '1',
         'GKH_HAJIME_NIA_STATE': '1',
-        'GKH_RETRY_MAX': cap if cap in ('0', '1', '2', '3') else '3',
+        'GKH_RETRY_MAX': _count(values.get('retries')),
         'GKH_DECK_REVIEW': '1' if values.get('review') == 'first' else 'auto',
         'GKH_EXAM_SCHEDULE_PROBE': '1' if values.get('probe') is True else '0',
         'GKH_SEARCH_KNOWN_TURNS': '0' if values.get('known_turns') is False else '1',
@@ -84,7 +88,6 @@ def formation_options(options, *, support, memory):
         'GKH_PLAN_GUIDES': '0' if by_value else '1',
     }
     if support:
-        refreshes = str(options.get('refreshes'))
-        result['GKH_RENTAL_REFRESHES'] = refreshes if refreshes in ('0', '3', '10') else '10'
+        result['GKH_RENTAL_REFRESHES'] = _count(options.get('refreshes'))
         result['GKH_RENTAL_FALLBACK'] = '0' if options.get('fallback') is False else '1'
     return result

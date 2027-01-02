@@ -481,15 +481,15 @@ def _endpoint_identity(hwnd, verified, *, follow_window):
 
 
 def cultivation_count(context):
-    """The campaign bypasses ProduceLoop. Only an explicit ∞ means unlimited."""
+    """A typed zero requests continuous runs. Absent counts still mean one job."""
     node = context.get_node_data('ProduceCampaignCountSettings') or {}
     count = (node.get('attach') or {}).get('runs', 1)
-    if count == 'all':
+    if count in ('all', '0') or type(count) is int and count == 0:
         return None
     if isinstance(count, str) and count.isascii() and count.isdecimal():
         count = int(count)
     if type(count) is not int or count < 1:
-        raise ValueError('培育次数必须是正整数或 ∞。')
+        raise ValueError('培育次数必须是 0 或正整数。')
     return count
 
 

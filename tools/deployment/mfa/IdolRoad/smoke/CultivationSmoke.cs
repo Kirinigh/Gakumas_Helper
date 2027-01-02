@@ -240,7 +240,7 @@ internal static partial class Program
             Require(difficulty.Index >= 0, name);
         }
         Mode("HIF Hiro 全流程");
-        var performance = new Option { Name = "Hiro 培育演出" };
+        var performance = new Option { Name = "培育演出方式" };
         var advanced = new Option { Name = "培育高级偏好" };
         foreach (var setting in new[] { performance, advanced }) TaskLoader.SetDefaultOptionValue(defs, setting);
         var generator = new TaskOptionGenerator(null!, () => { });
@@ -258,22 +258,93 @@ internal static partial class Program
             type.GetMethod("ProcessOptions", PrivateMember)!.Invoke(processor, values);
             return JArray.Parse(values[0]!.ToString()!);
         }
+        // Load old indices twice, including inactive settings, through the real task loader.
+        foreach (var (oldIndex, expected) in new[] { (0, "1"), (2, "3"), (5, "6"), (6, "0"), (7, "17") })
+        {
+            var savedMode = new Option { Name = "培育难度", Index = difficulty.Index, SubOptions = [
+                new() { Name = "整局培育次数", Index = oldIndex, SubOptions = [
+                    new() { Name = "手动输入培育次数", Data = new() { ["produce_times"] = "17" } }] },
+                new() { Name = "Hiro 培育演出", Index = 3 },
+                new() { Name = "HIF 全程方案", Index = 0, SubOptions = [new() { Name = "HIF 选拔出牌策略", Index = 2 }] },
+                new() { Name = "HIF 选拔出牌策略", Index = 0 },
+                new() { Name = "培育高级偏好", Index = 1, SubOptions = [new() { Name = "每场再挑战上限", Index = 3 }] },
+                new() { Name = "HIF 编成方式", Index = 1, SubOptions = [
+                    new() { Name = "导入编成方案", Data = new() { ["blueprint"] = "e30=" } },
+                    new() { Name = "Hiro 自动选择支援卡", Index = 0,
+                        SubOptions = [new() { Name = "普通租借刷新次数", Index = 0 }] }] }
+            ] };
+            for (int pass = 0; pass < 2; pass++)
+            {
+                TaskLoader.SetDefaultOptionValue(defs, savedMode);
+                patches = Overrides([savedMode]);
+                Require(Value("ProduceCampaignCountSettings", "runs") == expected
+                        && Value("ProduceTaskPreferences", "retries") == "0"
+                        && Value("ProduceFormationPreferences", "refreshes") == "10"
+                        && Value("ProduceHiroLiveSettings", "mode") == "play_pick"
+                        && Value("ProduceHifQualifierBattleSettings", "algorithm") == "uinet-1.1"
+                        && Value("ProduceHifPlanImport", "blueprint") == "e30=", "Saved choices shifted");
+                var json = JsonConvert.SerializeObject(new List<Option> { savedMode }, converter);
+                savedMode = JsonConvert.DeserializeObject<List<Option>>(json, converter)!.Single();
+            }
+            savedMode.Index = defs.Option["培育难度"].Cases!.FindIndex(c => c.Name == "HIF 選抜試験自动");
+            TaskLoader.SetDefaultOptionValue(defs, savedMode);
+            patches = Overrides([savedMode]);
+            Require(Value("ProduceHifQualifierBattleSettings", "algorithm") == "recommended", "Standalone default");
+        }
+        var counters = new[] { "整局培育次数", "普通租借刷新次数", "每场再挑战上限" }
+            .Select(name => new Option { Name = name }).ToList();
+        foreach (var field in counters) TaskLoader.SetDefaultOptionValue(defs, field);
+        var originalSize = (window.Width, window.Height);
+        window.Width = 620;
+        window.Height = 256;
+        Display(counters);
+        Require(Controls<TextBox>(window).Count(c => c.Text == "3") == 3
+            && !Controls<ComboBox>(window).Any(), "Three editable counters starting at 3");
+        Capture(window, "counts");
+        (window.Width, window.Height) = originalSize;
+        var presets = JObject.Parse(File.ReadAllText(Path.Combine(client, "tasks", "preset.json")));
+        var quick = presets["preset"]!.Single(item => (string?)item["name"] == "一键培育");
+        foreach (var preset in quick["task"]!)
+        {
+            var values = preset["option"]!["培育次数"]!.ToObject<Dictionary<string, string?>>();
+            patches = Overrides([new Option { Name = "培育次数", Data = values }]);
+            Require(Value("ProduceCampaignCountSettings", "runs") == "3"
+                && patches.Any(p => (int?)p["ProduceLoop"]?["max_hit"] == 3)
+                && (string?)preset["option"]!["使用体力药"] == "No", "One-click preset count and AP settings");
+        }
+        foreach (string name in new[] { "培育次数", "整局培育次数" })
+        {
+            var runs = new Option { Name = name };
+            TaskLoader.SetDefaultOptionValue(defs, runs);
+            Display([runs]);
+            var number = Controls<TextBox>(window).Single(c => c.Text == "3");
+            foreach (string text in new[] { "0", "17", "3" })
+            {
+                number.Text = text;
+                Pump(60);
+                patches = Overrides([runs]);
+                var hit = patches.Select(p => (string?)p["ProduceLoop"]?["max_hit"]).FirstOrDefault(v => v != null);
+                Require(Value("ProduceCampaignCountSettings", "runs") == text
+                        && hit == (name == "培育次数" && text != "0" ? text : null), "Loop budget " + name + text);
+            }
+        }
         Display([performance, advanced]);
         var enable = Controls<ToggleSwitch>(window).Single(t => t.Tag as string == advanced.Name);
-        Require(enable.IsChecked == false && Controls<ComboBox>(window).Single().SelectedIndex == 1, "Initial preferences");
+        Require(enable.IsChecked == false && Controls<ComboBox>(window).Single().SelectedIndex == 0, "Initial preferences");
         enable.IsChecked = true;
         Pump(140);
         var combos = Controls<ComboBox>(window).ToList();
-        Require(combos.Count == 7, "Performance, story, wait, retries, gap, deck review and drinks");
+        Require(combos.Count == 6, "Performance, story, wait, gap, deck review and drinks");
         var handoff = Controls<ToggleSwitch>(window).Single(t => t.Tag as string == "再挑战前手动接管");
         Require(handoff.IsChecked == false, "No manual retry by default");
         handoff.IsChecked = true;
-        combos[0].SelectedIndex = 3;
+        combos[0].SelectedIndex = 2;
         combos[1].SelectedIndex = 1;
         combos[2].SelectedIndex = 3;
-        combos[3].SelectedIndex = 2;
+        Controls<TextBox>(window).Single(c => c.Text == "3").Text = "1";
+        combos[3].SelectedIndex = 1;
         combos[4].SelectedIndex = 1;
-        combos[5].SelectedIndex = 1;
+        Pump(80);
         Controls<ToggleSwitch>(window).Single(t => t.Tag as string == "额外读取审查日程").IsChecked = true;
         Controls<ToggleSwitch>(window).Single(t => t.Tag as string == "使用已知回合属性").IsChecked = false;
         Pump(150);
@@ -333,7 +404,14 @@ internal static partial class Program
             item.SelectedIndex = options.FindIndex(c => c.Name == choice);
         }
         Choose("编成排序依据", "value");
-        Choose("普通租借刷新次数", "0");
+        Require(!Controls<StackPanel>(window).Any(c => c.Name == "CultivationImport"), "Import starts collapsed");
+        var refresh = Controls<TextBox>(window).Single(c => c.Text == "3");
+        refresh.Text = "7";
+        Pump(100);
+        patches = Overrides([formation]);
+        Require(Value("ProduceFormationPreferences", "refreshes") == "7", "Free-form rental refresh limit");
+        refresh.Text = "0";
+        Pump(100);
         var current = JsonConvert.SerializeObject(new List<Option> { formation, debug }, converter);
         settings = JsonConvert.DeserializeObject<List<Option>>(current, converter)!;
         window.Width = 640;
@@ -366,6 +444,8 @@ internal static partial class Program
         var collected = storedMemory.SubOptions!.Single(x => x.Name == "回忆扫描方式");
         Require(collected.Index == 0 && collected.SubOptions!.Single(x => x.Name == "Hiro 回忆库存读取").Index == 1,
             "Previous refresh preferences migrate into the grouped selection");
+        Toggle("高级编成设置", true);
+        Pump(100);
         var imported = ControlOf<StackPanel>(window, "CultivationImport");
         var local = new { mode = "produce-007", version = 2, idol = new { idol_card_id = "i_card-jsna-3-017" }, main_attr = "Vi",
             written = true, account = "must-not-cross", memory = new { set = 9, cards = new[] { "p_card-02-act-3_050" } } };
@@ -387,6 +467,15 @@ internal static partial class Program
             "Keep intended cards only");
         File.WriteAllText($"strategy-{language}-import.json", patches.ToString());
         Display(settings);
+        Toggle("高级编成设置", false);
+        Pump(100);
+        patches = Overrides(settings);
+        Require(Value("ProduceHifPlanImport", "blueprint") == null && !Controls<Button>(window).Any(c => c.Name == "FormationFile"),
+            "A hidden import must not reach the task");
+        Toggle("高级编成设置", true);
+        Pump(100);
+        patches = Overrides(settings);
+        Require(Value("ProduceHifPlanImport", "blueprint") == blueprint, "Reopening retains the imported targets");
         Click(window, "FormationForget");
         patches = Overrides(settings);
         Require(string.IsNullOrEmpty(Value("ProduceHifPlanImport", "blueprint")), "Remove imported data");

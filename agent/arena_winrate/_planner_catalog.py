@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import base64
+import zipfile
 from pathlib import Path
-from collections import Counter
+from collections import Counter, defaultdict
 
 from .config import PROJECT_ROOT
 from .stages import StageCatalogError, ContestStageCatalog
@@ -42,12 +43,114 @@ def _picture(row, art):
     return (art["source"].get("official") or {}).get("assetId") or ""
 
 
-def _icons(assets):
+def _editor_cards():
+    """Look up per-card caps without starting either simulator or loading a training job."""
     try:
-        from agent.route.memory_choices import _item_art
+        from agent.route.arena_import import _native_rules
 
-        icons = _item_art(assets)
-    except (ImportError, OSError, ValueError, KeyError):
+        return _native_rules(PROJECT_ROOT / "assets/arena-gka")[1]
+    except (OSError, ValueError, TypeError, KeyError, ImportError):
+        # A RIS-only setup can still have the same master as the training editor.
+        import sqlite3
+
+        try:
+            from agent.production.state.catalog import catalog
+
+            return {r["id"]: r for r in catalog().rows("ProduceCard") if r["upgradeCount"] == 1}
+        except (OSError, ValueError, TypeError, KeyError, ImportError, RuntimeError, sqlite3.Error):
+            return {}
+
+
+def _pair_forms(entries, catalog, pictures, *, item):
+    """A single base and a single + of the same identity can share one tile."""
+    families = defaultdict(list)
+    for entry in entries:
+        label = entry["name"].removesuffix("+") if entry["upgraded"] else entry["name"]
+        families[label, entry["plan"], entry["source"], entry["owner"], entry["rarity"]].append(entry)
+    for members in families.values():
+        if len(members) != 2:
+            continue
+        plain, plus = sorted(members, key=lambda r: r["upgraded"])
+        if plain["upgraded"] or not plus["upgraded"] or plus["name"] != plain["name"] + "+":
+            continue
+        a, b = plain["id"], plus["id"]
+        if item:
+            if any(pictures.get(i, {}).get("paired_business_id") not in (None, other)
+                   for i, other in ((a, b), (b, a))):
+                continue
+        else:
+            keys = {pictures.get(i, {}).get("internal_id") for i in (a, b)} - {None, ""}
+            if len(keys) > 1 or not catalog.is_skill_card_upgrade_pair(a, b):
+                continue
+        plain["pairId"], plus["pairId"] = b, a
+
+
+def _prices(row):
+    parts = str(row.get("price", "")).split(",")
+    if len(parts) != row["max"] or not all(n.isdecimal() for n in parts):
+        return []
+    return [int(n) for n in parts]
+
+
+def _reference_icons(needed):
+    """Reuse the verified PNG bank without decoding every item in the gallery."""
+    if not needed:
+        return {}
+    from zipfile import BadZipFile
+
+    try:
+        import numpy as np
+
+        from agent.p_item_recognition.reference import _sha256_file
+
+        from .upstream_component import _resolve_host_p_item_reference_root
+
+        folder = _resolve_host_p_item_reference_root()
+        manifest = _read(folder / "manifest.json")
+        gallery = manifest["reference_gallery"]
+        path = folder / "p_item_rendered_reference_gallery.npz"
+        if (manifest["recognizer"] != "p_item_rendered_reference_v1" or gallery["path"] != path.name
+                or _sha256_file(path) != gallery["sha256"].upper()):
+            return {}
+        with np.load(path, allow_pickle=False) as bank:
+            ids = bank["p_item_ids"].tolist()
+            offsets, data = bank["png_offsets"], bank["png_bytes"]
+            if len(ids) != len(set(ids)) or len(ids) + 1 != len(offsets):
+                return {}
+            icons = {}
+            for i, number in enumerate(ids):
+                if number not in needed or number in gallery.get("provisional_business_ids", ()):
+                    continue
+                start, end = int(offsets[i]), int(offsets[i + 1])
+                if 0 <= start < end <= len(data):
+                    icons[needed[number]] = base64.b64encode(data[start:end]).decode("ascii")
+            return icons
+    except (ImportError, OSError, KeyError, ValueError, TypeError, BadZipFile):
+        return {}
+
+
+def _small_icons(assets):
+    """Read the same 66 px icons as the local P-item matcher, once for each shared asset."""
+    from agent.production.vision.assets import icon_dir
+
+    directory = icon_dir("pitem")
+    if not directory:
+        return {}
+    pictures = {}
+    try:
+        with zipfile.ZipFile(directory / "pitem.library") as bank:
+            for asset in set(json.loads(bank.read("order.json"))) & assets:
+                pictures[asset] = base64.b64encode(bank.read(f"66/{asset}")).decode("ascii")
+    except (OSError, ValueError, zipfile.BadZipFile, KeyError):
+        pass  # An optional thumbnail cannot change the list of targets.
+    return pictures
+
+
+def item_icons(assets, references):
+    """One gallery for both editors. Only verified IDs may fill missing assets."""
+    try:
+        icons = _small_icons(assets)
+    except ImportError:
         icons = {}
     # The local HIF gallery can contain newer artwork than the small icon library.
     for folder in (PROJECT_ROOT / "data", PROJECT_ROOT / "assets/data"):
@@ -61,6 +164,7 @@ def _icons(assets):
                 icons[key] = base64.b64encode((bank / f"{key}.webp").read_bytes()).decode("ascii")
             except OSError:
                 continue
+    icons.update(_reference_icons({key: asset for key, asset in references.items() if asset not in icons}))
     return icons
 
 
@@ -134,6 +238,8 @@ class Library:
             descriptions = {}
         names = {r["id"]: r["name"] for r in _read(self.root / "idols.json")}
         cards, items = [], []
+        metadata = _editor_cards()
+        effects = _read(self.root / "customizations.json")
         for kind, rows, result in (("skill_card", self.cards, cards), ("p_item", self.items, items)):
             pictures = _art_index(kind)
             for number, row in rows.items():
@@ -156,11 +262,20 @@ class Library:
                     "description": descriptions.get(("skillCard" if result is cards else "pItem", number), ""),
                 }
                 if result is cards:
+                    # Preserve simulator effect IDs and order. A per-card limit can be
+                    # stricter than the rarity cap, even when each branch is legal.
+                    limit = self.catalog.maximum_customization_count(number)
+                    source = metadata.get((art or {}).get("internal_id"))
+                    if (source and row["upgraded"] and source.get("name") == row["name"]
+                            and type(cap := source.get("maxCustomizeCount")) is int and cap >= 0):
+                        limit = min(limit, cap)
+                    entry["branches"] = list(self.catalog.available_customization_ids(number))
                     entry["groups"] = [
-                        group for count in range(1, self.catalog.maximum_customization_count(number) + 1)
+                        group for count in range(1, limit + 1)
                         for group in self.catalog.legal_customization_groups(number, expected_count=count)
                     ]
                 result.append(entry)
+            _pair_forms(result, self.catalog, pictures, item=result is items)
         return {
             "catalog": self.component.commit, "archive": saved, "archiveSeason": saved and saved["season"], "notice": notice,
             "seasons": [
@@ -170,8 +285,10 @@ class Library:
                 for n, season in sorted(seasons.items(), reverse=True)
             ],
             "cards": cards, "items": items,
-            "icons": _icons({r["asset"] for r in items if r["asset"]}),
-            "effects": {r["id"]: r["name"] for r in _read(self.root / "customizations.json")},
+            "icons": item_icons({r["asset"] for r in items if r["asset"]},
+                                {r["id"]: r["asset"] for r in items if not r["upgraded"] and r["asset"]}),
+            "effects": {r["id"]: r["name"] for r in effects},
+            "prices": {r["id"]: _prices(r) for r in effects},
         }
 
     def main_first(self, loadout):

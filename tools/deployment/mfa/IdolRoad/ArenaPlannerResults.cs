@@ -47,7 +47,6 @@ internal sealed partial class ArenaPlanner
 
     private void Results()
     {
-        _picking = false;
         _right.Children.Clear();
         var heading = Text(_scores == null ? L("编成一览", "編成一覽") : L("得分对比", "得分對比"), 17, true);
         var head = Columns("*,Auto", heading, Short(Scope, 13, true, muted: true));

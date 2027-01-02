@@ -41,10 +41,7 @@ def _panel(client, sdk, build, work, sandbox, frames, feature):
         for folder in ("assets/arena-gka", "assets/arena-winrate", "resource/base/model/classify/card_embedding",
                        "resource/base/model/embedding/arena_card"):
             shutil.copytree(client / folder, sandbox / folder)
-        if (client / "data/hif_item_icons").is_dir():
-            shutil.copytree(client / "data/hif_item_icons", sandbox / "data/hif_item_icons")
-        for file in ("resource/base/model/shared_upgrade_markers_v1.npz", "data/skill_card_classification.json",
-                     "data/p_item_classification.json", "data/p_item_detail_text.json", "tasks/produce.json"):
+        for file in ("resource/base/model/shared_upgrade_markers_v1.npz", "data/p_item_detail_text.json", "tasks/produce.json"):
             (sandbox / file).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(client / file, sandbox / file)
     if feature in ("memory", "strategy", "planner"):
@@ -52,7 +49,10 @@ def _panel(client, sdk, build, work, sandbox, frames, feature):
             shutil.copytree(client / folder, sandbox / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copyfile(client / "data/idols_cards.json", sandbox / "data/idols_cards.json")
     if feature in ("memory", "planner"):
-        for file in ("skill_cards.csv", "customizations.json"):
+        for path in ("data/hif_item_icons", "resource/base/model/embedding/p_item_reference"):
+            if (client / path).is_dir():
+                shutil.copytree(client / path, sandbox / path)
+        for file in ("skill_cards.csv", "customizations.json", "skill_card_classification.json", "p_item_classification.json"):
             shutil.copyfile(client / "data" / file, sandbox / "data" / file)
     if feature == "strategy":
         # A fresh offline snapshot exercises the same bridge without contacting the provider.
@@ -75,7 +75,7 @@ def _panel(client, sdk, build, work, sandbox, frames, feature):
         if frames:
             frames.mkdir(parents=True, exist_ok=False)
             for image in sandbox.glob(f"{feature}-zh-*"):
-                if image.suffix == ".png" or feature in ("strategy", "planner") and image.suffix == ".json":
+                if image.suffix == ".png" or feature in ("memory", "strategy", "planner") and image.suffix == ".json":
                     shutil.copyfile(image, frames / image.name)
 
 

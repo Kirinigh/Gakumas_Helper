@@ -16,7 +16,8 @@ namespace MFAAvalonia.Helper;
 /// <summary>Edit a private selection until the same preflight used by Produce accepts it.</summary>
 internal sealed partial class MemoryPicker : SukiWindow
 {
-    private const int BatchSize = 18;
+    private bool Gallery => IsCard || IsItem || _group == "hif";
+    private int BatchSize => Gallery ? 72 : 18;
     private readonly MemoryLibrary _library;
     private readonly SkillCardArt _art = new();
     private readonly string _role;
@@ -51,6 +52,7 @@ internal sealed partial class MemoryPicker : SukiWindow
         Fields = new(fields);
         _arena = group == "arena_stage";
         _primary = primary;
+        _deck = new MemoryDeck(library, Fields, primary);
         _groups = _arena ? ["arena_stage", "pitems", "support_items", "transition", "switches", "requirements"]
             : fields.ContainsKey("hif") ? (!Active
                 ? ["inherited", "ordinary", "hif", "stage", "pitems"] : ["inherited", "ordinary", "hif", "pitems"])
@@ -81,7 +83,7 @@ internal sealed partial class MemoryPicker : SukiWindow
         _top.Name = "MemoryTop";
         _results = new ScrollViewer { Name = "MemoryResults",
             Content = new StackPanel { Spacing = 6, Children = { _numbers, _tiles } },
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, AllowAutoHide = false };
         _results.SizeChanged += (_, _) => ResizeTiles();
         _results.ScrollChanged += (_, e) =>
         {
@@ -312,7 +314,7 @@ internal sealed partial class MemoryPicker : SukiWindow
 
     private void ResizeTiles()
     {
-        _tiles.Columns = IsCard && _results.Bounds.Width >= 616 ? 3 : 2;
+        _tiles.Columns = Gallery ? CardPreview.GalleryColumns(_results.Bounds.Width) : 2;
     }
 
     private void RefreshResults()
@@ -391,78 +393,68 @@ internal sealed partial class MemoryPicker : SukiWindow
         _numbers.Children.Add(Columns("36,90,*", Picture(_art, first, null, _role, 36), Text(title, 13, true), row));
     }
 
+    private Button GalleryTile(MemoryChoice choice, MemoryForm form, MemoryGoal? selected)
+    {
+        var art = Picture(_art, choice, form, ArtRole(form), CardPreview.Thumbnail, choice.Title);
+        var targets = _group == "arena_stage" ? Targets(choice.Title) : [];
+        int count = _group == "stage" ? selected?.Quantity ?? 0 : targets.Length;
+        var picture = count > 1 ? CardPreview.Marked(art, false, 0, $"×{count}") :
+            form.ItemUpgraded ? CardPreview.Marked(art, true, 0) : art;
+        var title = _group == "hif" ? choice.Title : form.Name;
+        string details;
+        if (_group == "hif") details = $"{choice.Title}\n{Hif(choice)}\n{form.Name}";
+        else if (_group is "arena_stage" or "transition")
+            details = string.Join("\n\n", choice.Forms.Select(f => CardDetails(choice, f, f.Name)));
+        else details = CardDetails(choice, form, title);
+        if (targets.Length > 0)
+            details += "\n\n" + string.Join("\n", targets.Select(g =>
+                (g.Pin == "" ? L("已选", "已選") : g.Pin + L("回忆", "回憶")) + " · " + SlotSummary(g, Form(g))));
+        if (count > 1) details += L($"\n已选 {count} 张", $"\n已選 {count} 張");
+        string? blocked = null;
+        if (selected == null && _group == "arena_stage" && form.Origin is "idol" or "support"
+            && LayoutFor(Slots.Append(NewSlot(form)).ToArray(), true) == null)
+            blocked = PositionError(form);
+        else if (selected == null && AtItemLimit(choice))
+            blocked = L($"支援道具最多 {ItemLimit} 件。", $"支援道具最多 {ItemLimit} 件。");
+        if (blocked != null) details = blocked + "\n" + details;
+        var button = CardPreview.Choice(picture, title, details, () => Choose(choice, form));
+        button.IsEnabled = blocked == null;
+        return button;
+    }
+
+    private Button EffectTile(MemoryChoice choice, MemoryForm form, bool selected)
+    {
+        var (title, detail) = Ordinary(choice);
+        var head = Text((selected ? "✓  " : "") + title, 14, true);
+        head.MaxLines = 2;
+        head.TextTrimming = TextTrimming.CharacterEllipsis;
+        var body = Text(detail, 12, muted: true);
+        body.MaxLines = 3;
+        body.TextTrimming = TextTrimming.CharacterEllipsis;
+        var lines = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { head, body } };
+        var card = Tile(Columns("43,*", Picture(_art, choice, form, _role, 43), lines),
+            title + "  " + detail, () => Choose(choice, form), selected);
+        card.MinHeight = 98;
+        CardPreview.Details(card, form.Name);
+        return card;
+    }
+
     private void AddCards(int count)
     {
         foreach (var c in _matches.Skip(_tiles.Children.Count).Take(count))
         {
             var form = c.Forms.First(f => f.Grade == _tier);
             var selected = Find(c, form);
-            var (title, detail) = Describe(c, form);
-            int copies = selected != null && _group == "arena_stage" ? Targets(c.Title).Length : 0;
-            var display = selected == null || copies > 0 ? title : (_group == "stage" ? $"×{selected.Quantity}  " : "✓  ") + title;
-            var head = Text(display, _group == "arena_stage" && display.Length >= 10 ? 13 : 14, true);
-            head.MaxLines = 2;
-            head.TextTrimming = TextTrimming.CharacterEllipsis;
-            var body = Text(detail, 12, muted: true);
-            body.MaxLines = 3;
-            body.TextTrimming = TextTrimming.CharacterEllipsis;
-            var lines = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Children = { head } };
-            if (IsItem)
-            {
-                string[] parts = detail.Split('\n', 2);
-                lines.Children.Add(Short(parts[0], 12, muted: true));
-                if (parts.Length > 1) lines.Children.Add(Short(parts[1], 12, muted: true));
-            }
-            else lines.Children.Add(body);
-            int size = _group == "ordinary" ? 43 : 57;
-            var picture = Picture(_art, c, form, ArtRole(form), size);
-            if (copies > 1)
-            {
-                var mark = Text($"×{copies}", 11, true);
-                mark.Foreground = Brushes.White;
-                picture = new Grid { Children = { picture, new Border { Child = mark, Background = Brush.Parse("#EC35425E"),
-                    VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Right,
-                    Padding = new Thickness(3, 0), CornerRadius = new CornerRadius(4) } } };
-            }
-            var card = Tile(Columns($"{size},*", picture, lines),
-                title + "  " + detail, () => Choose(c, form), selected != null);
+            var card = Gallery ? GalleryTile(c, form, selected) : EffectTile(c, form, selected != null);
             card.Name = "MemoryChoice";
             card.Tag = form.Name;
-            card.Margin = new Thickness(3);
-            card.MinHeight = IsCard ? 90 : 98;
-            var tip = Text(IsCard || IsItem ? $"{form.Name}\n{form.Description}" : form.Name, 14);
-            if (_group == "arena_stage" && selected == null && form.Origin is "idol" or "support"
-                && LayoutFor(Slots.Append(NewSlot(form)).ToArray(), true) == null)
-            {
-                card.IsEnabled = false;
-                tip.Text = PositionError(form);
-            }
-            if (selected == null && AtItemLimit(c))
-            {
-                card.IsEnabled = false;
-                tip.Text = L($"支援道具最多 {ItemLimit} 件。", $"支援道具最多 {ItemLimit} 件。");
-            }
-            tip.MaxWidth = 390;
-            ToolTip.SetTip(card, tip);
-            _tiles.Children.Add(card);
+            if (!Gallery) card.Margin = new Thickness(3);
+            _tiles.Children.Add(Gallery ? CardPreview.Highlight(card, selected != null, out _) : card);
         }
         _more.IsVisible = _tiles.Children.Count < _matches.Count;
         _top.IsVisible = _tiles.Children.Count > BatchSize;
-        _pageLabel.Text = $"{L("已显示", "已顯示")} {_numericCount + _tiles.Children.Count} / {_numericCount + _matches.Count} "
-            + L("项", "項") + (_more.IsVisible ? L("  ·  下滚查看更多", "  ·  向下捲動查看更多") : "");
+        _pageLabel.Text = $"{_numericCount + _tiles.Children.Count} / {_numericCount + _matches.Count}";
     }
-
-    private (string Title, string Detail) Describe(MemoryChoice item, MemoryForm form) => _group switch
-    {
-        "hif" => (item.Title, Hif(item)),
-        "ordinary" => Ordinary(item),
-        "pitems" or "support_items" => (form.Name, Header(item.Kind) +
-            (item.Source == "" ? "" : " · " + item.Source) + "\n" + form.Description),
-        "arena_stage" => (form.Name, $"{item.Rarity} · {Plan(item.Plan)} · " +
-            (form.Origin == "ordinary" ? Header(item.Kind) : Header(form.Origin))
-            + "\n" + L("成本 ", "成本 ") + (form.Cost?.ToString() ?? "?") + (form.Limit > 0 ? $" · 定制 {form.Limit}" : "")),
-        _ => (form.Name, $"{item.Rarity} · {Plan(item.Plan)} · {Header(item.Kind)}")
-    };
 
     private MemoryGoal? Find(MemoryChoice item, MemoryForm form) => _goals.FirstOrDefault(g =>
         g.Group == _group && (_group is "hif" or "arena_stage" or "transition" ? _library.Find(_group, g.Name) == item
@@ -499,6 +491,29 @@ internal sealed partial class MemoryPicker : SukiWindow
         Redraw();
     }
 
+    private Control SelectedIcons(IEnumerable<MemoryGoal> items)
+    {
+        var icons = new WrapPanel();
+        foreach (var goal in items)
+        {
+            var choice = _library.Find(goal.Group, goal.Name);
+            var form = choice?.Forms.FirstOrDefault(f => f.Name == MemoryLibrary.Normalize(goal.Name)) ?? choice?.Forms[0];
+            var remove = Small("×", L("移除", "移除") + goal.Name, () => { _goals.Remove(goal); Redraw(); });
+            remove.Name = "MemoryRemove";
+            remove.Tag = goal.Value;
+            remove.HorizontalAlignment = HorizontalAlignment.Right;
+            remove.VerticalAlignment = VerticalAlignment.Top;
+            remove.Width = remove.Height = remove.MinHeight = remove.MinWidth = 21;
+            remove.Padding = new Thickness(0);
+            var art = TargetIcon(_art, choice, form, _role, goal, 52);
+            art.Margin = new Thickness(0, 7, 17, 0);
+            var tile = new Grid { Margin = new Thickness(2), Children = { art, remove } };
+            CardPreview.Details(tile, CardDetails(choice, form, goal.Name));
+            icons.Children.Add(tile);
+        }
+        return icons;
+    }
+
     private void RenderSelection()
     {
         _count.Text = $"{L("已选", "已選")}  {_goals.Count} " + L("项", "項");
@@ -512,6 +527,11 @@ internal sealed partial class MemoryPicker : SukiWindow
             if (key == "stage") comparison += "  ·  " + L("张数", "張數") + (Fields["quantity"] == "minimum" ? "至少" : L("精确", "精確"));
             _selected.Children.Add(Columns("Auto,*", Text(Group(key), 13, true),
                 Short(key == "pitems" ? "" : caption + comparison, 11, muted: true)));
+            if (key == "pitems")
+            {
+                _selected.Children.Add(SelectedIcons(items));
+                continue;
+            }
             foreach (var goal in items)
             {
                 var choice = _library.Find(key, goal.Name);
@@ -520,7 +540,6 @@ internal sealed partial class MemoryPicker : SukiWindow
                 var sub = "";
                 if (choice != null && key == "ordinary") (title, sub) = Ordinary(choice);
                 if (choice != null && key == "hif") (title, sub) = (choice.Title, Hif(choice));
-                if (choice != null && key == "pitems") sub = choice.Source;
                 var lines = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
                 if (choice?.Forms.Length > 1 && form != null)
                 {
@@ -551,8 +570,12 @@ internal sealed partial class MemoryPicker : SukiWindow
                 }
                 var remove = Small("×", L("移除", "移除") + title, () => { _goals.Remove(goal); Redraw(); });
                 remove.Name = "MemoryRemove";
-                var line = Columns("38,*,32", Picture(_art, choice, form, _role, 38), lines, remove);
-                ToolTip.SetTip(line, goal.Value);
+                var picture = key is "inherited" or "stage"
+                    ? TargetIcon(_art, choice, form, _role, goal, 38, minimum: Fields["quantity"] == "minimum")
+                    : Picture(_art, choice, form, _role, 38);
+                var line = Columns("42,*,32", picture, lines, remove);
+                CardPreview.Details(line, key is "inherited" or "stage"
+                    ? CardDetails(choice, form, goal.Name, goal) : goal.Value);
                 _selected.Children.Add(line);
             }
         }

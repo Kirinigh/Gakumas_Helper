@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -14,41 +15,72 @@ namespace MFAAvalonia.Helper;
 
 internal sealed partial class MemoryPicker
 {
-    private Control ImportSide(string side, JObject plan)
+    private Control ImportPreview(JObject plan, MemoryGoal[] cards, JObject result)
     {
-        var stack = new StackPanel { Spacing = 7 };
-        var goals = MemoryGoal.Parse("arena_stage", plan.Value<string>("cards") ?? "")
-            .OrderBy(g => Form(g)?.Origin switch { "idol" => 0, "support" => 1, _ => 2 }).ToArray();
-        stack.Children.Add(Columns("*,Auto", Text(side + L("回忆", "回憶") + $"  ·  {goals.Length}", 15, true),
-            Short($"{plan["rank"]}   ·   {L("成本", "成本")} {plan["cost"]}", 13, muted: true)));
-        foreach (var goal in goals)
+        var review = new StackPanel { Spacing = 13 };
+        var first = cards.FirstOrDefault(g => Form(g)?.Origin == "idol");
+        var actor = first == null ? Primary : _library.Idols.FirstOrDefault(i => i.Id == Form(first)?.Owner);
+        if (actor != null)
         {
-            var card = _library.Find(goal.Group, goal.Name);
-            var form = Form(goal);
-            var role = _library.Idols.FirstOrDefault(i => i.Id == form?.Owner)?.Role ?? _role;
-            var rows = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            var title = goal.Name;
-            if (form?.Origin == "idol") title = "固有  ·  " + title;
-            if (form?.Origin == "support") title = "支援  ·  " + title;
-            var line = Short(title, 13, true);
-            line.Name = "ImportSkill";
-            line.Tag = goal.Value;
-            rows.Children.Add(line);
-            var effects = SlotSummary(goal, form).Split('\n').Skip(1).ToArray();
-            if (effects.Length > 0) rows.Children.Add(Text(string.Join("  ·  ", effects), 12, muted: true));
-            var entry = Columns("44,*", Picture(_art, card, form, role, 40), rows);
-            ToolTip.SetTip(entry, SlotSummary(goal, form) + "\n" + form?.Description);
-            stack.Children.Add(entry);
+            var title = Short(actor.Label, 16, true);
+            CardPreview.Details(title, $"{actor.Name} · {actor.Song}");
+            var planType = Text(Plan(actor.Plan), 14, true);
+            if (first != null)
+            {
+                var face = Form(first);
+                var art = Picture(_art, _library.Find(first.Group, first.Name), face, actor.Role, 44, first.Name);
+                CardPreview.Details(art, first.Name);
+                review.Children.Add(Columns("Auto,*,Auto", art, title, planType));
+            }
+            else review.Children.Add(Columns("*,Auto", title, planType));
         }
-        return Panel(stack, 12);
+        var stats = new List<Control>
+        {
+            Stat(L("目标卡", "目標卡"), cards.Length.ToString()),
+            Stat("定制卡", result["custom_cards"]!.ToString()),
+            Stat(L("定制次数", "定制次數"), result["steps"]!.ToString())
+        };
+        var sides = (Mode == "reverse" ? new[] { "sub", "main" } : new[] { "main", "sub" })
+            .Where(k => plan[k] is JObject).ToArray();
+        foreach (var side in sides)
+        {
+            var face = (JObject)plan[side]!;
+            var label = side == "main" ? "主" : "副";
+            stats.Add(Stat($"{label} · {face["rank"]} 成本", face.Value<int?>("cost")?.ToString() ?? "—"));
+        }
+        review.Children.Add(CardPreview.Equal(stats.ToArray()));
+        foreach (var side in sides)
+        {
+            var goals = MemoryGoal.Parse("arena_stage", (string?)plan[side]!["cards"] ?? "").ToArray();
+            var cells = _deck.OrderedSlots(goals).Select((goal, index) =>
+            {
+                if (goal == null)
+                {
+                    var placeholder = Text("—", 15, muted: true);
+                    placeholder.HorizontalAlignment = HorizontalAlignment.Center;
+                    string title = index == 0 ? "固有" : index == 1 ? "支援" : L("空位", "空位");
+                    return CardPreview.Cell(new Grid { Height = CardPreview.ImportSize, Children = { placeholder } },
+                        title, title);
+                }
+                var card = _library.Find(goal.Group, goal.Name);
+                var form = Form(goal);
+                var role = _library.Idols.FirstOrDefault(i => i.Id == form?.Owner)?.Role ?? actor?.Role ?? _role;
+                var icon = TargetIcon(_art, card, form, role, goal, CardPreview.ImportSize);
+                icon.Name = "ImportSkill";
+                icon.Tag = goal.Value;
+                return CardPreview.Cell(icon, goal.Name, CardDetails(card, form, goal.Name, goal));
+            }).ToArray();
+            review.Children.Add(CardPreview.Strip((side == "main" ? "主" : "副") + L("回忆", "回憶"), cells));
+        }
+        return review;
     }
 
     private async void OpenLink()
     {
         if (_saving) return;
-        var dialog = new SukiWindow
+        using var dialog = new SukiWindow
         {
-            Title = L("导入 GKTools 卡组", "匯入 GKTools 牌組"), Width = 805, Height = 618,
+            Title = L("导入目标卡组", "匯入目標牌組"), Width = 822, Height = 505,
             MinWidth = 650, MinHeight = 455, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var input = new TextBox
@@ -94,16 +126,15 @@ internal sealed partial class MemoryPicker
                 if (cards.Length == 0 || cards.Length != result.Value<int>("count") || cards.Any(g => Form(g) == null))
                     throw new InvalidOperationException(L("卡组不完整，未导入。", "牌組不完整，未匯入。"));
                 var plan = (JObject)result["recommend"]!;
-                var sides = new[] { "main", "sub" }.Where(k => plan[k] is JObject)
-                    .Select(k => ImportSide(k == "main" ? "主" : "副", (JObject)plan[k]!)).ToArray();
-                preview.Content = sides.Length == 1 ? sides[0] : Columns("*,*", sides);
+                preview.Content = ImportPreview(plan, cards, result);
+                preview.Offset = default;
                 if (result.Value<string>("blocked") is { Length: > 0 } reason)
                 {
                     status.Text = reason;
                     return;
                 }
                 draft = cards;
-                status.Text = $"{cards.Length} {L("张", "張")}  ·  {result["custom_cards"]} {L("张定制", "張定制")}  ·  {result["steps"]} 次";
+                status.Text = L("替换草稿后，保存目标才会生效。", "取代草稿後，儲存目標才會生效。");
                 apply.IsEnabled = true;
             }
             catch (Exception error)
@@ -112,8 +143,11 @@ internal sealed partial class MemoryPicker
             }
             finally
             {
-                input.IsEnabled = true;
-                parse.IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
+                if (dialog.IsVisible)
+                {
+                    input.IsEnabled = true;
+                    parse.IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
+                }
             }
         }
 

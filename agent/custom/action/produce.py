@@ -141,7 +141,7 @@ def _capture_stop_reason(detail):
 def _cultivation_stop_reason(detail):
     if 'プロデュース終了' in detail and '再挑戦' in detail:
         return '游戏提示仍可再挑战。请在游戏中选择重试或结束培育。'
-    if detail in ('培育次数必须是正整数或 ∞。', '连续培育的任务或进程已改变。', '上一步操作的回执尚未确认，已保留本局进度。'):
+    if detail in ('培育次数必须是 0 或正整数。', '连续培育的任务或进程已改变。', '上一步操作的回执尚未确认，已保留本局进度。'):
         return detail
     if detail.startswith('回忆结算：'):
         return detail

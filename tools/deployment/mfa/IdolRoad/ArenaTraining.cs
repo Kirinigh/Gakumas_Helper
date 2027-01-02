@@ -39,8 +39,9 @@ internal sealed partial class ArenaPlanner
             foreach (var (key, value) in offer.Options) fields[key] = value;
             var caption = Source == null ? L("生成练卡任务文件", "產生練卡任務檔") :
                 L("添加未勾选的练卡任务", "新增未勾選的練卡任務");
-            string note = L($"方案 {Letter(_plan)} · 舞台 {_stage + 1} 第 {_slot + 1} 位　已带入卡组和主面 P 道具。属性下限可在「练卡要求」里另设。",
-                $"方案 {Letter(_plan)} · 舞台 {_stage + 1} 第 {_slot + 1} 位　已帶入牌組和主面 P 道具。屬性下限可在「練卡要求」裡另設。");
+            string note = $"方案 {Letter(_plan)} · 舞台 {_stage + 1} 第 {_slot + 1} 位";
+            if (!string.IsNullOrEmpty(fields["support_items"]))
+                note += L($" · 选拔默认至少 {fields["minimum_items"]} 件", $" · 選拔預設至少 {fields["minimum_items"]} 件");
             note += "\n" + offer.Notice + (Source == null
                 ? L("用 Maa「导入实例配置」打开文件，勾选前核对支援和回忆套组。", "用 Maa「匯入實例設定」開啟檔案，勾選前核對支援和回憶套組。")
                 : L("新任务默认未勾选，请先核对支援和回忆套组。", "新任務預設未勾選，請先核對支援和回憶套組。"));
@@ -104,7 +105,7 @@ internal sealed class ArenaTraining
         var route = _task.Option.Single(o => o.Name == "培育难度");
         Set(route, "HIF Hiro 全流程");
         Set(Child(route, "Hiro 开局方式"), "new");
-        Set(Child(route, "整局培育次数"), "1");
+        Child(route, "整局培育次数").Data!["produce_times"] = "1";
         Set(Child(route, "使用体力药"), "No");
         Child(route, "使用道具").SelectedCases = [];
         _memory = Child(route, "HIF 回忆结算");

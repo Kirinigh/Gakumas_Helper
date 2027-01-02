@@ -23,7 +23,7 @@ internal sealed record MemoryIdol(string Id, string Role, string Name, string Di
 }
 internal sealed record MemoryForm(string Name, int Grade = 0, string Asset = "", bool Character = false,
     string Description = "", string Origin = "", int? Cost = null, string Owner = "", bool Unique = false,
-    int Limit = 0, MemoryBranch[][]? Branches = null, string? Icon = null);
+    int Limit = 0, MemoryBranch[][]? Branches = null, string? Icon = null, bool ItemUpgraded = false);
 
 internal sealed record MemoryChoice(string Title, string Kind, string Stat, int Plan, string Rarity,
     MemoryForm[] Forms, int Count = 0, string Source = "");
@@ -79,7 +79,8 @@ internal sealed class MemoryLibrary
         {
             string name = row.Value<string>("name")!, asset = row.Value<string>("asset") ?? "";
             var form = new MemoryForm(name, Asset: asset, Description: row.Value<string>("description") ?? "",
-                Owner: row.Value<string>("owner") ?? "", Icon: art.GetValueOrDefault(asset));
+                Owner: row.Value<string>("owner") ?? "", Icon: art.GetValueOrDefault(asset),
+                ItemUpgraded: row.Value<bool>("upgraded"));
             var item = new MemoryChoice(name, row.Value<string>("kind")!, "P", row.Value<int>("plan"), "",
                 [form], Source: row.Value<string>("source") ?? "");
             _items.Add(item);

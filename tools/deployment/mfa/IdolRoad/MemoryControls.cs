@@ -209,6 +209,30 @@ internal sealed class MemoryControls : StackPanel
 
     private bool Training(Dictionary<string, string> fields) => Hif && fields["arena"] != "off";
 
+    private Control SummaryIcon(MemoryGoal goal, bool minimum, int size = 36)
+    {
+        var choice = _library?.Find(goal.Group, goal.Name);
+        var form = choice?.Forms.FirstOrDefault(f => goal.Either ? f.Grade == 1 :
+            f.Name == MemoryLibrary.Normalize(goal.Name)) ?? choice?.Forms[0];
+        var role = _library?.Idols.FirstOrDefault(i => i.Id == form?.Owner)?.Role ?? _role;
+        var icon = TargetIcon(_art, choice, form, role, goal, size, minimum: minimum);
+        icon.Margin = new Thickness(2);
+        icon.Name = "MemorySummaryIcon";
+        icon.Tag = goal.Value;
+        var details = goal.Group == "hif" && choice != null ? $"{choice.Title}\n{MemoryView.Hif(choice)}\n{goal.Name}"
+            : CardDetails(choice, form, goal.Name, goal);
+        if (goal.Group == "stage") details += "\n" + (minimum ? "≥ " : "× ") + goal.Quantity;
+        CardPreview.Details(icon, details);
+        return icon;
+    }
+
+    private Control SummaryIcons(IEnumerable<MemoryGoal> goals, bool minimum = false)
+    {
+        var icons = new WrapPanel();
+        foreach (var goal in goals) icons.Children.Add(SummaryIcon(goal, minimum));
+        return icons;
+    }
+
     private Control ArenaSummary(Dictionary<string, string> fields)
     {
         var on = Training(fields);
@@ -219,18 +243,35 @@ internal sealed class MemoryControls : StackPanel
         body.Children.Add(title);
         if (on)
         {
-            var icons = new WrapPanel { Orientation = Orientation.Horizontal };
-            foreach (var goal in count)
+            if (_library != null)
             {
-                var choice = _library?.Find(goal.Group, goal.Name);
-                var form = choice?.Forms.FirstOrDefault(f => f.Name == goal.Name);
-                var role = goal.Pin == "副" ? _library?.Idols.FirstOrDefault(i => i.Id == fields["partner"])?.Role : _role;
-                var icon = Picture(_art, choice, form, role ?? "", 36);
-                icon.Margin = new Thickness(2);
-                ToolTip.SetTip(icon, MemoryPicker.SlotSummary(goal, form));
-                icons.Children.Add(icon);
+                var deck = new MemoryDeck(_library, fields, _primary);
+                if (fields["arena"] != "sub")
+                {
+                    var selected = MemoryGoal.Parse("support_items", fields["support_items"]).ToArray();
+                    if (selected.Length > 0)
+                        body.Children.Add(Columns("Auto,*",
+                            Text(L("选拔", "選拔") + " ≥" + fields["minimum_items"], 12, true), SummaryIcons(selected)));
+                }
+                if (count.Length > 0 && deck.LayoutFor(count, editing: false) is { } plan)
+                {
+                    foreach (var (side, goals) in deck.Rows(plan.Main, plan.Sub))
+                    {
+                        var cells = deck.OrderedSlots(goals).Select(goal =>
+                        {
+                            if (goal != null) return SummaryIcon(goal, false, 34);
+                            var empty = Text("—", 12, muted: true);
+                            empty.Width = 38;
+                            empty.TextAlignment = TextAlignment.Center;
+                            empty.HorizontalAlignment = HorizontalAlignment.Center;
+                            return (Control)empty;
+                        }).ToArray();
+                        body.Children.Add(CardPreview.Strip(side + L("回忆", "回憶"), cells));
+                    }
+                }
+                else if (count.Length > 0)
+                    body.Children.Add(Columns("Auto,*", Text(L("待核对", "待核對"), 12), SummaryIcons(count)));
             }
-            if (count.Length > 0) body.Children.Add(icons);
             var partner = _library?.Idols.FirstOrDefault(i => i.Id == fields["partner"]);
             if (partner != null && fields["arena"] is "pair" or "reverse")
                 body.Children.Add(Short(L("副回忆  ", "副回憶  ") + partner.Label, 13));
@@ -277,24 +318,23 @@ internal sealed class MemoryControls : StackPanel
             if (Training(fields) && (group == "stage" || fields["arena"] == "sub")) continue;
             var goals = MemoryGoal.Parse(group, fields[group]).ToList();
             var content = new StackPanel { Spacing = 3 };
-            foreach (var goal in goals.Take(3))
-            {
-                var choice = _library?.Find(group, goal.Name);
-                var form = choice?.Forms.FirstOrDefault(f => f.Name == MemoryLibrary.Normalize(goal.Name)) ?? choice?.Forms[0];
-                var title = goal.Name;
-                string detail = "";
-                if (choice != null && group == "ordinary") (title, detail) = Ordinary(choice);
-                if (choice != null && group == "hif") (title, detail) = (choice.Title, MemoryView.Hif(choice));
-                if (choice != null && group == "pitems") detail = choice.Source;
-                if (group == "stage") title += (fields["quantity"] == "minimum" ? "  ≥ " : "  × ") + goal.Quantity;
-                var lines = new StackPanel { Spacing = 1, Children = { Short(title, 13, true) } };
-                if (detail.Length > 0) lines.Children.Add(Short(detail, 11, muted: true));
-                var item = Columns("34,*", Picture(_art, choice, form, _role, 34), lines);
-                ToolTip.SetTip(item, goal.Value);
-                content.Children.Add(item);
-            }
             if (goals.Count == 0) content.Children.Add(Text(L("添加", "新增") + "  +", 13, muted: true));
-            if (goals.Count > 3) content.Children.Add(Text($"+ {goals.Count - 3} " + L("项", "項"), 12, muted: true));
+            else if (group != "ordinary")
+                content.Children.Add(SummaryIcons(goals, fields["quantity"] == "minimum"));
+            else
+            {
+                foreach (var goal in goals.Take(3))
+                {
+                    var choice = _library?.Find(group, goal.Name);
+                    var (title, detail) = choice != null ? Ordinary(choice) : (goal.Name, "");
+                    var lines = new StackPanel { Spacing = 1, Children = { Short(title, 13, true) } };
+                    if (detail.Length > 0) lines.Children.Add(Short(detail, 11, muted: true));
+                    var item = Columns("34,*", Picture(_art, choice, choice?.Forms[0], _role, 34), lines);
+                    ToolTip.SetTip(item, goal.Value);
+                    content.Children.Add(item);
+                }
+                if (goals.Count > 3) content.Children.Add(Text($"+ {goals.Count - 3} " + L("项", "項"), 12, muted: true));
+            }
             var titleBlock = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             titleBlock.Children.Add(Text(Group(group), 13, true));
             var comparison = group is "inherited" or "stage" ? fields["grade"] : fields["value"];

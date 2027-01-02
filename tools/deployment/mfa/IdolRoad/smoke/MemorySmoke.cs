@@ -56,6 +56,31 @@ internal static partial class Program
             using var image = window.CaptureRenderedFrame() ?? throw new InvalidOperationException(name);
             image.Save($"memory-{language}-{name}.png");
         }
+        void Hover(Window window, Control target, string expected, string kind)
+        {
+            var point = target.TranslatePoint(new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(point);
+            // RunJobs alone only drains ready work. Hover uses a dispatcher timer.
+            using (var elapsed = new CancellationTokenSource(650))
+                Avalonia.Threading.Dispatcher.UIThread.MainLoop(elapsed.Token);
+            Pump(85);
+            var info = (TextBlock)ToolTip.GetTip(target)!;
+            Check(ToolTip.GetIsOpen(target) && info.Text!.Contains(expected) && info.Text.Contains('\n'),
+                $"{kind} hover over={target.IsPointerOver}, open={ToolTip.GetIsOpen(target)}, tag={target.Tag}, tip={info.Text}");
+            Capture(window, kind + "-hover");
+            window.MouseMove(new Point(2, 2));
+            Pump(100);
+        }
+        void CheckGallery(Window window, string kind, bool hover = false)
+        {
+            var buttons = Controls<Button>(window).Where(b => b.Name == "MemoryChoice").ToArray();
+            var images = buttons.Where(b => b.GetVisualDescendants().OfType<Image>().Any()).ToArray();
+            Check(images.Length > 0 && images.All(b => !b.GetVisualDescendants().OfType<TextBlock>().Any(t =>
+                !string.IsNullOrEmpty(t.Text) && t.Text != "＋" && !t.Text.StartsWith('×'))), kind + " image-only choices");
+            Check(buttons.All(b => ToolTip.GetTip(b) is TextBlock tip && !string.IsNullOrWhiteSpace(tip.Text)
+                && ToolTip.GetShowOnDisabled(b)), kind + " missing details");
+            if (hover) Hover(window, images[0], (string)images[0].Tag!, kind);
+        }
         Window Open(string name)
         {
             Tap(main, name);
@@ -93,6 +118,7 @@ internal static partial class Program
         Check(limit["memory_tickets"] == "0" && limit["memory_attempts"] == "0", "Initial budgets");
         var editor = Open("MemoryEdit");
         Capture(editor, "catalog");
+        CheckGallery(editor, "skill", true);
         Check(Controls<Image>(editor).Count() >= 12, "Visible gallery");
         Check(Controls<Button>(editor).Count(b => b.Name?.StartsWith("MemoryGrade") == true) == 2,
             "Two permanent grades in the inherited card picker");
@@ -107,6 +133,22 @@ internal static partial class Program
         Tap(editor, "MemoryGrade1");
         Search(editor, "轨道修正");
         Tap(editor, "MemoryChoice", "軌道修正+");
+        Tap(editor, "MemoryTab_pitems");
+        Search(editor, "すべてを賭けた輝き");
+        var forms = Controls<Button>(editor).Where(b => b.Name == "MemoryChoice").ToArray();
+        Check(forms.Length == 2 && forms.All(b => b.GetVisualDescendants().OfType<Image>().Any())
+            && forms.All(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "＋") ==
+                ((string)b.Tag!).EndsWith('+')), "Item twins must be distinguishable by their permanent upgrade");
+        Tap(editor, "MemoryChoice", "すべてを賭けた輝き+");
+        Capture(editor, "item-pair");
+        Tap(editor, "MemoryRemove", "すべてを賭けた輝き+");
+        Search(editor, "なにかが変わる予感");
+        CheckGallery(editor, "item-art");
+        Search(editor, "零れ落ちるメロディ");
+        CheckGallery(editor, "reference-item");
+        Check(Controls<Button>(editor).Count(b => b.Name == "MemoryChoice"
+            && b.GetVisualDescendants().OfType<Image>().Any()) == 2, "Both forms need the local reference picture");
+        Capture(editor, "reference-item");
         Tap(editor, "MemoryTab_ordinary");
         Search(editor, "百分比");
         Check(Controls<Button>(editor).Count(b => b.Name == "MemoryChoice" && b.Tag is string s && s.Contains("ボーナス")) == 12,
@@ -119,6 +161,7 @@ internal static partial class Program
         Search(editor, "即兴");
         Tap(editor, "MemoryChoice");
         Search(editor, "");
+        CheckGallery(editor, "hif");
         Capture(editor, "hif");
         Tap(editor, "MemoryTab_stage");
         Check(!Controls<Button>(editor).Any(b => b.Name is "MemoryGrade2" or "MemoryGrade3"),
@@ -149,12 +192,15 @@ internal static partial class Program
         string Serialize() => JsonConvert.SerializeObject(new List<Option> { mode }, converter);
         var saved = Serialize();
         editor = Open("MemorySummary_stage");
+        CheckGallery(editor, "stage");
+        int firstBatch = Controls<Button>(editor).Count(b => b.Name == "MemoryChoice");
+        Check(firstBatch >= 36, "The dense gallery must fill the viewport");
         Tap(editor, "MemoryMoreCards");
-        Check(Controls<Button>(editor).Count(b => b.Name == "MemoryChoice") == 36, "Load another group of cards");
+        Check(Controls<Button>(editor).Count(b => b.Name == "MemoryChoice") == firstBatch * 2, "Load another group of cards");
         var grid = Find<ScrollViewer>(editor, "MemoryResults");
         grid.Offset = new Vector(0, grid.ScrollBarMaximum.Y);
         Pump(180);
-        Check(Controls<Button>(editor).Count(b => b.Name == "MemoryChoice") > 36, "Load on scroll");
+        Check(Controls<Button>(editor).Count(b => b.Name == "MemoryChoice") > firstBatch * 2, "Load on scroll");
         double y = grid.Offset.Y;
         Tap(editor, "MemoryChoice", "コール＆レスポンス".Normalize(System.Text.NormalizationForm.FormKC));
         Check(Math.Abs(y - grid.Offset.Y) < 2, "Keep the scroll position when picking");
@@ -329,6 +375,7 @@ internal static partial class Program
         }
         Search(editor, "");
         Check(Controls<Image>(editor).Count() >= 16, "Actual support P-item artwork");
+        CheckGallery(editor, "pitem", true);
         Capture(editor, "arena-items");
         Tap(editor, "MemoryTab_support_items");
         Tap(editor, "ArenaCopyItems");
@@ -336,11 +383,22 @@ internal static partial class Program
         Tap(editor, "MemoryChoice", "おさぼりタオル");
         Search(editor, "悔しさの象徴");
         Check(!Find<Button>(editor, "MemoryChoice").IsEnabled, "No fourth support P-item in qualification");
+        Check(ToolTip.GetTip(Find<Button>(editor, "MemoryChoice")) is TextBlock detail
+            && detail.Text!.Contains("悔しさの象徴") && detail.Text.Contains("3"), "Capacity and disabled item details");
+        CheckGallery(editor, "disabled", true);
         Search(editor, "");
+        CheckGallery(editor, "qualifier");
         Capture(editor, "arena-qualifier");
         Tap(editor, "MemoryTab_transition");
+        CheckGallery(editor, "transition");
         Search(editor, "前途洋々");
         Tap(editor, "MemoryChoice", "前途洋々");
+        Capture(editor, "transition");
+        Tap(editor, "MemoryTab_arena_stage");
+        Check(Controls<Button>(editor).Count(b => b.Name == "ArenaItemPreview") == 5, "Show both sets of items");
+        Capture(editor, "arena-all");
+        Tap(editor, "ArenaItemPreview", "support_items:おさぼりタオル");
+        Check(Controls<Button>(editor).Any(b => b.Name == "ArenaCopyItems"), "Open qualification from preview");
         Tap(editor, "MemoryTab_requirements");
         foreach (var (key, value) in new Dictionary<string, string> { ["vo"] = "3360", ["main_vo"] = "2900",
                      ["sub_vo"] = "2300", ["main_hp"] = "46", ["sub_hp"] = "45", ["hp"] = "55" })
@@ -441,18 +499,27 @@ internal static partial class Program
             Tap(win, "ImportPreview");
             WaitFor(() => Find<TextBox>(win, "ImportAddress").IsEnabled, "Local deck preview");
             Check(Find<Button>(win, "ImportApply").IsEnabled, "Blocked: " + Find<TextBlock>(win, "ImportStatus").Text);
-            Check(Controls<TextBlock>(win).Count(t => t.Name == "ImportSkill") == 12, "Twelve cards in preview");
+            var pictures = Controls<Grid>(win).Where(t => t.Name == "ImportSkill").ToArray();
+            Check(pictures.Length == 12 && pictures.All(g => g.GetVisualDescendants().OfType<Image>().Any()
+                && ToolTip.GetTip(g) is TextBlock tip && tip.Text!.Contains(((string)g.Tag!).Split('[')[0])),
+                "All twelve preview cells need the matching picture and tooltip");
+            var rows = pictures.GroupBy(t => Math.Round(t.TranslatePoint(default, win)!.Value.Y)).ToArray();
+            Check(rows.Length == 2 && rows.All(row => row.Count() == 6), "Two horizontal six-card preview rows");
+            Check(Controls<TextBlock>(win).Count(t => t.Text is "定制1" or "定制2") == 5,
+                "Customized cards show the same upgrade badge as simulation");
             return win;
         }
         var review = Import();
         Capture(review, "arena-import");
+        var customized = Controls<Grid>(review).Single(g => g.Name == "ImportSkill" && g.Tag as string == "脚光+[0,1,0]");
+        Hover(review, customized, "集中+ × 1", "import");
         Find<TextBox>(review, "ImportAddress").Text = "changed";
         Pump(120);
         Check(!Find<Button>(review, "ImportApply").IsEnabled, "Editing the address invalidates a preview");
         Tap(review, "ImportCancel");
         Check(Find<Button>(editor, "ArenaSlot").Tag as string == "軌道修正+", "Preview cancel preserves old goals");
         review = Import();
-        var pending = Controls<TextBlock>(review).Where(t => t.Name == "ImportSkill").Select(t => t.Tag as string).ToArray();
+        var pending = Controls<Grid>(review).Where(t => t.Name == "ImportSkill").Select(t => t.Tag as string).ToArray();
         Tap(review, "ImportApply");
         WaitFor(() => editor.OwnedWindows.Count == 0, "Use draft");
         var applied = Controls<Button>(editor).Where(b => b.Name == "ArenaSlot").Select(b => b.Tag as string).ToArray();
@@ -475,6 +542,21 @@ internal static partial class Program
         SukiUI.SukiTheme.GetInstance().ChangeBaseTheme(Avalonia.Styling.ThemeVariant.Light);
         Application.Current!.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Light;
         Apply(editor);
+        var summaryTags = Controls<Grid>(main).Where(c => c.Name == "MemorySummaryIcon" && c.Tag as string != "天川ラーメン巡り")
+            .Select(c => c.Tag as string).ToArray();
+        Check(summaryTags.SequenceEqual(applied), "Six-card rows change between preview, draft and summary");
+        Capture(main, "import-summary");
+        editor = Open("ArenaEdit");
+        Set(editor, "ArenaMode", 4);
+        review = Import();
+        var reverse = Controls<Grid>(review).Where(t => t.Name == "ImportSkill").Select(t => t.Tag as string).ToArray();
+        Tap(review, "ImportApply");
+        WaitFor(() => editor.OwnedWindows.Count == 0, "Use sub-first draft");
+        Check(Controls<Button>(editor).Where(b => b.Name == "ArenaSlot").Select(b => b.Tag as string).SequenceEqual(reverse)
+            && Controls<ComboBox>(editor).First(b => b.Name?.StartsWith("Arena_") == true).Name == "Arena_sub_rank",
+            "Sub-first display order must match the preview");
+        Tap(editor, "MemoryCancel");
+        Check(importData["memory_arena"] == "pair", "Cancel leaves the saved order unchanged");
         Check(importData["memory_hp"] == "48" && importData["memory_vo"] == "" && importData["memory_minimum_cards"] == "1"
             && importData["memory_partner"] == "i_card-shro-3-018" && itemData["memory_pitems"] == "天川ラーメン巡り"
             && imported.SubOptions!.Single(o => o.Name == "回忆再生成额度").Data!["memory_tickets"] == "0",

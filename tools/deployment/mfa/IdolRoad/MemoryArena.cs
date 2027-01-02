@@ -24,12 +24,12 @@ internal sealed partial class MemoryPicker
     private int _origin;
     private string _slotSide = "";
     private static readonly string[] Modes = ["off", "main", "sub", "pair", "reverse"];
-    private string Mode => Fields.GetValueOrDefault("arena", "off");
-    private bool Active => Mode != "off";
-    private bool Pair => Mode is "pair" or "reverse";
-    private MemoryIdol? Primary => _library.Idols.FirstOrDefault(i => i.Id == _primary);
-    private MemoryIdol? Partner => Primary is { } actor ? _library.Idols.FirstOrDefault(i =>
-        i.Id == Fields.GetValueOrDefault("partner") && i.Role == actor.Role && i.Plan == actor.Plan) : null;
+    private readonly MemoryDeck _deck;
+    private string Mode => _deck.Mode;
+    private bool Active => _deck.Active;
+    private bool Pair => _deck.Pair;
+    private MemoryIdol? Primary => _deck.Primary;
+    private MemoryIdol? Partner => _deck.Partner;
     private MemoryGoal? _focus;
     private string _warning = "";
 

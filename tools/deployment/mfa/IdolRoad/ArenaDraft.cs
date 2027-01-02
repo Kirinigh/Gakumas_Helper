@@ -38,11 +38,13 @@ internal sealed class ArenaPlan
 }
 
 internal sealed record ArenaChoice(int Id, string Name, string Plan, string Source, string Rarity, int Owner, int Idol,
-    string Label, string Asset, string Role, int[] Slots, bool Upgraded, string Description, Dictionary<int, int>[]? Groups);
+    string Label, string Asset, string Role, int[] Slots, bool Upgraded, string Description, Dictionary<int, int>[]? Groups,
+    int PairId = 0, int[]? Branches = null);
 internal sealed record ArenaStage(int Id, string Plan, double[] Criteria, int Turns);
 internal sealed record ArenaPeriod(int Number, bool Preview, ArenaStage[] Stages);
 internal sealed record ArenaLibrary(string Catalog, ArenaPlan? Archive, int? ArchiveSeason, string Notice, ArenaPeriod[] Seasons,
-    ArenaChoice[] Cards, ArenaChoice[] Items, Dictionary<int, string> Effects, Dictionary<string, string> Icons);
+    ArenaChoice[] Cards, ArenaChoice[] Items, Dictionary<int, string> Effects, Dictionary<string, string> Icons,
+    Dictionary<int, int[]>? Prices = null);
 internal sealed record ArenaSpread(double Mean, double Q1, double Median, double Q3, int Min, int Max);
 internal sealed record ArenaStageScore(int Number, double Mean, double[] Members, int? Wins);
 internal sealed record ArenaPlanScore(ArenaSpread Summary, ArenaStageScore[] Stages, int? Wins, int? Ties, bool Same, double[]? Interval);

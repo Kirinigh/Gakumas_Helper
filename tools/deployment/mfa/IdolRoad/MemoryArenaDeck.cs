@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -16,11 +15,8 @@ namespace MFAAvalonia.Helper;
 internal sealed partial class MemoryPicker
 {
     private MemoryGoal[] Slots => _goals.Where(g => g.Group == "arena_stage").ToArray();
-    private MemoryForm? Form(MemoryGoal goal) => _library.Find(goal.Group, goal.Name)?.Forms
-        .FirstOrDefault(f => goal.Either ? f.Grade == 1 : f.Name == MemoryLibrary.Normalize(goal.Name));
-    private MemoryRank Rank(string side) =>
-        _library.Ranks.FirstOrDefault(r => r.Rank == Fields[side == "主" ? "rank" : "sub_rank"]) ??
-        _library.Ranks.First(r => r.Rank == "SSS");
+    private MemoryForm? Form(MemoryGoal goal) => _deck.Form(goal);
+    private MemoryRank Rank(string side) => _deck.Rank(side);
 
     private void FocusSlot()
     {
@@ -69,62 +65,8 @@ internal sealed partial class MemoryPicker
         return false;
     }
 
-    // A small local preview avoids a Python process on each +/- click.
-    // Saving always runs the canonical planner, including exact card/grade validation.
-    private (MemoryGoal[] Main, MemoryGoal[] Sub)? LayoutFor(MemoryGoal[] slots, bool editing)
-    {
-        if (slots.Length > (Pair || !Active ? 12 : 6)) return null;
-        var forms = slots.Select(Form).ToArray();
-        var main = Rank("主");
-        var sub = Rank("副");
-        var subOwner = Pair ? Partner?.Id : _primary;
-        bool Fits(int mask, string face, string? owner, MemoryRank rank, out int cost)
-        {
-            int personal = 0, ordinary = 0, special = 0, custom = 0;
-            cost = 0;
-            for (int n = 0; n < slots.Length; n++)
-            {
-                if ((mask & (1 << n)) == 0) continue;
-                var form = forms[n];
-                var slot = slots[n];
-                if (form == null || slot.Pin != "" && slot.Pin != face) return false;
-                if (form.Origin == "idol")
-                {
-                    personal++;
-                    if (!string.IsNullOrEmpty(owner) && form.Owner != owner) return false;
-                }
-                else
-                {
-                    ordinary++;
-                    if (form.Origin == "support") special++;
-                    else if (slot.Levels != "000") custom++;
-                }
-                if (cost >= 0) cost = form.Cost is int value ? cost + value : -1;
-            }
-            return personal <= 1 && ordinary <= 5 && special <= 1 && custom <= rank.Custom;
-        }
-        int all = (1 << slots.Length) - 1, best = -1;
-        (int, int, int) score = (int.MaxValue, 0, 0);
-        for (int mask = 0; mask <= all; mask++)
-        {
-            int n = BitOperations.PopCount((uint)mask);
-            int first = Mode == "reverse" ? slots.Length - n : n;
-            if (!Pair && Active && mask != (Mode == "sub" ? 0 : all)) continue;
-            if (!editing && (Pair || !Active) && first * 2 < slots.Length) continue;
-            if (!Fits(mask, "主", _primary, main, out int a) || !Fits(all ^ mask, "副", subOwner, sub, out int b))
-                continue;
-            int over = Math.Max(0, a - (main.Upper ?? 9999)) + Math.Max(0, b - (sub.Upper ?? 9999));
-            var next = (over, Math.Abs(first * 2 - slots.Length), Math.Abs(Math.Max(a, 0) - Math.Max(b, 0)));
-            // Resolve ties in the same input order as Python's combinations
-            // for the side farmed first, including a sub-first session.
-            int difference = (best ^ mask) & -(best ^ mask);
-            if (next.CompareTo(score) < 0 || next == score && ((mask & difference) != 0) == (Mode != "reverse"))
-                (best, score) = (mask, next);
-        }
-        if (best == -1) return null;
-        return (slots.Where((_, i) => (best & (1 << i)) != 0).ToArray(),
-                slots.Where((_, i) => (best & (1 << i)) == 0).ToArray());
-    }
+    private (MemoryGoal[] Main, MemoryGoal[] Sub)? LayoutFor(MemoryGoal[] slots, bool editing) =>
+        _deck.LayoutFor(slots, editing);
 
     private void RenderArena()
     {
@@ -139,8 +81,13 @@ internal sealed partial class MemoryPicker
             draft = LayoutFor(Slots, true);
         }
         var preview = draft ?? (Main: Array.Empty<MemoryGoal>(), Sub: Array.Empty<MemoryGoal>());
-        if (Mode != "sub" || preview.Main.Length > 0) Tray("主", preview.Main);
-        if (Mode != "main" || preview.Sub.Length > 0) Tray("副", preview.Sub);
+        if (IsItem || _group == "transition") SideList();
+        else if (_group == "arena_stage" && Mode != "sub")
+        {
+            ShowItems("pitems");
+            ShowItems("support_items");
+        }
+        foreach (var (side, goals) in _deck.Rows(preview.Main, preview.Sub)) Tray(side, goals);
         if (draft == null)
         {
             _selected.Children.Add(Text(L("未能分配，点卡片修改或移除。", "未能分配，點卡片修改或移除。"), 13, true));
@@ -174,7 +121,6 @@ internal sealed partial class MemoryPicker
             if (Pair) _selected.Children.Add(Text(L("主副卡组与属性必须达标。", "主副牌組與屬性必須達標。"), 12, muted: true));
         }
         else if (_group == "switches") SwitchNotes();
-        else SideList();
     }
 
     private void ImportDeck()
@@ -228,41 +174,20 @@ internal sealed partial class MemoryPicker
         _selected.Children.Add(Columns("Auto,90,*,Auto", sideTitle, box, value,
             Short($"定制 {custom}/{info.Custom}", 12, true)));
         var cells = new UniformGrid { Columns = 6, Margin = new Thickness(0, -2) };
-        var personal = slots.SingleOrDefault(g => Form(g)?.Origin == "idol");
-        var support = slots.SingleOrDefault(g => Form(g)?.Origin == "support");
-        if (personal == null) cells.Children.Add(Empty("固有", 1));
-        else ShowSlot(personal);
-        if (support != null) ShowSlot(support);
-        else if (count < 5) cells.Children.Add(Empty("支援", 2));
-        foreach (var goal in slots.Where(g => Form(g)?.Origin == "ordinary")) ShowSlot(goal);
+        var positions = _deck.OrderedSlots(slots);
+        for (int i = 0; i < positions.Length; i++)
+        {
+            if (positions[i] is { } goal) ShowSlot(goal);
+            else cells.Children.Add(i == 0 ? Empty("固有", 1) : i == 1 ? Empty("支援", 2) : Empty("+"));
+        }
 
         void ShowSlot(MemoryGoal goal)
         {
             var choice = _library.Find(goal.Group, goal.Name);
             var form = Form(goal);
             var role = side == "副" && Pair ? Partner?.Role ?? "" : _role;
-            var icon = Picture(_art, choice, form, role, 46);
-            var layer = new Grid { Children = { icon } };
-            if (goal.Pin != "")
-            {
-                var pin = Text(goal.Pin, 10, true);
-                pin.Foreground = Brushes.White;
-                layer.Children.Add(new Border { Child = pin, Background = Brush.Parse("#EC35425E"),
-                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
-                    Padding = new Thickness(2, 0), CornerRadius = new CornerRadius(3) });
-            }
-            if (goal.Levels != "000" || goal.Either || form?.Grade == 0)
-            {
-                var times = goal.Levels.Sum(c => c - '0');
-                var badge = times > 0 ? $"定制{times}" : goal.Either ? "均可" : form?.Grade == 0 ? "普通" : "";
-                var caption = Text(badge, 10, true);
-                caption.Name = "ArenaSlotBadge";
-                caption.Foreground = Brushes.White;
-                layer.Children.Add(new Border { Child = caption, Background = Brush.Parse("#E124395E"),
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
-                    Padding = new Thickness(3, 0), CornerRadius = new CornerRadius(4) });
-            }
-            string detail = SlotSummary(goal, form);
+            var layer = TargetIcon(_art, choice, form, role, goal, 46, editor: true);
+            string detail = CardDetails(choice, form, goal.Name, goal);
             var button = Tile(layer, detail, () =>
             {
                 _focus = goal;
@@ -275,12 +200,12 @@ internal sealed partial class MemoryPicker
             button.Tag = goal.Value;
             button.Padding = new Thickness(3);
             button.Margin = new Thickness(2, 1);
-            ToolTip.SetTip(button, detail + "\n" + form?.Description);
+            CardPreview.Details(button, detail);
             cells.Children.Add(button);
         }
-        for (int i = cells.Children.Count; i < 6; i++) cells.Children.Add(Empty("+"));
         _selected.Children.Add(cells);
-        var note = $"非固有 {count}/5  ·  支援技能 {(support == null ? 0 : 1)}/1  ·  {info.Score} 分";
+        int support = forms.Count(f => f?.Origin == "support");
+        var note = $"非固有 {count}/5  ·  支援技能 {support}/1  ·  {info.Score} 分";
         if (side == "主") note += $"  ·  支援道具 ≤{info.Items}";
         _selected.Children.Add(Short(note, 12, muted: true));
 
@@ -442,28 +367,38 @@ internal sealed partial class MemoryPicker
         .Replace("全力値", "全力值").Replace("強気", L("强气", "強氣"))
         .Replace("効果", "效果").Replace("変更", L("变更", "變更")).Replace("成長", L("成长", "成長"));
 
+    private void ShowItems(string key)
+    {
+        var goals = _goals.Where(g => g.Group == key)
+            .OrderByDescending(g => _library.Find(key, g.Name)?.Kind == "idol").ToArray();
+        if (goals.Length == 0) return;
+        string label = key == "pitems" ? L("主面道具", "主面道具") :
+            L("选拔", "選拔") + " ≥" + (string.IsNullOrEmpty(Fields["minimum_items"]) ? "2" : Fields["minimum_items"]);
+        var images = new WrapPanel();
+        foreach (var goal in goals)
+        {
+            var choice = _library.Find(key, goal.Name);
+            var form = choice?.Forms[0];
+            var tile = Tile(TargetIcon(_art, choice, form, _role, goal, 40), goal.Name, () => Switch(key));
+            tile.Padding = new Thickness(2);
+            tile.Margin = new Thickness(0, 0, 6, 0);
+            tile.Name = "ArenaItemPreview";
+            tile.Tag = key + ":" + goal.Name;
+            CardPreview.Details(tile, CardDetails(choice, form, goal.Name));
+            images.Children.Add(tile);
+        }
+        _selected.Children.Add(Columns("80,*", Text(label, 13, true), images));
+    }
+
     private void SideList()
     {
         var goals = _goals.Where(g => g.Group == _group).ToArray();
-        string heading = _group == "pitems" ? L("最终主回忆 · P 道具", "最終主回憶 · P 道具") : Group(_group);
+        string heading = _group == "pitems" ? L("主面道具", "主面道具") : Group(_group);
         string totals = _group == "pitems" ? $"固有 {ItemCount(_group, "idol")}/1  ·  支援 {ItemCount(_group, "support")}/{ItemLimit}"
             : _group == "support_items" ? $"{goals.Length}/{ItemLimit}" : $"{goals.Length}";
         _selected.Children.Add(Text($"{heading}  ·  {totals}", 14, true));
         if (_group == "support_items" && goals.Length > 0)
             _selected.Children.Add(Counter("minimum_items", L("选拔至少取得", "選拔至少取得"), "件"));
-        foreach (var goal in goals)
-        {
-            var choice = _library.Find(goal.Group, goal.Name);
-            var form = Form(goal);
-            var remove = Small("×", L("移除", "移除") + goal.Name, () => { _goals.Remove(goal); Redraw(); });
-            var lines = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            lines.Children.Add(Short(goal.Name, 13, true));
-            if (choice?.Source.Length > 0) lines.Children.Add(Short(choice.Source, 12, muted: true));
-            var row = Columns("38,*,32", Picture(_art, choice, form, _role, 38), lines, remove);
-            ToolTip.SetTip(row, form?.Description ?? goal.Name);
-            _selected.Children.Add(row);
-        }
-        if (goals.Length == 0)
-            _selected.Children.Add(Text(L("从左侧点选，未指定时不检查这一项。", "從左側點選，未指定時不檢查這一項。"), 13, muted: true));
+        if (goals.Length > 0) _selected.Children.Add(SelectedIcons(goals));
     }
 }

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
+using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -187,8 +188,8 @@ internal static partial class Program
         if (opening.SelectedIndex != 0 || settings.Data["road_opening"] != "deep")
             throw new InvalidOperationException("Default opening must use depth four");
         opening.SelectedIndex = 2;
-        if (settings.Data["road_opening"] != "legacy")
-            throw new InvalidOperationException("Legacy opening was lost");
+        if (settings.Data["road_opening"] != "legacy" || opening.SelectedItem?.ToString() != "二、三层混合（3∶1）")
+            throw new InvalidOperationException("The two/three-layer ratio must keep the original search key");
         opening.SelectedIndex = 1;
         if (settings.Data["road_opening"] != "mixed" || settings.Data["road_deck"] != "1")
             throw new InvalidOperationException("Opening choice changed the deck or failed to save");
@@ -338,10 +339,17 @@ internal static partial class Program
         Action<string> log = messages.Add;
         var search = (Task<bool>)run.Invoke(null, [pipeline, log, log, CancellationToken.None])!;
         WaitFor(() => search.IsCompleted, "Offline search");
+        // The 24F fixture can legitimately finish after the first stage. In
+        // either terminal message the reported score must match the last replay.
+        var replay = messages.Select(line => Regex.Match(line, @"已复演最高分 ([0-9,]+)，预计 [0-3] 星"))
+            .LastOrDefault(match => match.Success);
+        var last = messages.LastOrDefault() ?? "";
+        var result = Regex.Match(last, @"^本次完成 [0-9,]+ 次推演，本次最佳模拟分 ([0-9,]+)。$");
+        if (!result.Success)
+            result = Regex.Match(last, @"^咲季第 24 层首阶段未找到.+按低分种子提前结束。本次完成 [0-9,]+ 次推演。已保留 ([0-9,]+) 分路线。$");
         if (!search.GetAwaiter().GetResult()
             || !messages.Any(line => line.Contains("整局主搜采用三、四层各半"))
-            || !messages.Any(line => line.Contains("已复演最高分"))
-            || !messages.Any(line => line.StartsWith("本次完成") && line.Contains("本次最佳")))
+            || replay == null || !result.Success || result.Groups[1].Value != replay.Groups[1].Value)
             throw new InvalidOperationException(string.Join(Environment.NewLine, messages));
     }
 

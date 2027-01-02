@@ -17,12 +17,7 @@ internal sealed partial class ArenaPlanner
 {
     private static string TypeLabel(string plan) => Plan(plan switch { "sense" => 1, "logic" => 2, "anomaly" => 3, _ => 0 });
 
-    private static Grid Equal(params Control[] controls)
-    {
-        var row = Columns(string.Join(",", Enumerable.Repeat("*", controls.Length)), controls);
-        row.ColumnSpacing = 6;
-        return row;
-    }
+    private static Grid Equal(params Control[] controls) => CardPreview.Equal(controls);
 
     // The themed button presenter measures its content at natural width. Constrain long
     // Japanese titles so the rightmost stat and upgrade count remain inside the tile.
@@ -76,7 +71,7 @@ internal sealed partial class ArenaPlanner
             plan.Name = name.Text ?? "";
             _dirty = true;
             _status.Text = L("方案尚未保存。", "方案尚未儲存。");
-            if (!_picking) Results();
+            Results();
         };
         var favorite = Mini("PlanBaseline", _reference == _plan ? L("★ 对照", "★ 對照") : L("设为对照", "設為對照"),
             () => { _reference = _plan; Changed(); Refresh(); }, _reference != _plan);
@@ -186,19 +181,8 @@ internal sealed partial class ArenaPlanner
     private string Effects(Dictionary<int, int> group) => string.Join("  ·  ", group.Select(pair =>
         $"{_library.Effects.GetValueOrDefault(pair.Key, $"#{pair.Key}")} ×{pair.Value}"));
 
-    private static Grid WithUpgrade(Control display, ArenaChoice? entry, int levels)
-    {
-        var content = new Grid { Children = { display } };
-        string mark = (entry?.Upgraded == true ? "＋" : "") + (levels > 0 ? $"×{levels}" : "");
-        if (mark.Length > 0)
-        {
-            var text = Text(mark, 11, true);
-            text.Foreground = Brushes.White;
-            content.Children.Add(new Border { Background = Brush.Parse("#305FC0"), Child = text, CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(4, 1), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Right });
-        }
-        return content;
-    }
+    private static Grid WithCardState(Control display, ArenaChoice? entry, int levels) =>
+        CardPreview.Marked(display, entry?.Upgraded == true, levels);
 
     private Control Slot(int row, int col)
     {
@@ -210,16 +194,11 @@ internal sealed partial class ArenaPlanner
         string fallback = off ? "重複" : number > 0 ? $"#{number}" : col == 0 ? (item ? L("专属", "專屬") : "固有") : "＋";
         string label = entry?.Name ?? fallback;
         int levels = group?.Values.Sum() ?? 0;
-        var info = new StackPanel { Spacing = 3, Children =
-        {
-            Art(entry, item, item ? 40 : 50, off ? "—" : "＋"), Short(label == "＋" ? " " : label, 11, muted: entry == null)
-        } };
-        ((TextBlock)info.Children[1]).TextAlignment = TextAlignment.Center;
-        var content = WithUpgrade(info, entry, levels);
-        var button = FittedTile(content, label, () => Pick(row, col), _picking && row == _row && col == _col);
-        button.Padding = new Thickness(3, 6);
+        var content = WithCardState(Art(entry, item, item ? 60 : 66, fallback), entry, levels);
+        var button = FittedTile(content, label, () => Pick(row, col), false);
+        button.Padding = new Thickness(3, 5);
         button.Name = $"ArenaPick{row + 1}_{col}";
-        ToolTip.SetTip(button, entry == null ? fallback : $"#{number}  {entry.Name}\n{entry.Description}" +
+        Hover(button, entry == null ? fallback : CardInfo(entry) +
             (group?.Count > 0 ? "\n" + Effects(group) : ""));
         return button;
     }
