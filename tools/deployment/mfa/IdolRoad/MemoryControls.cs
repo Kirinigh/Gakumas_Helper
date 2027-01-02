@@ -81,16 +81,20 @@ internal sealed class MemoryControls : StackPanel
 
     private Option Sub(string name) => _parent.SubOptions!.First(s => s.Name == name);
 
-    private Dictionary<string, string> Read()
+    private Dictionary<string, string> Read() => ReadFields(_parent);
+
+    internal static Dictionary<string, string> ReadFields(Option parent)
     {
-        var fields = new Dictionary<string, string> { ["mode"] = _parent.Index == 2 ? "any" : "all" };
+        bool hif = parent.Name == "HIF 回忆结算";
+        Option Sub(string name) => parent.SubOptions!.First(s => s.Name == name);
+        var fields = new Dictionary<string, string> { ["mode"] = parent.Index == 2 ? "any" : "all" };
         foreach (var (key, name) in Inputs)
-            if (key != "hif" || Hif)
+            if (key != "hif" || hif)
                 fields[key] = Sub(name).Data?.GetValueOrDefault("memory_" + key) ?? (key is "attempts" or "tickets" ? "0" : "");
         foreach (var (key, name) in Rules)
             fields[key] = key == "keep" ? (Sub(name).Index == 1 ? "best" : "manual")
                 : (Sub(name).Index == 1 ? "minimum" : "exact");
-        if (Hif)
+        if (hif)
             foreach (var (key, fallback) in ArenaDefaults)
                 fields[key] = Sub(ArenaOption).Data?.GetValueOrDefault("memory_" + key) ?? fallback;
         return fields;
@@ -302,6 +306,20 @@ internal sealed class MemoryControls : StackPanel
         }
     }
 
+    internal static void ApplyTargets(Option parent, Dictionary<string, string> fields)
+    {
+        bool hif = parent.Name == "HIF 回忆结算";
+        Option Sub(string name) => parent.SubOptions!.First(s => s.Name == name);
+        foreach (var (key, name) in Inputs)
+            if (key is not ("attempts" or "tickets") && (hif || key != "hif"))
+                (Sub(name).Data ??= new())["memory_" + key] = fields[key];
+        if (hif)
+            foreach (var key in ArenaDefaults.Keys)
+                (Sub(ArenaOption).Data ??= new())["memory_" + key] = fields[key];
+        foreach (var key in new[] { "grade", "value", "quantity" })
+            Sub(Rules[key]).Index = fields[key] == "minimum" ? 1 : 0;
+    }
+
     private async void Open(string group)
     {
         if (TopLevel.GetTopLevel(this) is not Window owner || !IsEffectivelyEnabled || !IsHitTestVisible) return;
@@ -316,12 +334,7 @@ internal sealed class MemoryControls : StackPanel
             var editor = new MemoryPicker(_library, fields, Role(), group, Role(true));
             if (await editor.ShowDialog<bool>(owner) && _attached && IsEnabled && Instances.RootViewModel.Idle)
             {
-                foreach (var key in Groups()) SetInput(key, editor.Fields[key]);
-                if (Hif)
-                    foreach (var key in ArenaDefaults.Keys)
-                        (Sub(ArenaOption).Data ??= new())["memory_" + key] = editor.Fields[key];
-                foreach (var key in new[] { "grade", "value", "quantity" })
-                    Sub(Rules[key]).Index = editor.Fields[key] == "minimum" ? 1 : 0;
+                ApplyTargets(_parent, editor.Fields);
                 _save();
             }
             if (_attached) RenderCards();

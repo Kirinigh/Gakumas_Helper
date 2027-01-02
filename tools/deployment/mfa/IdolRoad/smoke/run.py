@@ -34,10 +34,26 @@ def _panel(client, sdk, build, work, sandbox, frames, feature):
     env = _environment(sandbox, work, sdk)
     env["PATH"] += os.pathsep + str(client / "libs")
     subprocess.run([*build, f"-p:HeadlessPath={headless}"], env=env, check=True)
-    if feature in ("memory", "strategy"):
+    if feature == "arena":
+        (sandbox / "arena-smoke-only").touch()
+    if feature == "planner":
+        (sandbox / "planner-smoke-only").touch()
+        for folder in ("assets/arena-gka", "assets/arena-winrate", "resource/base/model/classify/card_embedding",
+                       "resource/base/model/embedding/arena_card"):
+            shutil.copytree(client / folder, sandbox / folder)
+        if (client / "data/hif_item_icons").is_dir():
+            shutil.copytree(client / "data/hif_item_icons", sandbox / "data/hif_item_icons")
+        for file in ("resource/base/model/shared_upgrade_markers_v1.npz", "data/skill_card_classification.json",
+                     "data/p_item_classification.json", "data/p_item_detail_text.json", "tasks/produce.json"):
+            (sandbox / file).parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(client / file, sandbox / file)
+    if feature in ("memory", "strategy", "planner"):
         for folder in ("python", "agent", "data/idol_road/card-art", "data/idol_road/rust_gnrpa"):
             shutil.copytree(client / folder, sandbox / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copyfile(client / "data/idols_cards.json", sandbox / "data/idols_cards.json")
+    if feature in ("memory", "planner"):
+        for file in ("skill_cards.csv", "customizations.json"):
+            shutil.copyfile(client / "data" / file, sandbox / "data" / file)
     if feature == "strategy":
         # A fresh offline snapshot exercises the same bridge without contacting the provider.
         directory = sandbox / ".local/runtime-data/guides"
@@ -59,13 +75,13 @@ def _panel(client, sdk, build, work, sandbox, frames, feature):
         if frames:
             frames.mkdir(parents=True, exist_ok=False)
             for image in sandbox.glob(f"{feature}-zh-*"):
-                if image.suffix == ".png" or feature == "strategy" and image.suffix == ".json":
+                if image.suffix == ".png" or feature in ("strategy", "planner") and image.suffix == ".json":
                     shutil.copyfile(image, frames / image.name)
 
 
-def check(client, sdk, loadout, nuget_config, *, memory=False, strategy=False, frames=None):
+def check(client, sdk, loadout, nuget_config, *, memory=False, arena=False, strategy=False, planner=False, frames=None):
     client = client.resolve(strict=True)
-    if not memory and not strategy:
+    if not memory and not arena and not strategy and not planner:
         if loadout is None or loadout.suffix.lower() != ".json":
             raise ValueError("Use a single verified loadout JSON as the fixture")
         loadout = loadout.resolve(strict=True)
@@ -74,8 +90,8 @@ def check(client, sdk, loadout, nuget_config, *, memory=False, strategy=False, f
         sandbox = work / "test"
         build = [sdk, "build", PROJECT, "-c", "Release", "-o", sandbox, "--disable-build-servers",
                  "--artifacts-path", work / "build", f"-p:ClientRoot={client}"]
-        if memory or strategy:
-            feature = "strategy" if strategy else "memory"
+        if memory or arena or strategy or planner:
+            feature = "planner" if planner else "strategy" if strategy else "arena" if arena else "memory"
             return _panel(client, sdk, build, work, sandbox, frames, feature)
         if nuget_config:
             build.extend(["--configfile", nuget_config])
@@ -116,10 +132,12 @@ if __name__ == "__main__":
     parser.add_argument("dotnet", type=Path)
     parser.add_argument("loadout", type=Path, nargs="?")
     panel = parser.add_mutually_exclusive_group()
+    panel.add_argument("--planner", action="store_true", help="Test offline lineup editing and scoring")
+    panel.add_argument("--arena", action="store_true", help="Test arena controls with synthetic score archives")
     panel.add_argument("--memory", action="store_true", help="Test only the memory picker without an archive or device")
     panel.add_argument("--strategy", action="store_true", help="Test HIF route and card ordering without a device")
     parser.add_argument("--frames", type=Path, help="New directory for rendered panel frames")
     parser.add_argument("--nuget-config", type=Path)
     args = parser.parse_args()
     check(args.client, args.dotnet.resolve(strict=True), args.loadout, args.nuget_config,
-          memory=args.memory, strategy=args.strategy, frames=args.frames)
+          memory=args.memory, arena=args.arena, strategy=args.strategy, planner=args.planner, frames=args.frames)

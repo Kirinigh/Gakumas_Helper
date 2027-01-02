@@ -19,7 +19,15 @@
 
          // Header for multi-input options OR single input with option description
          if (needsHeader)
-@@ -749,6 +761,38 @@
+@@ -454,5 +466,7 @@
+             }
+         }
+
++        if (option.Name is "竞技场胜率参数" or "竞技场期望模拟参数" or "arena_recalculate_own_score_parameters")
++            return ArenaControls.Parameters(option, container);
+         return container;
+     }
+@@ -749,6 +763,46 @@
                  }
 -                AddSubOption(subOptionsContainer, existing, source);
 +                if (!MemoryControls.Supports(option.Name) && option.Name != CultivationControls.Settings)
@@ -46,6 +54,14 @@
 +                RoadControls.LinkSearchFields(subOptionsContainer);
 +        }
 +
++        if (ArenaControls.Supports(option, interfaceOption))
++        {
++            UpdateSubOptions(option.Index ?? 0);
++            var arena = new ArenaControls(option, interfaceOption, source, CreateOptionHeader(interfaceOption),
++                subOptionsContainer, UpdateSubOptions, saveConfigurationAction);
++            BindIdleEnabled(arena);
++            return arena;
++        }
 +        if (option.Name == RoadControls.TaskMode)
 +        {
 +            comboBox.Name = "IdolRoadMode";
@@ -59,7 +75,7 @@
          }
 
          var refreshingCases = false;
-@@ -910,3 +954,4 @@
+@@ -910,3 +964,4 @@
      private void AddSubOption(StackPanel container, MaaInterface.MaaInterfaceSelectOption subOption, DragItemViewModel source)
      {
 +         if (!CultivationControls.ShowOption(subOption.Name, source)) return;
@@ -173,3 +189,15 @@
 +        if (!offline && CurrentController == MaaControllerTypes.PlayCover
              && string.IsNullOrWhiteSpace(Processor.Config.PlayCover.PlayCoverAddress))
          {
+--- a/MFAAvalonia/Views/Pages/TaskQueueView.axaml.cs
++++ b/MFAAvalonia/Views/Pages/TaskQueueView.axaml.cs
+@@ -1846,6 +1846,9 @@
+     private static string? GetTooltipText(string? description, List<string>? document)
+     {
++        // Older clients read a full Markdown report here. The arena picker already shows the saved scores.
++        if (ArenaControls.ReplacesSummary(description))
++            description = null;
+         // 优先使用 Description
+         if (!string.IsNullOrWhiteSpace(description))
+         {
+             // 先按 interface 协议解析 $i18n、路径和 URL，确保 task.description 与其它 desc 行为一致。

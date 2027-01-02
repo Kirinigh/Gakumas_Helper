@@ -43,6 +43,15 @@ def _form(active, art, native):
         raise ValueError(f"unverified GK identity: {active['id']}")
 
 
+def native_customization_id(key, number, choices, codes):
+    # Only the actual + form of 愛情レインボー has this RIS discrepancy.
+    # Other cards legitimately use 42 for the delayed effect.
+    if (key == "p_card-03-sup-2_093:1" and number == 42 and _PRESERVATION_NOW in choices
+            and codes[_PRESERVATION_NOW] == 89 and not any(codes[i] == 42 for i in choices)):
+        number = 89
+    return number
+
+
 def _customizations(runtime, key, group):
     if not group:
         return ""
@@ -51,12 +60,7 @@ def _customizations(runtime, key, group):
     codes = runtime.mapping["customizations"]
     parts = []
     for literal, level in group.items():
-        number = int(literal)
-        # Only the actual + form of 愛情レインボー has this RIS discrepancy.
-        # Other cards legitimately use 42 for the delayed effect.
-        if (key == "p_card-03-sup-2_093:1" and number == 42 and _PRESERVATION_NOW in choices
-                and codes[_PRESERVATION_NOW] == 89 and not any(codes[i] == 42 for i in choices)):
-            number = 89
+        number = native_customization_id(key, int(literal), choices, codes)
         parts.append(f"{number}x{level}")
     return "e".join(parts)
 

@@ -283,6 +283,8 @@ PUBLIC_TEST_ALLOWLIST = (
     "tests/test_live_core_visiblemoves.py",
     "tests/test_skill_card_customization_coverage.py",
     "tests/test_arena_dual_engine.py",
+    "tests/test_arena_import.py",
+    "tests/test_arena_planner.py",
     "tests/test_arena_event_exclusion.py",
     "tests/test_ind_runtime_projection.py",
     "tests/test_ind_hifrewards.py",

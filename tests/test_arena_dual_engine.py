@@ -228,6 +228,51 @@ def test_bonus_invariant_and_unresolved_ties():
     assert ties == 3 and a == [100, 121, 100, 120] and b == [120, 120, 141, 120]
 
 
+@pytest.mark.parametrize("start_gk", [True, False])
+def test_saved_engine_tracks_score_source_without_recapturing_the_lineup(rig, start_gk):
+    first, other = (rig.new(), rig.ris) if start_gk else (rig.ris, rig.new())
+    key, label = ("gka", "GKArenaTool") if start_gk else ("ris", "RIS")
+    other_key, other_label = ("ris", "RIS") if start_gk else ("gka", "GKArenaTool")
+    saved = prepare(rig, first, fresh=True)
+    record = json.loads(rig.store.path.read_bytes())
+    assert record["engine"] == key
+    assert f"第 58 期 · {label} · 9 名成员" in rig.store.summary_path.read_text("utf-8")
+
+    # Existing installations only have a revision. Loading and switching must
+    # not require a new snapshot, discard Grade or trust a label as a cache key.
+    del record["engine"]
+    rig.store.path.write_text(json.dumps(record), encoding="utf-8")
+    assert f"第 58 期 · {label} · 9 名成员" in rig.store.ensure_summary()
+    assert prepare(rig, first) == saved
+    rig.store.set_grade_override(6)
+    second = prepare(rig, other)
+    assert second[0] == saved[0]
+    assert second[1]["stages"] != saved[1]["stages"]
+    record = json.loads(rig.store.path.read_bytes())
+    assert record["engine"] == other_key
+    assert f"第 58 期 · {other_label} · 9 名成员" in rig.store.ensure_summary()
+    assert rig.store.get_grade_state().effective_grade == 6
+    before = rig.store.path.read_bytes()
+    assert prepare(rig, first) == saved
+    assert prepare(rig, other) == second
+    assert rig.store.path.read_bytes() == before
+    assert rig.calls == ["self"] and rig.ris.calls == ["own"]
+
+
+def test_fallback_and_legacy_display_always_use_the_actual_score_revision(rig):
+    rig.failed.append("self")
+    hit = prepare(rig, rig.new(), fresh=True)
+    record = json.loads(rig.store.path.read_bytes())
+    assert record["engine"] == "ris" and hit[1]["upstream_commit"] == RIS
+    assert "第 58 期 · RIS · 9 名成员" in rig.store.ensure_summary()
+    record["engine"] = "gka"
+    rig.store.path.write_text(json.dumps(record), encoding="utf-8")
+    assert "第 58 期 · RIS · 9 名成员" in rig.store.refresh_summary()
+    assert prepare(rig, rig.ris) == hit
+    assert rig.calls == ["self"] and rig.ris.calls == ["own"]
+    assert "member_scores" not in rig.store.ensure_summary()
+
+
 def test_switch_reuses_one_capture_and_separate_scores_preserving_grade(rig):
     first = prepare(rig, rig.new(), fresh=True)
     rig.store.set_grade_override(6)

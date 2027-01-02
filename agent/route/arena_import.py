@@ -1,78 +1,91 @@
 """Offline GKTools simulator link -> editable, unpinned HIF card targets."""
 
-import re
+import json
 from types import SimpleNamespace
+from pathlib import Path
+from functools import lru_cache
 from collections import Counter
-from urllib.parse import parse_qs, urlsplit
 
 from agent.production.brain.arena_goals import sides, contest_plan
 from agent.production.brain.arena_capacity import capacity, read_slots
 from agent.production.brain.memory_targets import MemoryCatalog, compact
 
+from .arena_link import card_cells, simulator_query
 
-def _groups(text):
-    if not isinstance(text, str) or not 0 < len(text) <= 16384:
-        raise ValueError('请粘贴 GKTools 模拟器链接。')
-    # Accept a copied Markdown table cell as well as the address bar.
-    lines = text.strip().splitlines()
-    if any(re.search(r'[^|:\s-]', row) for row in lines[1:]):
-        raise ValueError('请一次粘贴一个卡组链接。')
-    address = lines[0].strip('| ').strip() if lines else ''
-    if match := re.fullmatch(r'\[[^]]+\]\((https://[^)\s]+)\)', address):
-        address = match[1]
-    address = address.replace(r'\&', '&').replace(r'\_', '_')
+
+@lru_cache(maxsize=1)
+def _native_rules(root):
+    # Only read packaged GK data when positional matching cannot prove the branch.
+    folder = root / 'data/runtime/node'
+    release = json.loads((root / 'release.json').read_bytes())
+    manifest = json.loads((folder / 'manifest.json').read_bytes())
+    data = json.loads((folder / 'native-rules.json').read_bytes())
+    if (data['master'] != manifest['master'] or manifest['master'] != release['data']['master']
+            or manifest['revision'] != release['data']['engine']):
+        raise ValueError('定制资料版本不一致。')
+    cards = {r['id']: r for r in data['tables']['ProduceCard'] if r['upgradeCount'] == 1}
+    steps = {(r['id'], r['customizeCount']): r for r in data['tables']['ProduceCardCustomize']}
+    return data['ids']['customizations'], cards, steps
+
+
+def _native_levels(master, key, levels, root, *, legal=None):
+    from agent.arena_winrate._gka_worker import native_customization_id
+
     try:
-        url = urlsplit(address)
-        params = parse_qs(url.query, keep_blank_values=True, max_num_fields=64, errors='strict')
-    except ValueError as error:
-        raise ValueError('无法解析 GKTools 链接。') from error
-    if (url.scheme != 'https' or url.netloc.lower() != 'gktools.unoeins.org'
-            or not re.fullmatch(r'/(?:[A-Za-z-]+/)?simulator/?', url.path)):
-        raise ValueError('请使用 gktools.unoeins.org 的模拟器链接。')
-    cards = params.get('cards', [])
-    customs = params.get('customizations', [''])
-    if len(cards) != 1 or len(customs) != 1:
-        raise ValueError('缺少卡组或链接包含重复的卡组、定制参数。')
-    halves = cards[0].split('_')
-    effects = customs[0].split('_') if customs[0] else [''] * len(halves)
-    if len(halves) not in (1, 2) or len(halves) != len(effects):
-        raise ValueError('主副卡组与定制的分组不一致。')
-    for side, (group, options) in enumerate(zip(halves, effects, strict=True)):
-        ids = group.split('-')
-        levels = options.split('-') if options else [''] * len(ids)
-        if len(ids) > 6 or len(ids) != len(levels):
-            raise ValueError('每面最多 6 格，卡片和定制必须逐格对应。')
-        for index, (value, payload) in enumerate(zip(ids, levels, strict=True), 1):
-            if value == '0' and not payload:
-                continue
-            if not re.fullmatch('[1-9][0-9]{0,8}', value):
-                raise ValueError(f'{"主副"[side]}面第 {index} 格卡号无效或空格带定制。')
-            yield int(value), payload
+        codes, cards, steps = _native_rules(root)
+        local, = (r for r in master.by_id('ProduceCard', key) if r['upgradeCount'] == 1)
+        choices = local['produceCardCustomizeIds']
+        if not 1 <= len(choices) <= 3 or choices != cards[key]['produceCardCustomizeIds']:
+            raise ValueError
+        positions = [codes[b] for b in choices]
+        if len(set(positions)) != len(positions):
+            raise ValueError
+        result = [0, 0, 0]
+        for literal, count in levels.items():
+            code = native_customization_id(key + ':1', int(literal), choices, codes)
+            index = positions.index(code)
+            if result[index]:
+                raise ValueError
+            branch = choices[index]
+            # A code on a different card can have a different wrapper. Verify
+            # the precise ordered levels of this card against the training master.
+            for level in range(1, count + 1):
+                actual, = (r for r in master.by_id('ProduceCardCustomize', branch) if r['customizeCount'] == level)
+                native = steps[branch, level]
+                if any(actual[k] != native[k] for k in ('producePoint', 'produceCardGrowEffectIds')):
+                    raise ValueError
+            result[index] = count
+        # The old standalone training catalog may use the native number while
+        # the shared URL uses an alias. Validate the translated combination too.
+        canonical = {str(code): count for code, count in zip(positions, result) if count}
+        if legal is not None and canonical not in legal:
+            raise ValueError
+        return tuple(result)
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError('本机无法确认该卡的定制分支。') from exc
 
 
-def _customize(reader, key, number, payload):
-    # IDs are arena option IDs, not branch positions. Reuse the existing
-    # branch mapping whose price levels were verified against the master.
+def _customize(reader, key, number, levels, *, active=None, gk_root=None):
+    source = active if active is not None else reader.catalog
+    legal = source.legal_customization_groups(number, expected_count=sum(levels.values()))
+    root = gk_root or Path(__file__).resolve().parents[2] / 'assets/arena-gka'
+    if levels not in legal:
+        if active is None and levels.keys() - set(map(str, source.available_customization_ids(number))):
+            return _native_levels(reader.tracker.db, key, levels, root, legal=legal)
+        raise ValueError('定制编号或等级不符合这张卡。')
     found = reader.mapping.get(key)
-    if not found or found[0] != number:
+    branches = tuple(found[1]) if found and found[0] == number else ()
+    if (not branches or reader.ambiguous.intersection(branches)
+            or tuple(map(str, source.available_customization_ids(number))) != branches):
+        return _native_levels(reader.tracker.db, key, levels, root)
+    if len(branches) > 3:
         raise ValueError('没有可核对的定制分支。')
-    branches = tuple(found[1])
-    levels = {}
-    for value in payload.split('e'):
-        match = re.fullmatch('([1-9][0-9]{0,8})x([1-3])', value)
-        if not match or match[1] not in branches or match[1] in reader.ambiguous or match[1] in levels:
-            raise ValueError('定制编号不匹配、重复或等级无效。')
-        levels[match[1]] = int(match[2])
-    legal = reader.catalog.legal_customization_groups(number, expected_count=sum(levels.values()))
-    if len(branches) > 3 or levels not in legal:
-        raise ValueError('定制等级超过本卡上限。')
     return tuple(levels.get(k, 0) for k in branches) + (0,) * (3 - len(branches))
 
 
-def _read(master, book, link):
+def training_cards(master, book, cells, *, active=None, gk_root=None):
     from .chinai77_formation import MemoryBranches
 
-    cells = list(_groups(link))
     if not cells:
         raise ValueError('链接中没有技能卡。')
     try:
@@ -81,11 +94,13 @@ def _read(master, book, link):
         raise ValueError('本地竞技场卡片或定制表不可用，未导入。') from exc
     codes = {name: pair for pair, name in book.cards.items()}
     result = []
-    for index, (number, payload) in enumerate(cells, 1):
+    for index, (_, _, number, payload) in enumerate(cells, 1):
         try:
             name = compact(reader.catalog.skill_card_title(number))
         except ValueError as exc:
             raise ValueError(f'第 {index} 张卡的编号 {number} 不在本机竞技场目录中。') from exc
+        if active is not None and compact(active.skill_card_title(number)) != name:
+            raise ValueError(f'「{name}」的试算和练卡目录不一致，请更新本机资料。')
         if name not in codes:
             raise ValueError(f'「{name}」不在本机培育卡目录中。')
         key, grade = codes[name]
@@ -93,18 +108,19 @@ def _read(master, book, link):
             raise ValueError(f'「{name}」的编号或强化状态不一致。')
         if payload:
             try:
-                custom = _customize(reader, key, number, payload)
+                custom = _customize(reader, key, number, payload, active=active, gk_root=gk_root)
             except ValueError as exc:
                 raise ValueError(f'「{name}」{exc}') from exc
             name += '[' + ','.join(map(str, custom)) + ']'
         result.append(name)
-    return '；'.join(result)
+    return result
 
 
 def import_deck(master, link, fields, primary):
     """Plan an import without copying simulator stats, items, actors or runtime options."""
     book = MemoryCatalog.load(master)
-    text = _read(master, book, link)
+    _, params = simulator_query(link)
+    text = '；'.join(training_cards(master, book, list(card_cells(params))))
     slots = read_slots(text, master, book, 'exact')
     requested = sides(fields)
     owners = [s.owner for s in slots if s.owner]

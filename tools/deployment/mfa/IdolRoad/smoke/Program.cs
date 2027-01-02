@@ -44,7 +44,9 @@ internal static partial class Program
             var path = Path.Combine(args[0], "libs", name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
-        if (args.Length == 3 && args[1] == "--memory") RunMemory(args[0], args[2]);
+        if (args.Length == 3 && args[1] == "--arena") RunArena(args[0], args[2]);
+        else if (args.Length == 3 && args[1] == "--planner") RunPlanner(args[0], args[2]);
+        else if (args.Length == 3 && args[1] == "--memory") RunMemory(args[0], args[2]);
         else if (args.Length == 3 && args[1] == "--strategy") RunStrategy(args[0], args[2]);
         else Run(args[0]);
     }

@@ -25,7 +25,7 @@ LEGACY_CACHE_SCHEMA_VERSION = 1
 SUPPORTED_CACHE_SCHEMA_VERSIONS = frozenset(
     {LEGACY_CACHE_SCHEMA_VERSION, CACHE_SCHEMA_VERSION}
 )
-SUMMARY_RENDER_VERSION = 4
+SUMMARY_RENDER_VERSION = 5
 # Keep legacy RIS revisions unchanged. GK's program, native tables and layout of
 # random streams must all agree to reuse score samples for the same snapshot.
 _SCORE_REVISION = re.compile(r"(?:[0-9a-f]{40}|gka-v[1-9]\d*:\d+\.\d+\.\d+:[0-9a-f]{40}:[0-9a-f]{64})")
@@ -35,8 +35,13 @@ def valid_score_revision(value: object) -> bool:
     return isinstance(value, str) and _SCORE_REVISION.fullmatch(value) is not None
 
 
+def score_engine(revision: str) -> str:
+    """Identify the actual calculator, independent of the requested engine or season source."""
+    return "gka" if revision.startswith("gka-") else "ris"
+
+
 def score_source_label(revision: str) -> str:
-    if revision.startswith("gka-"):
+    if score_engine(revision) == "gka":
         _, version, engine, master = revision.split(":")
         return f"GKArenaTool {version} / {engine[:12]} / {master[:12]}"
     return f"RIS {revision[:12]}"
@@ -199,19 +204,17 @@ def _format_local_time(value: str) -> str | None:
 
 def _invalid_summary(reason: str) -> str:
     return (
-        "### 已保存的己方数据\n\n"
+        "### 己方存档\n\n"
         "**状态：缓存不可用**\n\n"
-        f"原因：{reason}。请选择正确期数并重新运行“重算竞技场己方总分”。\n\n"
-        "> 本页由本地缓存自动生成；不会展示原始模拟样本、截图或内部路径。\n"
+        f"{reason}。请运行“重算竞技场己方总分”。\n"
     )
 
 
 def _unloaded_summary(reason: str) -> str:
     return (
-        "### 已保存的己方数据\n\n"
+        "### 己方存档\n\n"
         "**状态：摘要未加载**\n\n"
-        f"原因：{reason}。权威 JSON 缓存未被删除，实际复用仍由任务运行时校验。\n\n"
-        "> 如需查看本页，请用常规模拟次数重新运行“重算竞技场己方总分”。\n"
+        f"{reason}。原存档已保留。\n"
     )
 
 
@@ -227,15 +230,13 @@ def _grade_summary_line(state: OwnGradeState) -> str:
 
 def _missing_summary() -> str:
     lines = [
-        "### 已保存的己方数据",
+        "### 己方存档",
         "",
         "**状态：尚未生成**",
         "",
         _grade_summary_line(OwnGradeState(None, None, None, "unrecognized")),
         "",
-        "请先选择正确的竞技场期数，再运行“重算竞技场己方总分”。",
-        "",
-        "> 重算完成后，切换到其他任务再返回本页即可刷新摘要。",
+        "首次按胜率挑战时自动读取。也可先运行“重算竞技场己方总分”。",
         "",
     ]
     return "\n".join(lines)
@@ -398,9 +399,9 @@ def _render_summary(record: Mapping[str, Any], *, cache_mtime: float | None = No
 
     duplicate_summary = f"{total_duplicates} 张" if duplicates_fully_recorded else "未知（缓存未记录）"
     lines = [
-        "### 已保存的己方数据",
+        "### 己方存档",
         "",
-        f"**第 {season} 期 · 已保存 {total_members} 名成员**",
+        f"**第 {season} 期 · {'GKArenaTool' if score_engine(upstream_commit) == 'gka' else 'RIS'} · {total_members} 名成员**",
         "",
         _grade_summary_line(grade_state),
         time_line,
@@ -414,10 +415,7 @@ def _render_summary(record: Mapping[str, Any], *, cache_mtime: float | None = No
         )
     lines.extend([
         "",
-        "> 分数为已保存编成的模拟原始分，未计入对战第一名加成，不代表实际赛果。",
-        "",
-        "换期、调整编成或支援后，请运行“重算竞技场己方总分”，或临时开启“自动重算己方数据”。"
-        "日常默认复用；是否适用于本次设置，会在任务开始时校验。",
+        "> 均分不含第一名加成。",
         "",
         "#### 成员平均分",
         "",
@@ -433,9 +431,9 @@ def _render_summary(record: Mapping[str, Any], *, cache_mtime: float | None = No
         lines.append(f"| 舞台 {stage_number} | {' | '.join(scores)} |")
     lines.extend([
         "",
-        "#### 数据详情（排查时参考）",
+        "#### 存档详情",
         "",
-        "**状态：已生成**（期数、模拟器版本、随机种子与请求样本数仍需运行时匹配）",
+        "**状态：已生成**",
         f"- 竞技场期数：第 {season} 期",
         f"- 舞台 ID：{' / '.join(str(item) for item in stage_ids)}",
         f"- 模拟样本：{simulations:,} 次；随机种子（seed）：{seed}",
@@ -482,16 +480,7 @@ def _render_summary(record: Mapping[str, Any], *, cache_mtime: float | None = No
                 f"| {stage_number}/{slot} | {' / '.join(str(item) for item in params)} | {p_item_text} | "
                 f"{card_count} | {customization_count} | {duplicate_text} | {_format_score(mean)} |"
             )
-    lines.extend(
-        [
-            "",
-            "> 本页由权威 JSON 缓存自动派生，不展示原始模拟样本、截图或内部路径。"
-            "每日挑战默认不会自动重读己方；无缓存或期数、编成等变化后，可在胜率模式中"
-            "临时启用“自动重算己方数据”，也可运行独立重算任务。"
-            "重算后切换到其他任务再返回本页即可刷新。",
-            "",
-        ]
-    )
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -519,6 +508,11 @@ def _restore_score_variant(
     if not isinstance(variant, Mapping) or set(variant) != set(_SCORE_VARIANT_FIELDS):
         raise OwnScoreCacheError("own-score cache version entry is invalid; use manual recalculation")
     restored = {**record, **variant}
+    # Keep the legacy variant shape readable by older clients. A historical
+    # result has its own revision and must never inherit the active label.
+    revision = restored.get("upstream_commit")
+    if valid_score_revision(revision):
+        restored["engine"] = score_engine(revision)
     restored.pop("score_variants", None)
     try:
         _render_summary(restored)
@@ -572,7 +566,12 @@ class OwnScoreCacheStore:
             _cache_schema_version(value)
         except _CacheSummaryError as error:
             raise OwnScoreCacheError("own-score cache schema changed; use manual recalculation") from error
-        return dict(value)
+        record = dict(value)
+        revision = record.get("upstream_commit")
+        if valid_score_revision(revision):
+            # The version key is authoritative even for caches predating the label.
+            record["engine"] = score_engine(revision)
+        return record
 
     def get_grade_state(self) -> OwnGradeState:
         """Return recognized, overridden, and effective Grade without changing the cache."""
@@ -756,13 +755,14 @@ class OwnScoreCacheStore:
                     "raw_team_distribution": stage["own_raw_team_distribution"],
                 }
             )
-            rules = None if batch.upstream_commit.startswith("gka-") else self._supplement_rules.get(stage["stage_id"])
+            rules = None if score_engine(batch.upstream_commit) == "gka" else self._supplement_rules.get(stage["stage_id"])
             if rules is not None:
                 stages[-1]["unoeins_rules"] = rules
         record = {
             "schema_version": CACHE_SCHEMA_VERSION,
             "grade_override": grade_override,
             "upstream_commit": batch.upstream_commit,
+            "engine": score_engine(batch.upstream_commit),
             "season": snapshot["season"],
             "stageIds": snapshot["stageIds"],
             "simulations": simulations,
@@ -909,7 +909,7 @@ class OwnScoreCacheStore:
             for index, stage in enumerate(stages):
                 if not isinstance(stage, Mapping):
                     raise TypeError
-                rules = None if expected_upstream_commit.startswith("gka-") else self._supplement_rules.get(stage_ids[index])
+                rules = None if score_engine(expected_upstream_commit) == "gka" else self._supplement_rules.get(stage_ids[index])
                 if stage.get("unoeins_rules") != rules:
                     raise OwnScoreResimulationRequired("contest rules changed; resimulate the cached lineup")
                 scores = stage["member_scores"]

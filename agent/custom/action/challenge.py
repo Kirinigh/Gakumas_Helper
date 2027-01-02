@@ -1388,7 +1388,7 @@ class ChallengeAuto(CustomAction):
                     return _stop_with_error(
                         context,
                         "己方分数缓存不可复用；可在胜率选敌设置中临时启用"
-                        "“自动重算己方数据”，或手动运行“重算竞技场己方总分”",
+                        "“每次任务重读己方”，或手动运行“重算竞技场己方总分”",
                         error,
                     )
                 if own_cache_evaluation is not None:
@@ -1435,7 +1435,7 @@ class ChallengeAuto(CustomAction):
                     return _stop_with_error(
                         context,
                         "所选期数的己方缓存不可复用；可在胜率选敌设置中启用"
-                        "“自动重算己方数据”，或先手动运行“重算竞技场己方总分”"
+                        "“每次任务重读己方”，或先手动运行“重算竞技场己方总分”"
                     )
                 own_snapshot, own_score_cache = cached
                 effective_grade, grade_state = resolve_cached_arena_grade(

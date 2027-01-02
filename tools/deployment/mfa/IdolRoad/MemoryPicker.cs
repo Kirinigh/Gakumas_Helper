@@ -38,13 +38,14 @@ internal sealed partial class MemoryPicker : SukiWindow
     private readonly Button _top, _more;
     private string _group;
     private int _tier, _plan, _tag, _numericCount;
-    private bool _resetting, _saving;
+    private bool _resetting, _saving, _fromPlanner;
     private bool IsCard => _group is "inherited" or "stage" or "arena_stage" or "transition";
     private bool IsItem => _group is "pitems" or "support_items";
     private bool Single => Fields["mode"] == "all" && _group is "inherited" or "hif";
     internal Dictionary<string, string> Fields { get; }
 
-    internal MemoryPicker(MemoryLibrary library, Dictionary<string, string> fields, string role, string group, string primary = "")
+    internal MemoryPicker(MemoryLibrary library, Dictionary<string, string> fields, string role, string group, string primary = "",
+        string? transferAction = null, string? transferNote = null)
     {
         _library = library;
         Fields = new(fields);
@@ -98,8 +99,16 @@ internal sealed partial class MemoryPicker : SukiWindow
         cancel.Name = "MemoryCancel";
         var save = RoadView.Button(corrected.Count == 0 ? L("保存目标", "儲存目標") : L("确认修正并保存", "確認修正並儲存"), Save, true);
         save.Name = "MemoryApply";
+        _fromPlanner = transferAction != null;
+        if (_fromPlanner)
+        {
+            save.Content = transferAction;
+            Avalonia.Automation.AutomationProperties.SetName(save, transferAction);
+        }
         var body = Columns(_arena ? "*,410" : "*,304", left, right);
         var content = _arena ? RoadView.Rows("Auto,*", _setup, body) : body;
+        if (!string.IsNullOrWhiteSpace(transferNote))
+            content = RoadView.Rows("Auto,*", Text(transferNote, 13), content);
         if (corrected.Count > 0)
         {
             var groups = string.Join("、", corrected);
@@ -554,6 +563,11 @@ internal sealed partial class MemoryPicker : SukiWindow
     private async void Save()
     {
         if (_saving) return;
+        if (_fromPlanner && !Active)
+        {
+            _status.Text = L("请选择练卡方式，或取消返回试算。", "請選擇練卡方式，或取消返回試算。");
+            return;
+        }
         _saving = true;
         _layout.IsEnabled = false;
         _status.Text = L("正在核对目标…", "正在核對目標…");
