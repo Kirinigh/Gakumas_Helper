@@ -9,7 +9,7 @@ _STAGES = {
 def notify(profile, stage, text):
     """Keep the worker independent of the Maa context and the campaign report."""
     try:
-        from utils import logger
+        from agent.utils import logger
 
         if profile == "tower":
             title = f"偶像之路第 {stage} 层" if str(stage).isdecimal() else "偶像之路"

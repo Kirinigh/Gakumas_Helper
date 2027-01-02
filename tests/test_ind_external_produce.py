@@ -12,8 +12,8 @@ import test_ind_hifrewards
 from agent.production.brain import plugin_gate
 from agent.production.contracts import Action, Source, Decision, GameState
 from agent.production.contracts import ActionKind as K
+from agent.route.cultivation_run import _Trace, _route_deciders
 from agent.production.brain.state import CAMPUS_HIRO
-from agent.route.hiro_cultivation import _Trace, _route_deciders
 from agent.production.brain.deciders import ProduceDeciders
 from agent.production.brain.external_produce import ProducePolicy
 
@@ -373,7 +373,7 @@ def test_route_reuses_segment_across_paid_title_return(monkeypatch, mode, produc
 
     from test_live_core_routes import Device
 
-    from agent.route import hiro_cultivation as route
+    from agent.route import cultivation_run as route
     from agent.production.loop import date_change
     from agent.production.runtime import loop, finish
 
@@ -402,16 +402,16 @@ def test_route_reuses_segment_across_paid_title_return(monkeypatch, mode, produc
         calls.append('resume')
         return 'already'
 
-    monkeypatch.setattr(route, 'hiro_maa_route', lambda *a, **k: nullcontext(runtime))
+    monkeypatch.setattr(route, 'maa_route', lambda *a, **k: nullcontext(runtime))
     monkeypatch.setattr(route, '_new_runtime', build)
     monkeypatch.setattr(route, '_run_cultivation_steps', steps)
     monkeypatch.setattr(route, 'recover_cultivation_title', lambda _: calls.append('title'))
-    monkeypatch.setattr(route, '_resume_hiro_hif', resume)
+    monkeypatch.setattr(route, '_resume_hif_save', resume)
     monkeypatch.setattr(finish, 'resume_produce', resume)
     monkeypatch.setattr(route, '_is_next_goal_talk', lambda _: False)
     monkeypatch.setattr(runtime.screen, 'shot', lambda: SimpleNamespace(img=None))
     policy = ProducePolicy(client, {'SELECT_CARD'})
-    route.run_hiro_cultivation(device, lambda *_: [], mode=mode, difficulty=difficulty,
+    route.run_cultivation_segment(device, lambda *_: [], mode=mode, difficulty=difficulty,
                                skin='i_card-skin-hski-3-018', enter=lambda _: calls.append('paid'),
                                play_exam=pytest.fail, opening_submitted=lambda: True, log=lambda _: None,
                                produce_policy=policy)

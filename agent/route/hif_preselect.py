@@ -6,7 +6,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from agent.production.runtime import opening as native_opening
-from agent.live_decision.hiro_runtime import hiro_module
 
 from .hif_portrait import preview_portrait
 
@@ -25,7 +24,9 @@ _SUPPORT_HINT = '已在支援卡第 2 步，还没核实偶像。请手动退回
 
 
 def _stop(message):
-    raise hiro_module('runtime.loop').ResumeBlocked('HIF 选人：' + message)
+    from agent.production.runtime import loop as runtime_loop
+
+    raise runtime_loop.ResumeBlocked('HIF 选人：' + message)
 
 
 def _emit(log, state, message, **fields):
@@ -129,7 +130,9 @@ def _entry(opening, frame):
 
 def preselect_entry(rt):
     """Inventory scans and automatic formation still require a verified home screen."""
-    return _entry(hiro_module('runtime.opening'), _shot(rt)) != 'home'
+    from agent.production.runtime import opening as runtime_opening
+
+    return _entry(runtime_opening, _shot(rt)) != 'home'
 
 
 @dataclass(frozen=True)
@@ -141,7 +144,9 @@ class _Target:
 
 
 def _target(skin):
-    identity = hiro_module('produce.idol_select')._identity(skin)
+    from agent.production.produce import idol_select as produce_idol_select
+
+    identity = produce_idol_select._identity(skin)
     if identity and all(identity[0]):
         names, siblings, characters = identity
         target = _Target(*names, frozenset(siblings), frozenset(characters))
@@ -153,8 +158,11 @@ def _target(skin):
 def _pair(frame, target):
     # Same upper-right selected-card panel as Hiro. Never combine text across
     # the overview, the carousel, different panels, or different frames.
-    title_key = hiro_module('produce.idol_scan')._title_key
-    fold = hiro_module('vision.textnorm').fold
+    from agent.production.vision import textnorm as vision_textnorm
+    from agent.production.produce import idol_scan as produce_idol_scan
+
+    title_key = produce_idol_scan._title_key
+    fold = vision_textnorm.fold
     title = idol = None
     for row in frame.texts:
         rect = row.rect
@@ -186,6 +194,8 @@ def _pair(frame, target):
 
 
 def _selection(opening, frame, target, direct):
+    from agent.production.vision import ui_templates as vision_ui_templates
+
     heading = _heading(frame)
     if heading == 'conflict' or direct and heading != 'qualify':
         return None, 'wrong_mode' if heading == 'conflict' else 'unverified_mode'
@@ -196,7 +206,7 @@ def _selection(opening, frame, target, direct):
     if button is None:
         return None, 'missing_next'
     if (opening.step1_next_disabled(frame.img)
-            or hiro_module('vision.ui_templates').primary_button_enabled(frame.img, button) is not True):
+            or vision_ui_templates.primary_button_enabled(frame.img, button) is not True):
         return None, 'disabled_next'
     return (tuple(button.rect.center), pair), 'matched'
 
@@ -228,7 +238,8 @@ def _portrait(frame, skin):
 
 def preview_frame(frame, skin, *, rental=None):
     """Inspect one Hiro frame. No selection is authorized by this result."""
-    opening = hiro_module('runtime.opening')
+    from agent.production.runtime import opening
+
     page = _page(opening, frame)
     if page == 'list':
         return _portrait(frame, skin)

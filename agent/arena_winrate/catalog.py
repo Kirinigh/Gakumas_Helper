@@ -12,10 +12,7 @@ from collections import Counter, defaultdict
 from dataclasses import replace, dataclass
 from collections.abc import Mapping, Sequence
 
-if __package__.startswith('agent.'):
-    from agent.utils.effect_text import normalize_score_effect_text
-else:
-    from utils.effect_text import normalize_score_effect_text
+from agent.utils.effect_text import normalize_score_effect_text
 
 from .card_cost import GenericCostReferenceError, majority_generic_cost_value
 from ._reader_evidence import _EffectRowText, _DetailIdentityProof

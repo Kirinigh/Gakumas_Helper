@@ -4,11 +4,11 @@ import time
 import base64
 from difflib import SequenceMatcher
 
-from utils import logger
 from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
 
+from agent.utils import logger
 from agent.live_decision.ocr_nodes import read_ocr_node
 
 

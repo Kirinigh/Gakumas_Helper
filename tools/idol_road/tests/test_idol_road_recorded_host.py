@@ -6,10 +6,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.live_decision import hiro_maa_exam as exam
 from tests.test_idol_road_retry import sample_dialog
+from agent.live_decision.live_core import maa_exam as exam
 from agent.live_decision.high_score import gkms_master_forms as forms
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.live_decision.idol_road_maa import IdolRoadMaaBattle, read_exam_card_catalog
 from agent.live_decision.idol_road_battle import _wire_card
 from agent.live_decision.idol_road_native import NativeTowerRules, TowerCardCatalog
@@ -19,11 +18,15 @@ from agent.live_decision.high_score.policy_factory import supports_native_policy
 
 
 def test_native_index_reads_hiro_rows_without_enabling_native_simulation(monkeypatch):
+    from agent.production import paths as rule_paths
+    rule_paths.prepare_rules()
+    from agent.production.bench_bridge import tower
+
     monkeypatch.setenv("GAKUMAS_EXAM_NATIVE", "0")
     forms._by_name.cache_clear()
     try:
         cards, drinks = forms._by_name(True)
-        table = hiro_module("bench_bridge.tower").master()
+        table = tower.master()
         expected_cards, expected_drinks = defaultdict(list), defaultdict(list)
         for row in table.rows("ProduceCard"):
             expected_cards[forms._card_title(row["name"]), row["planType"], row["upgradeCount"]].append(row)
@@ -78,11 +81,12 @@ def test_verified_job_preserves_the_maa_id():
 
 @pytest.fixture
 def sample(monkeypatch):
+    from agent.production.runtime import frame, guard
+
     image, rows = sample_dialog()
     dialog = dict(kind="retry_confirm", title="再挑戦確認", danger=True,
                   body="ステージを再挑戦しますか？進行中のデータは破棄されます")
-    monkeypatch.setattr(hiro_module("runtime.frame").Frame, "dialog", property(lambda _: dialog))
-    guard = hiro_module("runtime.guard")
+    monkeypatch.setattr(frame.Frame, "dialog", property(lambda _: dialog))
     word = Mock(return_value=None)
     monkeypatch.setattr(guard, "word_at", word)
     host = SimpleNamespace(

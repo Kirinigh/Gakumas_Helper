@@ -3,10 +3,7 @@
 import cv2
 import numpy as np
 
-if __package__.startswith('agent.'):
-    from agent.p_item_recognition.icons import highpass, _colour_grid
-else:
-    from p_item_recognition.icons import highpass, _colour_grid
+from agent.p_item_recognition.icons import highpass, _colour_grid
 
 
 class _MaskedPatterns:

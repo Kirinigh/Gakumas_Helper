@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import asdict
 from collections.abc import Callable, Sequence
 
-from arena_winrate import (
+from agent.arena_winrate import (
     TeamTarget,
     MemberSlotState,
     ArenaReaderError,
@@ -18,24 +18,23 @@ from arena_winrate import (
     stage_member_cap,
     infer_parameter_label_boxes,
 )
-from arena_winrate import grade as grade_rules
-from arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box
-from arena_winrate._reader_io import read_navigation_ocr
-from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
-from arena_winrate._reader_errors import ArenaSessionInvalid
-from arena_winrate._reader_visual import _box, _text, _support_bonus_dialog_headings
-from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, member_detail_ocr_visible
-from arena_winrate._reader_evidence import _DetailIdentityProof
-from arena_winrate._preparation_page import preparation_start
-from arena_winrate._member_read_session import (
+from agent.arena_winrate import grade as grade_rules
+from agent.arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box
+from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.arena_winrate._reader_io import read_navigation_ocr
+from agent.arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from agent.arena_winrate._reader_errors import ArenaSessionInvalid
+from agent.arena_winrate._reader_visual import _box, _text, _support_bonus_dialog_headings
+from agent.arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, member_detail_ocr_visible
+from agent.arena_winrate._reader_evidence import _DetailIdentityProof
+from agent.arena_winrate._preparation_page import preparation_start
+from agent.arena_winrate._member_read_session import (
     MemberDetailRecovery,
     record_member_diagnostic,
     member_detail_recovery_state,
     consume_member_detail_recovery,
 )
-from arena_winrate._reader_communication import _has_blocking_text, confirm_reader_page
-
-from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.arena_winrate._reader_communication import _has_blocking_text, confirm_reader_page
 
 _SUPPORT_FIRST_FRAME_SECONDS = 0.15
 

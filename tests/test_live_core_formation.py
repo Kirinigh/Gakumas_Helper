@@ -7,10 +7,9 @@ from contextlib import nullcontext
 import numpy as np
 import pytest
 
-from agent.route import hiro_product as product
-from agent.route import hiro_formation as formation
-from agent.route.hiro_opening import HiroOpening
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.route import campaign_entry as product
+from agent.route import cultivation_formation as formation
+from agent.route.cultivation_opening import CultivationOpening
 
 SKIN = 'i_card-skin-jsna-3-017'
 IDOL = 'i_card-jsna-3-017'
@@ -20,7 +19,8 @@ MEMORIES = ['act-2_009', 'men-2_012', 'men-2_014', 'men-3_003', 'men-3_005', 'me
 
 
 def text(label, x, y):
-    ocr = hiro_module('vision.ocr')
+    from agent.production.vision import ocr
+
     return ocr.Text(label, ocr.Box(x - 10, y - 5, x + 10, y + 5))
 
 
@@ -35,9 +35,15 @@ def drive(screen, step, *_args, **_kwargs):
 @pytest.fixture
 def entry(monkeypatch, tmp_path):
     from agent.utils import local_data
+    from agent.production.brain import formation_plan
+    from agent.production.vision import ocr, support_screens
+    from agent.production.vision import memory_icons as service_vision_memory_icons
+    from agent.production.produce import prep_steps, idol_select, formation_survey
+    from agent.production.produce import formation_menu as menu
+    from agent.production.runtime import opening, nia_sample
 
-    monkeypatch.setenv('HIRO_GUIDES_FETCH', '0')
-    monkeypatch.setenv('HIRO_GUIDES_DIR', str(tmp_path))
+    monkeypatch.setenv('GKH_GUIDES_FETCH', '0')
+    monkeypatch.setenv('GKH_GUIDES_DIR', str(tmp_path))
     monkeypatch.setattr(local_data, 'DEFAULT_RUNTIME_ROOT', tmp_path)
     monkeypatch.setattr(formation, '_inventory_root', lambda: tmp_path)
     monkeypatch.setattr(formation, 'formation_account', lambda _: ACCOUNT)
@@ -65,7 +71,7 @@ def entry(monkeypatch, tmp_path):
         formation._save_inventory(store, 'supports', dict(cards=inventory, rentals=rentals, complete=True))
         store.save_snapshot('memories', [], 'test', raw=dict(entries=memories, complete=True))
 
-    build = hiro_module('brain.formation_plan').build
+    build = formation_plan.build
 
     def plan(skin, **params):
         assert skin == SKIN
@@ -86,7 +92,9 @@ def entry(monkeypatch, tmp_path):
                     slots=[dict(support_card_id=cid, slot=i, attr=state.attrs.get(cid)) for i, cid in enumerate(ids)])
 
     def memory_icons(*_args, **_kwargs):
-        card_key = hiro_module('vision.memory_icons').card_key
+        from agent.production.vision import memory_icons as service_vision_memory_icons
+
+        card_key = service_vision_memory_icons.card_key
         return [dict(slot=i, known=bool(cid), empty=not cid, card=card_key(cid) if cid else None)
                 for i, cid in enumerate(state.memory or [None] * 4)]
 
@@ -125,7 +133,6 @@ def entry(monkeypatch, tmp_path):
         assert frame.img == 4
         state.boost = kwargs
 
-    menu = hiro_module('produce.formation_menu')
     menus = Obj(open=lambda: None, ensure_mode=lambda m: state.writes.append(m),
                 ensure_tab=state.writes.append, ensure_set=state.writes.append)
     monkeypatch.setattr(menu, 'Menu', lambda dev: menus)
@@ -133,16 +140,15 @@ def entry(monkeypatch, tmp_path):
     monkeypatch.setattr(menu, 'fix_support', write_support)
     monkeypatch.setattr(menu, 'fix_memory', write_memory)
     monkeypatch.setattr(menu, 'check_memory_totals', lambda *_: None)
-    monkeypatch.setattr(hiro_module('vision.support_screens'), 'read_support_formation', support_page)
-    monkeypatch.setattr(hiro_module('vision.memory_icons'), 'read_step3_icons', memory_icons)
-    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda _: [text(
+    monkeypatch.setattr(support_screens, 'read_support_formation', support_page)
+    monkeypatch.setattr(service_vision_memory_icons, 'read_step3_icons', memory_icons)
+    monkeypatch.setattr(ocr, 'screen_texts', lambda _: [text(
         f"{18 if options.get('reserved_slots', True) else 19}/20", 120, 270)])
-    monkeypatch.setattr(hiro_module('brain.formation_plan'), 'build', plan)
-    monkeypatch.setattr(hiro_module('produce.formation_survey'), 'survey', survey)
-    monkeypatch.setattr(hiro_module('produce.prep_steps'), 'select_set', select_set)
-    monkeypatch.setattr(hiro_module('produce.idol_select'), 'has_image', lambda _: True)
-    monkeypatch.setattr(hiro_module('runtime.nia_sample'), 'choose_difficulty', lambda *a, **kw: None)
-    opening = hiro_module('runtime.opening')
+    monkeypatch.setattr(formation_plan, 'build', plan)
+    monkeypatch.setattr(formation_survey, 'survey', survey)
+    monkeypatch.setattr(prep_steps, 'select_set', select_set)
+    monkeypatch.setattr(idol_select, 'has_image', lambda _: True)
+    monkeypatch.setattr(nia_sample, 'choose_difficulty', lambda *a, **kw: None)
     monkeypatch.setattr(opening.nav, 'goto_home', lambda _: None)
     monkeypatch.setattr(opening.nav, 'find', find)
     monkeypatch.setattr(opening, 'enter_produce', lambda *_a, **_kw: 'new')
@@ -155,11 +161,11 @@ def entry(monkeypatch, tmp_path):
     monkeypatch.setattr(opening, '_tap_next_once', advance)
     monkeypatch.setattr(opening, 'step4', step4)
     monkeypatch.setattr(opening, 'start', lambda runtime: state.started.append(frame.img))
-    monkeypatch.delenv('HIRO_FORMATION_AUTOFIX', raising=False)
-    monkeypatch.delenv('HIRO_FORMATION_PLAN', raising=False)
+    monkeypatch.delenv('GKH_FORMATION_AUTOFIX', raising=False)
+    monkeypatch.delenv('GKH_FORMATION_PLAN', raising=False)
 
     def run(segment='qualify'):
-        opening = HiroOpening(costs={segment: 20}, persist=lambda *_: None, refill=False)
+        opening = CultivationOpening(costs={segment: 20}, persist=lambda *_: None, refill=False)
         opening.enter(rt, segment, skin=SKIN, difficulty='master', formation=state.base,
             setup=lambda runtime: product.product_formation(runtime, segment, context, device, {}, state.report,
                                                             skin=SKIN, formation=state.base))
@@ -170,6 +176,8 @@ def entry(monkeypatch, tmp_path):
 @pytest.mark.parametrize('mode, produce, family', [
     ('qualify', 'produce-007', 'hif'), ('hajime', 'produce-003', 'hajime'), ('nia', 'produce-005', 'nia')])
 def test_selected_presets_reach_pinned_opening(entry, mode, produce, family):
+    from agent.production.brain import formation_plan as service_brain_formation_plan
+
     entry.options['reserved_slots'] = False
     entry.report['produce'] = produce
     entry.run(mode)
@@ -185,7 +193,7 @@ def test_selected_presets_reach_pinned_opening(entry, mode, produce, family):
     assert entry.memory == [row['to'] for row in entry.report['formation_changes']['memory']]
     assert 'memory_refresh' not in entry.report['formation_inventory']
     root = formation._inventory_root() / 'accounts' / ACCOUNT
-    slots = hiro_module('brain.formation_plan').recorded_slots
+    slots = service_brain_formation_plan.recorded_slots
     assert slots(root, family, 'memory') == [19] and slots(root, family, 'support') == [18]
     assert not slots(root, 'other', 'memory')
     assert entry.base == dict(support_set=4, memory_set=7, main_attr='Da', rental_attr='Da')
@@ -194,7 +202,9 @@ def test_selected_presets_reach_pinned_opening(entry, mode, produce, family):
 @pytest.mark.parametrize('mode, produce, family', [
     ('qualify', 'produce-007', 'hif'), ('hajime', 'produce-003', 'hajime'), ('nia', 'produce-005', 'nia')])
 def test_reserved_entry_does_not_search_for_blank_sets(entry, monkeypatch, mode, produce, family):
-    monkeypatch.setattr(hiro_module('produce.formation_survey'), 'survey', lambda *a, **kw: pytest.fail('Unexpected survey'))
+    from agent.production.produce import formation_survey
+
+    monkeypatch.setattr(formation_survey, 'survey', lambda *a, **kw: pytest.fail('Unexpected survey'))
     entry.report['produce'] = produce
     entry.run(mode)
     assert entry.writes == [family, 'support', 18, 'memory', 18]
@@ -212,15 +222,19 @@ def test_manual_half_and_manual_attribute_are_never_overwritten(entry, manual):
 
 
 def test_changed_preset_after_write_stops_before_entry(entry):
+    from agent.production.produce import formation_check
+
     entry.wrong_support_no = 11
-    with pytest.raises(hiro_module('produce.formation_check').FormationMismatch, match='11'):
+    with pytest.raises(formation_check.FormationMismatch, match='11'):
         entry.run()
     assert entry.started == [] and entry.selected == [(2, 18)]
 
 
 def test_failed_write_is_not_a_preset_receipt(entry):
+    from agent.production.produce import formation_menu
+
     entry.readback = False
-    with pytest.raises(hiro_module('produce.formation_menu').FormationWriteError, match='写完回读'):
+    with pytest.raises(formation_menu.FormationWriteError, match='写完回读'):
         entry.run()
     assert entry.started == entry.selected == []
     assert 'formation_changes' not in entry.report
@@ -236,25 +250,29 @@ def test_retry_obeys_current_manual_choice_and_does_not_rewrite(entry):
 
 
 def test_no_rental_returns_home_and_never_uses_another_card(entry, monkeypatch):
+    from agent.production.produce import rental as service_produce_rental
+    from agent.production.produce import formation_steps
+    from agent.production.runtime import loop, opening
+
     attempts = []
     entry.rental = False
-    monkeypatch.setattr(hiro_module('produce.rental'), 'last_failure', lambda: {'reason': 'refind_failed'})
-    monkeypatch.setattr(hiro_module('produce.formation_steps'), 'rental_pick',
+    monkeypatch.setattr(service_produce_rental, 'last_failure', lambda: {'reason': 'refind_failed'})
+    monkeypatch.setattr(formation_steps, 'rental_pick',
                         lambda plan, attr, main: attempts.append((attr, main)) or False)
-    monkeypatch.setattr(hiro_module('runtime.opening'), '_home_after_rental_failure', lambda _: attempts.append('home'))
-    with pytest.raises(hiro_module('runtime.loop').ResumeBlocked):
+    monkeypatch.setattr(opening, '_home_after_rental_failure', lambda _: attempts.append('home'))
+    with pytest.raises(loop.ResumeBlocked):
         entry.run()
     assert attempts == [('Vi', 'Vi'), 'home'] and not entry.started
 
 
 def test_prepare_only_uses_the_same_choice_and_never_spends_ap(entry, monkeypatch):
-    from agent.live_decision import hiro_maa_device
+    from agent.production.runtime import frame as frames
+    from agent.live_decision.live_core import device as maa_device
 
-    monkeypatch.setattr(hiro_maa_device, 'hiro_maa_route', lambda *a, **kw: nullcontext(entry.rt))
-    monkeypatch.setattr(product, 'HiroMaaDevice', lambda *a, **kw: entry.rt.device)
+    monkeypatch.setattr(maa_device, 'maa_route', lambda *a, **kw: nullcontext(entry.rt))
+    monkeypatch.setattr(product, 'MaaDevice', lambda *a, **kw: entry.rt.device)
     ui = Obj(context=entry.context, authorised=lambda: None, attempts=[], clock=lambda: 0., sleep=lambda _: None,
              capture=lambda: None, frame=Obj(image='confirm'))
-    frames = hiro_module('runtime.frame')
     master = product.load_native_tower()[1].master()
     cost = next(row['actionPointQuantity'] for row in master.rows('Produce') if row['id'] == 'produce-007')
     monkeypatch.setattr(frames, 'Frame', lambda *_: Obj(texts=[text(f'80→{80 - cost}', 400, 1100)]))
@@ -266,15 +284,17 @@ def test_prepare_only_uses_the_same_choice_and_never_spends_ap(entry, monkeypatc
 
 
 def test_no_art_uses_authorized_maa_and_stops_on_missing_receipt(entry, monkeypatch):
+    from agent.production.produce import idol_select
+    from agent.production.runtime import loop, opening
+
     selected = []
-    monkeypatch.setattr(hiro_module('produce.idol_select'), 'has_image', lambda _: False)
-    opening = hiro_module('runtime.opening')
+    monkeypatch.setattr(idol_select, 'has_image', lambda _: False)
     previous = opening.step1
     entry.rt.screen.frame.img = 1
     entry.rt.device.authorise = lambda: selected.append('authorized')
     entry.context.run_task = lambda name, **kw: selected.append(name) or Obj(status=Obj(succeeded=False))
     entry.options.update(auto=False)
-    with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='Maa'):
+    with pytest.raises(loop.ResumeBlocked, match='Maa'):
         entry.run('nia')
     assert opening.step1 is previous
     assert selected == ['authorized', 'ProduceChooseIdolFlag'] and not entry.started
@@ -291,7 +311,8 @@ def test_finals_require_both_idol_and_card_from_the_pinned_master(title):
 
 
 def test_finals_use_full_cells_in_the_short_list_without_changing_the_shared_picker():
-    picker = hiro_module('produce.memory_picker')
+    from agent.production.produce import memory_picker as picker
+
     original = picker.GRID_Y
     image = np.full((1280, 720, 3), 255, np.uint8)
     for top in (410, 552, 690):
@@ -303,9 +324,10 @@ def test_finals_use_full_cells_in_the_short_list_without_changing_the_shared_pic
 
 @pytest.mark.parametrize('failure', ['none', 'columns', 'duplicate_columns', 'idol', 'receipt', 'clipped', 'duplicate'])
 def test_confirmation_binds_the_qualifier_memory_and_once_only_charge(monkeypatch, failure):
+    from agent.production.runtime import loop, opening
+
     master = product.load_native_tower()[1].master()
-    opening = hiro_module('runtime.opening')
-    blocked = hiro_module('runtime.loop').ResumeBlocked
+    blocked = loop.ResumeBlocked
     expected = ('2222', '837', '1591')
     name = '雨夜燕' if failure == 'idol' else '十王星南'
     wrong = failure in ('columns', 'duplicate_columns')
@@ -347,7 +369,7 @@ def test_confirmation_binds_the_qualifier_memory_and_once_only_charge(monkeypatc
                         button if frame is confirm and key == opening.FINALS_START_BUTTON else None)
     monkeypatch.setattr(opening, 'check_main_memory', lambda rt, memory: checked.append(memory))
     monkeypatch.setattr(opening, '_confirm_assist_start', lambda _: None)
-    start = HiroOpening(costs={'main': 20}, refill=False,
+    start = CultivationOpening(costs={'main': 20}, refill=False,
                         persist=lambda records: persisted.append(records['main']['sdk_success']))
 
     def run():
@@ -384,7 +406,7 @@ def test_confirmation_binds_the_qualifier_memory_and_once_only_charge(monkeypatc
     ([('2222', 401, 474)], (2222, 2222, 1591)),
 ])
 def test_ordinary_memory_repeated_values_stay_in_their_original_columns(extra, expected):
-    from agent.route.hiro_opening import _memory_columns
+    from agent.route.cultivation_opening import _memory_columns
 
     rows = [text('2222', 400, 492), text('2222', 525, 492), text('1591', 640, 492)]
     frame = Obj(img=None, texts=rows + [text(*args) for args in extra])
@@ -393,9 +415,11 @@ def test_ordinary_memory_repeated_values_stay_in_their_original_columns(extra, e
 
 @pytest.mark.parametrize('outcome', ['selected', 'duplicate_ok', 'different', 'already_closed', 'ambiguous_ok', 'chain_ok'])
 def test_finals_picker_only_confirms_a_matching_live_header(monkeypatch, outcome):
+    from agent.production.vision import ocr
+    from agent.production.produce import memory_select as memory
+    from agent.production.runtime import loop, opening
+
     master = product.load_native_tower()[1].master()
-    opening = hiro_module('runtime.opening')
-    memory = hiro_module('produce.memory_select')
     button = text('OK', 351, 1078)
     selected = [text('[ガラクタロード]', 400, 24), text('十王星南', 422, 64)]
     other = [text('[ガラクタロード]', 400, 24), text('雨夜燕', 422, 64)]
@@ -420,27 +444,30 @@ def test_finals_picker_only_confirms_a_matching_live_header(monkeypatch, outcome
         callbacks['click'](*memory.MEMORY_OK_BTN)
         return True
 
-    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', read)
+    monkeypatch.setattr(ocr, 'screen_texts', read)
     monkeypatch.setattr(memory, 'select_memory', miss_or_select)
     if outcome in ('selected', 'duplicate_ok', 'ambiguous_ok', 'chain_ok'):
         product.select_finals_memory(rt, master, IDOL)
         assert actions == [memory.MEMORY_OK_BTN]
     else:
-        with pytest.raises(hiro_module('runtime.loop').ResumeBlocked):
+        with pytest.raises(loop.ResumeBlocked):
             product.select_finals_memory(rt, master, IDOL)
         assert not actions
 
 
 def test_finals_memory_missing_grid_uses_original_slots_scroll_and_ok(monkeypatch):
+    from agent.production.vision import ocr
+    from agent.production.produce import memory_select as memory
+    from agent.production.runtime import opening
+
     master = product.load_native_tower()[1].master()
-    memory = hiro_module('produce.memory_select')
     actions = []
     original = Obj(texts=[text('[ガラクタロード]', 447, 120), text('雨夜燕', 448, 182)])
     frame = Obj(img=np.zeros((1280, 720, 3), np.uint8), texts=[])
     rt = Obj(screen=Obj(frame=original, shot=lambda: frame), sleep=lambda _: None,
              device=Obj(tap=lambda *p: actions.append(p), swipe=lambda *p, duration: actions.append((*p, duration))))
-    monkeypatch.setattr(hiro_module('runtime.opening'), 'on_start_confirm', lambda _: False)
-    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts',
+    monkeypatch.setattr(opening, 'on_start_confirm', lambda _: False)
+    monkeypatch.setattr(ocr, 'screen_texts',
                         lambda *_: [text('[ガラクタロード]', 397, 24), text('十王星南', 418, 64)])
 
     def select(expected, **callbacks):

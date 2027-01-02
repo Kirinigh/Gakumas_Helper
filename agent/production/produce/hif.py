@@ -5,12 +5,13 @@
 考试由路由交给 Live Core。这里只接收会话的实际结算。
 """
 
-import os
 import re
 import time
 from dataclasses import replace
 
 import numpy as np
+
+from agent.production import preferences
 
 from . import ops
 from .ops import button_text
@@ -92,7 +93,7 @@ def _card_summary(card):
 
 
 def drink_full_auto():
-    return os.getenv('HIRO_DRINK_FULL_AUTO', '1').strip() != '0'
+    return preferences.get('GKH_DRINK_FULL_AUTO', '1').strip() != '0'
 
 
 def _drink_skip_done(boxes):
@@ -144,9 +145,6 @@ def _chosen_button(action, buttons):
 class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, EventPages, ShopPages):
     """只消费路线注入的会话、记录器和已绑定的 Maa 输入端。"""
 
-    session = recorder = main_attr = None
-    exams_done = lessons_done = 0
-    retries_used = {}
     UNAVAILABLE_OPTIONS = ()
     ACTION_WAIT_RETRIES = 3
     NO_ACTION_PAGE_MAX_S = 60.
@@ -156,10 +154,13 @@ class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, Ev
     _no_action_since = _no_action_last = None
     _match_button = staticmethod(_chosen_button)
 
-    def __init__(self, *, scenario, idol):
+    def __init__(self, *, scenario, idol, session, recorder, main_attr=None, produce_id=None):
         from ..brain.state import profile_for
 
-        self.s, self.rec = self.session, self.recorder
+        self.s, self.rec = session, recorder
+        self.main_attr, self.produce_id = main_attr, produce_id
+        self.retries_used, self.op_failed = session.retries_used, session.op_failed
+        self.exclude_failures, self.last_dialog_pick = 0, None
         self.scenario, self.profile = scenario, profile_for(idol)
         self.deciders = self._make_deciders(self.profile, main_attr=self.main_attr, unavailable_options=self.UNAVAILABLE_OPTIONS,
                                             change_controlled=True)
@@ -381,8 +382,8 @@ class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, Ev
         fixed = self.s.state.exam_session.label
         if fixed and fixed != label and re.fullmatch(r'qualify-[1-3]', fixed):
             if label.startswith('lesson-'):
-                self.lesson_count = type(self).lessons_done = self.lesson_count - 1
-            self.exam_count = type(self).exams_done = int(fixed[-1])
+                self.lesson_count = self.lesson_count - 1
+            self.exam_count = int(fixed[-1])
             return fixed
         return label
 
@@ -401,14 +402,14 @@ class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, Ev
 
     def _record_round_result(self, img, label, seen):
         if label in ('r1', 'r2'):
-            from agent.route.hiro_hif_exam import record_hif_result
+            from agent.route.hif_exam import record_hif_result
 
             record_hif_result(self, img, label, seen, self._ranking(img))
 
     def _finals_retry(self, img, label, *, page=None):
         if label not in ('r1', 'r2'):
             return False
-        from agent.route.hiro_hif_exam import retry_ranked_result
+        from agent.route.hif_exam import retry_ranked_result
 
         return retry_ranked_result(self, img, label, self._ranking(img) if page is None else page)
 
@@ -469,3 +470,5 @@ class HifCore(ProduceHistory, RetryPages, DeckPages, RewardPages, DrinkPages, Ev
                 self.s.note(f'{label} 未过线，游戏提示重挑战 / 结束培育')
             ops.wait_change(before, roi=button.rect.xywh, timeout=EXAM_END_SETTLE, use_signature=False)
             ops.wait_stable(timeout=EXAM_END_SETTLE)
+            if ending:
+                return  # A fading confirmation is no longer a new choice.

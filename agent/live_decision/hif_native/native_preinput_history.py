@@ -36,8 +36,8 @@ def sync_published_settlement_metadata(events, complete, published):
 
 def bind_settlement_history(bundle, settlement, history, *, run, game_pid):
     """Attach one observed post-action history without relabeling its ledger."""
-    from live_decision.history import restore_verified_history
-    from live_decision.high_score.maintenance import capture_preinput_continuity
+    from agent.live_decision.history import restore_verified_history
+    from agent.live_decision.high_score.maintenance import capture_preinput_continuity
 
     from .native_settlement_resume import exact_state
 
@@ -80,8 +80,8 @@ def verify_preinput_history(row, bundle, baseline):
     Old frames prove the recorded transaction only. This never makes an
     archived history or its core frames into fresh input credentials.
     """
-    from live_decision.high_score.opening import verify_hif_committed_observation
-    from live_decision.high_score.maintenance import (
+    from agent.live_decision.high_score.opening import verify_hif_committed_observation
+    from agent.live_decision.high_score.maintenance import (
         bind_preinput_history,
         capture_preinput_continuity,
         preinput_maintained_components,

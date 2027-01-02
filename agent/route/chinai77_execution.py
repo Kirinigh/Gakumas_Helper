@@ -29,14 +29,6 @@ def receipt_events(page, action, produce, observed, *, seq):
             seq=seq, kind=name, origin='action', basis='observe_only', ref={'decision_seq': seq},
             args={k: v for k, v in facts.items() if v is not None}))
 
-    if page == 'CONSULT' and kind == 'DiscardDrink' and args.get('scope') == 'consult':
-        # The executor has observed exactly one removal. There is no incoming
-        # item, exchange, debit or other acquisition to attribute to this step.
-        index, = args['discard']
-        events = [e for e in events if e.kind not in ('DRINK_DISCARD', 'DRINK_ACQUIRE', 'SHOP_BUY')]
-        add('DRINK_DISCARD', discard=[index], index=index, drink_id=args['drink_id'])
-        return events
-
     if page == 'SELECT_PITEM' and kind == 'ActivateEffect' and args.get('custom_item_id'):
         # Hiro's shortcut builds the bag for plan 2. The chooser matched the
         # actual bag/effect against the active plan before using its slot.
@@ -103,7 +95,7 @@ def record_actual(session, obs, decision, execution):
     action = decision.action
     if execution.action.kind is kinds.SHOP_END and action.kind is not kinds.SHOP_END:
         # Hiro can force a shop exit on its last iteration.
-        return replace(decision, action=execution.action, reason='Hiro 结束本次商店访问')
+        return replace(decision, action=execution.action, reason='培育策略已结束本次商店访问')
     if action.kind is kinds.INTERVAL_BUY and action.args.get('service') == 'change' and not execution.ok:
         from agent.production.produce import shop, card_ops
 
@@ -246,7 +238,7 @@ class ChinaiPages:
         controls = set()
         if self._rerolls_this_page < self.MAX_REROLLS_PER_PAGE:
             controls.add('reroll')
-        if type(self).exclude_failures < 2:
+        if self.exclude_failures < 2:
             controls.add('exclude')
         advisor.change_controls = controls
         try:
@@ -337,7 +329,7 @@ def _white_digits(image, box, background):
     return digits.read_int(patch, (0, 0, x2 - x1, y2 - y1), align=True)
 
 
-def _wappen_left(image, *, qualifier=False, observed_items=None):
+def _wappen_left(image, *, qualifier=False):
     """The day HUD uses smaller icons than the exam. The badge can move down a slot."""
     import cv2
 
@@ -347,7 +339,6 @@ def _wappen_left(image, *, qualifier=False, observed_items=None):
     library = items._library('pitem', size)
     centers = (283, 345, 406, 467, 528, 590)
     patches = [cv2.resize(image[y-30:y+30, 628:688], (size, size)) for y in centers]
-    result = None
     for y, ((score, asset), (second, _)) in zip(centers, library.match_many(patches), strict=True):
         if score < items.MIN_SCORE or score - second < items.MIN_MARGIN:
             continue
@@ -361,16 +352,8 @@ def _wappen_left(image, *, qualifier=False, observed_items=None):
                 # The pale stage wall can join the digits to the outside of
                 # the round counter. Stay inside the same badge for this read.
                 left = _white_digits(image, (672, y - 32, 693, y - 16), 40)
-            result = left if left is not None and 0 <= left <= 20 else None
-            if observed_items is None:
-                return result
-        elif observed_items is not None:
-            # The two crops must agree. An absent digit is never a zero.
-            left = _white_digits(image, (668, y - 34, 696, y - 14), 40)
-            if left is not None and left != digits.read_int(image, (671, y - 34, 693, y - 14), align=True):
-                left = None
-            observed_items.append((asset, left))
-    return result
+            return left if left is not None and 0 <= left <= 20 else None
+    return None
 
 
 def _guidance_points(image, fields):
@@ -453,7 +436,7 @@ def _dispatch_change_control(core, decision):
         result = card_exclude.exclude_card(
             index, candidates=[row.get('center') for row in rows], action=action,
             page=_CHANGE_PAGE, select_prompt=('チェンジで獲得する', '獲得するスキルカード'))
-        type(core).exclude_failures = 0 if result.ok else type(core).exclude_failures + 1
+        core.exclude_failures = 0 if result.ok else core.exclude_failures + 1
     else:
         # The regular reroll owns its cost/cancel check and success receipt.
         taps = []
@@ -470,8 +453,8 @@ def card_dialogs(advisor):
     """Limit the reward, exchange and shop readers to the current campaign."""
     from functools import partial
 
+    from agent.route.exam_deck import exam_deck_card_reader
     from agent.production.vision import deck, shop, extract, card_select, pitem_custom, pitem_select
-    from agent.route.hiro_exam_deck import exam_deck_card_reader
     from agent.production.vision.ui_templates import tpl
 
     reader = exam_deck_card_reader(deck.match_grid_card, advisor.tracker.idol['planType'])
@@ -526,12 +509,8 @@ def guidance(advisor):
     def read(image):
         state = _action_parameters(image, extract.read_action_select(image))
         advisor.wappen_left = None
-        counts = [] if getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True else None
-        if counts is not None:
-            advisor.item_icons = counts
         if state.complete and not state.exam_next and getattr(image, 'shape', ())[:2] == (1280, 720):
-            advisor.wappen_left = _wappen_left(image, qualifier=getattr(advisor, 'segment', None) == 'qualify',
-                                               observed_items=counts)
+            advisor.wappen_left = _wappen_left(image, qualifier=getattr(advisor, 'segment', None) == 'qualify')
         return state
 
     def grid(image, fields):
@@ -541,9 +520,46 @@ def guidance(advisor):
         yield
 
 
+class _ChangeGrid(Exception):
+    """Yield to the card grid while retaining the buyer and its existing receipt."""
+
+
+class _Exchange:
+    def __init__(self, runner, grid, *args, **kwargs):
+        self.purchase = runner(*args, **kwargs)
+        self.grid = grid
+
+    def __getattr__(self, name):
+        return getattr(self.purchase, name)
+
+    def until(self, check, timeout, *, tick=None, min_checks=1):
+        from agent.production.vision import deck
+        from agent.production.produce import shop
+
+        # The same lower-right button means different things on the
+        # exchange confirmation and on the deck. Do not skip a card grid.
+        opening = self.taps and self.taps[-1] == list(shop.EXCHANGE_TAP)
+        settling = self.taps and self.taps[-1] == list(shop.CONFIRM_TAP)
+        if not (opening or settling):
+            return self.purchase.until(check, timeout, tick=tick, min_checks=min_checks)
+
+        def inspect(img):
+            if self.grid.exists(img):
+                raise _ChangeGrid(self.purchase)
+            return check(img) and (settling or deck.confirm_kind(img, by_title=True) == 'exchange')
+
+        def on_confirmation(img):
+            # Hiro's purchase tick also taps the middle of a supposed
+            # acquisition animation. Here that point can be a card on
+            # the exchange grid. Keep the verified confirmation retry.
+            if shop.confirm_shown(img):
+                tick(img)
+
+        return self.purchase.until(inspect, timeout, tick=on_confirmation if tick else None, min_checks=min_checks)
+
+
 def change_interval(rt, execute, action, fields, *, runner=None):
     """Use the actual shelf transaction, then route its deck dialog to change_stage2."""
-    from agent.production.vision import deck
     from agent.production.produce import shop, card_ops, interval
     from agent.production.runtime.frame import Frame
     from agent.production.vision.ui_templates import tpl
@@ -553,38 +569,15 @@ def change_interval(rt, execute, action, fields, *, runner=None):
     card_ops.LAST_CHANGED = None
     purchase = runner or interval.Run
 
-    class ChangeGrid(Exception):
-        pass
-
-    class Exchange(purchase):
-        def until(self, check, timeout, *, tick=None, min_checks=1):
-            # The same lower-right button means different things on the
-            # exchange confirmation and on the deck. Do not skip a card grid.
-            opening = self.taps and self.taps[-1] == list(shop.EXCHANGE_TAP)
-            settling = self.taps and self.taps[-1] == list(shop.CONFIRM_TAP)
-            if not (opening or settling):
-                return super().until(check, timeout, tick=tick, min_checks=min_checks)
-
-            def inspect(img):
-                if grid.exists(img):
-                    raise ChangeGrid(self)
-                return check(img) and (settling or deck.confirm_kind(img, by_title=True) == 'exchange')
-
-            def on_confirmation(img):
-                # Hiro's purchase tick also taps the middle of a supposed
-                # acquisition animation. Here that point can be a card on
-                # the exchange grid. Keep the verified confirmation retry.
-                if shop.confirm_shown(img):
-                    tick(img)
-
-            return super().until(inspect, timeout, tick=on_confirmation if tick else None, min_checks=min_checks)
+    def exchange(*args, **kwargs):
+        return _Exchange(purchase, grid, *args, **kwargs)
 
     cell = next((c for c in fields['interval']['changes'] if c['index'] == args['index']), None)
     if not cell or not cell.get('center') or cell.get('card_id') != args['card_id'] or cell.get('price') != args['price']:
         return interval.Run(action, interval.PAGE, None, None, rt.clock, rt.sleep).result(False, '轮间换入格已变化')
     try:
-        result = execute(action, fields, runner=Exchange)
-    except ChangeGrid as dialog:
+        result = execute(action, fields, runner=exchange)
+    except _ChangeGrid as dialog:
         transaction, = dialog.args
     else:
         if result.ok or list(shop.CONFIRM_TAP) in result.taps:
@@ -604,7 +597,7 @@ def change_interval(rt, execute, action, fields, *, runner=None):
             return False
         return hit.name == interval.PAGE and shop.shelf_shown(img)
 
-    ok, _ = purchase.until(transaction, back, interval.SETTLE_TIMEOUT)
+    ok, _ = transaction.until(back, interval.SETTLE_TIMEOUT)
     return transaction.result(ok, None if ok else '轮间换出已确认，尚未返回货架', page_after=interval.PAGE if ok else None)
 
 
@@ -885,7 +878,7 @@ def customize_interval(rt, action, fields, *, opened=None):
             if (spent or args.get('continuing')) and _billed_customization(
                     fields, args, {**after, **pages.read_hud_resources(img)}):
                 return runner.result(True)
-        return runner.result(False, '轮间定制已经提交，尚未核实实际次数，交回 Hiro 重新观察',
+        return runner.result(False, '轮间定制已经提交，尚未核实实际次数，交回培育流程重新观察',
                              page_after=interval.PAGE if returned or after else None)
-    return runner.result(False, result.error if result else '轮间定制未执行，核对牌和分支后交回 Hiro',
+    return runner.result(False, result.error if result else '轮间定制未执行，核对牌和分支后交回培育流程',
                          page_after=interval.PAGE if returned else None)

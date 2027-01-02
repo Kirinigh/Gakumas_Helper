@@ -10,10 +10,10 @@ from types import SimpleNamespace
 from datetime import datetime, timezone
 
 import numpy as np
-from utils import logger as user_logger
 from maa.context import Context
 from maa.custom_action import CustomAction
 
+from agent.utils import logger as user_logger
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 

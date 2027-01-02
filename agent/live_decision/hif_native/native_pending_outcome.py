@@ -79,7 +79,7 @@ def prepare_unconsumed_retry(checkpoint, result, runtime, *, recovery=None):
     # Fast already owns the exact cached pending intent. A strong deferred
     # cache is restored above only after the complete unchanged observation.
     from .native_handoff_policy import phase
-    if phase(policy) != 'pending_intent' or policy._pending is None:
+    if phase(policy) != 'pending_intent':
         raise ValueError('unconsumed retry lost its completed original intention')
     forced = recovery is not None and recovery.record(no_effect=True)
     retry = dict(version=1, retry_index=index + 1, observation_source=result['id'], dispatch_source=source['id'])

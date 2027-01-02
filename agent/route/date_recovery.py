@@ -7,9 +7,9 @@ import time
 from copy import deepcopy
 from pathlib import Path
 
-from utils.runtime_paths import resolve_runtime_path
+from agent.utils.runtime_paths import resolve_runtime_path
 
-from .hif import active_hif_role, HifConfig
+from .hif import HifConfig, active_hif_role
 from .host import SAVED_CULTIVATION_NAVIGATION, HifRouteHost, HifRoutePage
 from .engine import Target, Outcome, Decision, Observation, TransitionGate, propose_unique, source_frames_match, validate_observation
 from .checkpoint import transition_checkpoint
@@ -39,7 +39,7 @@ def _inside_target(row, box):
 
 
 def read_saved_resume(image, rows, *, saved_day=7, nonbattle=False):
-    from live_decision.hif_profiles import notebook_hif_identity
+    from agent.live_decision.hif_profiles import notebook_hif_identity
 
     from .home import _unique_home_template
 
@@ -233,14 +233,14 @@ def read_date_page(image, rows, *, saved_day=7, context=None, nonbattle=False, r
 
 
 def verify_saved_scope(host, source, handoff_id):
-    from live_decision.hif_session import HifRoundContext
+    from agent.live_decision.hif_session import HifRoundContext
     if not isinstance(source, dict):
         raise ValueError('saved-cultivation business source is not a record')
     handoff = host.handoff or {}
     owner = host.ownership or {}
     live = handoff.get('live_context')
     if live is None:
-        from live_decision.hif_navigation_recovery import verify_unbound_opening_source
+        from agent.live_decision.hif_navigation_recovery import verify_unbound_opening_source
 
         if (owner.get('owner') != 'task275' or owner.get('phase') != 'battle'
                 or owner.get('game_pid') != host.game_pid or handoff.get('handoff_id') != handoff_id
@@ -404,7 +404,7 @@ class DateRecoveryProducer:
         return state
 
     def _page(self, image):
-        from live_decision.hif_recovery import read_recovery_page
+        from agent.live_decision.hif_recovery import read_recovery_page
 
         from .production import _current_rows
         self.rows = _current_rows(self.context, image)
@@ -445,9 +445,9 @@ class DateRecoveryProducer:
         """Recognize arrival only; Native still verifies its original pending."""
         from types import SimpleNamespace
 
-        from live_decision.hif_result import _read_hif_result
-        from live_decision.hif_session import HifRoundContext
-        from live_decision.hif_profiles import supported_hif_identity
+        from agent.live_decision.hif_result import _read_hif_result
+        from agent.live_decision.hif_session import HifRoundContext
+        from agent.live_decision.hif_profiles import supported_hif_identity
 
         from .checkpoint import restore_transition
         from .input_receipt import original_input_report
@@ -663,7 +663,7 @@ def verify_completed_date_return(shared_record, source_report):
     import csv
     from types import SimpleNamespace
 
-    from live_decision.catalog import SkillCardFeatureCatalog
+    from agent.live_decision.catalog import SkillCardFeatureCatalog
 
     from .ledger import restore_ledger
     from .ownership import validate_ownership
@@ -707,9 +707,9 @@ def bind_date_recovery_runtime(context, *, path, run_id, handoff_id, game_pid, c
     """
     import csv
 
-    from utils.maa_input import verify_maa_input_endpoints
-    from live_decision.catalog import SkillCardFeatureCatalog
-    from live_decision.hif_capture_adapter import adapt_hif_context
+    from agent.utils.maa_input import verify_maa_input_endpoints
+    from agent.live_decision.catalog import SkillCardFeatureCatalog
+    from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
     from .host import windows_route_clock
     if not Path(path).is_file():

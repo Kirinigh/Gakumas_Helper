@@ -11,7 +11,7 @@ import numpy as np
 try:
     from agent.arena_winrate.customization_badge import measure_customization_badge
 except ModuleNotFoundError:
-    from arena_winrate.customization_badge import measure_customization_badge
+    from agent.arena_winrate.customization_badge import measure_customization_badge
 
 DETAIL_CARD_BOX = (38, 118, 142, 142)
 SCHEMA = 'hif-inventory-detail-badge-count-v1'

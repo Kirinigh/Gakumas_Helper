@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from agent.production import preferences
 from agent.production.loop.errors import ResumeBlocked
 
 NEW_LIVE_GAP_S = 30.
@@ -35,7 +36,7 @@ def bind(*, driver, photo_override=None):
 def mode(env=None):
     if env is None and (current := _current.get()) is not None:
         return current[0].preference
-    value = ((os.environ if env is None else env).get('HIRO_LIVE') or '').strip().lower()
+    value = ((os.environ if env is None else env).get('GKH_PRODUCE_LIVE') or '').strip().lower()
     return value if value in ('watch', 'pick', 'auto') else 'play'
 
 
@@ -123,7 +124,7 @@ def watch_wait(*, items, env=None, sleep=time.sleep, clock=time.monotonic):
     from agent.production.runtime.unread_story import notify
 
     try:
-        limit = max(15., float((os.environ if env is None else env).get('HIRO_LIVE_TIMEOUT_S') or 60))
+        limit = max(15., float(preferences.get('GKH_PRODUCE_LIVE_TIMEOUT_S', env=env) or 60))
     except ValueError:
         limit = 60.
     notify('等待手动开始演出', f'在游戏内点开始，看完后自动继续。{limit:.0f} 秒后仍未开始则停止任务。')

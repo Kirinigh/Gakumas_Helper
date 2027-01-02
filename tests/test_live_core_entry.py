@@ -8,19 +8,17 @@ from pathlib import Path
 from contextlib import nullcontext
 from unittest.mock import Mock
 
-import utils
 import pytest
-from route import bootstrap, qualifier
-from utils import local_data
 from produce_action_stub import load_produce_module
 
-from agent.route import bootstrap as product_bootstrap
-from agent.route import hiro_exam, ownership, hiro_product
+from agent import utils
+from agent.route import bootstrap, ownership, qualifier, exam_handoff, campaign_entry
+from agent.utils import local_data
 from agent.exam_tracker import _task_setting
-from agent.live_decision import hiro_maa_exam, idol_road_navigation
+from agent.live_decision import idol_road_navigation
 from agent.route.battle_policy import UINET21_PROFILE, cultivation_algorithm
 from agent.live_decision.exam_loop import ExamSettlement
-from agent.live_decision.live_core import tower
+from agent.live_decision.live_core import tower, maa_exam
 from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
 from agent.live_decision.live_core.ports import NativePort, ScreenPort
 from agent.live_decision.cultivation_maa_exam import CultivationEntry, CultivationMaaExam, read_cultivation_entry
@@ -69,16 +67,15 @@ def task(monkeypatch, tmp_path):
     ctx = Obj(get_node_data=nodes.get, tasker=Obj(controller=controller, stopping=False), run_action=pytest.fail,
               get_task_job=lambda: Obj(job_id=7, status=Obj(running=True)), override_pipeline=Mock(return_value=True))
     endpoint = dict(maa=dict(created_at_100ns=20), game=dict(pid=31, created_at_100ns=310, observed_client_size=(720, 1280)))
-    for boot in (bootstrap, product_bootstrap):
-        monkeypatch.setattr(boot, '_product_paths', lambda: (tmp_path / 'owner.json', tmp_path, tmp_path / 'MaaGakumasu.exe'))
-        monkeypatch.setattr(boot, '_endpoint', lambda *args, **kwargs: endpoint)
-        monkeypatch.setattr(boot, '_instance_endpoint', lambda value: value)
-        monkeypatch.setattr(boot, '_process_instance', lambda pid: endpoint['game'])
+    monkeypatch.setattr(bootstrap, '_product_paths', lambda: (tmp_path / 'owner.json', tmp_path, tmp_path / 'MaaGakumasu.exe'))
+    monkeypatch.setattr(bootstrap, '_endpoint', lambda *args, **kwargs: endpoint)
+    monkeypatch.setattr(bootstrap, '_instance_endpoint', lambda value: value)
+    monkeypatch.setattr(bootstrap, '_process_instance', lambda pid: endpoint['game'])
     monkeypatch.setattr(local_data, 'DEFAULT_RUNTIME_ROOT', tmp_path)
     monkeypatch.setattr(ownership, 'locked_hif_record', nullcontext)
     records = []
     monkeypatch.setattr(ownership, 'write_hif_record', lambda path, record, **kw: records.append(json.loads(json.dumps(record))))
-    monkeypatch.setattr(hiro_product, '_capture_sink', lambda log: None)
+    monkeypatch.setattr(campaign_entry, '_capture_sink', lambda log: None)
     monkeypatch.delenv('GKH_HIF_RESUME_CLI', raising=False)
     detail = Obj(entry='Produce', task_id=7, status=Obj(running=True))
     return Obj(ctx=ctx, nodes=nodes, hif=hif, produce=produce, detail=detail, records=records)
@@ -100,7 +97,7 @@ def test_localized_and_original_tasks_resolve_same_unique_cards():
                     continue
                 key = params['custom_recognition_param']
                 ctx = Obj(get_node_data=lambda _: dict(recognition=dict(param=params)))
-                skin, idol = hiro_product._selected_skin(ctx, master)
+                skin, idol = campaign_entry._selected_skin(ctx, master)
                 assert skin == 'i_card-skin-' + idol.removeprefix('i_card-')
                 cards[key['idol_name'], key['song_name']] = idol
     rows = [row for group in data('data/idols_cards.json').values() if isinstance(group, list) for row in group]
@@ -122,11 +119,11 @@ def test_localized_identity_rejects_unknown_or_ambiguous_titles(monkeypatch, tmp
     monkeypatch.setattr(cultivation_maa_exam, '_data', lambda name: path)
     for song in ('同名', '未知'):
         with pytest.raises(ValueError, match='cultivation_exam_launch_idol_unread'):
-            hiro_product._localized_idol('花海咲季', song, {})
+            campaign_entry._localized_idol('花海咲季', song, {})
 
 
 def test_existing_launch_uses_only_a_unique_visible_pair_in_the_same_frame():
-    _, tables = hiro_product.load_native_tower()
+    _, tables = campaign_entry.load_native_tower()
     master = tables.master()
     rows = {key: master.rows(key) for key in ('Character', 'IdolCard')}
 
@@ -136,7 +133,7 @@ def test_existing_launch_uses_only_a_unique_visible_pair_in_the_same_frame():
     assert identity('花海咲季', '【荆棘之路】') == identity('花海咲季', 'ガラクタロード') == 'i_card-hski-3-018'
     assert identity('藤田琴音', 'GO MY WAY!!') == identity('藤田ことね', 'GO MY WAY!!')
     with pytest.raises(ValueError, match='cultivation_exam_launch_idol_unread'):
-        hiro_product._localized_idol('荆棘之路', '花海咲季', rows)
+        campaign_entry._localized_idol('荆棘之路', '花海咲季', rows)
     for invalid in [('荆棘之路',), ('花海咲季', '荆棘'), ('花海咲季', '荆棘之路', '全力以赴！'),
                     ('花海咲季', '荆棘之路', 'Agitato'), ('花海咲季', 'ガラクタロード', 'Agitato')]:
         with pytest.raises(ValueError, match='cultivation_exam_launch_idol_unread'):
@@ -159,6 +156,10 @@ def test_existing_launch_uses_only_a_unique_visible_pair_in_the_same_frame():
      [('produce-007', 'daishuki-v1'), ('produce-008', 'shuki-v1'), ('produce-008', 'shuki-v1')]),
 ])
 def test_start_task_binds_selected_card_policy_and_exam_host(task, monkeypatch, difficulty, mode, policy, labels, expected):
+    from agent.production.runtime import live_mode, photo_pick
+
+    monkeypatch.setenv('GKH_PRODUCE_LIVE', 'watch')
+    monkeypatch.setenv('GKH_PHOTO_PICK', 'stop')
     nodes, options = task.nodes, data('tasks/produce.json')['option']
     apply(nodes, options, '培育难度', difficulty)
     if difficulty in ('初', 'NIA'):
@@ -186,6 +187,9 @@ def test_start_task_binds_selected_card_policy_and_exam_host(task, monkeypatch, 
             monkeypatch.setattr(exam_models, 'require_shuki', lambda: None)
     if mode in ('main', 'qualify', 'full'):
         apply(nodes, options, 'HIF 锁种跟踪', 'Yes')
+    apply(nodes, options, '高级调试设置')
+    apply(nodes, options, 'Hiro 培育演出')
+    assert local_data.config_from_action_params(nodes['LocalDataConfigureProduce']['custom_action_param']).mode == 'off'
     name, = nodes['LocalDataConfigureProduce']['next']
     node = nodes[name]
     choose = apply(nodes, data('tasks/produce_cn.json')['option'], '花海咲季卡片-zh_CN', '花海咲季(荆棘之路)')
@@ -205,10 +209,11 @@ def test_start_task_binds_selected_card_policy_and_exam_host(task, monkeypatch, 
     def screen(host, read_result, *, label, policy, **kwargs):
         return accept(host, label, policy)
 
-    def native(host, *, hiro_label, **kwargs):
-        return accept(host, hiro_label, host.algorithm)
+    def native(host, *, exam_label, **kwargs):
+        return accept(host, exam_label, host.algorithm)
 
     def dispatch(device, ocr, **kwargs):
+        assert (live_mode.mode(), photo_pick.mode()) == ('auto', 'auto')
         assert kwargs['skin'] == 'i_card-skin-hski-3-018'
         assert kwargs.get('mode', 'full') == mode
         sessions = {}
@@ -219,9 +224,9 @@ def test_start_task_binds_selected_card_policy_and_exam_host(task, monkeypatch, 
             kwargs['play_exam'](Obj(), label, session, pytest.fail)
         return 0
 
-    monkeypatch.setattr(hiro_product, 'run_hiro_cultivation', dispatch)
-    monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', dispatch)
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_screen_exam', screen)
+    monkeypatch.setattr(campaign_entry, 'run_cultivation_segment', dispatch)
+    monkeypatch.setattr(campaign_entry, 'run_hif_campaign', dispatch)
+    monkeypatch.setattr(maa_exam, 'run_maa_screen_exam', screen)
     monkeypatch.setattr(CultivationMaaExam, 'poll', lambda *args: dict(step='AUDITION_FINAL'))
     monkeypatch.setattr(CultivationMaaExam, 'bind_opening_cards', lambda *args: None)
     monkeypatch.setattr(CultivationMaaExam, 'run_live_exam', native)
@@ -230,15 +235,17 @@ def test_start_task_binds_selected_card_policy_and_exam_host(task, monkeypatch, 
 
     monkeypatch.setattr(task.hif, '_report_cultivation_stop', stop)
     assert not getattr(task.hif, node['custom_action'])().run(task.ctx, argv)
+    assert (live_mode.mode(), photo_pick.mode()) == ('watch', 'stop')
     assert observed == [(label, produce, algorithm) for label, (produce, algorithm) in zip(labels, expected, strict=True)]
     report = task.records[-1]
+    assert report['live_performance_mode'] == 'auto'
     assert report['status'] == 'settled' and report['inputs'] == [] and report['starts'] == {}
     assert [row['score'] for row in report['exams'] if row['event'] == 'cultivation_exam_result'] == [12345] * len(labels)
 
 
 def test_prepare_only_runs_the_selected_formation_without_opening(task, monkeypatch):
-    from route import ownership as route_ownership
-    from route import hiro_product as route_product
+    from agent.route import ownership as route_ownership
+    from agent.route import campaign_entry as route_product
 
     nodes, options = task.nodes, data('tasks/produce.json')['option']
     apply(nodes, options, '培育难度', 'HIF 選抜試験')
@@ -269,7 +276,7 @@ def test_full_resume_keeps_the_qualifier_memory_and_selected_finals_round(task, 
     policies = dict(qualify='uinet-2.1', main=UINET21_PROFILE)
     report = dict(run_id='new', produce='produce-007', idol='i_card-hski-3-018', exam_policies=policies)
     prior = dict(report, trace_run='old', resume_segment='main', qualifier_memory=[901, 675, 1001])
-    trace = hiro_product._trace_run(tmp_path, dict(pid=31), report, 'qualify', resume, full_hif=True, prior=(None, prior))
+    trace = campaign_entry._trace_run(tmp_path, dict(pid=31), report, 'qualify', resume, full_hif=True, prior=(None, prior))
     assert trace == 'old' and report['resume_segment'] == 'main'
     assert report['qualifier_memory'] == prior['qualifier_memory']
     assert 'starts' not in report
@@ -283,10 +290,10 @@ def test_direct_pc_exam_uses_the_same_native_or_screen_session(task, monkeypatch
     task.nodes['ProduceCultivationBattleSettings']['attach']['algorithm'] = selection
     module._cultivation_entries[7] = CultivationEntry('produce-001', 'i_card-hski-3-018', 42)
     selected = cultivation_algorithm(selection)
-    monkeypatch.setattr(hiro_exam, 'standalone_cultivation_exam', lambda *a, **kw: nullcontext((session, pytest.fail)))
+    monkeypatch.setattr(exam_handoff, 'standalone_cultivation_exam', lambda *a, **kw: nullcontext((session, pytest.fail)))
     screen = Mock(return_value=ExamSettlement(3, 6500, None))
     native = Mock(return_value=ExamSettlement(1, 9600, None))
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_screen_exam', screen)
+    monkeypatch.setattr(maa_exam, 'run_maa_screen_exam', screen)
     monkeypatch.setattr(CultivationMaaExam, 'run_cultivation', native)
     assert module.ProduceCardsAuto().run(task.ctx, argv)
     if selected == 'recommended':
@@ -296,7 +303,7 @@ def test_direct_pc_exam_uses_the_same_native_or_screen_session(task, monkeypatch
         assert screen.call_args.kwargs['policy'] == selected and screen.call_args.kwargs['opening_drinks'] is True
     else:
         screen.assert_not_called()
-        native.assert_called_once_with(hiro_session=session)
+        native.assert_called_once_with(exam_session=session)
 
 
 @pytest.mark.parametrize('algorithm', ['gakumas-engine', 'rust-gnrpa', 'typo', ['uinet-2.1']])
@@ -308,7 +315,7 @@ def test_bad_cultivation_policy_never_opens_or_falls_back_to_advice(task, monkey
     assert not module.ProduceBindCultivationExam().run(task.ctx, argv)
     assert not module.ProduceCardsAuto().run(task.ctx, argv)
     with pytest.raises(ValueError, match='cultivation_exam_policy_unknown'):
-        hiro_product.run_hiro_product(task.ctx, argv, campaign=False, log=pytest.fail)
+        campaign_entry.run_campaign(task.ctx, argv, campaign=False, log=pytest.fail)
     assert task.records == []
 
 
@@ -327,7 +334,10 @@ def test_tower_all_targets_policies_and_explicit_retries_keep_their_route(task):
         assert task.produce._tower_engine_target(task.ctx) == ('' if target == 'current' else target)
     policy = opts['偶像之路出牌策略']
     assert policy['default_case'] == '推荐出牌' and policy['cases'][0]['pipeline_override'] == {}
+    from agent.live_decision.high_score.policy_factory import policy_options
+
     algorithms = ['uinet-1.1', 'uinet-2.1', 'rust-gnrpa', 'gakumas-engine']
+    algorithms.extend(key for key, spec in policy_options() if spec.label and 'tower' in spec.modes)
     for case, expected in zip(policy['cases'][1:], algorithms, strict=True):
         apply(task.nodes, opts, '偶像之路出牌策略', case['name'])
         for name in ('IdolRoadStart', 'IdolRoadRetryConfirm'):
@@ -366,7 +376,7 @@ def test_automatic_floor_and_progress_keep_the_prior_settings(task, monkeypatch)
 
 @pytest.mark.parametrize('algorithm', ['recorded', 'unknown-policy', 'chinai-77'])
 def test_tower_resume_cannot_use_an_unknown_or_wrong_mode_policy(task, monkeypatch, algorithm):
-    monkeypatch.setattr(task.produce, '_open_idol_road_maa', pytest.fail)
+    monkeypatch.setattr(task.produce, 'open_exam_host', pytest.fail)
     params = dict(resume=True, algorithm=algorithm)
     assert not task.produce.IdolRoadPolicyBattle.run_challenge(task.ctx, 'IdolRoadResumeBattle', params)
 
@@ -375,12 +385,12 @@ def test_tower_resume_cannot_use_an_unknown_or_wrong_mode_policy(task, monkeypat
 def test_tower_screen_reuses_the_same_exam_and_its_own_identity(task, monkeypatch, resume):
     module = task.produce
     result = ExamSettlement(2, 8700, None)
-    screen = Mock(wraps=hiro_maa_exam.run_maa_screen_exam)
+    screen = Mock(wraps=maa_exam.run_maa_screen_exam)
     settle = Mock(return_value='next')
     monkeypatch.setattr(ScreenPort, '_capture', lambda self: 'ranking')
     monkeypatch.setattr(ScreenPort, 'overlay', lambda self, frame, **kw: False)
     monkeypatch.setattr(IdolRoadMaaBattle, 'read_hiro_tower_settlement', lambda self, frame: result)
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_screen_exam', screen)
+    monkeypatch.setattr(maa_exam, 'run_maa_screen_exam', screen)
     monkeypatch.setattr(IdolRoadMaaBattle, 'settle_hiro_tower', settle)
     cache = idol_road_navigation.TowerLoadoutCache
     if resume:
@@ -412,13 +422,13 @@ def test_offline_search_does_not_borrow_a_controller(task, monkeypatch):
     name, = task.nodes['IdolRoad']['next']
     node = task.nodes[name]
     store = Mock()
-    store.get.return_value = Obj(document={})
+    store.get.return_value = Obj(number=1, document={})
     store.seed.return_value = 17
     plan = Mock()
     monkeypatch.setattr(workflow, 'Archive', lambda _: store)
     monkeypatch.setattr(workflow, '_plan', plan)
     monkeypatch.setattr(workflow, 'TowerEngine', Mock())
-    monkeypatch.setattr(task.produce, '_open_idol_road_maa', pytest.fail)
+    monkeypatch.setattr(task.produce, 'open_exam_host', pytest.fail)
     argv = Obj(custom_action_param=node['custom_action_param'])
     assert getattr(task.produce, node['custom_action'])().run(task.ctx, argv)
     assert plan.call_count == 1 and plan.call_args.args[3].mode == 'search'
@@ -437,7 +447,7 @@ def test_tower_native_restore_and_result_share_the_selected_floor(task, monkeypa
         return True
 
     result = ExamSettlement(1, 12345, None)
-    native = Mock(wraps=hiro_maa_exam.run_maa_exam)
+    native = Mock(wraps=maa_exam.run_maa_exam)
     settle = Mock(return_value='next')
     monkeypatch.setattr(NativePort, '_capture', lambda self: 'ranking')
     monkeypatch.setattr(NativePort, 'overlay', lambda self, frame, **kw: False)
@@ -445,8 +455,8 @@ def test_tower_native_restore_and_result_share_the_selected_floor(task, monkeypa
     monkeypatch.setattr(IdolRoadMaaBattle, 'read_result_page', lambda self, frame: dict(rank=1, score=12345))
     monkeypatch.setattr(IdolRoadMaaBattle, 'restore_tower_position', restore)
     monkeypatch.setattr(IdolRoadMaaBattle, 'settle_hiro_tower', settle)
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_exam', native)
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_screen_exam', pytest.fail)
+    monkeypatch.setattr(maa_exam, 'run_maa_exam', native)
+    monkeypatch.setattr(maa_exam, 'run_maa_screen_exam', pytest.fail)
     assert module.IdolRoadPolicyBattle.run_challenge(task.ctx, 'IdolRoadResumeBattle', module._tower_resume_options(task.ctx))
     native.assert_called_once()
     assert native.call_args.args[1] is restored and native.call_args.kwargs['label'] == 'tower-19'
@@ -475,7 +485,7 @@ def test_tracker_switch_reaches_native_session_without_changing_strategy(task, m
     observer = Mock()
     monkeypatch.setattr(shadow.Observer, 'notice', observer)
     policy = Mock(return_value=('only-legal-action',))
-    bridge = hiro_maa_exam.MaaExam(Obj(), host, None, policy)
+    bridge = maa_exam.MaaExam(Obj(), host, None, policy)
     for setting in ('No', 'Yes', 'No'):
         enabled = setting == 'Yes'
         monkeypatch.setenv('GKH_EXAM_TRACKER', '' if enabled else 'shadow')
@@ -517,7 +527,7 @@ def test_entry_text_and_defaults_are_available_in_both_shipped_languages():
 
 @pytest.mark.parametrize('manual', [False, True])
 def test_existing_nia_start_respects_manual_auditions(task, monkeypatch, manual):
-    from agent.route import hiro_cultivation
+    from agent.route import cultivation_run
 
     nodes = task.nodes
     opts = data('tasks/produce.json')['option']
@@ -530,8 +540,8 @@ def test_existing_nia_start_respects_manual_auditions(task, monkeypatch, manual)
     entry = CultivationEntry('produce-005', 'i_card-hski-3-018', 42)
     task.produce._cultivation_entries[7] = entry
     run = Mock()
-    monkeypatch.setattr(hiro_cultivation, '_capture_sink', lambda log: None)
-    monkeypatch.setattr(hiro_cultivation, 'run_hiro_cultivation', run)
+    monkeypatch.setattr(cultivation_run, '_capture_sink', lambda log: None)
+    monkeypatch.setattr(cultivation_run, 'run_cultivation_segment', run)
     action = getattr(task.hif, nodes[name]['custom_action'])()
     assert action.run(task.ctx, Obj(task_detail=task.detail)) is manual
     if manual:
@@ -546,13 +556,56 @@ def test_existing_nia_start_respects_manual_auditions(task, monkeypatch, manual)
 
 @pytest.mark.parametrize('controller', ['adb', 'playcover'])
 def test_other_controller_recommendation_keeps_the_maa_scheduler(task, monkeypatch, controller):
-    from live_decision import exam_loop
+    from agent.live_decision import exam_loop
 
     scheduler = Mock(wraps=exam_loop.run_exam_session)
     monkeypatch.setattr(exam_loop, 'run_exam_session', scheduler)
-    monkeypatch.setattr(task.produce, '_open_idol_road_maa', pytest.fail)
+    monkeypatch.setattr(task.produce, 'open_exam_host', pytest.fail)
     task.ctx.tasker.controller.info['type'] = controller
     task.ctx.tasker.stopping = True
     argv = Obj(task_detail=task.detail, node_name='ProduceCardsFlag', custom_action_param=None)
     task.produce.ProduceCardsAuto().run(task.ctx, argv)
     scheduler.assert_called_once()
+
+
+@pytest.mark.parametrize('node', ['IdolRoadResumeSaved', 'IdolRoadResumeBattle', 'IdolRoadResumeRanking'])
+@pytest.mark.parametrize('previous,selected', [('uinet-2.1', 'gakumas-engine'), ('gakumas-engine', 'UINet 2.1'),
+                                                ('gakumas-engine', '推荐出牌')])
+def test_pending_tower_receipt_routes_to_original_owner_first(task, monkeypatch, tmp_path, node, previous, selected):
+    module = task.produce
+    apply(task.nodes, data('interface.json')['option'], '偶像之路出牌策略', selected)
+    chosen = module._tower_resume_options(task.ctx)
+    cache = idol_road_navigation.TowerLoadoutCache(tmp_path / 'idol-road', 310)
+    raw = dict(version=3 if previous == 'gakumas-engine' else 2, active='one',
+               committed_position=dict(algorithm=previous, receipt='one', pending=dict(job=22)))
+    cache.path.parent.mkdir(exist_ok=True)
+    cache.path.write_text(json.dumps(raw))
+    calls = []
+
+    class Reached(BaseException):
+        pass
+
+    def before_io(kind):
+        def stop(*a, **kw):
+            calls.append(a[1] if kind == 'battle' else kind)
+            raise Reached
+        return stop
+
+    monkeypatch.setattr(IdolRoadMaaBattle, 'restore_tower_position', before_io('battle'))
+    monkeypatch.setattr(module, '_prepare_engine_resume', before_io('engine'))
+    monkeypatch.setattr(IdolRoadMaaBattle, 'tap_visible_control', before_io('dialog'))
+    monkeypatch.setattr(idol_road_navigation.TowerLoadoutCache, 'active_loadout', before_io('ranking'))
+    with pytest.raises(Reached):
+        if node == 'IdolRoadResumeBattle':
+            if selected == '推荐出牌':
+                module.ProduceCardsAuto()._run_recommended_tower(task.ctx, 'IdolRoadAuto')
+            else:
+                module.IdolRoadPolicyBattle.run_challenge(task.ctx, node, chosen)
+        elif node == 'IdolRoadResumeSaved':
+            module.IdolRoadTap().run(task.ctx, Obj(node_name=node))
+        else:
+            module.IdolRoadResultContinue().run(task.ctx, Obj(node_name=node))
+    want = 'engine' if previous == 'gakumas-engine' else ('dialog' if node == 'IdolRoadResumeSaved' else 'ranking')
+    assert calls == [previous if node == 'IdolRoadResumeBattle' else want]
+    assert json.loads(cache.path.read_bytes()) == raw
+    assert module._tower_resume_options(task.ctx) == chosen

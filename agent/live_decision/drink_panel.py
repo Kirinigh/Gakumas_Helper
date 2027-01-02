@@ -543,7 +543,7 @@ def observe_drink_detail_transaction(context, *, capture_frames, checkpoint,
                                      _planned_upstream_use=False, _inspection_click=None,
                                      _inspection_controls=None, _inspection_single_frame=False):
     """Inspect and cancel, or submit a bound drink for separate settlement."""
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     if type(maximum_age_ms) not in (int, float) or not 0 < maximum_age_ms <= 1000:
         raise ValueError('drink detail freshness gate is invalid')

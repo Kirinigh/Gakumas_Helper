@@ -333,6 +333,27 @@ def apply_slice(p, slice_key):
     ensure_newest_first(p)
 
 
+def prefer_newest(p, group=None):
+    """Choose a comparable list for optional positioning, never require a rescan."""
+    try:
+        if group:
+            apply_slice(p, group)
+            return True
+        _, boxes, order = _open(p)
+        _reset(p, None if order == '入手' else '入手', boxes)
+        _confirm(p)
+        ensure_newest_first(p)
+        # A missed sort tap must not give a legacy list a false order tag.
+        return read_state(p) == {'sort': '入手', 'dir': 'desc'}
+    except PickerGone:
+        raise
+    except MemoryFilterError:
+        # A failed sort must not turn the dialog's 決定 into a picker click.
+        if not close_popup(p):
+            raise
+        return False
+
+
 def restore(p, state, *, report=None):
     _open(p)
     _reset(p, state.get('sort'))
@@ -344,3 +365,15 @@ def restore(p, state, *, report=None):
         _press(p, DIR_BTN, 1.5)
     observed = read_state(p)
     return bool(wanted and state.get('sort') and observed['sort'] == state['sort'] and observed['dir'] == wanted)
+
+
+def try_restore(p, state):
+    """Best effort when leaving an optional sorted view, on the open picker only."""
+    try:
+        return restore(p, state)
+    except PickerGone:
+        raise
+    except MemoryFilterError:
+        if not close_popup(p):
+            raise
+        return False

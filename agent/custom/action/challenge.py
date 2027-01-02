@@ -8,10 +8,13 @@ from functools import wraps
 from dataclasses import asdict
 from collections.abc import Mapping, Callable
 
-from utils import logger as user_logger
 from maa.context import Context
 from maa.pipeline import JClick, JActionType
-from arena_winrate import (
+from maa.custom_action import CustomAction
+from maa.agent.agent_server import AgentServer
+
+from agent.utils import logger as user_logger
+from agent.arena_winrate import (
     DEFAULT_OWN_SCORE_CACHE,
     AdapterError,
     ArenaReaderError,
@@ -34,38 +37,38 @@ from arena_winrate import (
     reset_prepared_own_score_cache,
     own_score_cache_prepared_for_current_task,
 )
-from maa.custom_action import CustomAction
-from arena_winrate.config import DEFAULT_RATING_STRATEGY, resolve_cached_arena_grade
-from arena_winrate.reader import ArenaPageState
-from arena_winrate.catalog import ArenaEntityCatalog
-from arena_winrate.decision import HIGHEST_WIN_RATE_FALLBACK_RULE
-from arena_winrate.task_log import arena_task_log, diagnostic_logger, opponent_rates_message
-from maa.agent.agent_server import AgentServer
-from arena_winrate._reader_io import read_screen_ocr
-from arena_winrate._screencap import ArenaCaptureError, capture_challenge_frame
-from arena_winrate.gka_adapter import DualArenaAdapter, arena_adapter
-from arena_winrate.progressive import ProgressiveArenaService
-from arena_winrate.action_probe import ActionProbe
-from arena_winrate.cancellation import (
+from agent.arena_winrate.config import DEFAULT_RATING_STRATEGY, resolve_cached_arena_grade
+from agent.arena_winrate.reader import ArenaPageState
+from agent.arena_winrate.catalog import ArenaEntityCatalog
+from agent.arena_winrate.decision import HIGHEST_WIN_RATE_FALLBACK_RULE
+from agent.arena_winrate.task_log import arena_task_log, diagnostic_logger, opponent_rates_message
+from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
+from agent.arena_winrate._reader_io import read_screen_ocr
+from agent.arena_winrate._screencap import ArenaCaptureError, capture_challenge_frame
+from agent.arena_winrate.gka_adapter import DualArenaAdapter, arena_adapter
+from agent.arena_winrate.progressive import ProgressiveArenaService
+from agent.arena_winrate.action_probe import ActionProbe
+from agent.arena_winrate.cancellation import (
     ArenaTaskCancelled,
     cancellation_for,
     active_cancellation,
 )
-from arena_winrate.user_messages import (
+from agent.arena_winrate.user_messages import (
     ArenaUserStatus,
     describe_arena_error,
     own_score_user_status,
     win_rate_stop_user_status,
 )
-from arena_winrate.challenge_flow import DEFAULT_CHALLENGE_RECORD_ROOT
-from arena_winrate.rating_strategy import RatingStrategy
-from arena_winrate._arena_page_flow import recovery_ocr_visible
-from arena_winrate._reader_resources import manifest_identity, reader_resource_pools
-from arena_winrate.upstream_component import resolve_task_component, reset_failed_arena_component_checks
-from arena_winrate.cost_fallback_logging import (
+from agent.arena_winrate.challenge_flow import DEFAULT_CHALLENGE_RECORD_ROOT
+from agent.arena_winrate.rating_strategy import RatingStrategy
+from agent.arena_winrate._arena_page_flow import recovery_ocr_visible
+from agent.arena_winrate._reader_resources import manifest_identity, reader_resource_pools
+from agent.arena_winrate.upstream_component import resolve_task_component, reset_failed_arena_component_checks
+from agent.arena_winrate.cost_fallback_logging import (
     cost_customization_fallback_log_payloads,
 )
-from arena_winrate.maa_challenge_actions import (
+from agent.arena_winrate.maa_challenge_actions import (
     ArenaChallengeRecordResultAction,
     ArenaChallengeVerifyRefreshAction,
     ArenaChallengeRetryCurrentBattleAction,
@@ -74,9 +77,6 @@ from arena_winrate.maa_challenge_actions import (
     finish_current_challenge_return,
     recover_skipped_challenge_result,
 )
-
-from agent.live_decision.simd_ocr import without_vulkan_cold_wait
-from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 
 from .arena_reader import MaaArenaReaderBackend
 

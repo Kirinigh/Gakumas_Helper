@@ -19,7 +19,7 @@ from agent.live_decision.live_core.session import TargetChanged
 def run(tmp_path, monkeypatch):
     ticks = count()
     monkeypatch.setattr(playback, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(live, "hiro_maa_vision", lambda _: nullcontext())
+    monkeypatch.setattr(live, "maa_vision", lambda _: nullcontext())
     monkeypatch.setattr(live, "read_formation_overview", lambda rows: SimpleNamespace(layer=1))
     with closing(Archive(root=tmp_path, clock=lambda: "today")) as store:
         deck = store.save(dict(tower_id="tower_001-test", layer=1, mechanic="exam_review", exam={}, idol_card_id="test",

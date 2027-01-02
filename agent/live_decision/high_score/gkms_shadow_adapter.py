@@ -141,7 +141,7 @@ complete accepted chain; actions_remaining is never used to infer plays.
         _require(not self.played_support or len(self.played_support) == len(self.played),
                  'played_history_support_length_mismatch')
 
-    def advance(self, action: GameAction, after: StrategyState, events: Sequence[RuleEvent]):
+    def advance(self, action: GameAction, after: StrategyState, events: Sequence[RuleEvent], *, cards=None):
         """Consume complete HifStep events, including turn-start Encore replays.
 
         The local kernel emits phase-qualified TRIGGER_SCHEDULED before a replay;
@@ -204,9 +204,16 @@ complete accepted chain; actions_remaining is never used to infer plays.
                 ledger[instance_id] = CardRef(instance_id, cid)
             elif event.event_type == 'UPGRADE_HAND':
                 for target in (event.detail or '').split('|'):
-                    _require(target in ledger and ledger[target].card_id in upgrade_ids,
-                             'played_history_upgrade_unmapped')
-                    ledger[target] = replace(ledger[target], card_id=upgrade_ids[ledger[target].card_id], upgraded=True)
+                    card = ledger.get(target)
+                    _require(card is not None, 'played_history_upgrade_unmapped')
+                    if cards is None:
+                        upgrade = upgrade_ids.get(card.card_id)
+                    else:
+                        definition = cards.get(card.card_id)
+                        upgrade = definition.upgrade_card_id if definition else None
+                        _require(upgrade in cards, 'played_history_upgrade_unmapped')
+                    _require(bool(upgrade), 'played_history_upgrade_unmapped')
+                    ledger[target] = replace(card, card_id=upgrade, upgraded=True)
             elif event.event_type == 'CARD_MODIFICATION':
                 for target in (event.detail or '').split('|'):
                     _require(target in ledger and target in after_cards, 'played_history_growth_instance_missing')
@@ -285,8 +292,8 @@ _SUPPORT_DELTAS = {
 }
 
 
-def _card(card: CardRef, *, kernel=None, support_count=None, evidence=None, native=False):
-    form = CARD_FORMS.get(card.card_id)
+def _card(card: CardRef, *, kernel=None, support_count=None, evidence=None, native=False, catalog_only=False):
+    form = None if catalog_only else CARD_FORMS.get(card.card_id)
     if form is None and kernel is not None:
         form = card_form(kernel.cards.get(card.card_id), card.upgraded, native=native)
     _require(form is not None, f'card_form_unmapped:{card.card_id}')
@@ -296,10 +303,16 @@ def _card(card: CardRef, *, kernel=None, support_count=None, evidence=None, nati
     values = {name: getattr(card, name) for name in _GROWTH_FIELDS}
     extra = {}
     if support_count is not None:
-        if upgrade == 0 and support_count == 1 and card.card_id in CARD_UPGRADES:
+        if catalog_only and upgrade == 0 and support_count == 1:
+            definition = kernel.cards[card.card_id]
+            plus = card_form(kernel.cards.get(definition.upgrade_card_id), True)
+            _require(plus is not None and plus[0] == identifier, f'hand_support_tier_unmapped:{card.card_id}:1')
+            upgrade = 1
+        elif not catalog_only and upgrade == 0 and support_count == 1 and card.card_id in CARD_UPGRADES:
             identifier, upgrade, cost_kind = CARD_FORMS[CARD_UPGRADES[card.card_id]]
         else:
-            _require(upgrade == 1 and support_count == 2 and card.card_id in _SUPPORT_DELTAS,
+            _require(upgrade == 1 and support_count == 2 and card.card_id in _SUPPORT_DELTAS
+                     and (not catalog_only or CARD_FORMS.get(card.card_id) == form),
                      f'hand_support_tier_unmapped:{card.card_id}:{support_count}')
             upgrade = support_count
             for name, amount in _SUPPORT_DELTAS[card.card_id].items():
@@ -312,7 +325,7 @@ def _card(card: CardRef, *, kernel=None, support_count=None, evidence=None, nati
                      'the public featurizer falls back to the highest available master tier.',
                      'skill_support.supported_definition; GKMS feat.py:_resolved')
     result = {'id': identifier, 'u': upgrade}
-    if card.card_id in CUSTOM_FORMS:
+    if card.card_id in CUSTOM_FORMS and (not catalog_only or CARD_FORMS.get(card.card_id) == form):
         result['c'] = [list(pair) for pair in CUSTOM_FORMS[card.card_id]]
     grows = []
     for field, positive, negative in (('score_bonus', 'LessonAdd', 'LessonReduce'),
@@ -516,7 +529,8 @@ class ShadowObservation:
 
 
 def build_shadow_observation(request: DecisionRequest, kernel, context: ExamContext,
-                             history: TurnPlayHistory | None, *, include_enchants: bool = True) -> ShadowObservation:
+                             history: TurnPlayHistory | None, *, include_enchants: bool = True,
+                             catalog_only: bool = False) -> ShadowObservation:
     """Return supported UIObs, an explicit local-only phase, or a precise gap.
 
     Use the agent.live_decision types consistently. No partially filled UIObs is
@@ -582,8 +596,12 @@ def build_shadow_observation(request: DecisionRequest, kernel, context: ExamCont
             if fresh:
                 _compression(evidence, field + '.fresh', fresh,
                              'UIObs stores each known amount and lifetime without layer freshness.', 'GKMS encode.py:st_num')
+        def view(card, support_count=None, *, record=True):
+            return _card(card, kernel=kernel, support_count=support_count, catalog_only=catalog_only,
+                         evidence=evidence if record else None)
+
         for card in state.deck.all_cards:
-            _card(card, kernel=kernel)
+            view(card, record=False)
         exam = context.observation(state, request.plan_type)
         slots = dict(request.card_slots)
         _require(set(slots) == {card.instance_id for card in state.deck.hand}
@@ -592,7 +610,8 @@ def build_shadow_observation(request: DecisionRequest, kernel, context: ExamCont
         hand = sorted(state.deck.hand, key=lambda card: slots[card.instance_id])
         hand_index = {card.instance_id: i for i, card in enumerate(hand)}
         drinks = sorted(request.drink_slots)
-        wire_drinks = [DRINK_IDS.get(drink) or drink_id(kernel.drinks.get(drink)) for _, drink in drinks]
+        wire_drinks = [(None if catalog_only else DRINK_IDS.get(drink)) or drink_id(kernel.drinks.get(drink))
+                       for _, drink in drinks]
         _require(all(wire_drinks), 'drink_inventory_unmapped')
         legal = kernel.legal_actions(state, plan_type=request.plan_type, decision_kind=request.decision_kind)
         bindings = []
@@ -623,7 +642,17 @@ def build_shadow_observation(request: DecisionRequest, kernel, context: ExamCont
             for ref in refs + history.expired_start_effects:
                 mapping = schedule_mapping(ref)
                 known, mapped = False, None
-                if mapping is None and context.produce in {'produce-007', 'produce-008'}:
+                if catalog_only:
+                    # An installation's numeric IDs alone cannot select a frozen rule.
+                    # Prefer the installed master. Only reuse verified card schedules
+                    # when identity, grade and cost agree with the original binding.
+                    known, mapped = project_enchant(ref, state, history, kernel)
+                    if not known:
+                        fixed = CARD_FORMS.get(ref.card_id)
+                        _require(mapping is not None and ref.source_kind.value == 'CARD' and fixed is not None
+                                 and card_form(kernel.cards.get(ref.card_id), bool(fixed[1])) == fixed,
+                                 f'scheduled_effect_model_mapping_unavailable:{ref.source_kind.value}:{ref.card_id}')
+                elif mapping is None and context.produce in {'produce-007', 'produce-008'}:
                     known, mapped = project_enchant(ref, state, history, kernel)
                 if known:
                     master_schedules.add(ref)
@@ -634,13 +663,13 @@ def build_shadow_observation(request: DecisionRequest, kernel, context: ExamCont
         support = {fact.instance_id: fact.enhancement_count for fact in state.hand_support if fact.turn == state.turn}
         observation = dict(v='uiobs.v1', exam=exam, num=numbers, stance=list(_STANCES[state.stance]),
             status=_statuses(state),
-            hand=[dict(_card(card, kernel=kernel, support_count=support.get(card.instance_id), evidence=evidence),
+            hand=[dict(view(card, support.get(card.instance_id)),
                        p=int(card.instance_id in playable)) for card in hand],
-            deck=[_card(card, kernel=kernel, evidence=evidence) for card in state.deck.draw_pile],
-            grave=[_card(card, kernel=kernel, evidence=evidence) for card in state.deck.discard],
-            hold=[_card(card, kernel=kernel, evidence=evidence) for card in state.deck.held],
-            lost=[_card(card, kernel=kernel, evidence=evidence) for card in state.deck.removed],
-            played=[_card(card, kernel=kernel, support_count=tier, evidence=evidence) for card, tier in zip(
+            deck=[view(card) for card in state.deck.draw_pile],
+            grave=[view(card) for card in state.deck.discard],
+            hold=[view(card) for card in state.deck.held],
+            lost=[view(card) for card in state.deck.removed],
+            played=[view(card, tier) for card, tier in zip(
                 history.played, history.played_support or (None,) * len(history.played), strict=True)],
             drinks=wire_drinks, legal=[list(binding.token) for binding in bindings])
         if include_enchants:

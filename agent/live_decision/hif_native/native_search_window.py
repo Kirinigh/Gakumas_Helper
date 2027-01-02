@@ -62,7 +62,7 @@ def begin_window(runtime, result, policy, request):
         return None
     attempt = _name(result['id'])
     origin = _name(getattr(policy, '_host_computation_origin', attempt))
-    index = _index(policy._windows)
+    index = _index(policy.planning_windows)
     if index and _read(runtime, origin, index - 1)['status'] != 'complete':
         raise ValueError('strong_reference_previous_window_incomplete')
     row = dict(version=VERSION, computation_origin=origin, window_index=index,
@@ -82,15 +82,14 @@ def validate_persist_window(runtime, result, policy, payload):
     origin = _name(getattr(policy, '_host_computation_origin', None))
     index = _index(payload['planning_windows'])
     row = _read(runtime, origin, index)
-    if policy._windows != payload['planning_windows']:
+    if policy.planning_windows != payload['planning_windows']:
         raise ValueError('strong_reference_window_progress_invalid')
     if row['status'] != 'complete' and (
             getattr(policy, '_host_planning_window', None) != index
             or row['attempt'] != result['id']):
         raise ValueError('strong_reference_window_start_not_owned')
     if row['status'] != 'complete' and (
-            payload['phase'] != 'pending_intent' or policy._pending is None
-            or policy._pending['plan'].get('accepted') is not True):
+            payload['phase'] != 'pending_intent' or not policy.accepted_plan):
         raise ValueError('strong_reference_window_has_no_accepted_intent')
     if _path(runtime, origin, index + 1).exists():
         raise ValueError('strong_reference_newer_window_already_started')
@@ -190,9 +189,7 @@ def validate_recompute_window(runtime, source, payload, receipt):
 def begin_research_recompute(runtime, source, payload, candidate, receipt):
     """After complete restore, retain old counters and create one inherited anchor."""
     receipt = validate_recompute_window(runtime, source, payload, receipt)
-    if (candidate._windows != payload['planning_windows']
-            or candidate._calls != payload['decision_calls'] or candidate._pending is not None
-            or candidate._expected_after is None):
+    if not candidate.restored_successor(windows=payload['planning_windows'], calls=payload['decision_calls']):
         raise ValueError('strong_reference_recompute_requires_complete_restoration')
     origin = _name(receipt['attempt'])
     index = _index(payload['planning_windows'])

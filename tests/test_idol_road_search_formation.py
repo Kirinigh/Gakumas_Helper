@@ -6,16 +6,18 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from agent.live_decision import hiro_runtime, idol_road_maa, idol_road_engine, idol_road_formation
+from agent.production import paths as resource_paths
+from agent.live_decision import idol_road_maa, idol_road_engine, idol_road_formation
 from agent.idol_road_search import formation, navigation
 from agent.idol_road_search.stage import StageReading
 from agent.idol_road_search.engine import TowerEngine
+from agent.live_decision.live_core import maa_host
 from agent.live_decision.idol_road_native import TowerCardCatalog
 from agent.live_decision.idol_road_formation import scrolled_formation_row_top
 from agent.live_decision.high_score.contracts import PlanType
 from agent.live_decision.idol_road_card_rules import tower_stage_timeline
 
-pytestmark = pytest.mark.skipif(not hiro_runtime.hiro_runtime_root().is_dir(), reason="requires the pinned Hiro master")
+pytestmark = pytest.mark.skipif(not resource_paths.root().is_dir(), reason="requires the pinned Hiro master")
 
 
 def screen_rows(page, *, layer=8, name="有村麻央", params=True, recommended="好調"):
@@ -108,7 +110,7 @@ def test_prepared_reader_does_not_route_recorded_to_the_native_simulator(monkeyp
     host = formation_host(monkeypatch)
     doc = formation.read_formation(host, target="", layer=8, report=Mock())
     engine = TowerEngine(doc)
-    monkeypatch.setattr(idol_road_maa, "adapt_hif_context", lambda context, **_: context)
+    monkeypatch.setattr(maa_host, "adapt_hif_context", lambda context, **_: context)
     battle = idol_road_maa.IdolRoadMaaBattle(SimpleNamespace(), lambda _: False, log=Mock())
     battle._art = Mock()
     formation.prepare_battle(battle, engine)

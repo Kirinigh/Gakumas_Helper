@@ -45,12 +45,13 @@ def _hud(image, host):
         box = vision_ui_templates.box(f'InProduce.InLesson.Box{name}')
         value = perception_lesson._read_int(image, box)
         if value is not None and key == 'remaining_turns':
+            fields['turn_dial'] = value
             extra = hif.read_extra_turns(image, hif.EXAM_CACHE)
             value = value + extra if extra is not None else None
         fields[key] = value
     turns, hp, genki = fields['remaining_turns'], fields['hp'], fields['genki']
     if turns is None:
-        return turns, hp, genki
+        return (turns, hp, genki), None
     # The native reader keeps the last digit at the right viewport edge.
     # A conflicting value without evidence of truncation remains unknown.
     read_genki = getattr(host, 'read_genki', None)
@@ -63,7 +64,7 @@ def _hud(image, host):
     overview = getattr(getattr(host, 'loadout', None), 'overview', None)
     if hp is None and getattr(overview, 'max_stamina', None) and callable(getattr(host, 'read_stamina', None)):
         hp = host.read_stamina(image)
-    return turns, hp, genki
+    return (turns, hp, genki), fields.get('turn_dial')
 
 
 def _ranking(host, label, image, raw):
@@ -160,6 +161,7 @@ class ScreenFrame:
     empty_hand: bool | None = None
     read_ranking: Callable | None = None
     weak_points: dict | None = None
+    turn_dial: int | None = None
 
     @cached_property
     def floating(self):
@@ -233,13 +235,13 @@ class ScreenReader:
     def frame(self, image):
         observed = time.monotonic()
         from agent.production.vision import hif
-        hud = _hud(image, self.host)
+        hud, dial = _hud(image, self.host)
         self._hud_frame = image, hud
         cards = [hif.HandCard(_CardRect(*c.rect, c.rect.center), c.letter, c.available, c.card)
                  if c is not None else None for c in hif.hand_cards(image, cache=hif.EXAM_CACHE)]
         weak_points = {}
         return ScreenFrame(image, observed, *hud, cards, *_read_drinks(image, hif.EXAM_CACHE, weak_points),
-                           read_ranking=self._ranking, weak_points=weak_points)
+                           read_ranking=self._ranking, weak_points=weak_points, turn_dial=dial)
 
     def signature(self, image):
         from agent.production.vision import hand_slots as vision_hand_slots
@@ -248,7 +250,7 @@ class ScreenReader:
         if not letters:
             return None
         hud = (self._hud_frame[1] if self._hud_frame is not None and self._hud_frame[0] is image
-               else _hud(image, self.host))
+               else _hud(image, self.host)[0])
         positions = tuple(sorted((int(r.x1) // 8, int(r.y1) // 8) for r in letters))
         return (hud, positions) if hud[0] is not None else None
 
@@ -346,6 +348,11 @@ class ScreenReader:
             return None
         self._proposal = memory, choice
         return token
+
+    def retract(self, memory):
+        """A click lost during settlement invalidates the plan, not the prior play."""
+        self._proposal = None
+        memory.plan = []
 
     def commit(self, memory, token):
         """The caller has observed the effect. Consume only this proposal, once."""

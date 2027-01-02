@@ -58,10 +58,9 @@ def start_price_arrow(image):
 
 
 def read_start_confirmation(context, image, rows):
-    from live_decision.hif_session import _text as identity_field
-    from live_decision.hif_recovery import _field
-
-    from live_decision.hif_profiles import notebook_hif_identity
+    from agent.live_decision.hif_session import _text as identity_field
+    from agent.live_decision.hif_profiles import notebook_hif_identity
+    from agent.live_decision.hif_recovery import _field
 
     from .production import _row
     # The payable control, selected idol and page identify this confirmation.

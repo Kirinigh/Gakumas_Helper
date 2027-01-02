@@ -314,7 +314,7 @@ class TowerLoadoutCache:
         return self.directory / f'loadout-{self.game_created_at}.json'
 
     def save(self, loadout, timeline, item_ids, stage):
-        from route.ownership import write_hif_record
+        from agent.route.ownership import write_hif_record
 
         snapshot = asdict(loadout)
         # "Current season" describes this frame only. Keep the v2 wire format.
@@ -324,7 +324,7 @@ class TowerLoadoutCache:
             items=list(item_ids), stage=stage.identity if stage else None))
 
     def save_engine(self, loadout):
-        from route.ownership import write_hif_record
+        from agent.route.ownership import write_hif_record
 
         # Version 2 has no per-instance customization evidence.
         write_hif_record(self.path, dict(version=3, day=loadout.day, formation=loadout.document,
@@ -332,7 +332,7 @@ class TowerLoadoutCache:
 
     def reserve_engine_retry(self, loadout, attempts):
         # Consume this result before OK, even if its receipt is lost.
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes())
@@ -341,6 +341,7 @@ class TowerLoadoutCache:
                 raise ValueError('idol_road_engine_resume_unverified')
             attempts.require_engine_retry(loadout, raw.get('retry_series'), raw.get('active'))
             raw['retry_pending'] = True
+            raw.pop('active_exam', None)
             raw.pop('opening', None)
             raw.pop('opening_hold', None)
             raw.pop('committed_position', None)
@@ -373,7 +374,7 @@ class TowerLoadoutCache:
 
     def record_opening_hold(self, pending):
         """The first dealt card may ask for a target before the first HUD."""
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes())
@@ -399,7 +400,7 @@ class TowerLoadoutCache:
         return None
 
     def record_position(self, position):
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes())
@@ -407,11 +408,12 @@ class TowerLoadoutCache:
                 if raw.pop('committed_position', None) is None:
                     return
             elif raw.get('active'):
+                if position.get('receipt', raw['active']) != raw['active']:
+                    raise ValueError('考试输入前态已变化，保留原有回执。')
                 if raw.get('version') == 3 and position.get('algorithm') == 'gakumas-engine':
                     if raw.get('retry_pending') or raw.get('day') != tower_game_day():
                         raise ValueError('idol_road_engine_resume_unverified')
-                    position = dict(position, receipt=raw['active'])
-                raw['committed_position'] = position
+                raw['committed_position'] = dict(position, receipt=raw['active'])
             else:
                 return
             write_hif_record(self.path, raw)
@@ -431,8 +433,56 @@ class TowerLoadoutCache:
             return self.load()[0]
         return None
 
+    def read_exam_journal(self, *, screen):
+        """A screen run belongs to its existing challenge, a model run to its opening."""
+        if not self.path.is_file():
+            return None
+        raw = json.loads(self.path.read_bytes())
+        if screen:
+            prior = raw.get('screen_challenge') or {}
+            return prior.get('exam') if prior.get('day') == tower_game_day() else None
+        return raw.get('active_exam') if raw.get('active') else None
+
+    def pending_policy(self, requested):
+        """Finish the prior exam with its actual receipt owner, without changing the menu."""
+        if not self.path.is_file():
+            return requested
+        raw = json.loads(self.path.read_bytes())
+        position = raw.get('committed_position') or {}
+        if raw.get('active') and position.get('pending'):
+            return position['algorithm']
+        screen = raw.get('screen_challenge') or {}
+        if screen.get('day') == tower_game_day() and (screen.get('exam') or {}).get('screen_pending'):
+            return screen['exam'].get('algorithm', requested)
+        journal = raw.get('active_exam') or {}
+        if raw.get('active') and journal.get('screen_pending'):
+            return journal.get('algorithm', requested)
+        return requested
+
+    def record_exam_journal(self, data, *, screen):
+        from agent.route.ownership import write_hif_record, locked_hif_record
+
+        if data['finished'] and not self.path.is_file():
+            # A result-only hand-back can arrive after the owner retired the attempt.
+            return
+        if screen:
+            self._edit_screen_challenge(lambda old: dict(old, exam=data) if old else None)
+            return
+        with locked_hif_record(self.path):
+            raw = json.loads(self.path.read_bytes())
+            if not raw.get('active') or raw.get('retry_pending'):
+                return
+            raw['active_exam'] = data
+            # A fallback can enter on a changed hand. Only a real new
+            # intent supersedes the idle model, never just a mask change.
+            if data['finished'] or (data.get('screen_pending')
+                                    and not (raw.get('committed_position') or {}).get('pending')):
+                raw.pop('committed_position', None)
+                raw.pop('opening', None)
+            write_hif_record(self.path, raw)
+
     def _edit_screen_challenge(self, update):
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes()) if self.path.is_file() else {}
@@ -496,7 +546,7 @@ class TowerLoadoutCache:
         return verdict
 
     def update_opening(self, frame):
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes())
@@ -506,6 +556,7 @@ class TowerLoadoutCache:
                     return
             else:
                 raw.pop('committed_position', None)
+                raw.pop('active_exam', None)
                 raw.pop('retry_pending', None)
                 raw['opening'] = self._opening_key(frame)
                 receipt = uuid4().hex
@@ -515,11 +566,12 @@ class TowerLoadoutCache:
             write_hif_record(self.path, raw)
 
     def finish(self):
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         with locked_hif_record(self.path):
             raw = json.loads(self.path.read_bytes())
             if raw.pop('active', None) is not None:
+                raw.pop('active_exam', None)
                 raw.pop('retry_series', None)
                 raw.pop('opening', None)
                 raw.pop('opening_hold', None)
@@ -596,7 +648,7 @@ class TowerAttempts:
             raise ValueError('idol_road_retry_limit_reached')
 
     def record(self, formation, result, *, series=None):
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         path = self._path(formation)
         with locked_hif_record(path):
@@ -614,7 +666,7 @@ class TowerAttempts:
                                  receipt=receipt, series=series)
 
     def stage_result(self, path, layer, result, *, stars, receipt=None, series=None):
-        from route.ownership import write_hif_record, locked_hif_record
+        from agent.route.ownership import write_hif_record, locked_hif_record
 
         run = TowerRun(tower_id=path.stem[11:].rsplit('-', 1)[0])
         with locked_hif_record(path):

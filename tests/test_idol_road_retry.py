@@ -64,7 +64,7 @@ def test_cost_before_selection(battle, cost):
 
 def test_tower_limits_cost_words_to_the_actual_retry(battle):
     from agent.production.runtime.tower import retry_cost
-    from agent.live_decision.hiro_maa_exam import _exam_dialog_words
+    from agent.live_decision.live_core.maa_exam import _exam_dialog_words
 
     assert _exam_dialog_words("tower-normal") == ("ジュエル", "アイテム", "チケット", "回数")
     assert _exam_dialog_words("hif-final") == ()
@@ -85,7 +85,7 @@ def test_tower_limits_cost_words_to_the_actual_retry(battle):
     ('スキルカード', '', '購入', True),
 ])
 def test_the_last_refresh_only_checks_charges_on_a_retry_and_keeps_hard_words(monkeypatch, title, body, point, block):
-    from agent.live_decision.hiro_maa_exam import _exam_dialog_words
+    from agent.live_decision.live_core.maa_exam import _exam_dialog_words
 
     data = dict(title=title, body=body, danger=False)
     frame = SimpleNamespace(has_dialog=True, dialog=data)
@@ -336,7 +336,7 @@ def test_sample_can_use_a_single_clear_retry_sheet_once(battle, monkeypatch, obs
 
 @pytest.mark.parametrize("change", ["other-data", "wrong-label", "different-point", "need-cost", "retire"])
 def test_retry_warning_is_scoped_to_the_same_sample_and_actual_button(monkeypatch, change):
-    from agent.live_decision.hiro_maa_exam import _check_sample_retry
+    from agent.live_decision.live_core.maa_exam import _check_sample_retry
 
     frame, contents = sample_dialog()
     if change == "other-data":

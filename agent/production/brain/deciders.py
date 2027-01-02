@@ -4,12 +4,12 @@ Page semantics, refusal rules and local parameters follow matto49/hiro-gakumas-h
 df0d2ae9, brain/deciders.py (AGPL-3.0-or-later). GKH owns the adviser and receipts.
 """
 
-import os
 import time
 import logging
 from collections import Counter
 from dataclasses import replace
 
+from agent.production import preferences
 from agent.production.contracts import Action, Decision, GameState, ActionKind
 from agent.production.state.modes import family
 from agent.production.state.produce import SELECTION, ProduceState
@@ -38,7 +38,7 @@ __all__ = [
 ]
 
 _logger = logging.getLogger(__name__)
-HAJIME_NIA_STATE = os.environ.get('HIRO_HAJIME_NIA_STATE', '1') != '0'
+HAJIME_NIA_STATE = True
 
 # Use method names so that a route can specialize a choice without replacing
 # either the dispatch table or a module global.
@@ -110,11 +110,12 @@ class ProduceDeciders(DailyChoices, CardChoices, DrinkChoices, ConsultChoices, I
         data = dict(state.produce or {})
         if state.page_fields.get('drinks_full') and data.get('drinks') is not None:
             data['drink_capacity'] = len(data['drinks'])
-        if self.profile and not data.get('idol_card_id'):
-            data['idol_card_id'] = self.profile.idol_id
+        if not data.get('idol_card_id') and (idol := self._idol(state)):
+            data['idol_card_id'] = idol
         if self.main_attr and not data.get('main_attr'):
             data['main_attr'] = self.main_attr
-        if HAJIME_NIA_STATE and data.get('step') is None and _is_hajime_nia(data.get('mode')):
+        use_start = preferences.enabled('GKH_HAJIME_NIA_STATE', HAJIME_NIA_STATE)
+        if use_start and data.get('step') is None and _is_hajime_nia(data.get('mode')):
             data['step'] = 0
         if data.get('growth_permil') is None:
             data['growth_permil'] = {}
@@ -133,6 +134,11 @@ class ProduceDeciders(DailyChoices, CardChoices, DrinkChoices, ConsultChoices, I
     def _idol(self, state, ps=None):
         key = (getattr(ps, 'idol_card_id', None) or (state.produce or {}).get('idol_card_id')
                or getattr(self.profile, 'idol_id', None))
+        if not key:
+            from .cultivation_policy import current
+
+            if policy := current():
+                key = policy.idol
         return key.replace('i_card-skin-', 'i_card-') if key else None
 
     def _upgrade_guide(self, state):
@@ -157,6 +163,11 @@ class ProduceDeciders(DailyChoices, CardChoices, DrinkChoices, ConsultChoices, I
         return hif_other(mode, self._idol(state, ps))
 
     def _cull(self, state, cards, op, **kw):
+        from .cultivation_policy import current
+
+        policy = current()
+        if policy and policy.preferred:
+            cards = [card for card in cards if not policy.preference(card.get('card_id'))]
         if self._hif_other(state):
             options = _flow_delete_pool(cards, self._idol(state), (state.produce or {}).get('mode'))
             return [row for row in options if op != 'change' or row['flow_tier'] > 0]

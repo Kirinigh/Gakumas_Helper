@@ -15,12 +15,12 @@ from agent.production.produce import drink_swap as swap
 from agent.production.runtime import nav, loop, finish
 from agent.production.runtime import interrupts as comm
 from agent.production.runtime import nia_sample as nia
+from agent.route.cultivation_run import _record_card_changes
 from agent.production.produce.hif import HifCore
-from agent.route.hiro_cultivation import _hiro_card_changes
 
 
 def test_hif_overflow_scrolls_past_two_long_rewards_before_replacing_first_owned_drink():
-    from agent.route.hiro_cultivation import _hiro_reward_drink_button
+    from agent.route.cultivation_run import _reward_drink_button
 
     old_resolve = swap.resolve_overflow
     now, actions = [0.], []
@@ -53,7 +53,7 @@ def test_hif_overflow_scrolls_past_two_long_rewards_before_replacing_first_owned
         elif y == 1155 and view['received']:
             view['done'] = True
 
-    with _hiro_reward_drink_button():
+    with _reward_drink_button():
         result = swap.resolve_overflow([0], receive_indexes=[0], held=[dict(center=(100, 1006))],
             incoming=dict(center=(100, 732)), shoot=shot, swipe=swipe, click=click, ocr=rows, calib=False,
             clock=lambda: now[0], sleep=lambda t: now.__setitem__(0, now[0] + t))
@@ -62,7 +62,7 @@ def test_hif_overflow_scrolls_past_two_long_rewards_before_replacing_first_owned
 
 
 def test_hiro_title_loading_suppresses_only_blind_taps_and_keeps_real_buttons(monkeypatch):
-    from agent.route.hiro_cultivation import _hiro_title_loading
+    from agent.route.cultivation_run import _is_title_loading
 
     original = date._safe_step
     monkeypatch.setattr(nia, '_connecting', lambda img: img == 'template')
@@ -75,7 +75,7 @@ def test_hiro_title_loading_suppresses_only_blind_taps_and_keeps_real_buttons(mo
             'template': [], 'other': [('LOADING', .9, (9, 10, 89, 30))],
             'button': [('LOADING', .99, footer), ('TAP TO START', .99, (300, 960, 440, 990))]}
     taps = []
-    with _hiro_title_loading(date, nia):
+    with _is_title_loading(date, nia):
         assert date.recover_to_home(lambda: next(frames), lambda *p: taps.append(p), rows.get,
                                     lambda img: img == 'home', sleep=lambda _: None)
     assert date._safe_step is original
@@ -84,7 +84,7 @@ def test_hiro_title_loading_suppresses_only_blind_taps_and_keeps_real_buttons(mo
 
 @pytest.mark.parametrize('path', ['resume', 'advance'])
 def test_pending_title_after_retry_uses_hiro_recovery_without_advancing(monkeypatch, path):
-    from agent.route.hiro_cultivation import _resume_hiro_hif, _advance_cultivation
+    from agent.route.cultivation_run import _resume_hif_save, _advance_cultivation
 
     monkeypatch.setattr(nav, 'find', lambda *_: None)
     calls = []
@@ -94,7 +94,7 @@ def test_pending_title_after_retry_uses_hiro_recovery_without_advancing(monkeypa
 
     def run(page):
         if path == 'resume':
-            return _resume_hiro_hif(rt)
+            return _resume_hif_save(rt)
         return _advance_cultivation(lambda *_: calls.append('advance'), rt, frame, SimpleNamespace(name=page))
 
     footer = ('LOADING', .99, (587, 1203, 664, 1221))
@@ -116,7 +116,7 @@ def test_pending_title_after_retry_uses_hiro_recovery_without_advancing(monkeypa
 
 
 def test_resume_download_waits_for_the_save_instead_of_entering_the_comic(monkeypatch):
-    from agent.route.hiro_cultivation import _resume_hiro_hif
+    from agent.route.cultivation_run import _resume_hif_save
 
     monkeypatch.setattr(nav, 'find', lambda *_: None)
     comic = SimpleNamespace(t=0., texts=[SimpleNamespace(text=t) for t in ('データダウンロード中', '5.06%')])
@@ -143,12 +143,12 @@ def test_resume_download_waits_for_the_save_instead_of_entering_the_comic(monkey
     rt.drive, rt.wait_until = lambda step: step(next(frames)), wait
     original = rt.drive
     rt._comm_retry = (0, 0, 3)
-    assert _resume_hiro_hif(rt) == 'resumed'
+    assert _resume_hif_save(rt) == 'resumed'
     assert seen == [saved]
 
 
 def test_title_download_keeps_hiro_retry_count_until_progress():
-    from agent.route.hiro_cultivation import _hiro_title_loading
+    from agent.route.cultivation_run import _is_title_loading
 
     rt = loop.Runtime(SimpleNamespace(name='offline'), lambda _: None)
     rt._comm_retry = (0, 0, 6)
@@ -169,7 +169,7 @@ def test_title_download_keeps_hiro_retry_count_until_progress():
     def ocr(_):
         return [(row.text, .99, (45, 1203, 382, 1225)) for row in rt.screen.frame.texts]
 
-    with _hiro_title_loading(date, nia, rt):
+    with _is_title_loading(date, nia, rt):
         assert date.recover_to_home(shot, lambda *_: pytest.fail('download tap'), ocr,
                                     lambda img: img is None, sleep=lambda _: None)
     assert counts == [retry] * 5 + [None]
@@ -177,7 +177,7 @@ def test_title_download_keeps_hiro_retry_count_until_progress():
 
 
 def test_pending_title_rechecks_communication_with_the_same_runtime(monkeypatch):
-    from agent.route.hiro_cultivation import _hiro_title_loading
+    from agent.route.cultivation_run import _is_title_loading
 
     messages = [('通信エラー', .99, (66, 900, 256, 930)),
                 ('通信環境の良い場所でリトライしてください', .98, (57, 1052, 540, 1080)),
@@ -197,7 +197,7 @@ def test_pending_title_rechecks_communication_with_the_same_runtime(monkeypatch)
         return date.recover_to_home(lambda: next(frames), rt.device.tap, lambda f: f.boxes,
                                     lambda img: img is None, sleep=rt.sleep, home_button=lambda _: (131, 1160))
 
-    with _hiro_title_loading(date, nia, rt):
+    with _is_title_loading(date, nia, rt):
         assert recover(first)
         assert taps == []
         rt.screen.shot = lambda: first
@@ -213,7 +213,7 @@ def test_hiro_change_recovers_letter_hidden_by_effect_icons():
     row = [(144, 947), (283, 947), (422, 947), (560, 946)]
     noise = [(92, 934), (107, 934)]
     original = vision._change1_row
-    with _hiro_card_changes():
+    with _record_card_changes():
         assert vision._change1_row(noise + row) == row
         assert vision._change1_row(row) == row
         assert vision._change1_row(row[1:]) == row[1:]
@@ -229,7 +229,7 @@ def test_hiro_change_uses_observed_card_row_including_event_column(xs):
     marks = [SimpleNamespace(rect=SimpleNamespace(x1=x, y1=946)) for x in xs]
     # The fourth candidate's art also matched a letter, 56 pixels above the row.
     extra = SimpleNamespace(rect=SimpleNamespace(x1=582, y1=890))
-    with _hiro_card_changes():
+    with _record_card_changes():
         for k, target in enumerate(marks):
             center = core._stage1_x(host, k)
             assert center == xs[k] + 9
@@ -252,7 +252,7 @@ def test_change_candidates_anchor_on_action_letters_not_the_left_status_icons(mo
     monkeypatch.setattr(ops, 'find_card_marks', lambda *_: marks)
     monkeypatch.setattr(ocr, 'ocr_boxes', lambda *_: [])
     monkeypatch.setattr(vision, 'match_grid_card', lambda _: None)
-    with _hiro_card_changes():
+    with _record_card_changes():
         fields = vision.read_change_candidates(image)
         assert [row['center'] for row in fields['candidates']] == [[223, 899], [361, 898], [500, 899]]
         assert ops._stage1_mark(marks, 1, fields['candidates'][1]['center'][0]) is marks[1]

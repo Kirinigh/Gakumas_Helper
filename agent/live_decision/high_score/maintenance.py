@@ -10,7 +10,7 @@ import json
 from collections import Counter
 from dataclasses import asdict, fields, replace, dataclass
 
-from route.engine import has_single_frame_id
+from agent.route.engine import has_single_frame_id
 
 from .planner import _semantic_deck_key
 from .contracts import ActionKind, EffectSourceKind

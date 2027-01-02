@@ -10,7 +10,11 @@ import math
 import logging
 from pathlib import Path
 from functools import cache, lru_cache
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import field, dataclass
+
+from agent.production import preferences
 
 HIRO_IDOL = 'i_card-shro-3-007'
 PLAN_OF = {'ProducePlanType_Plan1': 'sense', 'ProducePlanType_Plan2': 'logic', 'ProducePlanType_Plan3': 'anomaly'}
@@ -190,12 +194,19 @@ def merge(hits: list[Hit]) -> list[Item]:
 
 
 def enabled() -> bool:
-    return os.getenv('HIRO_GUIDES') != '0'
+    return preferences.get('GKH_GUIDES') != '0'
 
 
 def cache_dir() -> Path:
     # 兼容用户已指定的本地攻略目录和既有公共攻略缓存。此处不创建、不更新文件。
-    return Path(os.getenv('HIRO_GUIDES_DIR') or Path.home() / '.cache' / 'hiro' / 'guides')
+
+    from agent.production.paths import user_root
+
+    if directory := preferences.get('GKH_GUIDES_DIR'):
+        return Path(directory)
+    local = user_root() / 'guides'
+    old = Path.home() / '.cache' / 'hiro' / 'guides'
+    return old if not (local / 'manifest.json').is_file() and (old / 'manifest.json').is_file() else local
 
 
 @lru_cache(maxsize=8)
@@ -214,7 +225,25 @@ def _load_pack(mode: str, root: str) -> tuple[Entry, ...]:
         return ()
 
 
+_online_hif = ContextVar('online_hif', default=None)
+
+
+@contextmanager
+def hif_snapshot(snapshot):
+    token = _online_hif.set(snapshot)
+    try:
+        yield
+    finally:
+        _online_hif.reset(token)
+
+
+def bound_snapshot():
+    return _online_hif.get()
+
+
 def entries(mode: str) -> tuple[Entry, ...]:
+    if mode == 'hif' and (snapshot := _online_hif.get()) is not None:
+        return snapshot.rows
     return _load_pack(mode, str(cache_dir()))
 
 
@@ -254,7 +283,7 @@ def style_average(pool_entries, *, mode, difficulty, idol_card, decision) -> Ent
 
 
 def lookup(*, mode, difficulty, idol_card, decision, pool=None, ctx=None, extra=None) -> list[Hit]:
-    if not mode or not enabled() or (norm_idol(idol_card) == HIRO_IDOL and os.getenv('HIRO_GUIDES_HIRO') != '1'):
+    if not mode or not enabled() or (norm_idol(idol_card) == HIRO_IDOL and os.getenv('GKH_GUIDES_SHRO_007') != '1'):
         return []
     rows = entries(mode) + tuple(extra or ())
     if not rows:
@@ -274,7 +303,7 @@ def _number(value):
 
 def ranking_stats(mode, difficulty, idol_card, decision) -> tuple[dict[str, dict], str]:
     """编成只按排行榜数据。培育和校园广的选牌开关不影响排行榜。"""
-    if not mode or not enabled() or os.getenv('HIRO_PLAN_GUIDES') == '0':
+    if not mode or not enabled() or preferences.get('GKH_PLAN_GUIDES') == '0':
         return {}, ''
     query = dict(mode=mode, difficulty=difficulty, idol_card=idol_card, decision=decision)
     try:

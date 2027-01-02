@@ -34,7 +34,7 @@ def read_recovery_countdown(rows, *, context=None, image=None):
     except ValueError:
         if context is None:
             raise
-        from live_decision.hif_recovery import _field
+        from agent.live_decision.hif_recovery import _field
         row = _field(context, image, 'APRecoveryCountdown', (350, 0, 100, 27), r'\d{2}:\d{2}')
     minute, second = map(int, row['text'].split(':'))
     if second >= 60 or not 0 < minute * 60 + second < 3600:

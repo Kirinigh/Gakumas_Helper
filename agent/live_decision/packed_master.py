@@ -122,8 +122,12 @@ def master_directory(runtime, revision):
     if (pointer.get("commit") != revision or pointer.get("database") != f"{revision}/catalog.sqlite"
             or not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)):
         raise ValueError("Invalid packaged master pointer")
-    root = Path(__file__).resolve().parents[2] / ".local/runtime-data/hiro-master" / expected
+    local = Path(__file__).resolve().parents[2] / ".local/runtime-data"
+    root = local / "rules-master" / expected
     with _LOCK:
+        old = local / "hiro-master" / expected
+        if not (root / pointer["database"]).is_file() and (old / pointer["database"]).is_file():
+            root = old
         _publish(root / pointer["database"], lambda path: _restore(packed, path, pointer), lambda path: _valid(path, expected))
         for name in ("build.json", "manifest.json", "source-files.json", "current.json"):
             relative = Path(name) if name == "current.json" else Path(revision) / name

@@ -219,7 +219,7 @@ def dispatched_card_refreshes(report, *, row=None, bundle=None):
     center = x + width // 2, y + height // 2
     allowed_targets = {center}
     if len(boxes[-1]) in (4,5):
-        from live_decision.hif_visual import hif_selection_click_box
+        from agent.live_decision.hif_visual import hif_selection_click_box
 
         x,y,width,height = hif_selection_click_box(boxes[-1],slot)
         allowed_targets.add((x+width//2,y+height//2))

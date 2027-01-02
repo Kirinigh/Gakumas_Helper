@@ -21,15 +21,37 @@ from agent.production.runtime.loop import STAY
 
 def _start(directory, *, scenario='qualify', session=None, idol=''):
     class Trial(hif.HifCore):
-        recorder = Obj(log=Mock())
-        retries_used = {}
-        op_failed = {}
-
         def _make_deciders(self, profile, **kwargs):
             return Obj(picked_musts=set(), decide=Mock(), options=kwargs)
 
-    Trial.session = session or Session(Obj(dir=directory, r1_recorded=False))
-    return Trial(scenario=scenario, idol=idol)
+    session = session or Session(Obj(dir=directory, r1_recorded=False))
+    return Trial(scenario=scenario, idol=idol, session=session, recorder=Obj(log=Mock()))
+
+
+def test_recreate_core_keeps_the_same_session_without_crossing_into_a_new_one(tmp_path):
+    class Host(hif.HifCore):
+        def _make_deciders(self, profile, **kwargs):
+            return Obj(picked_musts=set())
+
+    def host(session):
+        return Host(scenario='qualify', idol='', session=session, recorder=Obj(log=Mock()))
+
+    first = Session(Obj(dir=tmp_path / 'a'))
+    active = host(first)
+    active.exam_count, active.lesson_count = 2, 3
+    active._retry_pending = ('qualify-2', 'free', 'free')
+    active._retry_used('qualify-2')
+    active.op_failed.setdefault('enhance', set()).add('unavailable')
+    active.last_dialog_pick = ('enhance', 'unavailable')
+    active.exclude_failures = 2
+    other = host(Session(Obj(dir=tmp_path / 'b')))
+    same = host(first)
+    assert same.exam_count == 2 and same.lesson_count == 3
+    assert same.retries_used == {'free': 1} and same.op_failed == {'enhance': {'unavailable'}}
+    assert other.exam_count == other.lesson_count == other.exclude_failures == 0
+    assert not other.op_failed and not other.retries_used and other.last_dialog_pick is None
+    assert active.last_dialog_pick == ('enhance', 'unavailable') and active.exclude_failures == 2
+    assert other.rec is not same.rec and other.s is not same.s
 
 
 def _save(directory, *records):
@@ -64,7 +86,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(hif, 'sleep', sleep)
     monkeypatch.setattr(hif, 'device', Obj(screenshot=lambda: state.frame, click=lambda *point: state.taps.append(point)))
     monkeypatch.setattr(hif, 'screen_texts', lambda image: image)
-    monkeypatch.setenv('HIRO_RETRY_MAX', '3')
+    monkeypatch.setenv('GKH_RETRY_MAX', '3')
     return core, state
 
 
@@ -99,7 +121,7 @@ def test_prior_step_is_checked_only_after_two_distinct_low_observations(tmp_path
     assert session.state.produce['mode'] == 'NIA'
     assert session.state.sources['produce.produce_point'] == Source('infer', -1)
     old = host
-    host = type(old)(scenario='qualify', idol='')
+    host = type(old)(scenario='qualify', idol='', session=session, recorder=old.rec)
     assert session.listeners == [host._resume_watch]
     for source in [Source('infer', -1), Source('screen', 21), Source('screen', 21)]:
         session.state.produce['step'] = 4
@@ -109,7 +131,7 @@ def test_prior_step_is_checked_only_after_two_distinct_low_observations(tmp_path
     session.state.sources['produce.step'] = Source('screen', 22)
     host._resume_watch(session.state)
     assert session.resume_broken and not session.listeners and not finals_context.CONTEXT
-    assert host.exam_count == type(host).exams_done == 0
+    assert host.exam_count == host.s.exam_count == 0
     assert session.state.produce == dict(mode='NIA', step=4, stamina=10, items=['innate'])
     assert host.deciders.picked_musts == {'carried', 'new'} and host.deciders.farm_picked == {'new': 1}
     assert host._prior_trace_dirs() == [current]
@@ -134,7 +156,7 @@ def test_resume_drops_old_exam_count_but_not_new_attempts(tmp_path):
     core.exam_count += 1
     for index in (1, 2):
         core._resume_watch(GameState(produce=dict(step=2), sources={'produce.step': Source('screen', index)}))
-    assert core.exam_count == type(core).exams_done == 1
+    assert core.exam_count == core.s.exam_count == 1
 
 
 def test_budget_uses_only_the_same_segments_and_unsaved_notes(tmp_path):
@@ -189,7 +211,7 @@ def test_confirm_requires_the_dialog_price_and_never_counts_unobserved_restarts(
                                                        (3, 0, 0, False), (4, 3, 3, False), (3, 3, 3, True)])
 def test_retry_balances_day_and_local_budget(host, monkeypatch, left, cap, history, clicked):
     core, state = host
-    monkeypatch.setenv('HIRO_RETRY_MAX', str(cap))
+    monkeypatch.setenv('GKH_RETRY_MAX', str(cap))
     core.s.notes = ['r2 使用再挑戦'] * history
     state.frame = [_label('通信エラー')]
     assert core._click_retry('r2', _RETRY, [_label(f'あと {left} 回')]) is None

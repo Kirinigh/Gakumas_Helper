@@ -64,7 +64,7 @@ def core(monkeypatch):
     monkeypatch.setattr(drink_swap, 'resolve_overflow', Mock())
     monkeypatch.setattr(drink_swap, 'discard_then_receive', Mock())
     monkeypatch.setattr(drink_swap, 'LAST_ROWS', {})
-    monkeypatch.setenv('HIRO_DRINK_FULL_AUTO', '1')
+    monkeypatch.setenv('GKH_DRINK_FULL_AUTO', '1')
     return app
 
 
@@ -227,11 +227,11 @@ def test_swap_uses_observed_slot_and_does_not_overwrite_the_offer(core, monkeypa
 
 
 def test_disabled_auto_reports_llm_advice_without_swapping(core, monkeypatch):
-    monkeypatch.setenv('HIRO_DRINK_FULL_AUTO', '0')
+    monkeypatch.setenv('GKH_DRINK_FULL_AUTO', '0')
     hif.screen_texts.return_value = _rows()
     monkeypatch.setattr(drinks, 'best_incoming', Mock(return_value=None))
     core.deciders.decide.return_value = _choice(source='llm')
-    with pytest.raises(RuntimeError, match='HIRO_DRINK_FULL_AUTO.*保留组合'):
+    with pytest.raises(RuntimeError, match='GKH_DRINK_FULL_AUTO.*保留组合'):
         core.on_select_drink()
     hif.device.click.assert_not_called()
     drink_swap.discard_then_receive.assert_not_called()

@@ -9,7 +9,7 @@ from collections import Counter
 
 from . import idol_locks
 
-SWITCH = 'HIRO_NIA_TIER_HISTORY'
+SWITCH = 'GKH_NIA_TIER_HISTORY'
 FILE = 'nia-tier-history.json'
 KEEP_DAYS = 14
 MAX_PER_KEY = 20

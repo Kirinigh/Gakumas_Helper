@@ -349,4 +349,4 @@ def prepare_battle(battle, engine):
         cards.append(FormationCard(i // 6, i % 6, forms[0], bool(face.upgrade)))
     loadout = IdolRoadLoadout(overview, idol, tuple(cards))
     battle.prepare("recorded", cached=(loadout, {}, doc["produce_item_ids"], doc["exam"]["produce_exam_gimmick_effect_group_id"]))
-    battle.hiro_policy_route = True
+    battle.shared_exam = True

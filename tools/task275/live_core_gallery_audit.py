@@ -22,8 +22,10 @@ from collections import defaultdict
 
 import numpy as np
 
+from agent.production.paths import MASTER_REVISION as HIRO_MASTER_REVISION
+from agent.production.paths import REFERENCE_REVISION as HIRO_REVISION
+from agent.production.paths import root as rule_root
 from agent.production.vision import support_bank
-from agent.live_decision.hiro_runtime import HIRO_REVISION, HIRO_MASTER_REVISION, hiro_runtime_root
 from agent.live_decision.live_core.master import read_master_tables
 
 GALLERIES = {
@@ -251,8 +253,8 @@ def inconsistencies(report):
         if differences:
             failed.append("support.source_differences." + view)
     for name in ("missing_options", "extra_options", "inconsistent_options", "unavailable"):
-        if support["hif11"][name]:
-            failed.append("support.hif11." + name)
+        if support["rental"][name]:
+            failed.append("support.rental." + name)
     for group in ("hiro_items", "gkh_items"):
         record = report[group]
         if (not record["covered"] or record["sources"]["declared_without_pixels"]
@@ -389,25 +391,22 @@ def support_coverage(directory, cards, levels, *, source=None):
     return result
 
 
-def rental_options(cases, cards, missing, plan):
-    from agent.route.hif_rental import _HIF11_CARDS
-
+def rental_options(cases, cards, missing):
+    # The chooser covers all plans. Only the selected idol determines eligibility at runtime.
+    allowed = {r["id"] for r in cards}
     seen, mismatched = set(), []
     for case in cases:
         key = case["name"]
         value = case.get("pipeline_override", {}).get("ProduceHifRentalSettings", {}).get("attach", {}).get("support_id")
-        if key in ("none", "custom") and not value:
+        if key == "none" and not value:
             continue
         if value != key or key in seen:
             mismatched.append(key)
         seen.add(key)
-    # Count only the pack's own explicit choices. A complete gallery does not
-    # extend the allowed list or turn another plan's cards into rental options.
-    accepted = {r["id"] for r in cards if r["planType"] in ("ProducePlanType_Common", plan)}
     return {
-        "allowed": len(_HIF11_CARDS), "options": len(seen), "inconsistent_options": sorted(mismatched),
-        "missing_options": sorted(_HIF11_CARDS - seen), "extra_options": sorted(seen - _HIF11_CARDS),
-        "unavailable": sorted(_HIF11_CARDS - (accepted - set(missing))),
+        "allowed": len(allowed), "options": len(seen), "inconsistent_options": sorted(mismatched),
+        "missing_options": sorted(allowed - seen), "extra_options": sorted(seen - allowed),
+        "unavailable": sorted(allowed & set(missing)),
     }
 
 
@@ -576,12 +575,11 @@ def _paired_conflicts(paired):
 
 def audit(assets, display=None, *, support_source=None, candidate=None, rules_node=None):
     from agent.production.vision import card_icon_render
-    from agent.route.chinai77_policy import IDOL
 
     data = read_master_tables("ProduceCard", "Tower", "ProduceDrink", "ProduceItem",
-                              "SupportCard", "SupportCardLevelLimit", "IdolCard")
+                              "SupportCard", "SupportCardLevelLimit")
     names, forms = card_catalog(data["ProduceCard"], data["Tower"])
-    root = hiro_runtime_root()
+    root = rule_root()
     packs = root / "assets/pack"
     visible = {row["id"] for row in data["ProduceCard"] if not row["libraryHidden"]}
     output = {"hiro": HIRO_REVISION, "master": HIRO_MASTER_REVISION, "required_keys": len(names),
@@ -604,8 +602,7 @@ def audit(assets, display=None, *, support_source=None, candidate=None, rules_no
     support = support_coverage(packs / "support", data["SupportCard"], data["SupportCardLevelLimit"],
                                source=support_source)
     options = json.loads((assets / "tasks/produce.json").read_bytes())["option"]
-    (plan,) = [row["planType"] for row in data["IdolCard"] if row["id"] == IDOL]
-    support["hif11"] = rental_options(options["HIF 指定支援卡"]["cases"], data["SupportCard"], support["missing_ids"], plan)
+    support["rental"] = rental_options(options["HIF 指定支援卡"]["cases"], data["SupportCard"], support["missing_ids"])
     output["support"] = support
     if display:
         from tools.deployment.formation_art import gallery

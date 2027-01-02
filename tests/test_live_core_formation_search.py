@@ -5,13 +5,13 @@ from types import SimpleNamespace as Obj
 import numpy as np
 import pytest
 
-from agent.route import hiro_formation as formation
+from agent.route import cultivation_formation as formation
 from agent.production.vision import ocr, support_screens
 from agent.production.produce import rental
 from agent.production.produce import formation_steps as steps
 from agent.production.produce import formation_writer as writer
 from agent.production.runtime import opening
-from agent.route.hiro_product import product_formation
+from agent.route.campaign_entry import product_formation
 from agent.production.loop.errors import ResumeBlocked
 from agent.production.bench_bridge import tower
 
@@ -25,7 +25,7 @@ def _text(label, x, y):
 
 @pytest.mark.parametrize('other', ['荆棘之路', 'ガラクタ…', '[ガラクタロード]'])
 def test_finals_translated_title_cannot_be_overridden_by_a_different_original(monkeypatch, other):
-    from agent.route.hiro_product import verify_finals_idol
+    from agent.route.campaign_entry import verify_finals_idol
 
     master = tower.master()
     frame = Obj(img='old', texts=[_text(other, 500, 115), _text('Agitato', 500, 141), _text('花海咲季', 500, 178)])
@@ -175,7 +175,7 @@ def test_no_recommended_rental_obeys_optional_fallback_and_zero_refresh(monkeypa
 
 @pytest.mark.parametrize('case', ['found', 'missing', 'selection_changed', 'detail'])
 def test_fixed_support_search_scroll_and_recovery(monkeypatch, case):
-    monkeypatch.delenv('HIRO_CARD_SEARCH_FILTER', raising=False)
+    monkeypatch.delenv('GKH_CARD_SEARCH_FILTER', raising=False)
     controls = support_screens.LIST_CONTROLS
     tile = (140, 675)
     calls, swipes = [], []

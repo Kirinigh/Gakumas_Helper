@@ -306,6 +306,11 @@ def _before_dialog(img, hsv):
     return None
 
 
+def qualifier_evaluation(img):
+    """The HIF result title and the bottom advance hint occur together."""
+    return _white_hit(img, "quick_tap_de_next") and _white_hit(img, "quick_select_eval_title")
+
+
 def _exam_or_reward(img, gray):
     hint = next((_center(GRAY_TPL[k][0]) for k in ("quick_tap_en", "quick_tap_ja") if _hit(gray, k)), None)
     if _hit(gray, "quick_pass_label") or _hit(gray, "quick_finals_label"):
@@ -319,7 +324,7 @@ def _exam_or_reward(img, gray):
         return _transition("exam_bonus")
     if hint:
         return _transition("tap_hint", hint)
-    if _white_hit(img, "quick_tap_de_next") and _white_hit(img, "quick_select_eval_title"):
+    if qualifier_evaluation(img):
         return _transition("tap_hint", _center(WHITE_TPL["quick_tap_de_next"][0]))
     if _white_hit(img, "quick_star_gain"):
         from agent.production.vision.pages import read_star_gain

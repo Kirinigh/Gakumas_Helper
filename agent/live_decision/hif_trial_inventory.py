@@ -13,7 +13,7 @@ from PIL import Image
 try:
     from agent.card_selection.embedding import UPGRADE_MARKER_BOX, extract_upgrade_marker
 except ModuleNotFoundError:
-    from card_selection.embedding import UPGRADE_MARKER_BOX, extract_upgrade_marker
+    from agent.card_selection.embedding import UPGRADE_MARKER_BOX, extract_upgrade_marker
 
 from .hif_trial_art import PROFILE, FAMILIES
 

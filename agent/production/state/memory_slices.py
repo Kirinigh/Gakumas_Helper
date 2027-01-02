@@ -2,9 +2,7 @@
 df0d2ae9 state/memory_slices.py (AGPL-3.0-or-later)。
 """
 
-import os
 import json
-from pathlib import Path
 
 # 顺序也是扫描、补扫和合并库存时的遍历顺序。
 PLAN_LABELS = {"sense": "センス", "logic": "ロジック", "anomaly": "アノマリー", "common": "共通"}
@@ -17,7 +15,7 @@ PLAN_CODES = {
     "anomaly": "ProducePlanType_Plan3",
     "common": "ProducePlanType_Common",
 }
-SWITCH = "HIRO_MEMORY_SLICES"
+SWITCH = "GKH_MEMORY_SLICES"
 
 
 def slice_key(plan: str, produce: str) -> str:
@@ -70,14 +68,16 @@ def slice_of(entry: dict, *, plan_of=None) -> str | None:
 
 def enabled() -> bool:
     """显式开关优先，其次读调用方指定的设置目录。独立运行默认开启。"""
-    value = os.getenv(SWITCH, "").strip()
+    from agent.production import preferences
+
+    value = preferences.get(SWITCH, "").strip()
     if value:
         return value.lower() in {"on", "true", "1", "yes"}
-    directory = os.getenv("HIRO_HOME")
-    if not directory:
-        return True
+    from agent.production.paths import formation_root
+
+    directory = formation_root()
     try:
-        options = json.loads((Path(directory) / "settings.json").read_text(encoding="utf-8"))
+        options = json.loads((directory / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return True
     return not (isinstance(options, dict) and options.get("memory_slices_off"))

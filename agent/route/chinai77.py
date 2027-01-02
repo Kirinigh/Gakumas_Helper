@@ -39,43 +39,18 @@ def _master():
 def prepare(*, full, idol, qualifier, finals, settings):
     if PROFILE not in (qualifier, finals):
         return None
-    if settings.get('chinai_menu') == 'package' or settings.get('chinai_opening') == 'package':
-        if (not full or qualifier != PROFILE or finals != PROFILE or settings.get('chinai_menu') != 'package'
-                or settings.get('chinai_opening') != 'package'):
-            raise ValueError('本机策略包须从普通 H.I.F. 全程入口使用，不能混用其他策略。')
-        from .hif_package import load_package
-        from .chinai77_state import ChinaiState
-        from .hif_package_menu import PackageMenu
-
-        package = load_package(settings.get('hif_package_id'), idol)
-        tracker = ChinaiState(_master(), idol=idol, history=True)
-        return Campaign(PackageMenu(package), tracker, account_settings(settings), package=package)
-    # A standalone final starts from the actual selected memory. It has no
-    # qualifier policy or access to a different cultivation's observations.
     if idol != IDOL or finals != PROFILE or qualifier != (PROFILE if full else None):
         raise ValueError('ChinAI 77 仅支持倉本千奈「空と約束」的普通 H.I.F. 全流程或本战。')
     from agent.live_decision.hif_gkms_runtime import require_uinet21_resources
 
     account = account_settings(settings)
     engine = settings.get('chinai_opening', 'solver')
-    if engine not in ('solver', 'v2', 'hybrid', 'v3'):
+    if engine not in ('solver', 'v2', 'hybrid'):
         raise ValueError('ChinAI 77 出牌方式未知。')
-    menu = settings.get('chinai_menu', 'legacy')
-    if menu not in ('legacy', 'hif8') or menu == 'hif8' and not full:
-        raise ValueError('HIF8 需要从千奈全程选拔开始，无法使用独立本战回忆重建开局。')
-    strict = engine == 'v3' or menu == 'hif8' or settings.get('chinai_strict') is True
+    strict = settings.get('chinai_strict') is True
     if not strict:
         require_uinet21_resources()
     opening = None
-    if engine == 'v3' or menu == 'hif8':
-        from agent.route.chinai77_bundle import Bundle
-
-        try:
-            bundle = Bundle(resource_root().parent / 'chinai-hif8' / 'Chinai-GKH')
-        except OSError as exc:
-            raise ValueError('缺少本地 ChinAI HIF8 / V3 联调包。') from exc
-        if engine == 'v3':
-            opening = bundle
     if engine in ('v2', 'hybrid'):
         from agent.live_decision.high_score.chinai77_opening import load_opening
 
@@ -84,18 +59,13 @@ def prepare(*, full, idol, qualifier, finals, settings):
         except FileNotFoundError as exc:
             raise ValueError('未准备千奈小模型 V2。请先准备本地模型，或选择规则 77 搜索。') from exc
     try:
-        if menu == 'hif8':
-            from agent.route.chinai77_hif8 import Hif8Menu
-
-            policy = Hif8Menu(resource_root(), bundle)
-        else:
-            policy = MenuPolicy(resource_root())
+        policy = MenuPolicy(resource_root())
     except (FileNotFoundError, ImportError) as exc:
         raise ValueError('缺少 ChinAI 77 资源。请先准备本地求解器、规则主表和菜单模型。') from exc
     from agent.route.chinai77_state import ChinaiState
 
     return Campaign(policy, ChinaiState(_master()), account, opening=opening, strict=strict,
-                    hybrid=engine == 'hybrid', hif8=menu == 'hif8')
+                    hybrid=engine == 'hybrid')
 
 
 def account_settings(settings):
@@ -116,21 +86,15 @@ def account_settings(settings):
 
 
 class Campaign:
-    def __init__(self, policy, tracker, account, *, opening=None, strict=False, hybrid=False, hif8=False,
-                 worker_factory=None, package=None):
+    def __init__(self, policy, tracker, account, *, opening=None, strict=False, hybrid=False, worker_factory=None):
         self.policy = policy
         self.tracker = tracker
         self.account = account
         self.opening = opening
         self.worker_factory = worker_factory
-        plan = ChinaiExamPlan.for_actor(opening, hybrid=hybrid, strict=strict or hif8 or package is not None)
+        plan = ChinaiExamPlan.for_actor(opening, hybrid=hybrid, strict=strict)
         self.hybrid = plan.engine == 'hybrid'
-        self.hif8 = hif8
-        self.package = package
-        self.package_mode = package is not None
-        self.idol = package.idol if self.package_mode else IDOL
-        self.exam_provider = None
-        self.item_icons = []
+        self.idol = getattr(tracker, 'idol_id', IDOL)
         self.strict = plan.strict
         self.planned = {}
         self.battle = None
@@ -154,8 +118,6 @@ class Campaign:
 
     @property
     def engine(self):
-        if self.package_mode:
-            return 'package'
         return ChinaiExamPlan.for_actor(self.opening, hybrid=self.hybrid).engine
 
     @contextmanager
@@ -164,37 +126,13 @@ class Campaign:
         self.run_trace = report.get('trace_run')
         previous = previous or {}
         saved = previous.get('chinai77') or {}
-        # Only the selected menu consumes its private state. Package identity
-        # is checked once by PackageMenu.bind when restoring that worker.
-        if not self.package_mode and 'package' in saved:
-            saved = {}
         continuing = (saved.get('revision') == 1 and report['trace_run'] == previous.get('trace_run')
                       and previous.get('idol') == self.idol
-                      and (self.package_mode or previous.get('exam_policies') == report['exam_policies']))
-        if self.package_mode:
-            if report.get('idol') != self.idol:
-                raise ValueError('策略包与当前偶像不一致。')
-            if not self.run_trace or (report.get('start_mode') == 'resume'
-                                      and (not continuing or 'package' not in saved)):
-                raise ValueError('本机策略包缺少本局编成与菜单记录。')
-        if (self.hif8 or 'hif8' in saved) and (not report.get('trace_run') or
-                (not continuing and previous.get('trace_run') == report['trace_run'])):
-            raise ValueError('HIF8 同局恢复身份或存档版本不符。')
+                      and previous.get('exam_policies') == report['exam_policies'])
         if continuing:
-            if ('hif8' in saved) != self.hif8:
-                raise ValueError('请使用原千奈培育菜单继续本局。')
-            if ((saved.get('strict') and not self.strict)
-                    or (saved.get('strict') or self.engine == 'v3') and saved.get('engine') != self.engine):
+            if saved.get('strict') and (not self.strict or saved.get('engine') != self.engine):
                 raise ValueError('继续千奈验收时须使用原策略和原出牌方式。')
             self.tracker.restore_state(saved['state'])
-            if self.hif8 or self.package_mode:
-                known = saved['state']['account']
-                for key, value in self.account.items():
-                    if key == 'growth_panel':
-                        if any(k in known.get(key, {}) and known[key][k] != v for k, v in value.items()):
-                            raise ValueError('继续培育时成长面板设置与开局不符。')
-                    elif key in known and known[key] != value:
-                        raise ValueError('继续培育时偶像设置与开局不符。')
             self.segment = saved.get('segment')
             self.change = saved.get('change')
             self.interval_custom = saved.get('interval_custom', True)
@@ -202,16 +140,9 @@ class Campaign:
         self.details = report['chinai77'] = dict(revision=1, menus={}, battle={}, issues={}, engine=self.engine)
         if self.strict:
             self.details['strict'] = True
-        if self.hif8 and continuing:
-            self.details['hif8'] = deepcopy(saved['hif8'])
-        if self.package_mode and continuing:
-            self.details['package'] = deepcopy(saved['package'])
-            for field in ('consult_discard', 'last_consult_discard', 'verified_outcomes'):
-                if field in saved:
-                    self.details[field] = deepcopy(saved[field])
         if self.segment:
             # Resume the same trace, including counts of fallback decisions.
-            for field in ('briefing', 'exam_inputs', 'lineup', 'round_scores'):
+            for field in ('briefing', 'exam_inputs', 'lineup'):
                 if field in saved:
                     self.details[field] = copy(saved[field])
             for field in ('menus', 'battle', 'issues'):
@@ -219,12 +150,6 @@ class Campaign:
             self.details['last_seq'] = saved.get('last_seq', 0)
         self.persist = persist
         try:
-            if self.package_mode:
-                from .hif_package_menu import PackageExams
-
-                self.exam_provider = PackageExams(self.policy)
-            if self.hif8 or self.package_mode:
-                self.policy.bind(self)
             self.save()
             token = _active.set(self)
             try:
@@ -233,11 +158,6 @@ class Campaign:
                 _active.reset(token)
         finally:
             self.close_battle()
-            if self.exam_provider is not None:
-                self.exam_provider.close()
-                self.exam_provider = None
-            if self.hif8 or self.package_mode:
-                self.policy.close()
             self.persist = None
             self.trace = None
             self._initial_item = None
@@ -283,25 +203,10 @@ class Campaign:
         # The support screen or the confirmed roster may supply the rank for the first time.
         self.reconcile_initial_item()
 
-    def verify_completion(self):
-        """Keep the completeness of the model log separate from the observed game settlement."""
-        results = self.tracker.export_state().get('exams') or {}
-        phases = self.policy.data.get('stages') or {}
-        discard = self.details.get('consult_discard') or self.details.get('last_consult_discard')
-        complete = (self.details.get('verified_outcomes') is not False
-                    and set(results) == {'qualify-1', 'qualify-2', 'qualify-3', 'r1', 'r2'}
-                    and all(phases.get(stage) for stage in ('selection', 'main', 'interval'))
-                    and (discard is None or isinstance(discard, dict) and discard.get('phase') == 'verified'))
-        self.details['verified_outcomes'] = complete
-        if not complete:
-            self.issue('全程结算', '阶段菜单、考试或咨询回执不完整')
-        self.save(flush=True)
-
     def begin_segment(self, segment, *, trace=None):
         self._initial_item = None
         self.planned.clear()
         self.guidance = self.wappen_left = None
-        self.item_icons = []
         self.interval_end = False
         self.trace = trace
         if self.segment != segment:
@@ -336,9 +241,6 @@ class Campaign:
 
     def observe(self, step):
         page = step.observation.page.name
-        package_mode = getattr(self, 'package_mode', False)
-        if (getattr(self, 'hif8', False) or package_mode) and step.execution is not None:
-            self.policy.note_execution(step, self.segment)
         if page == 'SKILL_CARD_CHANGE_1' and step.execution is not None:
             decision = step.decision
             action = decision.action if decision and decision.plugin == PROFILE else None
@@ -362,8 +264,6 @@ class Campaign:
             self.tracker.observe(step, interval=self.shelf == 'HIF_ROUND_INTERVAL')
         except (KeyError, ValueError, TypeError, AttributeError, IndexError) as error:
             # A failed projection must never retry a submitted game action.
-            if package_mode:
-                self.blocked('receipt', error)
             self.issue('receipt', error)
         self.save(flush=bool(step.events or step.execution is not None))
 
@@ -372,41 +272,17 @@ class Campaign:
         if label.startswith('lesson-'):
             return
         self.close_battle()
-        if self.package_mode:
-            self.exam_provider.close()
         self.details.pop('briefing', None)
-        if label in ('r1', 'r2') and (self.engine == 'v3' or self.hif8 or self.package_mode):
-            from .chinai77_bundle import final_scores
-
-            # V3 returns action preferences only. Do not treat one as an estimated final score.
-            try:
-                row = final_scores(label, data.get('score'))
-                self.details.setdefault('round_scores', {})[label] = row
-                if row['raw_score'] is None:
-                    if self.package_mode:
-                        self.blocked(label, '本战排名点和原分不一致')
-                    self.issue(label, 'inconsistent_round_points')
-            except ValueError as error:
-                if self.package_mode:
-                    self.blocked(label, error)
-                self.issue(label, error)
         drinks = None
         if label == 'r1':
             from agent.production.state import finals_context
 
             drinks = finals_context.CONTEXT.get('drinks')
         try:
-            extra = {}
-            if self.package_mode:
-                extra = dict(failed=data.get('failed', False), star_gain=data.get('star_gain'))
-            self.tracker.note_exam(label, score=data.get('score'), rank=data.get('rank'), drinks=drinks, **extra)
+            self.tracker.note_exam(label, score=data.get('score'), rank=data.get('rank'), drinks=drinks)
         except (TypeError, ValueError, KeyError) as error:
-            if self.package_mode:
-                self.blocked(label, error)
             self.issue(label, error)
         if data.get('algorithm') != PROFILE:
-            if self.package_mode:
-                self.blocked(label, '策略包考试出现意外的策略切换')
             self.issue(label, f"screen recovery: {data.get('algorithm')}")
         self.save(flush=True)
 
@@ -415,11 +291,6 @@ class Campaign:
         from agent.route.chinai77_menu import PAGES, decide
 
         left, self.wappen_left = self.wappen_left, None
-        icons, self.item_icons = self.item_icons, []
-        if self.package_mode and 'consult_discard' in self.details:
-            from .consult_discard import resume_check
-
-            resume_check(self, page, state)
         if page not in PAGES or mode != 'hif' or idol not in (None, self.idol):
             if self.strict and page in PAGES:
                 self.blocked(page, '模式或偶像与千奈验收不符')
@@ -441,9 +312,6 @@ class Campaign:
             reason = f"交换派发 {self.store_review.get('job_id')} 后牌组待复核，结束本次商店访问"
             return Decision(action, reason, 'fallback', decider=page), None
         reasons = []
-        calls_before = self.policy.data['calls'] if self.hif8 or self.package_mode else 0
-        if self.package_mode:
-            self.policy.begin_page()
         try:
             # Hiro keeps the idol in its profile. Some GameState snapshots only
             # carry the produce ID. Never change a different observed identity.
@@ -456,23 +324,16 @@ class Campaign:
                 state.field_status = dict(state.field_status or {}, **{'produce.wappen_left': 'observed'})
             change = True if page == 'SKILL_CARD_CHANGE_1' else self.change if page == 'SKILL_CARD_CHANGE_2' else None
             customize = page != 'HIF_ROUND_INTERVAL' or self.interval_custom
-            if (self.hif8 or self.package_mode) and page == 'ACTION_SELECT':
-                self.policy.item_icons = icons
             decision = decide(page, state, n_options=n_options, kw={**kw, 'chinai_customize': customize,
                               'chinai_change_controls': getattr(self, 'change_controls', ()),
                               'chinai_change_previous': self.change,
-                              'chinai_discard_pending': 'consult_discard' in self.details,
                               'chinai_change': change, 'chinai_shelf': self.shelf, 'chinai_strict': self.strict},
                               tracker=self.tracker, policy=self.policy, on_decline=reasons.append)
             if decision is not None:
                 from agent.production.brain.plugin_gate import ALLOWED_KINDS
 
                 allowed = ALLOWED_KINDS.get(page, ())
-                if page == 'CONSULT' and decision.action.kind.value == 'DiscardDrink':
-                    from .consult_discard import validate_proposal
-
-                    validate_proposal(self, decision.action, state.page_fields)
-                elif decision.action.kind not in allowed:
+                if decision.action.kind not in allowed:
                     raise ValueError('unsupported action for this page')
                 # Hiro's ordinary fallback validator rejects SELECT_PITEM Wait
                 # to try a colour preference. Its page handler instead rereads
@@ -490,10 +351,6 @@ class Campaign:
                 if decision.action.kind.value == 'IntervalEnd':
                     self.interval_end = True
                 counts['chinai'] += 1
-                if self.hif8 or self.package_mode:
-                    kind = 'model' if self.policy.data['calls'] > calls_before else 'continuation'
-                    proposals = self.policy.data.setdefault('proposals', dict(model=0, continuation=0))
-                    proposals[kind] += 1
                 if self.strict:
                     # Hiro actions carry mutable arguments. Keep the approved
                     # target separate from any edits made by page handlers.
@@ -502,15 +359,12 @@ class Campaign:
         except Exception as error:
             # Only proposal generation runs here. Do not catch execution errors.
             reasons.append(f'{type(error).__name__} {error}')
-        finally:
-            if self.hif8 or self.package_mode:
-                self.policy.item_icons = []
         reason = next((s for s in reasons if s), 'incomplete menu')
         if self.strict:
             self.blocked(page, reason)
         counts['hiro'] += 1
         self.issue(page, reason)
-        return None, f'ChinAI 77 → Hiro ({str(reason)[:160]})'
+        return None, f'ChinAI 77 交回培育策略 ({str(reason)[:160]})'
 
     def open_battle(self, session):
         from agent.live_decision.high_score.chinai77_battle import Chinai77Battle
@@ -518,31 +372,22 @@ class Campaign:
         self.close_battle()
         key = f"{session.exam['produce']}/{session.exam['step']}"
         stats = self.details['battle'].setdefault(key, dict(gkms77=0, host=0, visible_only=0))
-        if self.package_mode:
-            if self.exam_provider is None:
-                self.blocked(key, '规则 91 考试进程未初始化')
-            stats.setdefault('gkms91', 0)
         if self.opening is not None:
-            stats.setdefault('opening_v3' if self.engine == 'v3' else 'opening_v2', 0)
+            stats.setdefault('opening_v2', 0)
         progress = stats.setdefault('progress', {})
         if progress.get('finished') or progress.get('engine') != self.engine:
             progress.clear()
             progress.update(engine=self.engine, phase='opening' if self.opening is not None else 'search')
 
         def record(event):
-            if 'rates' in event:
-                stats['rates'] = event['rates']
             if event['source'] == 'blocked':
                 stats['blocked'] = stats.get('blocked', 0) + 1
                 stats['last'] = event
                 self.blocked(key, event['reason'])
             stats[event['source']] += 1
-            if event['source'] == 'opening_v3':
-                phase = event['model_phase']
-                stats[phase] = stats.get(phase, 0) + 1
             stats['visible_only'] += int(event['scope'] == 'visible_only')
             stats['last'] = event
-            if event.get('opening') and event['source'] not in ('opening_v2', 'opening_v3'):
+            if event.get('opening') and event['source'] != 'opening_v2':
                 self.issue(key, f"V2 → 77 ({event['opening']})")
             if event['source'] == 'host':
                 self.issue(key, event['reason'])
@@ -554,30 +399,23 @@ class Campaign:
             label = {'AUDITION_MID1': 'qualify-1', 'AUDITION_MID2': 'qualify-2',
                      'AUDITION_FINAL': 'qualify-3'}.get(phase)
         inputs = self.details.get('exam_inputs', {}).get(label, {})
-        screen = None
-        if self.engine == 'v3' or self.package_mode:
-            from .chinai77_briefing import observed_percent
-
-            try:
-                screen = observed_percent(inputs)
-            except ValueError as error:
-                stats['rates'] = 'hold'
-                self.blocked(key, error)
-            stats.update(rates='unchecked' if screen is None else 'pending', screen_percent=screen)
-            if self.package_mode and screen is None:
-                self.blocked(key, '规则 91 缺少本场独立的画面三色倍率')
-            if self.engine == 'v3':
-                stats['handoff'] = 'no_verified_unique_state_or_replay'
-        extra = dict(exam_provider=self.exam_provider, support_cards=inputs.get('support_cards')) if self.package_mode else {}
-        root = None if self.package_mode else self.policy.solver_root
-        self.battle = Chinai77Battle(session, root, report=record, opening=self.opening,
+        self.battle = Chinai77Battle(session, self.policy.solver_root, report=record, opening=self.opening,
                                     strict=self.strict, hybrid=self.hybrid, progress=progress,
-                                    resources=inputs.get('resources'), screen_percent=screen,
-                                    worker_factory=self.worker_factory,
-                                    persist=lambda: self.save(flush=True), **extra)
+                                    resources=inputs.get('resources'), worker_factory=self.worker_factory,
+                                    persist=lambda: self.save(flush=True))
+        # Only this built-in campaign owns dispatch totals. A proposal,
+        # preview or third-party policy never receives a host checkpoint.
+        session.on_committed_input = self._record_dispatch
         return self.battle
+
+    def _record_dispatch(self, session, record):
+        if current_campaign() is self and self.battle is not None and self.battle.session is session:
+            self.battle.dispatched(record)
 
     def close_battle(self):
         if self.battle is not None:
+            session = self.battle.session
+            if getattr(session, 'on_committed_input', None) == self._record_dispatch:
+                session.on_committed_input = None
             self.battle.close()
             self.battle = None

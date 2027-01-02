@@ -5,7 +5,7 @@ import time
 from copy import deepcopy
 from dataclasses import asdict, replace
 
-from route.battle_policy import FORMAL_PROFILES
+from agent.route.battle_policy import FORMAL_PROFILES
 
 from .partial_card import MIN_LIVE_HAND_TOP_RATIO
 from .hif_upstream_ui import UpstreamHifCardUI, unselected_art_footprints

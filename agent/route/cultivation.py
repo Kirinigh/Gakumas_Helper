@@ -193,7 +193,7 @@ class HifCultivationRuntime:
                 prior_terminal_source=None if round_number == 1 else self.terminal_report['id'],
                 ledger_revision=host.ledger.state.revision))
             published = session.record
-        from live_decision.hif_battle_entry import HifBattleRequest
+        from agent.live_decision.hif_battle_entry import HifBattleRequest
         return HifBattleRequest.from_record(published,
             attempt_id=f'{ordinal:04d}-{self.run_id}-r{round_number}', client_size=size)
 
@@ -202,7 +202,7 @@ class HifCultivationRuntime:
             raise ValueError('automatic battle input is not authorised for this run')
         service = self.battle_service
         if service is None:
-            from live_decision.hif_battle_entry import run_hif_battle
+            from agent.live_decision.hif_battle_entry import run_hif_battle
             service = run_hif_battle
         # Original Maa context, with no old route lease or battle input guard.
         outcome = service(self.context, request=request, path=self.path, runtime=self.runtime, authorised_run_id=self.run_id)
@@ -379,7 +379,7 @@ class HifCultivationRuntime:
             self.report['input_uncertain_count'] += sum(step['result'] == 'uncertain' for step in issued)
 
     def run(self, config):
-        from live_decision.hif_battle_entry import HifBattleRequest
+        from agent.live_decision.hif_battle_entry import HifBattleRequest
 
         from .new_run import start_record
         if config.mode != 'advance':
@@ -421,7 +421,7 @@ class HifCultivationRuntime:
                         continue
                     date = record['handoff'].get('nonbattle_context', {}).get('date_recovery')
                     if record['handoff'].get('live_context') is None and date is None:
-                        from live_decision.hif_battle_entry import load_battle_navigation_source
+                        from agent.live_decision.hif_battle_entry import load_battle_navigation_source
 
                         request = HifBattleRequest.from_identity(record,
                             attempt_id=f'{budget["windows_used"]:04d}-{self.run_id}-battle-date', client_size=size)
@@ -451,10 +451,10 @@ class HifCultivationRuntime:
                 if isinstance(producer, HifRecoveryProducer):
                     producer.terminal_report, producer.terminal_runtime = self.terminal_report, self.runtime
                     host._ending_terminal_report = self.terminal_report
+                from .candidate_pool import CandidatePoolObserved, CandidatePoolNavigation, pending_candidate_pool
                 from .nonbattle_date import KEY as DATE_KEY
                 from .nonbattle_date import NonbattleDateObserved
                 from .produce_settings import ProduceSettingsObserved
-                from .candidate_pool import CandidatePoolNavigation, CandidatePoolObserved, pending_candidate_pool
                 from .settings_navigation import SettingsNavigation, pending_settings
                 self.bound.gkh_hif_cultivation_runtime = self
                 if (pending_settings(record) or {}).get('input') is not None:

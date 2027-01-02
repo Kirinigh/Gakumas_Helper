@@ -7,6 +7,7 @@ A subprocess is not a sandbox. Only the caller can select the program.
 
 from __future__ import annotations
 
+import os
 import sys
 import json
 import math
@@ -23,9 +24,34 @@ class AdvisorError(RuntimeError):
     """Transport failure. Do not forward a worker's message to application logs."""
 
 
-def _response(stream, request_id):
-    from agent.route.hif_package import _MAX_LINE, _object
+_MAX_LINE = 8 * 1024 * 1024
 
+
+def _fields(items):
+    data = dict(items)
+    if len(data) != len(items):
+        raise ValueError('duplicate advisor field')
+    return data
+
+
+def _finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError('non-finite advisor number')
+    return number
+
+
+def _env(python):
+    # Do not pass the launcher's credentials, Python search path or application settings.
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA")
+           if k in os.environ}
+    paths = [python.parent]
+    if os.name == "nt":
+        paths.extend([python.parent / "Library/bin", Path(os.environ["SystemRoot"]) / "System32"])
+    return dict(env, PATH=os.pathsep.join(map(str, paths)), OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+
+
+def _response(stream, request_id):
     while True:
         line = stream.readline(_MAX_LINE + 1)
         if not line.endswith(b'\n') or len(line) > _MAX_LINE:
@@ -33,7 +59,9 @@ def _response(stream, request_id):
         if not line.lstrip().startswith(b'{'):
             continue  # Numbers and arrays printed by the plugin are not RPC envelopes.
         try:
-            reply = _object(line)
+            reply = json.loads(line.decode('utf-8'), object_pairs_hook=_fields, parse_float=_finite, parse_constant=_finite)
+            if not isinstance(reply, dict):
+                raise ValueError('invalid advisor response')
         except json.JSONDecodeError:
             continue  # The upstream client permits diagnostic lines on stdout.
         if type(reply.get('id')) is not int or reply['id'] != request_id:
@@ -86,15 +114,13 @@ class LocalAdvisorClient:
             self._starts = 0
 
     def _start(self):
-        from agent.route.hif_package import _env
-
         if self._starts >= 2:
             raise AdvisorError('advisor_restart_limit')
         self._starts += 1
         try:
             self._proc = subprocess.Popen(
                 [str(self._python), '-I', '-B', '-u', '-X', 'utf8', str(self._script)],
-                cwd=self._script.parent, env=dict(_env(self._python), HIRO_PLUGIN_ROLE='advisor'),
+                cwd=self._script.parent, env=dict(_env(self._python), GKH_PLUGIN_ROLE='advisor'),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )

@@ -14,7 +14,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 from . import activity_reward
 from .hif import active_hif_role
@@ -86,7 +87,7 @@ def receipt_title(context, image, rows, names, *, minimum=.95):
     try:
         return _row(rows, pattern, (150, 835, 470, 65), minimum=minimum)
     except ValueError:
-        from live_decision.hif_recovery import _field
+        from agent.live_decision.hif_recovery import _field
         # A weak full-frame label is not promoted. Read the complete current
         # band independently with its original .95 acceptance requirement.
         return _field(context, image, 'HifActivityFreeReceiptTitle', (150, 835, 470, 65), pattern)
@@ -94,7 +95,7 @@ def receipt_title(context, image, rows, names, *, minimum=.95):
 
 def consult_drink_title(context, image, rows, names):
     """Read a randomly granted drink, including titles joined to the cup icon."""
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
 
     from .nonbattle_observation import _within
     try:
@@ -225,7 +226,8 @@ def _retry_reward_upgrade(reader, image, box, observed, *, plan='sense'):
         return None
 
     from PIL import Image
-    from card_selection import EmbeddingHit, resolve_card_identity, extract_upgrade_marker
+
+    from agent.card_selection import EmbeddingHit, resolve_card_identity, extract_upgrade_marker
 
     x, y, width, height = box
     crop = image[y:y + height, x:x + width]
@@ -618,7 +620,7 @@ class HifActivityProducer:
     def select_offer_index(self, offers):
         """Use the configured card preference without changing drink selection."""
         if all('card_id' in offer for offer in offers):
-            from .candidate_pool import candidate_policy, preferred_index
+            from .candidate_pool import preferred_index, candidate_policy
 
             preferred, _ = candidate_policy(self.parent.context)
             return preferred_index(offers, preferred, offers[0]['index'])

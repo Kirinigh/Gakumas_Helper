@@ -1,4 +1,4 @@
-"""Synthetic formation views for optional HIF packages. No game, models or installed master."""
+"""Synthetic formation views for HIF roster receipts. No game, models or installed master."""
 from copy import deepcopy
 from types import SimpleNamespace as NS
 from contextlib import nullcontext
@@ -191,7 +191,7 @@ def test_partial_formation_write_is_rolled_back_if_tracker_cannot_bind_the_memor
 
 
 @pytest.mark.parametrize('condition', ['verified', 'missing-final', 'empty-rental', 'other-idol'])
-def test_package_preflight_uses_the_final_hiro_views_and_keeps_default_rental_order(monkeypatch, condition):
+def test_roster_preflight_uses_the_final_hiro_views_and_keeps_default_rental_order(monkeypatch, condition):
     from agent.route import chinai77_formation
     from agent.production.vision import ocr, memory_icons
     from agent.production.vision import support_screens as screens
@@ -226,7 +226,7 @@ def test_package_preflight_uses_the_final_hiro_views_and_keeps_default_rental_or
         raise ValueError(str(reason))
 
     advisor = NS(tracker=tracker, idol=IDOL if condition == 'other-idol' else tracker.idol_id,
-                 package_mode=True, hif8=False, formation=dict(memories=inventory), policy=NS(confirm_formation=check),
+                 formation=dict(memories=inventory, record_roster=check),
                  save=lambda **kw: None, blocked=stop, issue=lambda *a: None)
     plan = dict(memory=dict(cards=['gift-b', 'gift-a']), support=dict(method='chinai77'))
     with chinai77_formation.watch_formation(advisor, plan):
@@ -243,14 +243,14 @@ def test_package_preflight_uses_the_final_hiro_views_and_keeps_default_rental_or
     assert 'verify' not in advisor.formation
 
 
-@pytest.mark.parametrize('package', [False, True])
-def test_package_respects_the_selected_formation_instead_of_using_another_idol_reference(monkeypatch, package):
-    from agent.route import chinai77, hiro_formation, chinai77_lineup
+@pytest.mark.parametrize('reference', [False, True])
+def test_only_the_reference_campaign_overrides_the_selected_formation(monkeypatch, reference):
+    from agent.route import chinai77, chinai77_lineup, cultivation_formation
     from agent.production.brain import formation_plan
     from agent.production.produce import formation_menu
     from agent.production.runtime import nav
 
-    advisor = NS(package_mode=package)
+    advisor = NS() if reference else None
     original = dict(main_attr='Vi', support=dict(method='planned'))
     store = NS(latest_raw=lambda _: dict(complete=True, cards={}))
     monkeypatch.setattr(formation_menu, 'Menu', lambda _: None)
@@ -259,10 +259,10 @@ def test_package_respects_the_selected_formation_instead_of_using_another_idol_r
     monkeypatch.setattr(formation_plan, 'build', lambda *a, **kw: deepcopy(original))
     monkeypatch.setattr(chinai77, 'current_campaign', lambda: advisor)
     monkeypatch.setattr(chinai77_lineup, 'apply_reference', lambda p, *_: p['support'].update(method='reference'))
-    monkeypatch.setattr(hiro_formation, '_formation_device', lambda _: None)
-    monkeypatch.setattr(hiro_formation, 'formation_account', lambda _: None)
-    monkeypatch.setattr(hiro_formation, '_inventory_store', lambda _: nullcontext(store))
-    monkeypatch.setattr(hiro_formation, '_qualifier_slots', lambda *a, **kw: ({'support': 1}, False))
-    monkeypatch.setattr(hiro_formation, '_usable_support_cache', lambda _: True)
-    result = hiro_formation.build_qualifier_formation(None, 'skin', dict(main_attr='Vi'), {}, None, what=('support',))
-    assert result['support']['method'] == ('planned' if package else 'reference')
+    monkeypatch.setattr(cultivation_formation, '_formation_device', lambda _: None)
+    monkeypatch.setattr(cultivation_formation, 'formation_account', lambda _: None)
+    monkeypatch.setattr(cultivation_formation, '_inventory_store', lambda _: nullcontext(store))
+    monkeypatch.setattr(cultivation_formation, '_qualifier_slots', lambda *a, **kw: ({'support': 1}, False))
+    monkeypatch.setattr(cultivation_formation, '_usable_support_cache', lambda _: True)
+    result = cultivation_formation.build_qualifier_formation(None, 'skin', dict(main_attr='Vi'), {}, None, what=('support',))
+    assert result['support']['method'] == ('reference' if reference else 'planned')

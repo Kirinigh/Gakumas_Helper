@@ -55,29 +55,16 @@ def _opening(advisor):
     state.page.name = 'ACTION_SELECT'
     state.page_fields = {'complete': True, 'options': [
         dict(option=o) for o in ('special_guidance', 'rest', 'shop', 'gift')]}
-    if advisor.hif8:
-        from agent.production.vision import memory_icons as icons
-        from agent.route.chinai77_roster import issued
-
-        entries = [dict(card=m, timing=m['timing'], abilities=[], customized=False) for m in memories]
-        seen = [dict(slot=i, card=icons.card_key(m['card_id']), known=True) for i, m in enumerate(memories)]
-        form = issued(advisor.tracker, support, entries, seen + [dict(slot=3, empty=True)], [], icons)
-        advisor.policy.confirm_formation(form)
-        # This test roster has no ordinary memory bonuses or ending bonuses.
-        # The start-phase active skill gives +3 Da through s_card-3-0030.
-        state.produce.update(stamina=37, max_stamina=37, produce_point=30, star=0,
-                             params=dict(Vo=75, Da=205, Vi=80), growth_permil=dict(Vo=1100, Da=1374, Vi=1275))
     return state
 
 
-@pytest.mark.parametrize('engine,strict,menu', [
-    ('solver', False, 'legacy'), ('v2', False, 'legacy'), ('v2', True, 'legacy'), ('hybrid', True, 'legacy'),
-    ('v3', True, 'legacy'), ('v3', True, 'hif8')])
-def test_produce_callback_full_campaign_real_profile_and_five_observed_results(tmp_path, monkeypatch, policy, engine, strict, menu):
+@pytest.mark.parametrize('engine,strict', [
+    ('solver', False), ('v2', False), ('v2', True), ('hybrid', True)])
+def test_produce_callback_full_campaign_real_profile_and_five_observed_results(tmp_path, monkeypatch, policy, engine, strict):
     from chinai77_native_fixture import _opening as open_exam
     from chinai77_native_fixture import _receipt, exam_runtime
 
-    from agent.route import hiro_hif, bootstrap, ownership, hiro_product, hiro_hif_exam
+    from agent.route import hif_exam, bootstrap, ownership, hif_campaign, campaign_entry
     from agent.live_decision.exam_loop import ExamSettlement
     from agent.live_decision.hif_gkms_runtime import load_uinet21
 
@@ -90,12 +77,7 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
     assert len(cases) == 2 and all('HIF 千奈出牌方式' in c['option'] for c in cases)
     if engine in ('v2', 'hybrid') and not (resource_root() / 'opening-v2').is_dir():
         pytest.skip('requires the optional V2 pack')
-    if engine == 'v3' and not (resource_root().parent / 'chinai-hif8/Chinai-GKH').is_dir():
-        pytest.skip('requires the optional local HIF8/V3 pack')
     nodes.update(next(c['pipeline_override'] for c in engines['cases'] if c['name'] == engine))
-    if menu == 'hif8':
-        menus = options['HIF 千奈培育菜单']['cases']
-        nodes.update(next(c['pipeline_override'] for c in menus if c['name'] == menu))
     if strict:
         nodes['ProduceChinaiBattleSettings']['attach']['strict'] = True
     task = NS(entry='Produce', status=NS(running=True), task_id=30)
@@ -121,13 +103,10 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
     def open_host(context, log, *, factory, **kwargs):
         return factory(context, no_input, log=log, client_size=(720, 1280)), {}
 
-    def simulated_exam(battle, *, hiro_session):
-        assert battle.session is hiro_session and battle.algorithm == PROFILE
+    def simulated_exam(battle, *, exam_session):
+        assert battle.session is exam_session and battle.algorithm == PROFILE
         advisor = campaign.current_campaign()
         entry = battle.entry
-        if engine == 'v3':
-            label = ('qualify-1', 'qualify-2', 'qualify-3', 'r1', 'r2')[len(calls)]
-            advisor.details.setdefault('exam_inputs', {})[label] = dict(panel=dict(Vo=1400, Da=1800, Vi=1290))
         calls.append((entry.produce, entry.idol, entry.round_key))
         # Use distinct V2 action embeddings for this handoff test. A separate
         # test exercises collisions that require 77 from the first choice.
@@ -143,15 +122,7 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
             if step is None:
                 box.finish_on_observed_result(before.state, action, frame.score)
                 assert box.final_score == frame.score
-                if engine == 'v3':
-                    assert counters['opening_v3'] > 0 and counters['gkms77'] == counters['host'] == 0
-                    assert counters['last']['rates'] == 'matched'
-                    assert counters['last']['model_phase'] == 'late_policy'
-                    assert counters['progress']['observed_transitions'] == counters['opening_v3'] - 1
-                    assert not counters['progress'].get('dispatched')
-                    assert counters['combination'] + counters['late_policy'] == counters['opening_v3']
-                    assert counters['handoff'] == 'no_verified_unique_state_or_replay'
-                elif engine == 'v2':
+                if engine == 'v2':
                     assert counters['opening_v2'] > 0 and counters['gkms77'] == counters['host'] == 0
                 elif engine == 'hybrid':
                     assert counters['opening_v2'] == 1 and counters['gkms77'] > 0 and not counters['host']
@@ -164,18 +135,27 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
             session.observed_types.append(attribute)
         pytest.fail('simulation failed to settle')
 
-    monkeypatch.setitem(sys.modules, 'custom.action.produce', NS(_open_idol_road_maa=open_host))
+    monkeypatch.setattr('agent.live_decision.live_core.device.open_exam_host', open_host)
     monkeypatch.setitem(sys.modules, 'custom.action.live_decision',
                         NS(_ocr_live_score=no_input, _locate_live_self_rank=no_input))
-    monkeypatch.setattr(hiro_hif_exam.HifMaaExam, 'run_cultivation', simulated_exam)
-    monkeypatch.setattr(hiro_hif, '_read_hiro_memory', lambda *_: (2222, 837, 1591))
+    monkeypatch.setattr(hif_exam.HifMaaExam, 'run_cultivation', simulated_exam)
+    # A chained campaign uses the same confirmation frame and does not open the selector.
+    from agent.production.vision import ocr
+
+    frame = NS(img=None, texts=[ocr.Text(value, ocr.Box(x - 24, 480, x + 24, 504))
+                                for x, value in zip((400, 520, 650), ('2222', '837', '1591'), strict=True)])
+    monkeypatch.setattr(hif_campaign, '_chained_finals_page', lambda _: frame)
+    monkeypatch.setattr(hif_campaign.opening, 'on_finals_step1', lambda _: False)
+    monkeypatch.setattr(hif_campaign, '_read_qualifier_memory', no_input)
 
     def run(device, ocr, *, mode, play_exam, **kw):
         assert kw['reward_policy'] == 'hiro'
         advisor = campaign.current_campaign()
         advisor.begin_segment(mode)
         if mode == 'main':
-            assert writes[-1]['qualifier_memory'] == [2222, 837, 1591]
+            observed, = (row for row in writes[-1]['exams'] if row['event'] == 'hiro_hif_selected_qualifier_memory')
+            assert observed['memory'] == [2222, 837, 1591]
+            assert 'qualifier_memory' not in writes[-1]  # A same-frame read must not select a memory a second time.
             session = NS(state=NS(pending_review=[], produce={'mode': 'produce-008'}),
                          trace=NS(mode='main', seq=2))
             for label in ('r1', 'r2'):
@@ -203,17 +183,10 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
         for label in ('qualify-1', 'qualify-2', 'qualify-3'):
             play_exam(None, label, session, None)
 
-    monkeypatch.setattr(hiro_hif, 'run_hiro_cultivation', run)
-    report = hiro_product.run_hiro_product(context, argv, campaign=True, log=lambda _: None)
+    monkeypatch.setattr(hif_campaign, 'run_cultivation_segment', run)
+    report = campaign_entry.run_campaign(context, argv, campaign=True, log=lambda _: None)
     assert report['status'] == 'settled' and campaign.current_campaign() is None
     assert report['chinai77']['engine'] == engine
-    if menu == 'hif8':
-        detail = report['chinai77']['hif8']
-        assert detail['calls'] == 1 and detail['stages'] == dict(selection=1)
-        assert detail['last']['model'] == 'sora.hif8.events.v2'
-        assert detail['roster']['supports'][-1]['rental'] and len(detail['roster']['memories']) == 3
-    else:
-        assert 'hif8' not in report['chinai77']
     assert report['exam_policies'] == {'qualify': PROFILE, 'main': PROFILE}
     assert calls == [('produce-007', IDOL, phase) for phase in ('mid1', 'mid2', 'final')] + [
         ('produce-008', IDOL, phase) for phase in ('mid1', 'final')]
@@ -225,7 +198,7 @@ def test_produce_callback_full_campaign_real_profile_and_five_observed_results(t
     assert report['chinai77']['menus']['ACTION_SELECT'] == dict(chinai=1, hiro=int(not strict))
     if strict:
         assert report['chinai77']['strict'] is True
-        source = 'opening_v3' if engine == 'v3' else 'opening_v2'
+        source = 'opening_v2'
         assert all(row[source] and bool(row['gkms77']) == (engine == 'hybrid') and not row['host']
                    for row in report['chinai77']['battle'].values())
     assert writes[-1]['chinai77']['state']['exams']['r1']['score'] == actual[-2]['score']

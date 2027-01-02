@@ -17,7 +17,7 @@ import numpy as np
 try:
     from agent.p_item_recognition.reference import PItemReferenceRuntime, measure_p_item_content_generation
 except ModuleNotFoundError:
-    from p_item_recognition.reference import PItemReferenceRuntime, measure_p_item_content_generation
+    from agent.p_item_recognition.reference import PItemReferenceRuntime, measure_p_item_content_generation
 
 from .inventory import _inventory_ocr, _unique_inventory_text, capture_fresh_live_checkpoint, capture_initial_live_checkpoint
 from .status_panel import _inside, status_panel_geometry, _normalize_status_text
@@ -502,7 +502,7 @@ def observe_item_description_transaction(context, *, capture_frames, checkpoint,
                                          frame_identifier, maximum_age_ms=1000, complete_list=False,
                                          expected_live=None):
     """Inspect one page or the complete list, close it, and verify the Live return."""
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     from .status_panel import StatusInspectionError
 
@@ -636,7 +636,7 @@ def observe_item_description_transaction(context, *, capture_frames, checkpoint,
         if tail_resume is not None:
             if expected_live is not None:
                 raise ValueError('HUD item confirmation cannot resume a prior detail transaction')
-            from route.engine import has_single_frame_id
+            from agent.route.engine import has_single_frame_id
 
             from .hif_item_tail_evidence import item_prefix_consensus
 

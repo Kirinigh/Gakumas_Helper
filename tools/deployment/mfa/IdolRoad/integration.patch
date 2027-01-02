@@ -1,9 +1,15 @@
 --- a/MFAAvalonia/Helper/TaskOptionGenerator.cs
 +++ b/MFAAvalonia/Helper/TaskOptionGenerator.cs
-@@ -425,6 +425,12 @@
+@@ -425,6 +425,18 @@
          if (interfaceOption.Inputs == null || interfaceOption.Inputs.Count == 0) return container;
 
          interfaceOption.InitializeIcon();
++        if (option.Name == "导入编成方案")
++        {
++            var import = new CultivationImport(option, saveConfigurationAction);
++            BindIdleEnabled(import);
++            return import;
++        }
 +        if (option.Name == RoadControls.Settings)
 +        {
 +            return new RoadSettings(option, interfaceOption, CreateOptionHeader(interfaceOption),
@@ -13,10 +19,29 @@
 
          // Header for multi-input options OR single input with option description
          if (needsHeader)
-@@ -749,6 +755,20 @@
+@@ -749,6 +761,38 @@
                  }
-                 AddSubOption(subOptionsContainer, existing, source);
+-                AddSubOption(subOptionsContainer, existing, source);
++                if (!MemoryControls.Supports(option.Name) && option.Name != CultivationControls.Settings)
++                    AddSubOption(subOptionsContainer, existing, source);
              }
++            if (option.Name == CultivationControls.Settings)
++            {
++                var order = new CultivationControls(option, source, saveConfigurationAction);
++                BindIdleEnabled(order);
++                subOptionsContainer.Children.Add(order);
++            }
++            if (MemoryControls.Supports(option.Name))
++            {
++                var picker = new MemoryControls(option, source, saveConfigurationAction, panel =>
++                {
++                    foreach (var key in selectedCase.Option.Where(key => key != "竞技场练卡设置"))
++                        AddSubOption(panel, option.SubOptions.First(o => o.Name == key), source);
++                });
++                BindIdleEnabled(picker);
++                subOptionsContainer.Children.Add(picker);
++            }
++
 +            if (option.Name == RoadControls.TaskMode)
 +                RoadControls.LinkSearchFields(subOptionsContainer);
 +        }
@@ -34,6 +59,11 @@
          }
 
          var refreshingCases = false;
+@@ -910,3 +954,4 @@
+     private void AddSubOption(StackPanel container, MaaInterface.MaaInterfaceSelectOption subOption, DragItemViewModel source)
+     {
++         if (!CultivationControls.ShowOption(subOption.Name, source)) return;
+          if (MaaProcessor.Interface?.Option?.TryGetValue(subOption.Name ?? string.Empty, out var subInterfaceOption) != true) return;
 --- a/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
 +++ b/MFAAvalonia/Extensions/MaaFW/TaskLoader.cs
 @@ -495,7 +495,11 @@
@@ -57,11 +87,12 @@
                          if (existing.Index.HasValue && existing.Index.Value >= io.Cases.Count)
                          {
                              existing.Index = io.Cases.Count - 1;
-@@ -569,6 +574,7 @@
+@@ -569,6 +574,8 @@
          HashSet<string> optionPath)
      {
          if (!(@interface?.Option?.TryGetValue(option.Name ?? string.Empty, out var io) ?? false)) return;
 +        RoadControls.Migrate(option, io);
++        CultivationControls.Migrate(option);
          var hasName = !string.IsNullOrEmpty(option.Name);
          if (hasName && !optionPath.Add(option.Name!))
          {

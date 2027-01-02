@@ -9,7 +9,6 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from agent.live_decision import hiro_maa_exam
 from agent.live_decision import idol_road_maa as tower
 from agent.live_decision import idol_road_engine as engine
 from agent.idol_road_search import worker, formation
@@ -18,6 +17,7 @@ from agent.production.runtime import guard
 from tests.produce_action_stub import load_produce_module
 from agent.idol_road_search.stage import catalog
 from agent.idol_road_search.store import fingerprint
+from agent.live_decision.live_core import maa_exam, maa_host
 from agent.live_decision.idol_road_battle import IdolRoadLoadout
 from agent.live_decision.idol_road_runtime import TowerFrame
 from agent.live_decision.idol_road_formation import formation_idol_from_card
@@ -45,7 +45,7 @@ def document(layer=21, key='i_card-amao-1-000'):
 
 @pytest.fixture
 def battle(monkeypatch):
-    monkeypatch.setattr(tower, 'adapt_hif_context', lambda context, **kwargs: context)
+    monkeypatch.setattr(maa_host, 'adapt_hif_context', lambda context, **kwargs: context)
     host = tower.IdolRoadMaaBattle(SimpleNamespace(), lambda _: True, log=Mock())
     host._art = Mock(return_value=None)
     host.click = Mock(side_effect=range(100, 130))
@@ -189,7 +189,7 @@ def test_incomplete_binding_does_not_use_other_strategy(ready, monkeypatch):
 
 
 def open_exam(battle, frame):
-    opening = tower.tower_opening(battle.kernel, battle.loadout, frame, battle.deck_ids,
+    opening = maa_host.tower_opening(battle.kernel, battle.loadout, frame, battle.deck_ids,
                                   item_uses=battle.item_uses, native=True)
     return tower.open_native_decision_box(PROFILE, battle.native_rules, opening, battle.loadout, [1],
         item_uses=battle.item_uses, statuses=(), rust_stage=battle.rust_stage)
@@ -243,14 +243,14 @@ def cache_for(battle, tmp_path):
 
 
 def entry(monkeypatch, tmp_path, host, *, route=None, algorithm=PROFILE):
-    import route.bootstrap as bootstrap
-    import utils.local_data as local_data
+    import agent.route.bootstrap as bootstrap
+    import agent.utils.local_data as local_data
 
     produce = load_produce_module()
     monkeypatch.setattr(bootstrap, '_process_instance', lambda _: {'created_at_100ns': 101})
     monkeypatch.setattr(local_data, 'DEFAULT_RUNTIME_ROOT', tmp_path)
     endpoint = dict(game=dict(pid=1234, observed_client_size=(720, 1280)))
-    monkeypatch.setattr(produce, '_open_idol_road_maa', lambda *_: (host, endpoint))
+    monkeypatch.setattr(produce, 'open_exam_host', lambda *_: (host, endpoint))
     monkeypatch.setattr(produce, '_advance_tower_floor', lambda _context, layer, _day: layer == 21)
     host.stops = []
     monkeypatch.setattr(produce, '_report_idol_road_stop', lambda _, phase, error: host.stops.append((phase, error)))
@@ -376,7 +376,7 @@ def test_registered_entry_uses_native_engine_and_visible_slots(ready, mode, monk
         results.append(box.choose(box.request, candidates))
         return SimpleNamespace(rank=1, score=20000)
 
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_exam', drive)
+    monkeypatch.setattr(maa_exam, 'run_maa_exam', drive)
     assert run(node, **params), battle.stops
     assert [c.kwargs['purpose'] for c in battle.click.call_args_list] == expected_clicks
     assert results[0].card_instance_id == 'formation:0'
@@ -521,7 +521,7 @@ def creation(ready):
     ready.native_session = session
     ready.live_screen = SimpleNamespace(observation=frame)
     ready.action_feedback = Mock()
-    driver = hiro_maa_exam.MaaExam(SimpleNamespace(), ready, box, None)
+    driver = maa_exam.MaaExam(SimpleNamespace(), ready, box, None)
     frame = replace(frame, frame_id='tower-frame-5')
     refreshed = SimpleNamespace(screen=SimpleNamespace(observation=frame))
     assert driver.refresh_live(refreshed, idle=True) is box.request

@@ -12,7 +12,7 @@ from contextlib import contextmanager
 import numpy as np
 import pytest
 
-from agent.route import hiro_cultivation as route
+from agent.route import cultivation_run as route
 from agent.production.loop import pause_flag
 from agent.production.vision import hif as hif_vision
 from agent.production.vision import ocr, quick, scene, hajime, card_move
@@ -20,10 +20,10 @@ from agent.production.vision import pages as vision_pages
 from agent.production.vision import classify as vision
 from agent.production.produce import hif
 from agent.production.runtime import nav, loop, frame, guard, finish
-from agent.route.hiro_product import _trace_run
+from agent.route.campaign_entry import _trace_run
 from agent.production.brain.state import ExamMemory
 from agent.production.loop.session import Session
-from agent.live_decision.hiro_runtime import hiro_binding
+from agent.production.devices.active import bound
 from agent.production.contracts.trace import TraceWriter
 from agent.route.cultivation_dispatch import RouteReceipts
 from agent.live_decision.live_core.device import DispatchReceipt
@@ -35,7 +35,7 @@ def resume(tmp_path, monkeypatch):
     monkeypatch.setattr(quick, 'commu_bar', lambda _: False)
 
     def run(mode, pages, *, pending=None, exam=None, prior_stage=None, prior_exam=None, produce_policy=None):
-        from agent.route import hiro_hif, hiro_hif_exam
+        from agent.route import hif_exam, hif_campaign
         from agent.live_decision.live_core.memory import ExamJournal
 
         produce = {'qualify': 'produce-007', 'main': 'produce-008', 'nia': 'produce-004', 'hajime': 'produce-003'}[mode]
@@ -136,7 +136,7 @@ def resume(tmp_path, monkeypatch):
 
         @contextmanager
         def borrow(*args, **kwargs):
-            with hiro_binding(runtime):
+            with bound(runtime):
                 yield runtime
 
         def play(rt, label, session, ended):
@@ -148,8 +148,8 @@ def resume(tmp_path, monkeypatch):
             cursor += 1
             return Obj(rank=1, score=52000, failed=False)
 
-        monkeypatch.setattr(route, 'hiro_maa_route', borrow)
-        monkeypatch.setattr(hiro_hif, 'hiro_maa_route', borrow)
+        monkeypatch.setattr(route, 'maa_route', borrow)
+        monkeypatch.setattr(hif_campaign, 'maa_route', borrow)
         monkeypatch.setattr(runtime, 'step', observe)
         monkeypatch.setattr(runtime, 'absorb', lambda error, *_: pytest.fail(repr(error)))
         monkeypatch.setattr(nav, 'find', find)
@@ -163,16 +163,16 @@ def resume(tmp_path, monkeypatch):
         monkeypatch.setattr(hif_vision, 'is_finals_strip', lambda _: mode == 'main')
         monkeypatch.setattr(hif_vision, 'read_hif_exam', lambda img: page(img)[1])
         monkeypatch.setattr(hajime, 'exam_rank', lambda img: page(img)[1])
-        monkeypatch.setattr(hiro_hif_exam, 'read_qualifier_result', lambda img: page(img)[1])
+        monkeypatch.setattr(hif_exam, 'read_qualifier_result', lambda img: page(img)[1])
         monkeypatch.setattr(hif, '_acquire_overlay', lambda _: None)
         common = dict(skin='i_card-skin-hski-3-018', play_exam=play, log=events.append, trace_root=folder,
                       produce_policy=produce_policy)
         if campaign:
-            code = hiro_hif.run_hiro_hif_campaign(device, lambda _: (), **common, enter=pytest.fail,
+            code = hif_campaign.run_hif_campaign(device, lambda _: (), **common, enter=pytest.fail,
                                                   resume_qualifier=True, resume_segment=report['resume_segment'],
                                                   opening_submitted=lambda segment: segment in report['starts'])
         else:
-            route.run_hiro_cultivation(device, lambda _: (), mode=mode, **common,
+            route.run_cultivation_segment(device, lambda _: (), mode=mode, **common,
                                        difficulty={'nia': 'pro', 'hajime': 'master'}.get(mode),
                                        opening_submitted=lambda: mode in report['starts'], resume_saved=True, retry=False)
             code = 0

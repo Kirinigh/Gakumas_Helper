@@ -110,7 +110,7 @@ def _accepted_drink_slots(event, action, old):
 
 
 def _replay(runtime, rows, origin, readers):
-    from utils.runtime_paths import resolve_runtime_path
+    from agent.utils.runtime_paths import resolve_runtime_path
 
     from .hif_visual import HifLiveRunContext
     from .high_score.contracts import ActionKind
@@ -188,7 +188,7 @@ def _replay(runtime, rows, origin, readers):
 
 def load_verified_terminal_drink_remainder(runtime, shared_record, report=None):
     """Return historical remaining instances; caller must observe current slots."""
-    from route.terminal_source import verify_bound_terminal_return
+    from agent.route.terminal_source import verify_bound_terminal_return
 
     from .hif_battle_entry import verify_prepared_terminal_return
 

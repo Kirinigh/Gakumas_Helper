@@ -55,7 +55,7 @@ def bind_observed_pending_support(policy, source_row, report, receipt, *, single
     This recovery evidence grants no input. The caller still needs a fresh,
     complete and unique settlement of the independently projected outcomes.
     """
-    from live_decision.high_score.support_schedule import CARD_ID, FOUR_TURN_CARD_ID
+    from agent.live_decision.high_score.support_schedule import CARD_ID, FOUR_TURN_CARD_ID
 
     from .native_card_evidence import _fresh, dispatched_card_refreshes
 

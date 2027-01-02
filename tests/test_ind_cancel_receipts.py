@@ -16,7 +16,7 @@ from agent.live_decision.live_core.device import DispatchReceipt
 
 @pytest.fixture
 def day(tmp_path, monkeypatch):
-    monkeypatch.setenv('HIRO_DECK_REVIEW', '0')
+    monkeypatch.setenv('GKH_DECK_REVIEW', '0')
     monkeypatch.setattr(action_buttons, 'available_actions', lambda _: [])
     monkeypatch.setattr(pages, 'dialog_header', lambda _: None)
 

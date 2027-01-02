@@ -226,7 +226,8 @@ def drink_full_badge(img):
     x, y, right, bottom = FULL_BADGE
     badge = img[y:bottom, x:right]
     h, s, v = cv2.split(cv2.cvtColor(badge, cv2.COLOR_BGR2HSV))
-    pixels = np.count_nonzero(((h < 5) | (h >= 170)) & (s >= 120) & (v >= 170))
+    # 未达阈值时短路返回的 full 也要能写入 SELECT_DRINK 的 JSON 回执。
+    pixels = int(np.count_nonzero(((h < 5) | (h >= 170)) & (s >= 120) & (v >= 170)))
     return pixels >= 1500 and any('上限' in text for text, _, _ in ocr_boxes(badge))
 
 

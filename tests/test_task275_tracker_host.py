@@ -12,9 +12,9 @@ import pytest
 
 from agent.exam_tracker import shadow, worker, observe_exam
 from agent.live_decision.exam_loop import ExamResult, ExamReobserved, ExamSettlement
-from agent.live_decision.hiro_maa_exam import MaaExam
 from agent.live_decision.idol_road_native import NativeChoice, ChoiceReceipt, NativeTowerSession
 from agent.live_decision.idol_road_runtime import TowerFrame
+from agent.live_decision.live_core.maa_exam import MaaExam
 from agent.live_decision.high_score.contracts import CardRef, PlanType, ActionKind, GameAction
 
 
@@ -190,7 +190,7 @@ def test_default_and_other_modes_do_not_attach(profile, mode, captured, monkeypa
 ])
 def test_task_override_reaches_the_worker_without_changing_the_policy_or_jobs(profile, node, label, captured, monkeypatch):
     lines, requests, results = [], [], []
-    monkeypatch.setitem(sys.modules, "utils", Obj(logger=Obj(info=lines.append)))
+    monkeypatch.setitem(sys.modules, "agent.utils", Obj(logger=Obj(info=lines.append)))
     monkeypatch.setattr(worker, "_write", results.append)
     survey = worker.Worker()
     monkeypatch.setattr(survey, "evaluate", lambda _: dict(status="closed", mode="verify", candidates=1,
@@ -221,7 +221,7 @@ def test_task_override_reaches_the_worker_without_changing_the_policy_or_jobs(pr
 
 def test_missing_task_node_keeps_the_environment_only_tracker_silent(captured, monkeypatch):
     lines = []
-    monkeypatch.setitem(sys.modules, "utils", Obj(logger=Obj(info=lines.append)))
+    monkeypatch.setitem(sys.modules, "agent.utils", Obj(logger=Obj(info=lines.append)))
     bridge, _ = _bridge()
     bridge.host.context = Obj(get_node_data=lambda _: None)
     with observe_exam(bridge, "r1", None):
@@ -232,7 +232,7 @@ def test_missing_task_node_keeps_the_environment_only_tracker_silent(captured, m
 @pytest.mark.parametrize("fault", ["node", "logger"])
 def test_broken_task_setting_or_console_does_not_stop_dispatch(fault, captured, monkeypatch):
     monkeypatch.delenv("GKH_EXAM_TRACKER", raising=False)
-    monkeypatch.setitem(sys.modules, "utils", Obj(logger=Obj(info=lambda _: 1 / 0)))
+    monkeypatch.setitem(sys.modules, "agent.utils", Obj(logger=Obj(info=lambda _: 1 / 0)))
     bridge, jobs = _bridge()
     bridge.host.context = Obj(get_node_data=lambda _: 1 / 0 if fault == "node" else {"attach": {"shadow": True}})
     with observe_exam(bridge, "r2", None):

@@ -8,7 +8,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
-_configured = os.environ.get("HIRO_PAUSE_FLAG")
+_configured = os.environ.get("GKH_PAUSE_FLAG")
 FLAG = Path(_configured or "pause.flag")
 ENABLED = bool(_configured)
 POLL = 1.0

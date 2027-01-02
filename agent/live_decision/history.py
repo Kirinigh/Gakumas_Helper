@@ -640,7 +640,7 @@ def read_latest_history(context, image, *, observed_turn=None, round_context=Non
 
 def observe_latest_history(context, *, capture_frames, checkpoint, frame_identifier, round_context=None):
     """Audited navigation, at most one initial bottom scroll, and exact log reads."""
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     from .hif_session import resolve_hif_round_context
 

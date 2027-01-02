@@ -11,11 +11,10 @@ from test_live_core_feedback_native import (
     green_record,  # noqa: F401
 )
 
-from agent.route import hiro_exam, hiro_product
+from agent.route import exam_handoff, campaign_entry
 from tools.deployment import file_update
 from agent.route.battle_policy import FAST_PROFILE, STRONG_PROFILE, UINET21_PROFILE
 from agent.live_decision.exam_loop import ExamSettlement
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.live_decision.cultivation_maa_exam import CultivationEntry
 
 IDOL = 'i_card-hski-3-018'
@@ -24,6 +23,8 @@ IDOL = 'i_card-hski-3-018'
 @pytest.mark.parametrize('algorithm', [FAST_PROFILE, STRONG_PROFILE])
 @pytest.mark.parametrize('case', ['pending', 'sent-without-job', 'unknown-owner', 'prior-round', 'other-idol', 'other-mode', 'idle', 'retry'])
 def test_formal_transaction_does_not_reissue_native_input(tmp_path, monkeypatch, algorithm, case):
+    from agent.production.runtime import loop
+
     path = tmp_path / 'main' / 'native-exam.json'
     path.parent.mkdir()
     saved = dict(label='r1' if case == 'prior-round' else 'r2', run='original-owner', algorithm=UINET21_PROFILE,
@@ -45,14 +46,14 @@ def test_formal_transaction_does_not_reissue_native_input(tmp_path, monkeypatch,
         calls.append((label, resume))
         return ExamSettlement(1, 6500, None)
 
-    monkeypatch.setitem(sys.modules, 'custom.action.produce', NS(_open_idol_road_maa=lambda *_a, **_kw: (NS(capture=pytest.fail), {})))
+    monkeypatch.setattr('agent.live_decision.live_core.device.open_exam_host', lambda *_a, **_kw: (NS(capture=pytest.fail), {}))
     monkeypatch.setitem(sys.modules, 'custom.action.live_decision', NS(_ocr_live_score=None, _locate_live_self_rank=None))
     monkeypatch.setattr('agent.exam_tracker.untracked_exam', lambda *_: None)
-    play = hiro_exam.play_cultivation_exam(None, CultivationEntry('produce-008', IDOL, 47), algorithm,
+    play = exam_handoff.ExamHandoff(None, CultivationEntry('produce-008', IDOL, 47), algorithm,
                                            log=lambda _: None, transaction=transaction)
     rt = NS(gkh_resume_exam=case != 'retry')
     if case in ('pending', 'sent-without-job', 'unknown-owner'):
-        with pytest.raises(hiro_module('runtime.loop').ResumeBlocked, match='pending_receipt_unresolved'):
+        with pytest.raises(loop.ResumeBlocked, match='pending_receipt_unresolved'):
             play(rt, 'r2', session, None)
         assert not calls
     else:
@@ -73,11 +74,11 @@ def test_only_an_outstanding_action_can_reserve_the_other_segment(tmp_path, segm
                  exam_policies={segment: UINET21_PROFILE})
     report = dict(run_id='new', produce='produce-008', exam_policies={segment: UINET21_PROFILE}, idol=IDOL)
     path.write_text('{"pending":null}')
-    trace = hiro_product._trace_run(tmp_path, {'pid': 5}, report, segment, True, prior=(None, prior))
+    trace = campaign_entry._trace_run(tmp_path, {'pid': 5}, report, segment, True, prior=(None, prior))
     assert trace == 'trace-a' and report['starts'] == starts
     path.write_text('{"pending":{"job":17}}')
     with pytest.raises(ValueError, match='unsettled_hif_segment:' + other):
-        hiro_product._trace_run(tmp_path, {'pid': 5}, report, segment, True, prior=(None, prior))
+        campaign_entry._trace_run(tmp_path, {'pid': 5}, report, segment, True, prior=(None, prior))
 
 
 @pytest.mark.parametrize('paid', [True, False])
@@ -90,7 +91,7 @@ def test_idle_saved_exam_can_switch_policy_without_losing_its_trace(tmp_path, pa
     if paid:
         prior['starts'] = {'main': dict(job_id=11, sdk_success=True)}
     report = dict(run_id='new', produce='produce-008', exam_policies={'main': FAST_PROFILE}, idol=IDOL)
-    assert hiro_product._trace_run(tmp_path, {'pid': 5}, report, 'main', True, prior=(None, prior)) == 'trace-a'
+    assert campaign_entry._trace_run(tmp_path, {'pid': 5}, report, 'main', True, prior=(None, prior)) == 'trace-a'
     assert report.get('starts') == prior.get('starts') and path.read_bytes() == original
     assert report['exam_policies']['main'] == FAST_PROFILE
 
@@ -104,7 +105,7 @@ def test_outer_route_preserves_the_unsettled_strategy(tmp_path):
     for profile in (FAST_PROFILE, STRONG_PROFILE):
         report = dict(run_id='new', produce='produce-008', exam_policies={'main': profile}, idol=IDOL)
         with pytest.raises(ValueError, match='未结算'):
-            hiro_product._trace_run(tmp_path, {'pid': 5}, report, 'main', True, prior=(None, prior))
+            campaign_entry._trace_run(tmp_path, {'pid': 5}, report, 'main', True, prior=(None, prior))
     assert path.read_bytes() == original
 
 
@@ -135,7 +136,7 @@ def test_failed_delta_keeps_the_unsettled_receipt_in_place(green_record, tmp_pat
     foreign = host(path, 'new-run')
     foreign.capture = pytest.fail
     with monkeypatch.context() as other:
-        other.setattr('agent.live_decision.live_core.rules.HIRO_REVISION', 'different-runtime')
+        other.setattr('agent.live_decision.live_core.rules.REFERENCE_REVISION', 'different-runtime')
         with pytest.raises(ValueError, match='saved_rules_changed'):
             foreign.restore_committed_exam('r2')
     assert path.read_bytes() == raw and original['pending']['choice_progress']['steps']['confirm']['job'] == 202

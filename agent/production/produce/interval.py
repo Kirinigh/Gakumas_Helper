@@ -62,17 +62,25 @@ def read_hp(img, ocr):
     return read_stamina(img)
 
 
-def screen_status(shoot=None, ocr=None, fallback=None, tries=3):
+def screen_status(shoot=None, ocr=None, fallback=None, tries=3, *, on_read=None):
     from .ops import ocr_boxes
 
     read = ocr or ocr_boxes
     hp = points = None
-    for _ in range(tries):
+    for attempt in range(tries):
         image = (shoot or device.screenshot)()
+        fields = {}
         if hp is None:
             hp = read_hp(image, read)
+            if hp is not None:
+                fields.update(stamina=hp[0], max_stamina=hp[1])
         if points is None:
             points = shop.read_p(image, read)
+            if points is not None:
+                fields['produce_point'] = points
+        # 不把不同帧拼成一帧，也不把账本补值标成新读数。全空时保留本次未读到的观察。
+        if on_read is not None and (fields or (attempt == tries - 1 and hp is None and points is None)):
+            on_read(fields)
         if hp is not None and points is not None:
             return *hp, points
     status = (*(hp or (None, None)), points)
@@ -192,6 +200,14 @@ def _recover(r, info, target_hp=None):
     return r.result(ok, None if ok else '回復后体力没增加、P 点也没减少', page_after=PAGE if ok or shop.shelf_shown(image) else None)
 
 
+def dismiss_upgrade_result(image):
+    """A resumed interval may still show the previous purchase's result over its shelf."""
+    if not getattr(image, 'size', 0) or shop.shelf_shown(image):
+        return False
+    run = Run(Action(ActionKind.CONTINUE), PAGE, device.screenshot, device.click, now, pause)
+    return shop.dismiss_done_bubble(run, words=('強化しました',))
+
+
 def _upgrade(r, card_index, info, card_id=None, choose_card=None, deck_size=None):
     if (info or {}).get('available') is False:
         return r.result(False, '「強化」不可用')
@@ -214,7 +230,7 @@ def _upgrade(r, card_index, info, card_id=None, choose_card=None, deck_size=None
         done = _card_op('enhance', card_id, shoot=r.shoot, click=lambda x, y: r.tap((x, y)), clock=r.clock,
                         sleep=r.sleep, ocr=r.ocr, calib=r.calib is not None, expected_size=deck_size,
                         choose=partial(choose_card, 'enhance') if choose_card else None)
-        back, image = r.until(shop.shelf_shown, SETTLE_TIMEOUT)
+        back, image = shop.settle_after_op(r, idle=shop.shelf_shown)
         r.snap(image, 'back')
         return r.result(done, None if done else '「強化」未确认', page_after=PAGE if back else None)
 
@@ -234,7 +250,7 @@ def _upgrade(r, card_index, info, card_id=None, choose_card=None, deck_size=None
     r.snap(image, 'back')
     if not done:
         return r.result(False, '未见「強化しました」且未核实扣款', page_after=None)
-    back = shop.shelf_shown(image) or r.until(shop.shelf_shown, SETTLE_TIMEOUT)[0]
+    back = shop.shelf_shown(image) or shop.settle_after_op(r, idle=shop.shelf_shown)[0]
     return r.result(True, page_after=PAGE if back else None)
 
 
@@ -375,5 +391,9 @@ def finish_interval(execute, status=screen_status, record=None, hp_target=None):
                 break
             ok = perform(Action(ActionKind.INTERVAL_BUY, dict(service='recover', target_hp=target)))
             failures = 0 if ok else failures + 1
+            before = hp
             hp, _, points = status()
+            if ok and (hp is None or hp <= before):
+                # 成交后仍是旧体力或缺读，不能按相同缺口再次付费。
+                break
     return perform(Action(ActionKind.INTERVAL_END))

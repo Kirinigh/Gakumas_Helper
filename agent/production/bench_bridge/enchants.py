@@ -60,7 +60,9 @@ class Enchants:
                 continue
             if effect.get('effectType') == _EXAM + 'EffectTimer':
                 delay = max(1, int(effect.get('effectValue1') or 0))
-                steps = (self._lookup('ProduceExamEffect', key) for key in effect.get('chainProduceExamEffectIds') or ())
+                # The master uses either one child or a list, as in the native engine.
+                children = effect.get('chainProduceExamEffectIds') or (effect.get('chainProduceExamEffectId'),)
+                steps = (self._lookup('ProduceExamEffect', key) for key in children if key)
             else:
                 delay, steps = 0, (effect,)
             additions.extend((delay, max(1, int(step.get('effectCount') or 0)))

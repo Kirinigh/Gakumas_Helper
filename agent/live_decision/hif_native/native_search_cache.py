@@ -8,7 +8,7 @@ import re
 import json
 import time
 
-from route.battle_policy import NETWORK_PROFILES
+from agent.route.battle_policy import NETWORK_PROFILES
 
 from . import diagnostic_depth_reached
 
@@ -18,11 +18,11 @@ _STRONG_PROFILE = 'hif-strong-reference-trial-v1'
 
 def _configuration(profile):
     if profile == _DEFAULT_PROFILE:
-        from live_decision.high_score.hif_mcts_candidate import CONFIG
+        from agent.live_decision.high_score.hif_mcts_candidate import CONFIG
 
         return CONFIG
     if profile == _STRONG_PROFILE:
-        from live_decision.high_score.hif_strong_reference import configuration
+        from agent.live_decision.high_score.hif_strong_reference import configuration
 
         return configuration()
     raise ValueError('unsupported native computation profile')
@@ -137,7 +137,7 @@ def _cache_source(runtime, source, *, research_recompute=None, business_successo
 
 
 def _require_current_payload(payload, profile):
-    from live_decision.high_score.hif_mcts_cache import VERSION, require_candidate_tree_versions
+    from agent.live_decision.high_score.hif_mcts_cache import VERSION, require_candidate_tree_versions
 
     if not isinstance(payload, dict) or payload.get('version') != VERSION:
         raise ValueError('native_mcts_cache_source_not_verified')
@@ -154,13 +154,13 @@ def restore_search_cache(runtime, source, bundle, *, before=None, action=None,
     The strong trial requires its complete original computation and stops if
     it cannot restore it. Neither path grants observation or input authority.
     """
-    from live_decision.high_score.contracts import (
+    from agent.live_decision.high_score.contracts import (
         PlanType,
         DecisionKind,
         DecisionRequest,
         CapabilityReport,
     )
-    from live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
+    from agent.live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
 
     try:
         configuration = _configuration(profile)
@@ -238,7 +238,7 @@ def restore_retrieval_cache(runtime, source, projected, *, profile=_DEFAULT_PROF
     native_choice_resume. Missing computation is an explicit stop here: a new
     search cannot silently replace the already chosen second half.
     """
-    from live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
+    from agent.live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
 
     configuration = _configuration(profile)
     owner, payload = _cache_source(runtime, source)
@@ -273,14 +273,14 @@ def verify_selected_cache(runtime, source, bundle, selected, *, business_success
     authority. This restores calculation for validation only; it does not
     confirm the first action or execute/replan any continuation.
     """
-    from live_decision.high_score.hif_mcts import action_key
-    from live_decision.high_score.hif_mcts_cache import (
+    from agent.live_decision.high_score.hif_mcts import action_key
+    from agent.live_decision.high_score.hif_mcts_cache import (
         VERSION,
         action_from_json,
         request_from_public,
         verified_drink_slot_map,
     )
-    from live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
+    from agent.live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
 
     owner, payload = _cache_source(runtime, source, business_successor=business_successor)
     if (payload is None or payload.get('version') != VERSION
@@ -306,7 +306,7 @@ def verify_selected_cache(runtime, source, bundle, selected, *, business_success
     verified_drink_slot_map(anchor.state, anchor.drink_slots, bundle.drink_slots or ())
     action = selected.action
     if action.kind.value == 'USE_DRINK':
-        from live_decision.high_score.hif_drink_slot_binding import HifDrinkSlotBinding
+        from agent.live_decision.high_score.hif_drink_slot_binding import HifDrinkSlotBinding
 
         action = HifDrinkSlotBinding.create(bundle.state, anchor.drink_slots,
             bundle.drink_slots or ()).logical_action(action)

@@ -9,13 +9,13 @@ from pathlib import Path
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+from agent.production.paths import MASTER_REVISION, REFERENCE_REVISION
 from agent.utils.local_data import DEFAULT_RUNTIME_ROOT
-from agent.live_decision.hiro_runtime import HIRO_REVISION, HIRO_MASTER_REVISION
 from agent.live_decision.idol_road_navigation import tower_game_day
 
 from .engine import Route, require_seed
 
-VERSION = f"{HIRO_REVISION}/{HIRO_MASTER_REVISION}/gakumas-b9d8a91a/tower-4"
+VERSION = f"{REFERENCE_REVISION}/{MASTER_REVISION}/gakumas-b9d8a91a/tower-4"
 ROOT = DEFAULT_RUNTIME_ROOT / "idol-road-search"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS decks (

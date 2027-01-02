@@ -5,6 +5,7 @@ from types import SimpleNamespace as Obj
 from collections import deque, namedtuple
 
 import pytest
+from produce_action_stub import stub_services
 
 from agent.route import hif_preselect as guard
 
@@ -81,7 +82,7 @@ class Rig:
             'vision.textnorm': Obj(fold=lambda s: s.replace(' ', '')),
             'vision.ui_templates': Obj(primary_button_enabled=lambda image, match: image.enabled),
         }
-        monkeypatch.setattr(guard, 'hiro_module', modules.__getitem__)
+        stub_services(monkeypatch, modules)
         self.portrait = dict(status='candidate', box=[200, 600, 345, 790], reason='require_title_and_idol',
                              clipped=.08, score=.92)
         monkeypatch.setattr(guard, 'preview_portrait', lambda img, skin: self.portrait)
@@ -370,16 +371,18 @@ def test_leaving_step_or_insufficient_ap_aborts_before_any_next_tap(rt, after):
 
 def test_installed_hiro_new_produce_and_prepare_use_the_protected_step(monkeypatch):
     """Replay the pinned new_produce call chain with synthetic panels and an inert device."""
-    from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root, hiro_ui_templates
+    from agent.production.paths import root as rule_root
+    from agent.production.vision import ocr
+    from agent.production.runtime import frame as service_runtime_frame
+    from agent.production.runtime import guard as service_runtime_guard
+    from agent.production.runtime import opening
 
-    if not (hiro_runtime_root() / 'assets/pack/ui/templates.json').is_file():
+    if not (rule_root() / 'assets/pack/ui/templates.json').is_file():
         pytest.skip('optional Hiro templates are absent')
     import cv2
     import numpy as np
 
-    opening = hiro_module('runtime.opening')
-    ocr = hiro_module('vision.ocr')
-    frame_type = hiro_module('runtime.frame').Frame
+    frame_type = service_runtime_frame.Frame
     calls = []
 
     class Playback:
@@ -388,10 +391,12 @@ def test_installed_hiro_new_produce_and_prepare_use_the_protected_step(monkeypat
         name = 'inert'
 
         def __init__(self, frames):
+            from agent.production.runtime import guard
+
             self.raw_device = self
             self.frames = deque(frames)
             self.screen = Obj(frame=None, shot=self.shot, clock=self.clock)
-            self.device = hiro_module('runtime.guard').GuardedDevice(self, self.screen)
+            self.device = guard.GuardedDevice(self, self.screen)
 
         def clock(self):
             return self.now
@@ -423,26 +428,26 @@ def test_installed_hiro_new_produce_and_prepare_use_the_protected_step(monkeypat
         return image, texts
 
     monkeypatch.setattr(guard, '_target', lambda _: guard._Target('青い空', '山田花子', frozenset(), {'山田花子'}))
-    monkeypatch.setattr(hiro_module('runtime.guard'), 'word_at', lambda frame, x, y: '次へ' if (x, y) == NEXT else '選抜')
+    monkeypatch.setattr(service_runtime_guard, 'word_at', lambda frame, x, y: '次へ' if (x, y) == NEXT else '選抜')
     monkeypatch.setattr(opening, 'enter_produce', lambda rt, *, new: 'new')
     monkeypatch.setattr(opening, 'select_hif', lambda rt: None)
     monkeypatch.setattr(opening, 'select_idol', unexpected)
     for name in ('step2', 'step3', 'step4', 'start'):
         monkeypatch.setattr(opening, name, lambda *a, method=name, **kw: calls.append(method))
-    with hiro_ui_templates() as ui:
-        labels = [ocr.Text('【青い空】', ocr.Box(370, 105, 500, 126)),
-                  ocr.Text('山田 花子', ocr.Box(373, 140, 503, 168))]
-        first = panel([guard._STEP1, guard._NEXT, 'Produce.ButtonPIdolOverview'], labels)
-        direct = first[0], [*labels, ocr.Text('H.I.F.選抜', ocr.Box(196, 30, 320, 58))]
-        support = panel([guard._STEP2])
-        scenario = panel([guard._LOGO, guard._QUALIFY, 'Produce.ButtonHifMain'])
-        for start, expected in (([direct, direct, direct], [NEXT]),
-                                ([scenario, scenario, first, first], [(124, 890), NEXT]),
-                                ([panel(['Daily.ButtonHomeCurrent']), panel([guard._LOGO, guard._QUALIFY]),
-                                  first, first], [(124, 890), NEXT])):
-            calls.clear()
-            rt = Playback([*start, support, support])
-            with guard.guard_preselected(opening, rt, SKIN):
-                opening.new_produce(rt, 'qualify', idol=SKIN)
-            assert calls == [*expected, 'step2', 'step3', 'step4', 'start']
-            assert not rt.frames
+    from agent.production.vision import ui_templates as ui
+    labels = [ocr.Text('【青い空】', ocr.Box(370, 105, 500, 126)),
+              ocr.Text('山田 花子', ocr.Box(373, 140, 503, 168))]
+    first = panel([guard._STEP1, guard._NEXT, 'Produce.ButtonPIdolOverview'], labels)
+    direct = first[0], [*labels, ocr.Text('H.I.F.選抜', ocr.Box(196, 30, 320, 58))]
+    support = panel([guard._STEP2])
+    scenario = panel([guard._LOGO, guard._QUALIFY, 'Produce.ButtonHifMain'])
+    for start, expected in (([direct, direct, direct], [NEXT]),
+                            ([scenario, scenario, first, first], [(124, 890), NEXT]),
+                            ([panel(['Daily.ButtonHomeCurrent']), panel([guard._LOGO, guard._QUALIFY]),
+                              first, first], [(124, 890), NEXT])):
+        calls.clear()
+        rt = Playback([*start, support, support])
+        with guard.guard_preselected(opening, rt, SKIN):
+            opening.new_produce(rt, 'qualify', idol=SKIN)
+        assert calls == [*expected, 'step2', 'step3', 'step4', 'start']
+        assert not rt.frames

@@ -13,6 +13,8 @@ from agent.production.state import context
 from agent.production.contracts import Action, Decision, Candidate, GameState, ActionKind
 from agent.production.state.produce import FINALS, ProduceState
 
+from .cultivation_policy import active_flow
+
 
 def _customize_args(card: dict, opt: dict) -> dict:
     index = opt.get('item_index')
@@ -93,6 +95,24 @@ def _levels(option, points, target, full, started):
     return count
 
 
+def _guidance_plan(mode, idol):
+    """Use one card/effect list for shop reserves and the guidance menu."""
+    from agent.production.state.knowledge import CUSTOMIZE_LEVELS, CUSTOMIZE_PRIORITY
+
+    from .idol_know import customize_plan
+
+    policy = active_flow()
+    if plan := customize_plan(mode, idol or (policy and policy.idol)):
+        return plan
+    if policy:
+        from agent.production.state.memory_priority import PROFILES
+
+        rows = PROFILES[policy.flow]['priority']
+        return [(r['card_id'], r['name'], [key for key, _, _ in r['customs']], r['role'])
+                for r in rows if r['customs']], {}
+    return CUSTOMIZE_PRIORITY, CUSTOMIZE_LEVELS
+
+
 def _guidance_order(cards, plan, done):
     """先必须做满的卡，其余先新定制再升级。同档按攻略、画面、效果顺序排。"""
     priorities, levels = plan
@@ -146,7 +166,9 @@ def _upgrade_score(card, guide):
         return None
     if guide is not None:
         if (cid in guide or '-ido-' in cid) and _has_plus(card):
-            return guide.get(cid, 1.0), value.card_value(cid), -card.get('index', 0)
+            policy = active_flow()
+            tie = (policy.rank(cid) or (-1,)) if policy else value.card_value(cid)
+            return guide.get(cid, 1.0), tie, -card.get('index', 0)
         return None
     entry = rules.YARUKI_CARDS.get(cid) or {}
     ordered = rules.UPGRADE_ORDER
@@ -174,17 +196,11 @@ class DeckChoices:
     """消费决策宿主的本局状态与攻略。当前屏不能证明牌组完整。"""
 
     def special_guidance(self, state: GameState) -> Decision:
-        from agent.production.state.knowledge import CUSTOMIZE_LEVELS, CUSTOMIZE_PRIORITY
-
-        from .idol_know import customize_plan
-
         ps = self.produce_state(state)
         recorded = state.produce or {}
         mode = ps.mode if ps is not None else recorded.get('mode')
-        idol = ps.idol_card_id if ps is not None else getattr(self.profile, 'idol_id', None)
-        plan = customize_plan(mode, idol)
-        if plan is None:
-            plan = CUSTOMIZE_PRIORITY, CUSTOMIZE_LEVELS
+        idol = ps.idol_card_id if ps is not None else recorded.get('idol_card_id') or getattr(self.profile, 'idol_id', None)
+        plan = _guidance_plan(mode, idol)
         cards = state.page_fields.get('cards')
         warnings = []
         if cards is None and ps is not None and ps.deck and 'deck' not in self.unknown_fields(state, ps):
@@ -288,6 +304,14 @@ class DeckChoices:
             return _missing_cards(ActionKind.ENHANCE_CARD, 'enhance_card', '强化页的卡格没读到：取消，不盲选')
 
         guide = self._upgrade_guide(state) if self._hif_other(state) else None
+        from .cultivation_policy import active_deck
+
+        if policy := active_deck():
+            if guide is not None:
+                for card in cards:
+                    cid = card.get('card_id')
+                    if score := policy.upgrade_score(cid):
+                        guide[cid] = max(guide.get(cid, 0), score)
         pool = ((score, card) for card in cards if (score := _upgrade_score(card, guide)) is not None)
         _, best = max(pool, key=lambda row: row[0], default=(None, None))
         if best is None:
@@ -298,7 +322,7 @@ class DeckChoices:
                             'rule', 0.7, decider='enhance_card')
         priority = 'UPGRADE_ORDER' if best['card_id'] in UPGRADE_ORDER else '社区评级 / 卡牌价值'
         if guide is not None:
-            priority = '偶像卡攻略的强化占比'
+            priority = '流派和偶像卡强化优先级'
         return _enhance(best, f'强化 {_card_label(best)}（按 {priority}）', 0.9)
 
     @staticmethod
@@ -307,20 +331,26 @@ class DeckChoices:
 
         from .deck_value import _is_basic, card_value, _card_label
 
+        policy = active_flow()
+
         def key(card):
             cid = card['card_id']
+            if policy:
+                rank = policy.rank(cid)
+                return rank is not None, not _is_basic(cid), rank or (), -card.get('index', 0)
             return not is_conflict(cid), not _is_basic(cid), card_value(cid), -card.get('index', 0)
 
         best = max(filter(_has_plus, cards), key=key, default=None)
         if best is None:
             return _mandatory_wait('必选强化页没有能强化的卡', '必选强化页（没有キャンセル）认出的卡都不能强化：等重新识别', '必选强化页没有可强化的卡')
         kind = '基础卡' if _is_basic(best['card_id']) else '非核心里价值最高的卡'
-        if is_conflict(best['card_id']):
+        if not key(best)[0]:
             kind = '冲突卡'
         return _enhance(best, f'必选强化页（P 道具触发，没有キャンセル）、核心都已强化：强化{kind} {_card_label(best)}', 0.7)
 
     def change_pick(self, state: GameState) -> Decision:
         from .deck_value import cull_key, card_value, _card_label
+        from .cultivation_policy import active_deck
 
         incoming = state.page_fields.get('candidates') or []
         if not incoming:
@@ -328,13 +358,23 @@ class DeckChoices:
 
         finals = (state.produce or {}).get('mode') == FINALS
         scored = []
+        policy = active_deck()
+        copies = (self._deck_counts(state)[0] or {}) if policy else {}
         for card in incoming:
             cid, upgrade = card.get('card_id'), card.get('upgrade') or 0
-            rank = cull_key(cid, upgrade, finals=finals)
-            scored.append((rank, card_value(cid, upgrade), -card.get('index', 0), card))
+            if policy and policy.adaptive:
+                rank = policy.rank(cid, copies.get(cid, 0)) or (-1,)
+                tie = upgrade
+            else:
+                rank = (policy.preference(cid) if policy else 0, cull_key(cid, upgrade, finals=finals))
+                tie = card_value(cid, upgrade)
+            scored.append((rank, tie, -card.get('index', 0), card))
         scored.sort(key=lambda entry: entry[:3], reverse=True)
         _, value, _, best = scored[0]
         self.change_target = best.get('card_id')
+        if policy and policy.adaptive:
+            return Decision(Action(ActionKind.CHANGE_CARD, dict(stage=1, pick_index=best.get('index'))),
+                            f'按流派优先级换入 {_card_label(best)}', 'rule', 0.8, decider='card_change')
         notes = '、'.join(f"#{c.get('index')} {_card_label(c)} {score:g}" for _, score, _, c in scored)
         action = Action(ActionKind.CHANGE_CARD, dict(stage=1, pick_index=best.get('index')))
         return Decision(action, f'换入 {_card_label(best)}（价值 {value:g}；{notes}）', 'rule', 0.8, decider='card_change')
@@ -358,17 +398,16 @@ class DeckChoices:
 
         card = pool[0]
         cid = card['card_id']
-        price = value.card_value(cid, card.get('upgrade') or 0)
         label = value._card_label(card)
-        incoming = value.card_value(self.change_target, 0) if self.change_target else None
-        if incoming is not None and incoming <= price:
-            warnings.append(f'换入的卡（{incoming:g}）不比换出的 {label}（{price:g}）强；取消会绕回换卡页，只能换')
-        self.change_target = None
+        incoming, self.change_target = self.change_target, None
         target = dict(stage=2, remove_card_id=cid, remove_index=card.get('index'), remove_upgrade=card.get('upgrade'))
         action = Action(ActionKind.CHANGE_CARD, target)
         if 'flow_tier' in card:
-            reason = f"换出{value.FLOW_CULL[card['flow_tier']]} {label}（按流派 + 偶像卡攻略）"
+            reason = f"换出{value.FLOW_CULL[card['flow_tier']]} {label}（按流派）"
         else:
+            price = value.card_value(cid, card.get('upgrade') or 0)
+            if incoming and (offered := value.card_value(incoming, 0)) <= price:
+                warnings.append(f'换入的卡（{offered:g}）不比换出的 {label}（{price:g}）强；取消会绕回换卡页，只能换')
             tier = value.CULL_TIERS.get(value.cull_tier(cid), '')
             reason = f'换出{tier} {label}（价值 {price:g}；换 / 删同序，用户 2026-11-03；保护卡不换）'
         return Decision(action, reason, 'rule', 0.8, warnings=warnings, decider='card_change')

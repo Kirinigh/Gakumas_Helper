@@ -5,11 +5,24 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(HeadlessPath)' == ''">
     <PackageReference Include="Avalonia.Headless" Version="11.3.12" />
     <PackageReference Include="Avalonia.Skia" Version="11.3.12" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.12" />
     <PackageReference Include="SkiaSharp" Version="3.119.1" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(HeadlessPath)' != ''">
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+    <NuGetAudit>false</NuGetAudit>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(HeadlessPath)' != ''">
+    <Reference Include="Avalonia.Headless" HintPath="$(HeadlessPath)" />
+    <Reference Include="Avalonia.Base;Avalonia.Controls;Avalonia.Markup.Xaml;Avalonia.Skia;Avalonia.Themes.Fluent;SkiaSharp">
+      <HintPath>$(ClientRoot)/libs/%(Identity).dll</HintPath>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
     <Reference Include="Newtonsoft.Json" HintPath="$(ClientRoot)/libs/Newtonsoft.Json.dll" />
     <Reference Include="CommunityToolkit.Mvvm" HintPath="$(ClientRoot)/libs/CommunityToolkit.Mvvm.dll" />
     <Reference Include="SukiUI" HintPath="$(ClientRoot)/libs/SukiUI.dll" />

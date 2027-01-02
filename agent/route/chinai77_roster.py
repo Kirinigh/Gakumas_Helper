@@ -91,7 +91,7 @@ class MemorySkills:
             tail = text.rstrip('.')
             if not trigger_seen or len(tail) < 2 or not banner.endswith(tail):
                 raise ValueError('存在未识别的回忆能力')
-        # HIF11's special-slot fixtures include five ordinary effects.
+        # A special slot can include five ordinary effects.
         # Only a slot with at most three ordinary effects may also carry HIF.
         if len(hif) > 1 or len(ordinary) > (3 if hif else 5):
             raise ValueError('单槽回忆能力数超出范围')

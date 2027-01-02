@@ -5,8 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from agent.route import hiro_formation as form
-from agent.route import hiro_support_detail as detail
+from agent.route import support_detail as detail
+from agent.route import inventory_supports
+from agent.route import cultivation_formation as form
 from agent.production.brain import formation_plan as planner
 from agent.production.vision import support_screens
 from agent.production.devices.base import DeviceError
@@ -62,7 +63,7 @@ def inventory(monkeypatch):
     def shoot():
         if board.scene == 'detail':
             return picture
-        return sum(a[0] == form._SupportList.LIST_SWIPE for a in board.actions)
+        return sum(a[0] == inventory_supports.LIST_SWIPE for a in board.actions)
 
     def boxes(image):
         if image is not picture:

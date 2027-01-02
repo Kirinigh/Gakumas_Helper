@@ -17,6 +17,7 @@ from dataclasses import replace, dataclass
 import cv2
 import numpy as np
 
+from agent.production.paths import require_resource
 from agent.utils.runtime_paths import resolve_runtime_path
 from agent.card_selection.embedding import EmbeddingCardRecognizer
 from agent.p_item_recognition.identity import (
@@ -31,7 +32,6 @@ from agent.arena_winrate.badge_reference import BadgeReferenceGallery
 
 from .item_hud import rank_icons, load_hud_references
 from .item_assets import file_version, _gallery_version, focused_item_art, reference_source
-from .hiro_runtime import hiro_route_file
 from .high_score.contracts import PlanType
 
 _PLANS = {
@@ -326,7 +326,7 @@ def _extra_memory_icons(directory, existing):
 @_by_item_source(lambda directory: (_item_art_inputs(directory), _gallery_version(directory)))
 def _formation_memory_icon_library(directory, size):
     from agent.production.vision import items
-    folder = hiro_route_file(Path('assets/pack/icons/pitem/index.json')).parent
+    folder = require_resource(Path('assets/pack/icons/pitem/index.json')).parent
     library = items.IconLibrary.load(folder, size)
     if not library.keys:
         return library, items.MIN_SCORE, items.MIN_MARGIN

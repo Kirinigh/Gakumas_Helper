@@ -15,11 +15,12 @@ def load(relative):
     return json.loads((ROOT / relative).read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("selection, expected", [("default", None), ("skip", "auto")])
+@pytest.mark.parametrize("selection, expected", [("default", None), ("skip", "auto"), ("play", "play"),
+                                                  ("play_pick", "play_pick"), ("watch", "watch"), ("pick", "pick")])
 def test_hiro_live_option_resolves_with_the_base_pipeline(selection, expected):
     from types import SimpleNamespace
 
-    from agent.route.hiro_product import selected_hiro_live_mode
+    from agent.route.campaign_entry import selected_presentation_mode
 
     nodes = load("assets/resource/base/pipeline/ProduceHifAdvance.json")
     option = load("assets/tasks/produce.json")["option"]["Hiro 培育演出"]
@@ -27,7 +28,7 @@ def test_hiro_live_option_resolves_with_the_base_pipeline(selection, expected):
     for name, override in case["pipeline_override"].items():
         nodes[name].update(override)
     context = SimpleNamespace(get_node_data=nodes.get)
-    assert selected_hiro_live_mode(context) == expected
+    assert selected_presentation_mode(context) == expected
 
 
 def test_both_resource_variants_share_the_safe_hif_entry():
@@ -41,7 +42,7 @@ def test_both_resource_variants_share_the_safe_hif_entry():
     assert difficulty["default_case"] == "初"
     case = next(case for case in difficulty["cases"] if case["name"] == "HIF（提前支持）")
     assert case["pipeline_override"]["LocalDataConfigureProduce"]["next"] == ["ProduceHifAdvanceEntry"]
-    assert case["option"] == ["HIF 主属性", "HIF 推进模式", "本地画面采集"]
+    assert case["option"] == ["HIF 主属性", "HIF 推进模式", "高级调试设置"]
     mode = options["HIF 推进模式"]
     assert mode["default_case"] == "HIF 关闭"
     # Serialization is the persisted interface contract; the GUI remains a live gate.
@@ -51,9 +52,14 @@ def test_both_resource_variants_share_the_safe_hif_entry():
     assert [c.mode for c in configs] == ["off"]
     assert all(c.preset == "hif-main-current-v1" for c in configs)
     finals = [c['pipeline_override'] for c in restored['cases'] if c['name'] != 'HIF 关闭']
-    assert len(finals) == 5
+    from agent.live_decision.high_score.policy_factory import policy_options
+
+    profiles = ['inherit', 'strong-reference-trial', 'fast', 'uinet-2.1', 'chinai-77']
+    profiles.extend(key for key, spec in policy_options() if spec.label and 'main' in spec.modes)
+    assert [c['ProduceHiroHifFinalsSettings']['attach']['battle_policy'] for c in finals] == profiles
     direct, = [c for c in restored["cases"] if c["name"] == "HIF ChinAI 77"]
-    assert direct["option"] == ["HIF 锁种跟踪", "Hiro 开局方式", "HIF 千奈资料", "HIF 千奈出牌方式", "Hiro 培育演出", "使用体力药", "使用道具", "HIF 回忆结算"]
+    assert direct["option"] == ["Hiro 开局方式", "整局培育次数", "使用体力药", "使用道具", "允许战败",
+                                "HIF 千奈资料", "HIF 千奈出牌方式", "HIF 锁种跟踪", "Hiro 培育演出", "培育高级偏好", "HIF 回忆结算"]
     nodes = direct["pipeline_override"]
     assert nodes["ProduceHiroCampaignEntry"]["custom_action_param"] == {"hif": True, "hif_segment": "main"}
     assert nodes["ProduceHiroHifFinalsSettings"]["attach"] == {"battle_policy": "chinai-77"}
@@ -89,52 +95,48 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
     cn = load("assets/tasks/produce_cn.json")
     options = base["option"]
     expected = {
-        "HIF（提前支持）": ["HIF 主属性", "HIF 推进模式", "本地画面采集"],
+        "HIF（提前支持）": ["HIF 主属性", "HIF 推进模式", "高级调试设置"],
         "HIF 選抜試験": ["HIF 编成方式"],
-        "HIF 選抜試験自动": ["Hiro 开局方式", "HIF 编成方式", "Hiro 培育选卡", "Hiro 培育演出",
-                             "HIF 选拔出牌策略", "HIF 锁种跟踪", "使用体力药", "使用道具", "本地画面采集"],
-        "HIF Hiro 全流程": ["Hiro 开局方式", "HIF 编成方式", "HIF 全程方案", "HIF 锁种跟踪", "Hiro 培育演出",
-                             "使用体力药", "使用道具", "HIF 回忆结算", "本地画面采集"],
+        "HIF 選抜試験自动": ["Hiro 开局方式", "整局培育次数", "使用体力药", "使用道具", "允许战败",
+                             "HIF 编成方式", "HIF 选人检查", "HIF 支援借卡", "HIF 培育策略", "HIF 选拔出牌策略", "HIF 锁种跟踪", "Hiro 培育演出", "通用培育高级偏好", "高级调试设置"],
+        "HIF Hiro 全流程": ["Hiro 开局方式", "整局培育次数", "使用体力药", "使用道具", "允许战败",
+                             "HIF 编成方式", "HIF 全程方案", "HIF 锁种跟踪", "Hiro 培育演出", "培育高级偏好", "HIF 回忆结算", "高级调试设置"],
     }
     selected = {case["name"]: case for case in options["培育难度"]["cases"] if case["name"] in expected}
     assert {name: case["option"] for name, case in selected.items()} == expected
     performance = options["Hiro 培育演出"]
-    assert performance["type"] == "select" and performance["default_case"] == "default"
+    assert performance["type"] == "select" and performance["default_case"] == "skip"
     assert [(c["name"], c["pipeline_override"]) for c in performance["cases"]] == [
         ("default", {}),
         ("skip", {"ProduceHiroLiveSettings": {"attach": {"mode": "auto"}}}),
+        *((name, {"ProduceHiroLiveSettings": {"attach": {"mode": name}}})
+          for name in ("play", "play_pick", "watch", "pick")),
     ]
     pipeline = load("assets/resource/base/pipeline/ProduceHifAdvance.json")
     assert pipeline["ProduceHiroLiveSettings"] == {"enabled": False, "attach": {"mode": "default"}}
     schemes = options["HIF 全程方案"]
-    custom, chinai, package = schemes["cases"]
+    custom, chinai = schemes["cases"]
     assert schemes["default_case"] == custom["name"] == "custom"
-    assert custom["option"] == ["Hiro 培育选卡", "HIF 选拔出牌策略", "HIF Hiro 本战策略"]
-    assert chinai["name"] == "chinai-77" and chinai["option"] == ["HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式"]
-    assert package["name"] == "local-package" and package["option"] == ["HIF 本机策略包", "HIF 选人检查", "HIF 支援借卡"]
+    assert custom["option"] == ["HIF 选人检查", "HIF 支援借卡", "HIF 培育策略", "HIF 选拔出牌策略", "HIF Hiro 本战策略"]
+    assert chinai["name"] == "chinai-77" and chinai["option"] == ["HIF 千奈资料", "HIF 千奈出牌方式"]
     rental = options["HIF 支援借卡"]
     assert rental["type"] == "select" and rental["default_case"] == "auto"
     assert pipeline["ProduceHifRentalSettings"] == {
         "action": "DoNothing", "attach": {"mode": "auto", "support_id": "", "min_level": ""}}
     assert [(case["name"], case.get("option", [])) for case in rental["cases"]] == [
         ("auto", []), ("fixed", ["HIF 指定支援卡", "HIF 借卡最低等级"]), ("manual", [])]
-    assert all("HIF 支援借卡" not in c.get("option", ()) for c in (custom, chinai))
+    assert "HIF 支援借卡" not in chinai["option"]
     display = options["HIF 选人检查"]
-    assert display["type"] == "select" and display["default_case"] == "preview"
-    assert pipeline["ProduceHifDisplaySettings"] == {"action": "DoNothing", "attach": {"mode": "preview"}}
+    assert display["type"] == "select" and display["default_case"] == "auto"
+    assert pipeline["ProduceHifDisplaySettings"] == {"action": "DoNothing", "attach": {"mode": "auto"}}
     assert [(case["name"], case["pipeline_override"]) for case in display["cases"]] == [
-        (mode, {"ProduceHifDisplaySettings": {"attach": {"mode": mode}}}) for mode in ("preview", "manual")]
+        (mode, {"ProduceHifDisplaySettings": {"attach": {"mode": mode}}}) for mode in ("auto", "preview", "manual")]
     assert all(case["next"] == case["on_error"] == ["ProduceHifAdvanceStop"]
                for case in (pipeline["ProduceHiroCampaignEntry"], pipeline["ProduceHifAdvanceEntry"]))
-    menus = options["HIF 千奈培育菜单"]
-    assert menus["default_case"] == "legacy"
-    assert [(c["name"], c["pipeline_override"]["ProduceChinaiMenuSettings"]["attach"])
-            for c in menus["cases"]] == [(key, {"model": key}) for key in ("legacy", "hif8")]
-    assert all("HIF 千奈培育菜单" not in case.get("option", []) for case in options["培育难度"]["cases"])
     engines = options["HIF 千奈出牌方式"]
     assert engines["default_case"] == "solver"
     assert [(c["name"], c["pipeline_override"]["ProduceChinaiBattleSettings"]["attach"])
-            for c in engines["cases"]] == [(key, {"engine": key}) for key in ("solver", "v2", "hybrid", "v3")]
+            for c in engines["cases"]] == [(key, {"engine": key}) for key in ("solver", "v2", "hybrid")]
     assert all(field["default"] == "" for field in options["HIF 千奈资料"]["inputs"])
     assert chinai["pipeline_override"] == {
         "ProduceHiroRewardSettings": {"attach": {"policy": "hiro"}},
@@ -144,8 +146,8 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
     assert selected["HIF 選抜試験"]["pipeline_override"] == {"Produce": {"next": ["ProduceHifQualifierPrepareEntry"]}}
     prepare = load("assets/resource/base/pipeline/ProduceHifAdvance.json")["ProduceHifQualifierPrepareEntry"]
     assert prepare["next"] == prepare["on_error"] == ["ProduceHifAdvanceStop"]
-    assert base["task"][0]["option"] == ["培育难度", "培育偶像"]
-    assert cn["task"][0]["option"] == ["培育难度", "培育偶像-zh_CN"]
+    assert base["task"][0]["option"] == ["培育偶像", "培育难度"]
+    assert cn["task"][0]["option"] == ["培育偶像-zh_CN", "培育难度"]
 
     def children(names):
         for name in names:
@@ -167,8 +169,9 @@ def test_hif_entries_show_only_options_used_by_the_selected_route():
                 yield from texts(item)
 
     keys = set(texts(list(selected.values())))
-    for name in ("HIF 支援借卡", "HIF 指定支援卡", "HIF 借卡完整卡号", "HIF 借卡最低等级",
-                 "Hiro 培育演出", "HIF 全程方案", "HIF 千奈资料", "HIF 千奈培育菜单", "HIF 千奈出牌方式", "HIF Hiro 本战策略", "HIF 选拔出牌策略", "Hiro 培育选卡", "HIF 编成方式",
+    for name in ("HIF 支援借卡", "HIF 指定支援卡", "HIF 借卡最低等级",
+                 "Hiro 培育演出", "HIF 全程方案", "HIF 千奈资料", "HIF 千奈出牌方式", "HIF Hiro 本战策略", "HIF 选拔出牌策略", "Hiro 培育选卡", "HIF 编成方式",
+                 "HIF 培育策略", "HIF 日程优先", "HIF 选牌依据", "HIF 优先卡名", "HIF 轮间偏好",
                  "Hiro 自动选择主属性", "Hiro 编成主属性", "Hiro 自动选择支援卡", "Hiro 自动选择回忆",
                  "Hiro 支援编成号", "Hiro 回忆编成号", "Hiro 支援编成覆盖授权", "Hiro 回忆编成覆盖授权",
                  "Hiro 支援库存读取", "Hiro 回忆库存读取", "Hiro 开局前补扫回忆"):

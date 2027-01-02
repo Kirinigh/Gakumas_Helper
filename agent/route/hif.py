@@ -73,7 +73,7 @@ def day_from_countdown(value: int | None) -> int | None:
 
 
 def known_hif_role(idol, plan):
-    from live_decision.hif_profiles import supported_hif_identity
+    from agent.live_decision.hif_profiles import supported_hif_identity
 
     try:
         supported_hif_identity(idol, plan)
@@ -84,7 +84,7 @@ def known_hif_role(idol, plan):
 
 def active_hif_role(host, *, default=(SUPPORTED_IDOL, 'sense')):
     """Use the role bound to the same cultivation's creation or notebook."""
-    from live_decision.hif_profiles import supported_hif_identity
+    from agent.live_decision.hif_profiles import supported_hif_identity
 
     from .new_run import start_record
 

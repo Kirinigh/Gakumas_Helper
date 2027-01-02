@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from agent.live_decision import idol_road_choice as choice
+from agent.live_decision.live_core import maa_host
 from agent.live_decision.live_core.rules import NativeChoice
 from agent.live_decision.live_core.choices import MoveFooter, rank_move_targets, equivalent_instances
 from agent.live_decision.high_score.contracts import CardRef, ActionKind
@@ -96,18 +97,18 @@ def run(host, menu=MOVE, requested=('b',), *, confirm=lambda _: CONFIRM, kind=Ac
 
 
 def test_green_tea_ninth_physical_slot_and_moved_face_without_external_decision(host, monkeypatch):
+    from agent.production.paths import root as rule_root
     from agent.production.state import catalog, knowledge
-    from agent.live_decision.hiro_runtime import hiro_runtime_root
-    from agent.live_decision.hiro_maa_device import hiro_maa_vision
+    from agent.live_decision.live_core.device import maa_vision
 
-    if not hiro_runtime_root().is_dir():
+    if not rule_root().is_dir():
         pytest.skip('requires the pinned data')
     # Verify the local ranker receives the same two pinned data sources.
     rank = Mock(wraps=rank_move_targets)
     monkeypatch.setattr(choice, 'rank_move_targets', rank)
     host.visible = GREEN
     host.quota = None  # The retained mandatory page has no k/N counter.
-    with hiro_maa_vision(lambda _: ()):
+    with maa_vision(lambda _: ()):
         assert run(host, TEA, None).slots == ((8, 'g8'),)
         host.pending_record = {'pending': {}}
         host.visible = (*GREEN[1:], GREEN[0])
@@ -204,8 +205,7 @@ def test_rank_includes_later_viewport_even_when_first_page_fills_quota(host, mon
 
 
 def test_obscured_scroll_retains_job_without_guessing_position_or_swiping_again(monkeypatch):
-    from utils import maa_input
-
+    from agent.utils import maa_input
     from agent.live_decision import hif_choice_scroll as scroll
 
     image, covered = object(), object()
@@ -429,7 +429,7 @@ def test_move_reader_binds_the_selected_title_to_the_exact_cell(host, monkeypatc
     host._move_thumbnail = tower.IdolRoadMaaBattle._move_thumbnail.__get__(host)
     host.card_id = Mock(return_value=None)
     matcher = SimpleNamespace(identify_deck_family=Mock(return_value=None), identify_target=Mock(return_value=None))
-    monkeypatch.setattr(tower, 'load_formation_thumbnail_matcher', lambda: matcher)
+    monkeypatch.setattr(maa_host, 'load_formation_thumbnail_matcher', lambda: matcher)
     monkeypatch.setattr(deck, '_plus', lambda _: 1)
     read = tower.IdolRoadMaaBattle.choice_card_id.__get__(host)
     host.ocr = Mock(return_value=[SimpleNamespace(text='アイドル宣言＋', box=(190, 105, 230, 35))])

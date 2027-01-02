@@ -3,7 +3,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 
 def _unique_home_template(image, name, region, threshold):
@@ -28,7 +29,7 @@ def _home_ap(context, image, rows):
     except ValueError:
         if context is None:
             raise
-        from live_decision.hif_recovery import _field
+        from agent.live_decision.hif_recovery import _field
         # The full detector can join the left AP icon to the number box.
         ap = _field(context, image, 'ActiveHomeAP', (340, 20, 115, 45), r'\d{1,3}/\d{1,3}')['text']
     current, maximum = map(int, ap.split('/'))
@@ -73,7 +74,7 @@ def read_active_home(image, rows, *, saved_day=None, context=None, preview_saved
         except ValueError:
             if context is None:
                 raise
-            from live_decision.hif_recovery import _field
+            from agent.live_decision.hif_recovery import _field
             # 145's full-frame 1日目 is .902718. Independently read the complete
             # saved-day caption, retaining the full active-home/template gates.
             produce = _field(context, image, 'ActiveSavedDay', (315, 1030, 90, 50), day_caption)

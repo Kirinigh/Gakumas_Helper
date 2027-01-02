@@ -7,16 +7,17 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from arena_winrate import ArenaReaderError, ArenaCatalogError, ArenaEntityCatalog
-from arena_winrate._reader_visual import (
+
+from agent.arena_winrate import ArenaReaderError, ArenaCatalogError, ArenaEntityCatalog
+from agent.arena_winrate._reader_visual import (
     _spatial_ocr_rows,
     _title_anchored_effect_roi,
     _background_parameter_column_left,
 )
-from arena_winrate._detail_effect_ocr import DetailEffectOcr
-from arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence
-from arena_winrate._reader_card_customizations import CardCustomizationsReader
-from arena_winrate._skill_card_effect_recovery import recover_skill_effect_body
+from agent.arena_winrate._detail_effect_ocr import DetailEffectOcr
+from agent.arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence
+from agent.arena_winrate._reader_card_customizations import CardCustomizationsReader
+from agent.arena_winrate._skill_card_effect_recovery import recover_skill_effect_body
 
 KEY = (0, 2)
 BASE = ("集中+2", (95, 89, 110, 24))

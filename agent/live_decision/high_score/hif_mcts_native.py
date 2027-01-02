@@ -220,6 +220,36 @@ class HifMctsNativePolicy:
         self._window_incomplete = False
         self._restored_host_calls = None
 
+    @property
+    def handoff_phase(self):
+        if self.profile != STRONG_PROFILE or self._window_incomplete:
+            return None
+        if self._pending is not None:
+            return 'pending_intent'
+        return 'observed_successor' if self._expected_after is not None else None
+
+    def pending_action_for(self, state):
+        if self.handoff_phase != 'pending_intent':
+            return None
+        if self._pending['before'] != self.kernel._canonical_probability_state(state):
+            return None
+        return self._pending['action']
+
+    def observed_action(self, action):
+        return self._drink_binding.observed_action(action)
+
+    @property
+    def accepted_plan(self):
+        return self._pending is not None and self._pending['plan'].get('accepted') is True
+
+    @property
+    def planning_windows(self):
+        return self._windows
+
+    def restored_successor(self, *, windows, calls):
+        return (self._windows == windows and self._calls == calls
+                and self._pending is None and self._expected_after is not None)
+
     def _logical_request(self, request, *, drink_slots=None):
         if self.information_boundary_execution:
             # Calculation order is independent of the newly observed slots.

@@ -458,8 +458,8 @@ def resolve_consult_exit_opening(host, report):
     """
     from types import SimpleNamespace
 
-    from live_decision.opening_observer import opening_component
-    from live_decision.inventory_customization import verified_zero_customization_detail
+    from agent.live_decision.opening_observer import opening_component
+    from agent.live_decision.inventory_customization import verified_zero_customization_detail
 
     from .hif import active_hif_role
     from .input_receipt import original_input_report

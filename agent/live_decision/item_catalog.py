@@ -7,10 +7,7 @@ from pathlib import Path
 from zipfile import BadZipFile
 from functools import lru_cache
 
-if __package__.startswith('agent.'):
-    from agent.p_item_recognition.identity import item_crosswalk, stage_item_forms, stage_item_aliases, stage_item_compatible
-else:
-    from p_item_recognition.identity import item_crosswalk, stage_item_forms, stage_item_aliases, stage_item_compatible
+from agent.p_item_recognition.identity import item_crosswalk, stage_item_forms, stage_item_aliases, stage_item_compatible
 
 from .item_assets import file_version
 from .status_panel import _normalize_status_text

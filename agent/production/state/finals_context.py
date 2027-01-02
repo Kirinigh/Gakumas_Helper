@@ -2,10 +2,11 @@
 df0d2ae9 state/finals_context.py (AGPL-3.0-or-later)。
 """
 
-import os
 import logging
 from pathlib import Path
 from contextlib import suppress
+
+from agent.production import preferences
 
 from .idol_locks import _load, _write_atomic
 
@@ -34,7 +35,7 @@ def note_exam(label: str, *, deck=None, drinks=None, permil=None, max_hp=None, t
 
 
 def _notify_sim(label, permil, trace_dir):
-    if os.getenv('HIRO_SIM') == '0':
+    if preferences.get('GKH_SIM') == '0':
         return
     try:
         from agent.production.sim.interval import on_context

@@ -182,7 +182,7 @@ def _observed_sections(source, frames, selected_title):
 
 def recover_closed_inventory(source, module, context, confirmed_deck):
     """Return a derived cards component. The caller verifies original navigation and current Live continuity."""
-    from arena_winrate.badge_reference import BadgeReferenceGallery
+    from agent.arena_winrate.badge_reference import BadgeReferenceGallery
 
     identity = source['automatic_battle']['identity']
     if (source['handoff_id'] != identity['handoff_id'] or identity['route_run_id'] != confirmed_deck['run_id']

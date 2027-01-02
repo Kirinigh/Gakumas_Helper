@@ -4,12 +4,12 @@ Selection precedence, plan v2 fields and per-account slot format adapted from
 matto49/hiro-gakumas-hero df0d2ae9 brain/formation_plan.py (AGPL-3.0-or-later).
 """
 
-import os
 import json
 import time
 from pathlib import Path
 
-from agent.production.state.modes import MODES, family
+from agent.production import preferences
+from agent.production.state.modes import HIF, MODES, family
 from agent.production.state.context import catalog
 from agent.production.state.memory_priority import profile_for_idol
 
@@ -108,7 +108,7 @@ def _share(item):
 
 
 def guide_shares(mode, idol_card, decision):
-    if not mode or os.environ.get('HIRO_PLAN_GUIDES') == '0':
+    if not mode or preferences.get('GKH_PLAN_GUIDES') == '0':
         return {}
     result = {}
     for item in guides.merge(idol_know.lookup(mode, idol_card, decision)):
@@ -122,19 +122,20 @@ def guide_shares(mode, idol_card, decision):
 
 
 def _by_rate(stats):
-    return bool(stats) and os.environ.get('HIRO_PLAN_METHOD') != 'value'
+    return bool(stats) and preferences.get('GKH_PLAN_METHOD') != 'value'
 
 
-def _supports(inventory, slot, info, mode, fixed, notes, sp_main, sp_sub, levels):
+def _supports(inventory, slot, info, mode, fixed, notes, sp_main, sp_sub, levels, hif_sp):
     if not inventory:
         return dict(set=slot, error='没有支援卡库存：先到「资料库 → 扫描」点「扫描支援卡」（或一键全收集）')
     inv = support_select.normalize_inventory(inventory)
-    estimate = not inv.get('rentals')
-    if estimate:
-        inv = dict(inv, rentals=support_select.virtual_rentals())
-
     main, sub = info['attr_order'][:2]
     cid, plan = info['idol_card_id'], info['plan']
+    estimate = not inv.get('rentals')
+    if estimate:
+        with support_select.using(plan=plan if hif_sp else None):
+            inv = dict(inv, rentals=support_select.virtual_rentals())
+
     scenario = MODES.get(mode)
     stats, source = support_rank.ranking_shares(scenario.family, scenario.difficulty, cid) if scenario else ({}, '')
     ranked = _by_rate(stats)
@@ -142,12 +143,15 @@ def _supports(inventory, slot, info, mode, fixed, notes, sp_main, sp_sub, levels
         need_main = support_rank.NEED_MAIN if sp_main is None else sp_main
         need_sub = support_rank.NEED_SUB if sp_sub is None else sp_sub
         with support_select.using(main, plan):
-            selected = support_rank.choose_by_rate(inv, stats, main=main, sub=sub, need_main=need_main, need_sub=need_sub, size=6, levels=levels)
+            selected = support_rank.choose_by_rate(inv, stats, main=main, sub=sub, need_main=need_main,
+                                                   need_sub=need_sub, size=6, levels=levels, hif_sp=hif_sp)
         selected['main_attr_why'] = f"{info['main_why']} 主属性 {main}，副属性 {sub}（成长率第二）"
-        notes.append(f'支援卡按{source}的推荐率排，再保证 SP 卡：{main} 至少 {need_main} 张、{sub} 至少 {need_sub} 张（全属性 SP 两边都算）')
-        if levels == 'now':
-            notes.append(f'支援卡没升级：按现在的等级排，补 SP 不用等级低（低于满级的 {support_rank.LOW_LEVEL:.0%}）的卡')
-        notes.extend(selected.get('shortages') or ())
+        if hif_sp:
+            notes.append(f'支援卡按{source}的推荐率排，租借按实际等级折算推荐率，同分再看整队价值')
+        else:
+            notes.append(f'支援卡按{source}的推荐率排，再保证 SP 卡：{main} 至少 {need_main} 张、{sub} 至少 {need_sub} 张（全属性 SP 两边都算）')
+            if levels == 'now':
+                notes.append(f'支援卡没升级：按现在的等级排，补 SP 不用等级低（低于满级的 {support_rank.LOW_LEVEL:.0%}）的卡')
     else:
         guide = guide_shares(mode, cid, 'formation.support')
         if guide:
@@ -156,34 +160,41 @@ def _supports(inventory, slot, info, mode, fixed, notes, sp_main, sp_sub, levels
             notes.append('支援卡没升级：这次按估值选（没有排行榜统计或指定了估值选法），估值本来就按现在的等级算')
         if fixed or info['main_why'].startswith('攻略'):
             with support_select.using(main, plan, 4, guide=guide):
-                selected = support_select.choose(inv, size=6)
+                selected = support_select.choose(inv, size=6, hif_sp=hif_sp)
             selected['main_attr_why'] = f"{'指定' if fixed else info['main_why']} 主属性 {main}（不比较逆练）"
         else:
             with support_select.using(guide=guide):
-                selected = support_select.choose_main(inv, plan=plan, default_attr=main, size=6, main_count=4, growth=info['growth'])
+                selected = support_select.choose_main(inv, plan=plan, default_attr=main, size=6, main_count=4,
+                                                      growth=info['growth'], hif_sp=hif_sp)
 
     if 'error' in selected:
         return dict(set=slot, error=selected['error'], main_attr_candidates=selected.get('main_attr_candidates'))
     keys = ('main_attr', 'value', 'own', 'rental', 'counts', 'sp_lessons', 'runner_up', 'excluded', 'main_attr_candidates', 'main_attr_why')
     result = dict(set=slot, **{key: selected.get(key) for key in keys})
     if ranked:
-        result.update(method='rate', share_source=source, sub_attr=selected['sub_attr'], sp_cards=selected['sp_cards'],
-                      sp_need=selected['need'], swaps=selected['swaps'], shortages=selected['shortages'])
+        result.update(method='rate', share_source=source, sub_attr=selected['sub_attr'], swaps=selected['swaps'])
         if levels != 'reach':
             result['levels'] = levels
         with support_select.using(result['main_attr'], plan):
             ids = {str(c.get('support_card_id')) for c in result['own']}
             result['missing'] = support_rank.missing(stats, inventory, ids)
-    if estimate:
+    if hif_sp:
+        result['sp_total'] = selected['sp_total']
+        notes.append(f'含租借共需至少 {support_select.SP_TOTAL} 张 SP 卡，其中任一属性至少 {support_select.SP_SAME} 张。全属性卡计作 1 张。')
+    if ranked or hif_sp:
+        result.update(sp_cards=selected['sp_cards'], sp_need=selected['need'], shortages=selected['shortages'])
+        notes.extend(result['shortages'])
+    if estimate or selected.get('rental_estimated'):
         rent_attr = (result['rental'] or {}).get('attr') or result['main_attr']
-        result.update(rental_estimated=True, rental_rule=dict(attr=rent_attr, why='租借格按「可租到的满级 SSR」估（Lv60，偏乐观）；开局第 2 步按编成价值从实际租借列表挑 [ep08]'))
+        result.update(rental_estimated=True, rental_rule=dict(attr=rent_attr,
+                      why='拟借卡按 Lv60 SSR 估算，开局按现有五张与实际候选重新评估。'))
     notes.extend(selected.get('notes') or ())
     if all(reason.startswith('事件') for row in result['own'] for reason in row.get('why') or ()):
         notes.append('支援卡技能数据缺失（只算到支援事件收益）：支援卡方案只按事件、属性、等级排，不可靠，建议手动挑')
     return result
 
 
-def _memories(inventory, slot, info, main, mode, notes):
+def _memories(inventory, slot, info, main, mode, notes, *, targets=None):
     if not inventory:
         return dict(set=slot, cards=[], error='没有回忆库存：先到「资料库 → 扫描」点「扫描回忆」（或一键全收集）')
     # A support-driven change of the main attribute changes the value of memory bonuses.
@@ -194,7 +205,7 @@ def _memories(inventory, slot, info, main, mode, notes):
     ranked = _by_rate(stats)
     guide = {} if ranked else guide_shares(mode, cid, 'formation.memory')
     selected = formation.select_memories(inventory, gains=gains, finals=finals, plan=info['plan'], profile=info['profile'],
-                                         guide=guide, rate=stats if ranked else None)
+                                         guide=guide, rate=stats if ranked else None, targets=targets)
     keys = ('chosen', 'notes', 'farm', 'skipped', 'not_chosen', 'missing')
     result = dict(set=slot, **{key: selected.get(key) or [] for key in keys})
     result.update(total=selected.get('total'), runner_up=selected.get('runner_up'), unsure=selected.get('unsure') or 0,
@@ -216,7 +227,7 @@ def _number(value):
 
 def _recommendations(mode, cid, decision):
     scenario = MODES.get(mode)
-    if scenario and os.environ.get('HIRO_PLAN_GUIDES') != '0':
+    if scenario and preferences.get('GKH_PLAN_GUIDES') != '0':
         try:
             hits = guides.lookup(mode=scenario.family, difficulty=scenario.difficulty, idol_card=cid, decision=decision)
         except (ValueError, LookupError, OSError, TypeError):
@@ -264,10 +275,12 @@ def guide_check(mode, idol_card, sup, mem, support_inventory, memory_inventory):
 
 
 def build(idol, *, support_inventory, memory_inventory, support_set=None, memory_set=None, main_attr=None, fixed_main=False,
-          mode=None, sp_main=None, sp_sub=None, support_levels='reach'):
+          mode=None, sp_main=None, sp_sub=None, support_levels='reach', dedicated_support=False):
     info = idol_info(idol, main_attr, mode)
     notes = [info['profile_caveat']] if info['profile_caveat'] else []
-    support = _supports(support_inventory, support_set, info, mode, fixed_main, notes, sp_main, sp_sub, support_levels)
+    hif_sp = family(mode) == HIF and not dedicated_support and sp_main is None and sp_sub is None
+    support = _supports(support_inventory, support_set, info, mode, fixed_main, notes,
+                        sp_main, sp_sub, support_levels, hif_sp)
     main = support.get('main_attr') or info['default_main']
     memory = _memories(memory_inventory, memory_set, info, main, mode, notes)
     result = dict(version=PLAN_VERSION, created=time.strftime('%Y-%m-%d %H:%M:%S'), idol=info, profile=info['profile'],

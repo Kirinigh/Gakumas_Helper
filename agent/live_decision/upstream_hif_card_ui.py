@@ -3,6 +3,7 @@
 # extensions/hif/agent/hif/action/battle_recognition.py
 # 2026-11-06: extract the complete card UI state machine unchanged;
 # policy, diagnostic and Maa transport bindings live in the caller.
+# GKH: shared geometry and SELECT recognition live in live_core.card_geometry.
 """Pinned upstream selection, submission, UI response and playable wait."""
 from __future__ import annotations
 
@@ -11,20 +12,19 @@ from typing import TYPE_CHECKING, Optional
 
 import cv2
 import numpy as np
-from utils import logger
+
+from agent.utils import logger
+
+from .live_core.card_geometry import CardGeometry
 
 if TYPE_CHECKING:
     from maa.context import Context
 
 
-class BattleRecognitionMixin:
+class BattleRecognitionMixin(CardGeometry):
     TIME_OUT = 15.0
 
     SKIP_STABLE_COUNT = 3
-
-    CARD_Y_MIN = 840
-
-    CARD_Y_MAX = 1000
 
     CARD_HAND_STABLE_COUNT = 2
 
@@ -36,17 +36,11 @@ class BattleRecognitionMixin:
 
     HIF_CARD_CLICK_ATTEMPTS = 2
 
-    HIF_PREVIEW_X_TOLERANCE = 45
-
     HIF_OCCLUDED_X_TOLERANCE = 15
 
     HIF_RAISED_Y = 15
 
     HIF_DESELECT_POS = (5, 5)
-
-    def _in_range(self, box: list) -> bool:
-        """校验卡牌Y轴坐标，超出范围视为识别异常，不点击。"""
-        return self.CARD_Y_MIN <= box[1] <= self.CARD_Y_MAX
 
     def _reset_hif_recognition(self) -> None:
         self._hif_hand_geometry = ()
@@ -69,29 +63,6 @@ class BattleRecognitionMixin:
         self._hif_diagnostic_saved = False
         self._hif_selection_pair_saved = False
         self._reset_card_hand_stability()
-
-    def _hif_card_boxes(self, results: list) -> list:
-        """建议是手牌属性；牌框在 cards/suggestions 间切换时不丢掉该牌。"""
-        candidates = [(r.box, r.score) for r in results
-                      if r.label in ("cards", "suggestions") and r.score >= 0.5 and self._in_range(r.box)
-                      and 0 <= r.box[0] < 720 and r.box[2] >= 90
-                      and 180 <= r.box[3] <= 330 and r.box[1] + r.box[3] <= 1170]
-        kept = []
-        for box, score in sorted(candidates, key=lambda item: item[0][2] * item[0][3], reverse=True):
-            if not any(self._hif_duplicate_box(box, other) for other, _ in kept):
-                kept.append((box, score))
-        return sorted(kept, key=lambda item: item[0][0] + item[0][2] // 2)
-
-    def _hif_duplicate_box(self, box: list, other: list) -> bool:
-        # 选中牌抬起后会遮住邻牌；只去掉至少半数落在另一框内的重复框/窄条。
-        area, other_area = box[2] * box[3], other[2] * other[3]
-        iou = self._iou(box, other)
-        intersection = iou * (area + other_area) / (1 + iou)
-        return intersection >= min(area, other_area) * 0.50
-
-    @staticmethod
-    def _hif_geometry(boxes: list) -> tuple:
-        return tuple(box[0] + box[2] // 2 for box, _ in boxes)
 
     def _hif_same_geometry(self, boxes: list) -> bool:
         current = self._hif_geometry(boxes)
@@ -143,12 +114,6 @@ class BattleRecognitionMixin:
 
 
     @staticmethod
-    def _hif_card_is_raised(box) -> bool:
-        # A raised card ends above the regular hand row. The recommended
-        # card halo may start high but still extends below the ordinary row.
-        return box[1] <= 875 and box[1] + box[3] <= 1130
-
-    @staticmethod
     def _hif_panel_top(image) -> Optional[int]:
         """详情框向上扩展；以浅色面板定位顶部，避开效果正文。"""
         if cv2 is None or image is None or image.shape[:2] != (1280, 720):
@@ -161,18 +126,6 @@ class BattleRecognitionMixin:
                   if 480 <= w <= 560 and h >= 160 and area >= 50000
                   and 0 <= x <= 35 and 810 <= y + h + 240 <= 845]
         return max(panels)[1] if panels else None
-
-    @staticmethod
-    def _hif_has_select(context: Context, image, box: list) -> bool:
-        cx = box[0] + box[2] // 2
-        # 两个局部裁剪覆盖九张实测样本，避免整条手牌 OCR 与邻卡名字连读。
-        for left, top, width, height in ((cx - 70, 1106, 140, 40), (cx - 60, 1110, 120, 35)):
-            reco = context.run_recognition("ProduceHIF__ProduceIdentitySelected", image, pipeline_override={
-                "ProduceHIF__ProduceIdentitySelected": {"recognition": "OCR", "expected": "SELECT",
-                                            "roi": [max(0, left), top, width, height]}})
-            if reco and reco.hit:
-                return True
-        return False
 
     def _hif_selected_index(self, context: Context, image, boxes: list, *, pending: bool = True) -> int:
         selected = [index for index, (box, _) in enumerate(boxes)
@@ -510,19 +463,6 @@ class BattleRecognitionMixin:
             self._reset_card_hand_stability()
             return "stable"
         return "wait"
-
-    @staticmethod
-    def _iou(a: list, b: list) -> float:
-        """两框交集/并集(IOU)。"""
-        ax0, ay0, aw, ah = a
-        bx0, by0, bw, bh = b
-        ax1, ay1 = ax0 + aw, ay0 + ah
-        bx1, by1 = bx0 + bw, by0 + bh
-        ix0, iy0 = max(ax0, bx0), max(ay0, by0)
-        ix1, iy1 = min(ax1, bx1), min(ay1, by1)
-        inter = max(0, ix1 - ix0) * max(0, iy1 - iy0)
-        union = aw * ah + bw * bh - inter
-        return inter / union if union > 0 else 0.0
 
     def _play_a_card(self, context: Context, box: list) -> bool:
         """

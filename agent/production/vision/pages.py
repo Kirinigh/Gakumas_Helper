@@ -605,9 +605,9 @@ def read_interval(img):
 
 def _pct_agreement(img, b, candidates):
     """倍率的两个来源要能对齐。数字模型有时把左侧箭头也读成了一位。"""
-    from .digits import read_dddd
+    from .digits import read_percent_digits
 
-    read = read_dddd(img, b)
+    read = read_percent_digits(img, b)
     if read is not None:
         text = str(read)
         for digits in candidates:
@@ -768,7 +768,9 @@ def read_finals_start(boxes, img=None):
     return dict(selected_memory=selected, qualify_memories=None)
 
 
-RESULT_ROW_Y = (324, 503, 682)
+# A finals cut line adds a fourth participant. The result rows keep the
+# same vertical pitch, including the Log button used to locate the player.
+RESULT_ROW_Y = (324, 503, 682, 861)
 RESULT_SCORE_MAX = 2_999_999
 GAIN_PLUS_W = 14
 _THOUSANDS = r"\d{1,3}(?:,\d{3})+"
@@ -776,16 +778,37 @@ _RESULT_LINE = re.compile(rf"({_THOUSANDS})(?:\s*[^\d,\s]{{1,2}}\s*({_THOUSANDS}
 _OUTCOMES = {"敗退": False, "突破": True, "優勝": True, "準優勝": True}
 
 
+def _gain_columns(img, start, y, right, bottom):
+    crop = img[y+8:bottom-8, start:right]
+    if crop.size:
+        mask = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (90, 120, 150), (115, 255, 255))
+        return start + np.flatnonzero(np.count_nonzero(mask, axis=0) >= 3)
+    return ()
+
+
+def gain_right(img, box):
+    """Follow the same blue digits past a clipped OCR box, stopping before ログ."""
+    _, y, right, bottom = box
+    if not isinstance(img, np.ndarray) or right >= 570:
+        return right
+    cols = _gain_columns(img, right - GAIN_PLUS_W, y, 570, bottom)
+    if not len(cols) or cols[0] >= right:
+        return right
+    edge = int(cols[0])
+    for column in cols[1:]:
+        if column - edge > GAIN_PLUS_W:
+            break
+        edge = int(column)
+    return max(right, edge + 1)
+
+
 def _gain_cut(img, box, n_total, n_gain):
     """白色总分与蓝色本轮加分的分界，无法取色时按字数估计。"""
     x, y, right, bottom = box
     start = x + (right-x) * 35 // 100
-    crop = img[y+8:bottom-8, start:right]
-    if crop.size:
-        mask = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (90, 120, 150), (115, 255, 255))
-        cols = np.flatnonzero(np.count_nonzero(mask, axis=0) >= 3)
-        if cols.size:
-            return start + int(cols[0]) - 2
+    cols = _gain_columns(img, start, y, right, bottom)
+    if len(cols):
+        return int(cols[0]) - 2
     return x + round((right-x) * n_total / (n_total + n_gain)) + 4
 
 

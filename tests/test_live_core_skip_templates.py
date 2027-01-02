@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
-from agent.route.hiro_hif_exam import HifMaaExam
+from agent.route.hif_exam import HifMaaExam
 from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
 from agent.live_decision.hif_upstream_ui import HIF_SKIP_RECOGNITION
 from agent.live_decision.live_core.ports import ScreenPort

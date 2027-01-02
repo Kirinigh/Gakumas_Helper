@@ -14,7 +14,7 @@ import numpy as np
 try:
     from agent.card_selection.types import CandidateBox
 except ModuleNotFoundError:
-    from card_selection.types import CandidateBox
+    from agent.card_selection.types import CandidateBox
 
 from .partial_card import build_live_card_views
 

@@ -8,8 +8,8 @@ from typing import Any, Protocol
 from pathlib import Path
 from collections.abc import Callable, Sequence
 
-from utils import logger as _base_logger
-from arena_winrate import (
+from agent.utils import logger as _base_logger
+from agent.arena_winrate import (
     TeamTarget,
     ArenaReaderError,
     ClickedSkillCard,
@@ -18,11 +18,11 @@ from arena_winrate import (
     BadgeReferenceGallery,
     stable_reference_business_candidates,
 )
-from card_selection import EmbeddingCardRecognizer
-from card_selection.model import ModelIntegrityError, frame_identifier, frame_identifiers
-from arena_winrate.task_log import arena_task_log
-from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
-from arena_winrate._reader_errors import ArenaSessionInvalid
+from agent.card_selection import EmbeddingCardRecognizer
+from agent.card_selection.model import ModelIntegrityError, frame_identifier, frame_identifiers
+from agent.arena_winrate.task_log import arena_task_log
+from agent.arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from agent.arena_winrate._reader_errors import ArenaSessionInvalid
 
 
 def _strong_gallery_risk_reference_identity(
@@ -235,7 +235,7 @@ class CardIdentityReader:
         badge presence or supplies the final business ID.
         """
 
-        from card_selection.types import CandidateBox
+        from agent.card_selection.types import CandidateBox
 
         plan = self.port.season.stages[stage_number - 1].plan
         candidate_box = CandidateBox(
@@ -661,7 +661,7 @@ class CardIdentityReader:
         intersect the independent fixed-reference candidates uniquely.
         """
 
-        from card_selection.types import CandidateBox
+        from agent.card_selection.types import CandidateBox
 
         frames = self.port._card_count_frames.get(group_index, ())
         if len(frames) != 3:
@@ -851,7 +851,7 @@ class CardIdentityReader:
         if forward_drift_ids:
             self.port._increment("skill_card_catalog_drift_groups")
         predictions: list[int] = []
-        from card_selection.types import CandidateBox
+        from agent.card_selection.types import CandidateBox
 
         zero_slot_indices = tuple(
             index

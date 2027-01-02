@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import cv2
 import numpy as np
 import pytest
+from produce_action_stub import stub_services
 
 from agent.route import hif_preselect
 from agent.route import hif_rental_scan as scan
@@ -55,8 +56,7 @@ class Game:
         ui = NS(tpl=self.template, primary_button_enabled=lambda *args: self.enabled)
         modules = {'runtime.loop': NS(ResumeBlocked=Blocked), 'vision.support_screens': screens,
                    'vision.ui_templates': ui}
-        monkeypatch.setattr(scan, 'hiro_module', modules.__getitem__)
-        monkeypatch.setattr(hif_preselect, 'hiro_module', modules.__getitem__)
+        stub_services(monkeypatch, modules)
 
     @property
     def rows(self):
@@ -594,16 +594,16 @@ def test_example_0064_vi_full_level_recovers_only_using_the_current_visible_anch
 
 def test_bundled_hiro_reader_detects_independent_marks_and_shifted_button(monkeypatch):
     """Real Hiro parser, templates, frame clock and guard. Only the OCR and rental art are synthetic."""
-    from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root, hiro_ui_templates
+    from agent.production.paths import root as rule_root
+    from agent.production.vision import ocr
+    from agent.production.vision import support_screens as screens
+    from agent.production.runtime import frame as frames
+    from agent.production.runtime import guard
 
-    if not (hiro_runtime_root() / 'assets/pack/ui/templates.json').is_file():
+    if not (rule_root() / 'assets/pack/ui/templates.json').is_file():
         pytest.skip('requires optional fixed Hiro templates')
     from agent.route.hif_rental import Card, RentalRequest
 
-    screens = hiro_module('vision.support_screens')
-    frames = hiro_module('runtime.frame')
-    guard = hiro_module('runtime.guard')
-    ocr = hiro_module('vision.ocr')
     request = RentalRequest('fixed', TARGET, 50, {TARGET: Card('合成支援', 'Da', (40, 45, 50, 55, 60))})
     taps = []
 
@@ -653,21 +653,21 @@ def test_bundled_hiro_reader_detects_independent_marks_and_shifted_button(monkey
         def swipe(self, *args, **kwargs):
             pytest.fail('must not scroll past an exact card')
 
-    with hiro_ui_templates() as ui:
-        tpl = ui.tpl('Produce.Step2.Rent.ConfirmButton')
-        tile = cv2.imdecode(np.fromfile(ui.PACK / tpl.file, np.uint8), cv2.IMREAD_COLOR)
-        x, y, w, h = tpl.slice_rect
-        x, y = x+10, y-5  # Match the newer location without lowering the template threshold.
-        waiting = np.full((1280, 720, 3), 148, np.uint8)
-        waiting[y:y+h, x:x+w] = (tile*.72).astype(np.uint8)
-        waiting[608:672, 44:255] = (np.indices((64, 211)).sum(axis=0) % 97 + 40)[:, :, None]
-        selected = waiting.copy()
-        selected[y:y+h, x:x+w] = tile
-        for start in (15, 670):
-            selected[563:570, start:start+35] = (0, 145, 255)
-        assert not scan._read(frames.Frame(waiting, .1)).enabled
-        assert scan._read(frames.Frame(selected, .2)).enabled
-        replay = Replay()
-        result = scan.pick_exact(replay, request)
-        assert taps == [(360, 638), (497, 1157)] and replay.sequence == 6
-        assert result['name'] == request.name and request.accepts(result)
+    from agent.production.vision import ui_templates as ui
+    tpl = ui.tpl('Produce.Step2.Rent.ConfirmButton')
+    tile = cv2.imdecode(np.fromfile(ui.PACK / tpl.file, np.uint8), cv2.IMREAD_COLOR)
+    x, y, w, h = tpl.slice_rect
+    x, y = x+10, y-5  # Match the newer location without lowering the template threshold.
+    waiting = np.full((1280, 720, 3), 148, np.uint8)
+    waiting[y:y+h, x:x+w] = (tile*.72).astype(np.uint8)
+    waiting[608:672, 44:255] = (np.indices((64, 211)).sum(axis=0) % 97 + 40)[:, :, None]
+    selected = waiting.copy()
+    selected[y:y+h, x:x+w] = tile
+    for start in (15, 670):
+        selected[563:570, start:start+35] = (0, 145, 255)
+    assert not scan._read(frames.Frame(waiting, .1)).enabled
+    assert scan._read(frames.Frame(selected, .2)).enabled
+    replay = Replay()
+    result = scan.pick_exact(replay, request)
+    assert taps == [(360, 638), (497, 1157)] and replay.sequence == 6
+    assert result['name'] == request.name and request.accepts(result)

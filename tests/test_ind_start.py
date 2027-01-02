@@ -169,6 +169,70 @@ def test_ap_jewel_prompt_is_cancelled_before_confirmation(monkeypatch):
     assert rt.taps == [(155, 875)]
 
 
+@pytest.mark.parametrize('resume', [False, True])
+def test_hif_chained_finals_insufficient_ap_refills_once_and_requotes(monkeypatch, resume):
+    from contextlib import nullcontext
+
+    from agent.route import hif_campaign
+    from agent.route.cultivation_opening import CultivationOpening
+    from agent.route.cultivation_dispatch import RouteReceipts
+
+    prompt = page('Produce.TextAPInsufficient', rows=[
+        word('AP不足', 110, 972), word('APが10不足しています', 185, 1053), word('回復する', 521, 1159)])
+    prompt.boxes = [(w.text, w.conf, tuple(w.rect)) for w in prompt.texts]
+    confirm = page(opening.FINALS_START_BUTTON)
+    after = page(opening.FINALS_START_BUTTON, rows=[word('30→10', y=1110)])
+    rt = Script(confirm, prompt,
+                page(rows=[word('APドリンク', 220, 640), word('使う', 560, 650)]),
+                page(rows=[word('APドリンクを消費'), word('使用数', 200, 932), word('1', 420, 932),
+                           word('回復する', 510, 1160)]),
+                after, page())
+    rt.classify = lambda _: Obj(name='ACTION_SELECT' if rt.index == 5 else 'DIALOG')
+    rt.raw_device.last_dispatch = None
+    monkeypatch.setattr(ocr, 'screen_texts', lambda *_: rt.frame.texts)
+    report = dict(starts={'qualify': dict(job_id=8, sdk_success=True)})
+    receipts = rt.raw_device.route_receipts = RouteReceipts(rt.raw_device, report, lambda: None)
+    owner = CultivationOpening(costs={'main': 20}, persist=lambda data: report.update(starts=data), refill=receipts.refill)
+
+    def tap(*point):
+        if point == (510, 1160):
+            assert report['ap_refills']['main']['sdk_success'] is None
+            assert 'main' not in report['starts']
+        job = rt.tap(*point)
+        rt.raw_device.last_dispatch = Obj(receipt_id=job, point=point, status='succeeded', operation='post_click')
+        return job
+
+    rt.raw_device.tap = tap
+    if resume:
+        rt.index = 1
+        report['starts']['main'] = dict(job_id=100021625, sdk_success=True, quoted_ap=None)
+        owner.starts.update(report['starts'])
+        monkeypatch.setattr(hif_campaign, 'maa_route', lambda *_: nullcontext(rt))
+
+        def run(*_, mode, enter, resume_saved, **kwargs):
+            assert mode == 'main' and not resume_saved
+            enter(rt)
+
+        monkeypatch.setattr(hif_campaign, 'run_cultivation_segment', run)
+        assert hif_campaign.run_hif_campaign(rt.raw_device, None, skin=SKIN,
+            enter=lambda rt, mode, memory: owner.enter(rt, mode, skin=SKIN, memory=memory),
+            play_exam=None, log=lambda _: None, resume_qualifier=True, resume_segment='main',
+            opening_submitted=owner.starts.__contains__, refill_finals=owner.refill_finals) == 0
+    else:
+        owner.starts.update(report['starts'])
+        owner.enter(rt, 'main', skin=SKIN)
+
+    assert report['ap_refusals']['main'] == dict(job_id=100021625 if resume else 31, sdk_success=True,
+                                                quoted_ap=None, shortfall=10)
+    assert rt.taps == ([] if resume else [(360, 1100)]) + [(521, 1159), (560, 650), (510, 1160), (360, 1100)]
+    assert report['ap_refills']['main'] == dict(count=1, sdk_success=True, job_id=33 if resume else 34)
+    assert report['starts']['main'] == dict(job_id=34 if resume else 35, sdk_success=True,
+                                            quoted_ap=dict(before=30, after=10, cost=20))
+    assert report['starts']['qualify']['job_id'] == 8
+    with pytest.raises(ResumeBlocked, match='不重复'):
+        owner.refill_finals(rt, prompt)
+
+
 def test_event_switch_is_read_only_by_default_and_cross_checks_color():
     rt = Script(page('Produce.LogoNia', rows=[word('イベントモードON')]),
                 page('Produce.LogoNia', rows=[word('イベントモードOFF')]))
@@ -192,7 +256,7 @@ def test_only_visible_unlock_text_is_recorded(monkeypatch, hint):
 
 @pytest.mark.parametrize('outcome', ['accepted', 'no_receipt', 'delayed', 'price_changed', 'button_changed', 'forbidden'])
 def test_guard_refresh_precedes_quote_and_receipt(monkeypatch, outcome):
-    from agent.route.hiro_opening import HiroOpening
+    from agent.route.cultivation_opening import CultivationOpening
 
     confirm = page(opening.FINALS_START_BUTTON, rows=[word('80→60', y=1110)])
     current = page(opening.FINALS_START_BUTTON, rows=[word('75→45' if outcome == 'price_changed' else '75→55', y=1110)])
@@ -229,7 +293,7 @@ def test_guard_refresh_precedes_quote_and_receipt(monkeypatch, outcome):
     rt.raw_device.tap = submit
     rt.device = guard.GuardedDevice(rt.raw_device, Obj(frame=confirm, clock=rt.clock, shot=refresh))
     original = rt.device.on_tap = lambda *_: None
-    owner = HiroOpening(costs={'main': 20}, persist=persist, refill=False)
+    owner = CultivationOpening(costs={'main': 20}, persist=persist, refill=False)
     if outcome == 'accepted':
         owner.enter(rt, 'main', skin=SKIN)
     elif outcome == 'delayed':
@@ -421,7 +485,7 @@ def test_memory_rental_transition_must_cancel_before_step3(monkeypatch):
 
 
 def test_reserved_start_and_recovery_after_interrupted_delivery(monkeypatch):
-    from agent.route.hiro_opening import HiroOpening
+    from agent.route.cultivation_opening import CultivationOpening
 
     rt = Script(page(opening.FINALS_START_BUTTON, rows=[word('80→60', y=1100)]))
     records = []
@@ -431,7 +495,7 @@ def test_reserved_start_and_recovery_after_interrupted_delivery(monkeypatch):
         raise opening.TakeoverInterrupted
 
     rt.raw_device.tap = tap
-    owner = HiroOpening(costs={'main': 20}, persist=lambda data: records.append(dict(data['main'])), refill=False)
+    owner = CultivationOpening(costs={'main': 20}, persist=lambda data: records.append(dict(data['main'])), refill=False)
     with pytest.raises(ResumeBlocked, match='already submitted'):
         owner.enter(rt, 'main', skin=SKIN)
     assert records == [{'quoted_ap': {'before': 80, 'after': 60, 'cost': 20}, 'sdk_success': None, 'job_id': None}]

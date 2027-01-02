@@ -15,9 +15,10 @@ from collections import OrderedDict
 
 import cv2
 import numpy as np
-from utils import logger
-from utils.local_data import LocalDataError, get_runtime_store
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils import logger
+from agent.utils.local_data import LocalDataError, get_runtime_store
+from agent.utils.runtime_paths import resolve_runtime_path
 
 from .host import HifRouteHost, HifRoutePage, windows_route_clock
 from .engine import Target, Outcome, Decision, Observation, propose_unique, source_frames_match, validate_observation
@@ -44,7 +45,7 @@ def recognize_route_inventory_button(context, image, client_size):
     """Free nonbattle navigation; the destination still verifies inventory."""
     from types import SimpleNamespace
 
-    from live_decision.inventory import recognize_inventory_button
+    from agent.live_decision.inventory import recognize_inventory_button
 
     def recognize(node, picture, *, pipeline_override):
         config = dict(pipeline_override[node], threshold=.90)
@@ -169,7 +170,7 @@ def read_interval_page(context, image, *, rows=None, menu=True):
 
 def read_interval_capacities(context, image, rows):
     """Read each complete current limit; a rejected full-page label proves none."""
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
     counters, evidence = {}, {}
     for key, name, pattern, roi in (
             ('interval_upgrade_cards_remaining', 'IntervalUpgradeCapacity', r'強化可能枚数あと\d+枚', (75, 950, 225, 60)),
@@ -227,9 +228,9 @@ def _ordinary_notebook_schedule(image, rows, day):
 
 
 def _read_notebook_body(context, image, rows, resources, *, ordinary_day=None, frame_id=None, epoch=None):
-    from live_decision.hif_session import notebook_identity_fields
-    from live_decision.hif_profiles import notebook_hif_identity
-    from live_decision.hif_recovery import _field, _close_target
+    from agent.live_decision.hif_session import notebook_identity_fields
+    from agent.live_decision.hif_profiles import notebook_hif_identity
+    from agent.live_decision.hif_recovery import _field, _close_target
 
     current, maximum = resources['stamina'], resources['max_stamina']
     _text(rows, r'スケジュール', (50, 1070, 190, 80))
@@ -300,7 +301,7 @@ def read_nonbattle_inventory(rows):
 
 
 def read_nonbattle_drink_controls(context, image, *, footer_offset=13):
-    from live_decision.drink_panel import drink_slot_targets
+    from agent.live_decision.drink_panel import drink_slot_targets
     # Interval is 13px below Live; the ordinary first-day footer in 157 is
     # at the original Live coordinates. The caller selects its known layout,
     # never whichever offset happens to produce a positive result.
@@ -313,7 +314,7 @@ def read_nonbattle_drink_controls(context, image, *, footer_offset=13):
 
 
 def _nonbattle_empty_drink_controls(context, aligned):
-    from live_decision.drink_panel import empty_drink_slot_targets
+    from agent.live_decision.drink_panel import empty_drink_slot_targets
 
     path = resolve_runtime_path(Path('assets/resource/base/image/produce/hif_empty_drink_glyph.png'),
         Path('resource/base/image/produce/hif_empty_drink_glyph.png'))
@@ -394,7 +395,7 @@ def maintain_empty_nonbattle_drinks(context, image, drinks, *, footer_offset, re
     are checked by the caller. An occupied anchor or upstream bottle signal
     contradicts that retained state; neither supplies a new drink identity.
     """
-    from live_decision.drink_panel import drink_slot_targets
+    from agent.live_decision.drink_panel import drink_slot_targets
 
     if drinks or type(revision) is not int or revision < 0:
         raise ValueError('ordinary empty-drink maintenance requires its empty ledger revision')
@@ -424,7 +425,7 @@ def maintain_empty_nonbattle_drinks(context, image, drinks, *, footer_offset, re
 
 def _maintained_nonbattle_bottle_presence(context, aligned):
     """Native per-slot presence only; not a calibrated drink input target."""
-    from live_decision.layout import calibrated_live_client_size
+    from agent.live_decision.layout import calibrated_live_client_size
 
     small = calibrated_live_client_size(context.gkh_hif_client_size) == (480, 853)
     slots = []
@@ -455,7 +456,7 @@ def read_quoted_nonbattle_drinks(context, image, drinks, *, footer_offset, revis
     details still need to prove every new bottle's identity before settlement.
     New bottle identities are deliberately absent and need physical details.
     """
-    from live_decision.drink_panel import drink_slot_targets
+    from agent.live_decision.drink_panel import drink_slot_targets
 
     known = {drink.slot: drink for drink in drinks}
     if (len(known) != len(drinks) or any(type(slot) is not int or slot not in range(4) for slot in known)
@@ -698,7 +699,7 @@ class HifRecoveryProducer:
         if self.terminal_runtime is None:
             raise ValueError('post-battle drink recovery lacks its trusted terminal runtime')
         try:
-            from live_decision.hif_terminal_drinks import load_verified_terminal_drink_remainder
+            from agent.live_decision.hif_terminal_drinks import load_verified_terminal_drink_remainder
         except ImportError as error:
             raise ValueError('verified terminal drink remainder reader is not installed') from error
         record = json.loads(self.host.path.read_text(encoding='utf-8'))
@@ -706,7 +707,7 @@ class HifRecoveryProducer:
         self._remainder_scope = current
 
     def _page(self, image, *, rows=None):
-        from live_decision.hif_recovery import read_recovery_page
+        from agent.live_decision.hif_recovery import read_recovery_page
         closing_error = None
         if rows is None:
             rows = _current_rows(self.context, image)
@@ -731,8 +732,8 @@ class HifRecoveryProducer:
         if (self.host is not None and self.host.ownership['phase'] == 'recovery'
                 and (self.host.handoff or {}).get('terminal_receipt', {}).get('round_number') == 1
                 and any(row['score'] >= .95 and 'ラウンド1結果' in row['text'] for row in rows)):
-            from .ending import verified_ending_receipt, read_verified_round_one_result
             from .hif import active_hif_role
+            from .ending import verified_ending_receipt, read_verified_round_one_result
             receipt = verified_ending_receipt(self.host, terminal_report=self.terminal_report, round_number=1)
             return read_verified_round_one_result(rows, receipt, role=active_hif_role(self.host))
         if (self.host is not None and self.host.ownership['phase'] == 'recovery'
@@ -1077,7 +1078,7 @@ class HifRecoveryProducer:
         if (entry is not None or cold_result) and self.clock.now() >= deadline:
             raise ValueError('HIF current recovery capture deadline reached')
         from .prestart import PRESTART_SCENES, MEMORY_LIST_SCENES, retain_preparation_page
-        from .prestart_refill import AP_REFILL_CANCEL, AP_REFILL_CANCELLED, AP_REFILL_INSUFFICIENT, AP_REFILL_SCENES, ap_refill_target
+        from .prestart_refill import AP_REFILL_CANCEL, AP_REFILL_SCENES, AP_REFILL_CANCELLED, AP_REFILL_INSUFFICIENT, ap_refill_target
         if (gate is not None and gate.pending is not None and gate.pending.target.kind == AP_REFILL_CANCEL
                 and page['phase'] in ('start_home', 'start_hif_scenario')):
             # Closing the disabled AP prompt ends this task on the observed return page.
@@ -1583,9 +1584,9 @@ def bind_hif_nonbattle_runtime(context, *, path, run_id, game_pid, client_size,
     """Trusted client binding; callable permission gates are not task parameters."""
     import csv
 
-    from utils.maa_input import verify_maa_input_endpoints
-    from live_decision.catalog import SkillCardFeatureCatalog
-    from live_decision.hif_capture_adapter import adapt_hif_context
+    from agent.utils.maa_input import verify_maa_input_endpoints
+    from agent.live_decision.catalog import SkillCardFeatureCatalog
+    from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
     from .customization import CustomizationCatalog
     if not callable(authorise_capture) or not callable(authorise_input) or authorise_capture() is not True:

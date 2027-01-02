@@ -15,16 +15,16 @@ from itertools import combinations
 from collections import Counter
 from dataclasses import dataclass
 
-from agent.production.brain import drinks, deck_value
+from agent.production.brain import drinks, deck_value, cultivation_policy
 from agent.production.state import knowledge
 from agent.production.state.context import catalog
 from agent.production.state.finals_context import CONTEXT
 
 from .playout import OUENBOU_SIZE, R2Setup, _with, evaluate, star_factor
 
-INTERVAL_FILL_22 = os.environ.get('HIRO_INTERVAL_FILL_22', '1') != '0'
-INTERVAL_RECOVER_FIRST = os.environ.get('HIRO_INTERVAL_RECOVER_FIRST') == '1'
-INTERVAL_REFRESH_YIELD = os.environ.get('HIRO_INTERVAL_REFRESH_YIELD') == '1'
+INTERVAL_FILL_22 = os.environ.get('GKH_INTERVAL_FILL_22', '1') != '0'
+INTERVAL_RECOVER_FIRST = os.environ.get('GKH_INTERVAL_RECOVER_FIRST') == '1'
+INTERVAL_REFRESH_YIELD = os.environ.get('GKH_INTERVAL_REFRESH_YIELD') == '1'
 RECOVER_HP = 29
 SIGNIFICANT, CARD_SIGNIFICANT = 1.5, 2.0
 DEVIATE_SE = 2.0
@@ -42,18 +42,30 @@ def recover_target(max_hp: int) -> int:
 
 
 def _card_rule_key(card_id: str, owned: set) -> tuple:
+    policy = cultivation_policy.active_deck()
+    if policy and policy.adaptive:
+        return policy.rank(card_id, card_id in owned) or (-1,)
     required = knowledge.YARUKI_CARDS.get(card_id, {}).get('must') and card_id not in owned
     text = deck_value._text(card_id)
     repeat = knowledge.is_once(card_id) and any(term in text for term in ('使用数追加', '追加行動'))
-    return bool(required), bool(repeat), deck_value._card_priority(card_id)
+    score = bool(required), bool(repeat), deck_value._card_priority(card_id)
+    return (policy.preference(card_id), *score) if policy else score
 
 
 def fill_order(card_ids: list[str], deck: list) -> list[tuple[str, int]]:
     """先选循环需要的牌和一次性牌，再考虑可复用牌。保留同种牌的每个货架格。"""
     counts = Counter(c[0] for c in deck)
+    policy = cultivation_policy.active_deck()
+    if policy and policy.adaptive:
+        return policy.fill_order(card_ids, deck)
     preferred, spare = [], []
     for cid in card_ids:
-        if not cid or deck_value.conflict_like(cid) or deck_value._impression_main(cid) or deck_value._is_trouble_card(cid):
+        if not cid or deck_value._is_trouble_card(cid):
+            continue
+        if policy and policy.preference(cid):
+            preferred.append(cid)
+            continue
+        if deck_value.conflict_like(cid) or deck_value._impression_main(cid):
             continue
         if deck_value.unwanted(cid, counts[cid]):
             spare.append(cid)
@@ -66,8 +78,14 @@ def fill_order(card_ids: list[str], deck: list) -> list[tuple[str, int]]:
 
 def upgrade_target(deck: list) -> tuple | None:
     pending = {c[0] for c in deck if c[1] == 0}
+    policy = cultivation_policy.active_deck()
     fallback = (cid for cid, info in knowledge.YARUKI_CARDS.items() if info.get('must') or info.get('tier') in ('S', 'A'))
-    for cid in dict.fromkeys([*knowledge.UPGRADE_ORDER, *fallback]):
+    if policy and policy.adaptive:
+        ordered = sorted((cid for cid, level in deck if not level and policy.upgrade_score(cid)),
+                         key=policy.upgrade_score, reverse=True)
+    else:
+        ordered = [*knowledge.UPGRADE_ORDER, *fallback]
+    for cid in dict.fromkeys(ordered):
         if cid in pending:
             try:
                 catalog().card(cid, 1)
@@ -123,7 +141,7 @@ def apply_all(setup: R2Setup, opts) -> R2Setup:
 def options(shelf: dict, setup: R2Setup, p: int, *, upgrade_target=None, per2: int = 10) -> list[Option]:
     maximum, hp = setup.max_hp, setup.hp
     tiers = {maximum // 2 + 1, maximum // 2 + 3, maximum * 3 // 4, maximum}
-    if INTERVAL_RECOVER_FIRST:
+    if cultivation_policy.recover_first(INTERVAL_RECOVER_FIRST):
         tiers.add(recover_target(maximum))
     choices = [
         Option(f'hp{t}', f'回体力到 {t}/{maximum}', recover_cost(hp, t, per2), 'hp', target=t, steps=(t - hp + 1) // 2)
@@ -175,7 +193,7 @@ def _order_drinks(offers, held, capacity, points, reserve):
 def _order_cards(cards, deck, room, wappen_left):
     size = len(deck)
     bought = []
-    if INTERVAL_FILL_22:
+    if cultivation_policy.fill_enabled(INTERVAL_FILL_22):
         need = max(0, OUENBOU_SIZE - size)
         tiers = dict(fill_order([o.card_id for o in cards], deck))
         rejected = '、'.join(o.label for o in cards if o.card_id not in tiers)
@@ -192,7 +210,7 @@ def _order_cards(cards, deck, room, wappen_left):
         return bought, note + f'（还差 {need - len(bought)} 张）'
 
     counts = Counter(c[0] for c in deck)
-    core = [o for o in cards if not deck_value.unwanted(o.card_id) and _wanted(o, counts)]
+    core = [o for o in cards if not _unwanted(o.card_id) and _wanted(o, counts)]
     core.sort(key=lambda o: _card_rule_key(o.card_id, counts.keys()), reverse=True)
     for offer in core[:None if wappen_left is None else max(0, wappen_left)]:
         if offer.cost <= room:
@@ -203,13 +221,23 @@ def _order_cards(cards, deck, room, wappen_left):
 
 
 def _wanted(offer, counts):
+    policy = cultivation_policy.active_deck()
+    if policy and (policy.adaptive or policy.preference(offer.card_id)):
+        return policy.core(offer.card_id, counts[offer.card_id])
     return deck_value._is_core_card(offer.card_id) and deck_value.wants_copy(offer.card_id, counts[offer.card_id])
+
+
+def _unwanted(cid):
+    policy = cultivation_policy.active_deck()
+    if policy and (policy.adaptive or policy.preference(cid)):
+        return policy.rank(cid) is None
+    return deck_value.unwanted(cid)
 
 
 def rule_plan(shelf: dict, setup: R2Setup, opts: list[Option], p: int, *, target_hp: int, drink_capacity: int = 4,
               wappen_left: int | None = None) -> tuple[list[Option], list[str]]:
     """社区规则先预留饮料和体力，再用可支配的 P 补足牌数。"""
-    if INTERVAL_RECOVER_FIRST and setup.hp < recover_target(setup.max_hp):
+    if cultivation_policy.recover_first(INTERVAL_RECOVER_FIRST) and setup.hp < recover_target(setup.max_hp):
         target_hp = max(target_hp, recover_target(setup.max_hp))
     heals = sorted((o for o in opts if o.group == 'hp' and setup.hp < target_hp), key=lambda o: o.target)
     goal = next((o for o in heals if o.target >= target_hp), None)
@@ -217,7 +245,7 @@ def rule_plan(shelf: dict, setup: R2Setup, opts: list[Option], p: int, *, target
     offers = [o for o in opts if o.drink_id]
     cards = [o for o in opts if o.group == 'wappen' and o.card_id]
     room = p
-    if INTERVAL_FILL_22:
+    if cultivation_policy.fill_enabled(INTERVAL_FILL_22):
         forecast, _ = _order_drinks(offers, setup.drinks, drink_capacity, p, reserve)
         room -= reserve + _cost(forecast)
     chosen, summary = _order_cards(cards, setup.deck, room, wappen_left)
@@ -303,7 +331,7 @@ def greedy_final(rows: list, opts: list, p: int, drinks_held: int, drink_capacit
             if healed:
                 continue
             healed = True
-        elif offer.group == 'wappen' and deck_value.unwanted(offer.card_id):
+        elif offer.group == 'wappen' and _unwanted(offer.card_id):
             continue
         selected.append((offer, row))
         p -= offer.cost
@@ -437,7 +465,7 @@ def plan_tiered(shelf: dict, *, hp: int, max_hp: int, p: int, star: int | None, 
         if offer.group == 'hp' and offer.target >= max_hp:
             continue
         if offer.group == 'wappen' and not _wanted(offer, counts):
-            if INTERVAL_FILL_22:
+            if cultivation_policy.fill_enabled(INTERVAL_FILL_22):
                 fill.append(offer)
         else:
             candidates.append(offer)
@@ -464,7 +492,7 @@ def plan_tiered(shelf: dict, *, hp: int, max_hp: int, p: int, star: int | None, 
             chosen, deviation, gain, gain_se = _review_extras(
                 setup, candidates, rule, sim, target_hp, notes, deviation, stats, seeds[:max(used, 32)], policy, workers, **kw
             )
-            if INTERVAL_FILL_22 and deviation:
+            if cultivation_policy.fill_enabled(INTERVAL_FILL_22) and deviation:
                 chosen = _fill_remaining(chosen, rule, OUENBOU_SIZE - len(setup.deck), p, notes)
         else:
             notes.append(message + '（不到 2 个标准误：按社区默认）')

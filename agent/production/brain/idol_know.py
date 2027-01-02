@@ -16,22 +16,39 @@ TIER_OF_WEIGHT = {60: 'B', 75: 'A', 90: 'S', 100: '必拿'}
 
 
 def hif_on(env=None) -> bool:
+    from .cultivation_policy import current
+
+    policy = current()
+    if env is None and policy is not None:
+        return policy.use_guides
     settings = os.environ if env is None else env
-    return settings.get('HIRO_HIF_GUIDES') == '1'
+    return settings.get('GKH_HIF_GUIDES') == '1'
 
 
 def hif_other(mode_id, idol_card, env=None) -> bool:
-    """只在启用 HIF 攻略、且能确定是其他流派时更换原有选牌表。"""
+    """按当前流派选择牌表。停用本地攻略时仍可使用内置流派规则。"""
     from .flows import flow
+    from .cultivation_policy import current
 
-    return family(mode_id) == HIF and hif_on(env) and flow(idol_card) not in (None, 'yaruki')
+    # The built-in-only option still follows the selected idol.
+    policy = current() if env is None else None
+    use_flow = policy.adaptive if policy is not None else hif_on(env)
+    return family(mode_id) == HIF and use_flow and flow(idol_card) not in (None, 'yaruki')
 
 
 def lookup(mode_id, idol_card, decision, ctx=None, pool=None) -> list[guides.Hit]:
+    from agent.production import preferences
+
+    from .cultivation_policy import current
+
     mode = MODES.get(mode_id)
     if mode is None:
         return []
-    if mode.family == HIF and hif_on():
+    forming = decision.startswith('formation.')
+    if forming and not preferences.enabled('GKH_PLAN_GUIDES'):
+        return []
+    policy = current() if forming else None
+    if mode.family == HIF and (policy.adaptive if policy else hif_on()):
         difficulty = None  # 两个阶段共用本局偶像的攻略。
     elif mode.family in (HAJIME, NIA):
         difficulty = mode.difficulty

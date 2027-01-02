@@ -2,11 +2,12 @@
 
 import json
 
-from utils import logger
 from maa.context import Context
-from utils.local_data import LocalDataError, configure_runtime
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
+
+from agent.utils import logger
+from agent.utils.local_data import LocalDataError, configure_runtime
 
 
 def _notify_failure(context: Context, status: str) -> None:

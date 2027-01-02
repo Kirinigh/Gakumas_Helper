@@ -84,7 +84,7 @@ def test_page_miss_with_three_memories_on_both_tower_routes(reader, monkeypatch,
     battle, events, _ = reader
     battle.algorithm = algorithm
     battle.tower_navigation = algorithm == 'recorded'
-    battle.hiro_policy_route = algorithm != 'recorded'
+    battle.shared_exam = algorithm != 'recorded'
     monkeypatch.setattr(tower, 'has_fourth_formation_memory', lambda _: False)
     origin, end, x = (1, 0, 262) if page == 1 else (0, 1, 456)
     battle.image = frame(origin)
@@ -96,7 +96,7 @@ def test_page_miss_with_three_memories_on_both_tower_routes(reader, monkeypatch,
 def test_ordinary_formation_scroll_rechecks_its_edge(reader):
     battle, events, _ = reader
     battle.tower_navigation = False
-    battle.hiro_policy_route = True
+    battle.shared_exam = True
     battle.algorithm = 'gakumas-engine'
     battle.frames = [(2.1, frame()), (2.6, frame()), (3., frame(2)), (3.6, frame(2))]
     assert battle.scroll_formation_deck(True) is battle.frames[-1][1]

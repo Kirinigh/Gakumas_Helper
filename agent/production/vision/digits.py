@@ -312,6 +312,23 @@ def read_dddd(img, box):
     return int(m[0]) if (m := re.search(r'\d+', text)) else None
 
 
+def read_percent_digits(img, box):
+    """Second read of just the number, independent of the layout OCR boxes."""
+    if img is None:
+        return None
+    if (value := read_dddd(img, box)) is not None:
+        return value
+    # GKH ships the line recognizer even when the optional digit model is absent.
+    from .ocr import ocr_line
+
+    try:
+        text = ocr_line(_crop(img, box), scale=2.)
+    except LookupError:  # No Maa OCR owner for an offline, boxes-only parse.
+        return None
+    match = re.fullmatch(r'[>＞›]?\s*(\d{2,5})\s*[%％]?', text.strip())
+    return int(match[1]) if match else None
+
+
 def read_white_digits(img, box):
     """Discard the health bar cap and specular highlights behind the stamina badge."""
     pixels = _crop(img, box)

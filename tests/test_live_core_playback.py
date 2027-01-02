@@ -20,6 +20,7 @@ from agent.production.runtime import guard
 from agent.idol_road_search.store import Archive
 from agent.idol_road_search.engine import Move, Position, Selection
 from agent.live_decision.exam_loop import ExamReobserved, ExamSettlement
+from agent.live_decision.live_core import maa_host
 from agent.idol_road_search.options import Options
 from agent.production.runtime.frame import Frame
 
@@ -28,7 +29,7 @@ from agent.production.runtime.frame import Frame
 def session(tmp_path, monkeypatch):
     ticks = count()
     monkeypatch.setattr(playback, "time", NS(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(live, "hiro_maa_vision", lambda _: nullcontext())
+    monkeypatch.setattr(live, "maa_vision", lambda _: nullcontext())
     monkeypatch.setattr(live, "read_formation_overview", lambda rows: NS(layer=1))
     with closing(Archive(root=tmp_path, clock=lambda: "today")) as store:
         deck = store.save(dict(tower_id="test", layer=1, mechanic="exam_review", exam={"stage": "bound"},
@@ -346,7 +347,7 @@ def test_same_face_slots_through_actual_submit_and_guard(monkeypatch, case):
         host.is_trouble_card = lambda _: False
         host.numbers = lambda *_: None
         host.read_status_value = lambda *_: None
-        monkeypatch.setattr(idol_road_maa, "read_tower_status_values", lambda *_: {})
+        monkeypatch.setattr(maa_host, "read_tower_status_values", lambda *_: {})
         host.live_screen = current
         assert host.observe_live(host.image) is None
 

@@ -12,8 +12,6 @@ from contextlib import contextmanager
 import cv2
 import numpy as np
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 from .hif_preselect import _shot, _dispatch_once
 
 STEP = 'Produce.TextStepIndicator3'
@@ -40,13 +38,15 @@ def _set_view(rt, step, phase, evidence, headings=()):
 
 
 def _check_heading(rt, frame, step, phase):
+    from agent.production.runtime import nav as runtime_nav
+
     if getattr(frame.img, 'shape', None) != (1280, 720, 3):
         _set_view(rt, step, phase, 'set_invalid_image')
         raise MemoryReadError('编成画面尺寸不正确。')
     if frame.has_dialog:
         _set_view(rt, step, phase, 'set_dialog')
         raise MemoryReadError('编成页出现弹窗，已停止。')
-    find = hiro_module('runtime.nav').find
+    find = runtime_nav.find
     if find(frame, 'Produce.TextAPInsufficient') is not None:
         _set_view(rt, step, phase, 'set_ap_insufficient')
         raise MemoryReadError('编成页检测到 AP 不足提示，已停止。')
@@ -87,11 +87,15 @@ def _count_text(rows, *, allow_icon=False):
 
 
 def _count_box():
-    return hiro_module('vision.ui_templates').box('Produce.BoxSetCountIndicator').xywh
+    from agent.production.vision import ui_templates as vision_ui_templates
+
+    return vision_ui_templates.box('Produce.BoxSetCountIndicator').xywh
 
 
 def _cropped_count(frame, roi):
-    rows = hiro_module('vision.ocr').screen_texts(frame.img, roi)
+    from agent.production.vision import ocr as vision_ocr
+
+    rows = vision_ocr.screen_texts(frame.img, roi)
     return _count_text([(row.rect.x1, row.text, row.conf) for row in rows])
 
 
@@ -158,6 +162,8 @@ def _enter_memory_set(rt):
 
 
 def _select_saved_set(rt, step, target):
+    from agent.production.vision import ui_templates as vision_ui_templates
+
     def read():
         return _saved_number(rt, _shot(rt), step, 'turn' if step == 3 else 'support')
 
@@ -174,7 +180,7 @@ def _select_saved_set(rt, step, target):
     direction = 1 if target > number else -1
     while number != target:
         name = 'Produce.PointProduceNextSet' if direction > 0 else 'Produce.PointProducePrevSet'
-        point = tuple(hiro_module('vision.ui_templates').point(name))
+        point = tuple(vision_ui_templates.point(name))
         x, y = point
         if not (800 <= y <= 855 and (680 <= x < 720 if direction > 0 else 0 <= x <= 40)):
             raise MemoryReadError('未确认正确的套组翻页箭头。')
@@ -201,9 +207,10 @@ def _select_saved_set(rt, step, target):
 @contextmanager
 def guard_saved_sets(rt):
     """Limit the guarded selector to this opening's support and memory steps."""
+    from agent.production.runtime import loop as runtime_loop
     from agent.production.runtime import opening
 
-    blocked = hiro_module('runtime.loop').ResumeBlocked
+    blocked = runtime_loop.ResumeBlocked
 
     def select(runtime, step, index, original):
         if runtime is not rt:
@@ -235,15 +242,17 @@ def _safe_screen(frame):
 
 
 def _overview(frame):
+    from agent.production.vision import ui_templates as vision_ui_templates
+    from agent.production.runtime import nav
+
     _safe_screen(frame)
-    nav = hiro_module('runtime.nav')
     if nav.find(frame, STEP, region=_HEADING_REGION) is not None:
         if nav.find(frame, 'Produce.TextAPInsufficient') is not None or any(
                 nav.find(frame, 'Produce.TextStepIndicator' + other, region=_HEADING_REGION) is not None
                 for other in ('1', '2', '4Or2')):
             raise MemoryReadError('第 3 步回忆标题与当前页面不一致。')
         button = nav.find(frame, NEXT)
-        if button is not None and hiro_module('vision.ui_templates').primary_button_enabled(frame.img, button):
+        if button is not None and vision_ui_templates.primary_button_enabled(frame.img, button):
             return button
     return None
 
@@ -267,15 +276,16 @@ def _icon_view(rt, set_no, row, actual, evidence):
 
 
 def _slots(frame, set_no, *, rt=None):
+    from agent.production.vision import memory_icons as icons
+    from agent.production.produce import formation_check as check
+
     if _overview(frame) is None:
         raise MemoryReadError('未确认第 3 步回忆编成页及「次へ」')
-    check = hiro_module('produce.formation_check')
     numbers = {check.memory_set_number([(text, box)]) for text, _, box in frame.boxes} - {None}
     roi = _count_box()
     if (type(set_no) is not int or not 1 <= set_no <= 20 or numbers - {set_no}
             or _whole_count(frame, roi) != set_no or _cropped_count(frame, roi) != set_no):
         raise MemoryReadError('回忆套组号不明或与配置不符')
-    icons = hiro_module('vision.memory_icons')
     seen = list(icons.read_step3_icons(frame.img))
     if [row.get('slot') for row in seen] != list(range(4)) or any(type(row['slot']) is not int for row in seen):
         raise MemoryReadError('未读齐四格回忆')
@@ -305,12 +315,14 @@ def _slots(frame, set_no, *, rt=None):
 
 def confirm_step3(frame, set_no, reference, *, rt=None):
     """Check both the ordered skills and the illustrations before moving on."""
+    from agent.production.produce import ops
+    from agent.production.produce import formation_writer as produce_formation_writer
+
     seen = _slots(frame, set_no, rt=rt)
     original, cards = reference
     if tuple(row.get('card') for row in seen) != cards:
         raise MemoryReadError('回忆槽位或赠牌在核对期间发生变化')
-    ops = hiro_module('produce.ops')
-    for i, (x, y) in enumerate(hiro_module('produce.formation_writer').STEP3_SLOTS):
+    for i, (x, y) in enumerate(produce_formation_writer.STEP3_SLOTS):
         if cards[i] and ops.roi_diff(original, frame.img, (x - 80, y - 25, 160, 65)) >= ops.ROI_DIFF_THRESHOLD:
             raise MemoryReadError(f'第 {i + 1} 格回忆插图在核对期间发生变化')
     return seen
@@ -361,10 +373,12 @@ def guard_step3_next(rt, frame, set_no, reference):
 
 
 def _check_illustration(overview, slot, image, picker):
+    from agent.production.vision import memory_icons as vision_memory_icons
+
     from .hif_memory_selection import selected_position
 
     try:
-        return selected_position(overview, slot, image, picker, hiro_module('vision.memory_icons'))
+        return selected_position(overview, slot, image, picker, vision_memory_icons)
     except ValueError as error:
         raise MemoryReadError('未能核实初始选中回忆的插图或列表位置。') from error
 
@@ -433,7 +447,8 @@ def _wait_page(rt, picker, target=None):
 
 def _read_abilities(picker, frame, *, tracker=None):
     """Read a full-width HIF effect separately from the two-column ordinary tiles."""
-    memory = hiro_module('vision.memory')
+    from agent.production.vision import memory
+
     boxes = frame.boxes
     details = memory.read_ability_page(frame.img, [(text, box) for text, _, box in boxes])
     if any(tile.get('truncated') for tile in details['stats']):
@@ -531,16 +546,18 @@ def _custom_icon_matches(icons, memory, crop, read, expected):
 
 
 def _entry(picker, pages, expected, *, tracker=None, overview_asset=None, overview_tile=None):
+    from agent.production.vision import deck as vision_deck
+    from agent.production.vision import memory
+    from agent.production.vision import memory_icons as icons
+
     from .hif_memory_icons import detail_known, detail_pattern
 
-    memory = hiro_module('vision.memory')
-    icons = hiro_module('vision.memory_icons')
     first, second = pages[1], pages[2]
     row = picker.read_card_page(first.boxes)
     # Require the exact printed name as well as the independent large icon.
     # Picker.read_card_page alone can accept a fuzzy match.
     name = row.get('card_text')
-    card = hiro_module('vision.deck').card_from_name(name) if name else None
+    card = vision_deck.card_from_name(name) if name else None
     if not card or card != row.get('card') or icons.card_key(card['card_id']) != expected:
         raise MemoryReadError('详情卡名或强化与回忆槽位不符')
     x1, y1, x2, y2 = icons.DETAIL_ICON
@@ -567,9 +584,12 @@ def _entry(picker, pages, expected, *, tracker=None, overview_asset=None, overvi
 
 
 def _inspect(rt, frame, row, set_no, reference, *, tracker=None):
+    from agent.production.vision import memory_icons as vision_memory_icons
+    from agent.production.produce import memory_picker as picker
+    from agent.production.produce import formation_writer as produce_formation_writer
+
     slot = row['slot']
-    picker = hiro_module('produce.memory_picker')
-    point = hiro_module('produce.formation_writer').STEP3_SLOTS[slot]
+    point = produce_formation_writer.STEP3_SLOTS[slot]
 
     def same_set(current):
         return current is frame or bool(confirm_step3(current, set_no, reference, rt=rt))
@@ -593,7 +613,7 @@ def _inspect(rt, frame, row, set_no, reference, *, tracker=None):
         raise MemoryReadError('翻页时选中回忆发生变化')
     _icon_view(rt, set_no, row, row, 'detail_page_' + str(other))
     # Use the original verified frame, to which the observed offset belongs.
-    x, y, right, bottom = hiro_module('vision.memory_icons').STEP3_ICONS[slot]
+    x, y, right, bottom = vision_memory_icons.STEP3_ICONS[slot]
     dx, dy = row.get('dx', 0), row.get('dy', 0)
     tile = reference[0][y+dy:bottom+dy, x+dx:right+dx]
     entry = _entry(picker, {page: first, other: second}, row['card'], tracker=tracker,

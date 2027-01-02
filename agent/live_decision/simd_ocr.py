@@ -14,7 +14,6 @@ from queue import Empty, Queue
 from types import SimpleNamespace
 from pathlib import Path
 from functools import cache, partial
-from importlib import import_module
 from threading import Lock, Timer, Thread
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -590,9 +589,3 @@ def read_optional_simd_ocr(image, params, *, prefer_gpu=False, index=0, accept=b
                 sequence.start_next(params)
             break
     return ()
-
-
-# Maa's top-level inventory reader and its package-qualified OCR nodes use
-# the same worker processes and per-call Vulkan cold-start preference.
-if __name__ == 'live_decision.simd_ocr':
-    sys.modules[__name__] = import_module('agent.live_decision.simd_ocr')

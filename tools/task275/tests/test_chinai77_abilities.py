@@ -7,7 +7,6 @@ import pytest
 
 from agent.route.chinai77_state import ChinaiState
 from agent.route.chinai77_abilities import read_abilities
-from agent.live_decision.hiro_runtime import hiro_module
 
 _BODIES = (
     '試験ごとに、以降2回まで、軽い足取り使用後、スキルカード使用数追加+1',
@@ -19,7 +18,8 @@ _BODIES = (
 
 @pytest.fixture(scope='module')
 def tracker():
-    hiro_module('sim')
+    from agent.production import paths as rule_paths
+    rule_paths.prepare_rules()
     from gakumas_exam.master import Master
     master = Master()
     try:
@@ -29,6 +29,8 @@ def tracker():
 
 
 def _pages(monkeypatch, bodies=_BODIES):
+    from agent.production.vision import ocr
+
     images = [np.zeros((1280, 720, 3), dtype=np.uint8) for _ in range(3)]
     texts = [[] for _ in images]
     artwork = np.random.default_rng(77).integers(0, 256, size=(4, 28, 97, 3), dtype=np.uint8)
@@ -50,7 +52,7 @@ def _pages(monkeypatch, bodies=_BODIES):
             images[page][y-14:y+14, 568:665] = artwork[i]
         add(page, 'アビリティ順', 1080)
     lookup = {id(image): rows for image, rows in zip(images, texts, strict=True)}
-    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda image: lookup[id(image)])
+    monkeypatch.setattr(ocr, 'screen_texts', lambda image: lookup[id(image)])
     return images
 
 

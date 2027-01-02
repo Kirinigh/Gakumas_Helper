@@ -382,7 +382,7 @@ def hif_selected_row_proposal(image, candidates, *, hand_count=5, title_cache=No
                 try:
                     from agent.card_selection import CandidateBox
                 except ModuleNotFoundError:
-                    from card_selection import CandidateBox
+                    from agent.card_selection import CandidateBox
                 return (CandidateBox(slot=0, box=box, detector_label='hif_gray_observation',
                                      detector_score=0., clickable=False),), 0
             return (), 0
@@ -442,7 +442,7 @@ def hif_selected_row_proposal(image, candidates, *, hand_count=5, title_cache=No
             try:
                 from agent.card_selection import CandidateBox
             except ModuleNotFoundError:
-                from card_selection import CandidateBox
+                from agent.card_selection import CandidateBox
             cards = (*tuple(card for card in cards if card not in owned), CandidateBox(
                 slot=0, box=selected_gray_body, detector_label='hif_gray_observation',
                 detector_score=0., clickable=False,
@@ -1911,7 +1911,7 @@ def hif_unselected_row_candidates(frame_shape: tuple[int, ...], candidates: Any,
             try:
                 from agent.card_selection import CandidateBox
             except ModuleNotFoundError:
-                from card_selection import CandidateBox
+                from agent.card_selection import CandidateBox
             cards = (CandidateBox(
                 slot=0, box=(plate[0]-2, plate[1]+plate[3]+2-250, 190, 250),
                 detector_label='hif_gray_observation', detector_score=0., clickable=False,

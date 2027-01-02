@@ -59,8 +59,8 @@ def _source_rows(runtime, name, verified):
 
 
 def _card_entry(event, state, kernel, row):
-    from live_decision.history import normalize_history_text
-    from live_decision.upgrade import normalize_upgrade_title
+    from agent.live_decision.history import normalize_history_text
+    from agent.live_decision.upgrade import normalize_upgrade_title
 
     from .native_card_evidence import dispatched_card_refreshes
 
@@ -99,7 +99,7 @@ def _card_entry(event, state, kernel, row):
 
 
 def _chronology(rows, kernel, expected):
-    from live_decision.high_score.settled_restart import verified_replay_action
+    from agent.live_decision.high_score.settled_restart import verified_replay_action
 
     openings = [event for event in rows[0]['live_events']
                 if event.get('event') == 'live_opening_state' and event.get('accepted') is True]
@@ -129,7 +129,7 @@ def _chronology(rows, kernel, expected):
                     raise ValueError('settled restart drink has no unique submitted inventory action')
                 observation = transactions[0].get('observation', {})
                 title = observation.get('name')
-                from live_decision.history import normalize_history_text
+                from agent.live_decision.history import normalize_history_text
                 if (not isinstance(title, str) or observation.get('available') is not True
                         or normalize_history_text(title)
                         != normalize_history_text(kernel.drinks[action['drink_id']].name)):
@@ -253,7 +253,7 @@ def _verify_history_source_navigation(row):
 
 def load_settled_restart_history_source(runtime, name, source, module, trail=()):
     """Reverify archived complete history without claiming fresh components."""
-    from live_decision.high_score.settled_restart import prepare_settled_restart
+    from agent.live_decision.high_score.settled_restart import prepare_settled_restart
 
     from .native_opening_root import verify_native_round_context
 
@@ -277,7 +277,7 @@ def load_settled_restart_history_source(runtime, name, source, module, trail=())
 
 def load_verified_settled_restart_source(runtime, name, module, trail=()):
     """Recompute the new binding from saved complete observations, without input."""
-    from live_decision.high_score.settled_restart import (
+    from agent.live_decision.high_score.settled_restart import (
         prepare_settled_restart,
         finalize_settled_restart,
         continue_settled_restart_history,

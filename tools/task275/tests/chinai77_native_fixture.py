@@ -5,8 +5,8 @@ from dataclasses import replace
 import pytest
 
 from agent.route.chinai77 import prepare
+from agent.production.paths import root as rule_root
 from agent.route.chinai77_policy import IDOL, PROFILE, resource_root
-from agent.live_decision.hiro_runtime import hiro_runtime_root
 from agent.live_decision.idol_road_native import NativeTowerRules
 from agent.live_decision.idol_road_runtime import TowerFrame, tower_opening
 from agent.live_decision.high_score.contracts import PlanType
@@ -18,7 +18,7 @@ from agent.live_decision.high_score.decision_box import open_native_decision_box
 @pytest.fixture(scope='module')
 def runtime():
     root = resource_root() / 'solver77'
-    if not root.is_dir() or not hiro_runtime_root().is_dir():
+    if not root.is_dir() or not rule_root().is_dir():
         pytest.skip('requires the reviewed offline Rule 77 and pinned Hiro runtimes')
     return exam_runtime(prepare(full=True, idol=IDOL, qualifier=PROFILE, finals=PROFILE, settings={}))
 

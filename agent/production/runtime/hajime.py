@@ -1,6 +1,6 @@
 """初的开局、课程状态、试镜身份与名次目标。出牌和动作回执由培育任务持有。
 
-行为依据为 GKH 640642cd 的 cultivation_dispatch、hiro_cultivation 及
+行为依据为 GKH 640642cd 的 cultivation_dispatch、cultivation_run 及
 matto49/hiro-gakumas-hero df0d2ae9 runtime/hajime.py (AGPL-3.0-or-later)。
 """
 
@@ -8,6 +8,7 @@ from agent.production.state import modes
 from agent.production.devices import active
 from agent.production.loop.errors import ResumeBlocked
 from agent.production.loop.ledger import steps_of
+from agent.production.produce.hif import HifCore
 from agent.production.runtime.prepare_start import LEGEND_WORDS
 from agent.production.runtime.prepare_start import DIFFICULTY_WORDS as NIA_WORDS
 
@@ -132,7 +133,7 @@ def _states(directories):
             continue
 
 
-class _Hajime:
+class HajimeCore(HifCore):
     """公共培育宿主上的初专用行为。课程和试镜均由 route.cultivation_dispatch 派发。"""
 
     RETRY_JEWEL = ('ジュエル', 'マニー')
@@ -172,7 +173,7 @@ class _Hajime:
         try:
             remaining = read_hif_exam(frame).get('remaining_turns')
             if remaining:
-                mid = modes.audition_turns(produce.get('mode') or self._hajime_mode, idol, 'mid1')
+                mid = modes.audition_turns(produce.get('mode') or self.produce_id, idol, 'mid1')
                 if mid and remaining > mid:
                     return 'final'
         except (KeyError, ValueError, TypeError, OSError):
@@ -193,7 +194,6 @@ class _Hajime:
         self._stop_if_lesson_under_card_move()
         self.s.state.exam_session.lesson = None
         self.exam_count += 1
-        type(self).exams_done = self.exam_count
         stage = self.last_exam_next or self._exam_next_from_trace() or self._stage_by_turns()
         return 'hajime-' + (stage or ('mid1' if self.exam_count == 1 else 'final'))
 
@@ -210,7 +210,7 @@ class _Hajime:
                 return False
             active.sleep(.5)
 
-        target = need_rank(label, modes.mode(self._hajime_mode).pass_rank, getattr(self, 'final_rank', None))
+        target = need_rank(label, modes.mode(self.produce_id).pass_rank, getattr(self, 'final_rank', None))
         passed = hajime.result_passed(result, target)
         self.rec.log('exam_result', image=frame, exam=label, result=dict(result, passed=passed))
         self.s.observe(scene='HIF_EXAM_RESULT', img=frame, fields=dict(
@@ -233,16 +233,6 @@ class _Hajime:
         self._retry_used(label)
         self.exam_restarted = True
         self.exam_count -= 1
-        type(self).exams_done = self.exam_count
         self.s.note(f'{label} 第 {rank} 名没进前 {target}，使用再挑戦（{kind}）')
         self.rec.log('exam_retry', exam=label, retry_kind=kind)
         return True
-
-
-def hajime_core(scenario_mode):
-    from agent.production.produce.hif import HifCore
-
-    class HajimeCore(_Hajime, HifCore):
-        _hajime_mode = scenario_mode
-
-    return HajimeCore

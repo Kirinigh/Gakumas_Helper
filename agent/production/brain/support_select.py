@@ -13,6 +13,8 @@ from contextvars import ContextVar
 from dataclasses import field, dataclass
 
 MAIN_COUNT = 4
+SP_TOTAL = 3
+SP_SAME = 2
 GUIDE_WEIGHT = 400.0
 RENTAL_LEVEL = 60
 REVERSE_MIN_GAIN = 100
@@ -179,6 +181,13 @@ def make_slot(entry: dict, rental: bool = False) -> Slot | None:
 def event_card_value(card_id: str) -> float:
     from agent.production.state import knowledge
 
+    from .cultivation_policy import active_flow
+
+    if policy := active_flow():
+        rank = policy.rank(card_id)
+        if rank is None:
+            return -25.0
+        return 20.0 if any(rank[:3]) else 0.0
     if knowledge.is_conflict(card_id) or knowledge.small_deck_reject(card_id):
         return -25.0
     info = knowledge.YARUKI_CARDS.get(card_id) or {}
@@ -322,7 +331,122 @@ def _legal(team, *, rental=False, any_attr=False):
             and (any_attr or sum(s.attr == settings.main for s in team) == settings.count))
 
 
-def _best_team(pool, size):
+def sp_attrs(slot):
+    return {axis for axis, rate in (slot.sp_rate or {}).items() if rate > 0}
+
+
+def sp_coverage(team):
+    """One SP slot counts once, even when it can trigger on several axes."""
+    total = 0
+    counts = dict.fromkeys(_AXES, 0)
+    for card in team:
+        axes = sp_attrs(card)
+        total += bool(axes)
+        for axis in axes:
+            counts[axis] += 1
+    return total, counts
+
+
+def _coverage_fit(total, counts):
+    # Stop rewarding coverage at the floor. If stock is insufficient, keep
+    # the closest legal team instead of failing the opening.
+    return min(SP_TOTAL, total), min(SP_SAME, max(counts.values()))
+
+
+def sp_fit(team):
+    return _coverage_fit(*sp_coverage(team))
+
+
+def sp_details(team):
+    total, counts = sp_coverage(team)
+    shortages = []
+    if total < SP_TOTAL:
+        shortages.append(f'SP 卡 {total}/{SP_TOTAL} 张')
+    same = max(counts.values())
+    if same < SP_SAME:
+        shortages.append(f'同一属性 SP 卡 {same}/{SP_SAME} 张')
+    return dict(sp_total=total, sp_cards=counts, need=dict(total=SP_TOTAL, same_attr=SP_SAME), shortages=shortages)
+
+
+def _rental_value(team, shares):
+    """Use the same adjusted recommendation for projected and actual loans."""
+    loan = team[-1]
+    return shares.get(loan.card_id, 0.) * level_ratio(loan), formation_value(team)[0]
+
+
+def _sp_indices(available, room, total, paired, axis):
+    """Keep a higher-ranked card if the remaining places can still fill both floors.
+
+    A card covering the selected axis is also an SP card, so reserving room
+    for it never reduces the number of SP slots the same group can supply.
+    """
+    free = room.copy()
+    sp = dict.fromkeys(free, 0)
+    same = dict.fromkeys(free, 0)
+    for _, group, tags in available:
+        sp[group] += bool(tags)
+        same[group] += axis in tags
+
+    def possible(stock):
+        return sum(min(n, stock[g]) for g, n in free.items())
+
+    left = min(SP_TOTAL - total, possible(sp))
+    pair = min(SP_SAME - paired, possible(same))
+    for i, group, tags in available:
+        if not free[group]:
+            continue
+        has_sp, matches = bool(tags), axis in tags
+        sp[group] -= has_sp
+        same[group] -= matches
+        free[group] -= 1
+        need, need_pair = left - has_sp, pair - matches
+        if (need > 0 and possible(sp) < need) or (need_pair > 0 and possible(same) < need_pair):
+            free[group] += 1
+            continue
+        yield i
+        left, pair = need, need_pair
+        if not any(free.values()):
+            return
+
+
+def hif_team(owned, loans, *, size, shares=None):
+    """Keep the highest-ranked owned cards compatible with a real or estimated loan.
+
+    Only effect-based teams have the separate 4+2 attribute quota. Try each
+    possible shared SP attribute, without preferring the current main.
+    """
+    settings = _criteria.get()
+    quota = {True: settings.count, False: size - settings.count} if shares is None else {False: size}
+    slots = [(i, shares is None and s.attr == settings.main, sp_attrs(s)) for i, s in enumerate(owned)]
+    best, answer = None, []
+    for loan in loans or [None]:
+        room = quota.copy()
+        initial = [loan] if loan else []
+        if loan:
+            room[shares is None and loan.attr == settings.main] -= 1
+            if min(room.values()) < 0:
+                continue
+        available = [s for s in slots if not loan or owned[s[0]].card_id != loan.card_id]
+        total, counts = sp_coverage(initial)
+        tried = set()
+        for axis in _AXES:
+            indices = tuple(_sp_indices(available, room, total, counts[axis], axis))
+            if indices in tried:
+                continue
+            tried.add(indices)
+            team = [owned[i] for i in indices] + initial
+            if not _legal(team, any_attr=True):
+                continue
+            prefix = len(team), sp_fit(team), tuple(-i for i in indices)
+            if best is not None and prefix < best[0]:
+                continue
+            key = (prefix, _rental_value(team, shares or {}) if loan else ())
+            if best is None or key > best:
+                answer, best = team, key
+    return answer
+
+
+def _best_team(pool, size, *, hif_sp=False):
     """按单卡价值初排，再按整队的 SP 触发收益逐格试换，平局保留原顺序。"""
     settings = _criteria.get()
     empty = sp_counts([])
@@ -340,14 +464,17 @@ def _best_team(pool, size):
                 break
             if (card.attr == settings.main) == match and _legal(team + [card], any_attr=True):
                 team.append(card)
+    if hif_sp and (len(team) < size or sp_fit(team) != (SP_TOTAL, SP_SAME)):
+        team = hif_team([s for s in ranked if not s.rental], [s for s in ranked if s.rental], size=size)
     if len(team) < size or not _legal(team, rental=bool(first)):
         available = sum(s.attr == settings.main for s in pool)
         return dict(error=f'凑不出 {settings.count}-{size - settings.count} 编成（主属性 {settings.main} {available} 张）',
                     partial=[s.name for s in team])
 
     value, sp = formation_value(team)
+    fit = sp_fit(team) if hif_sp else ()
     while True:
-        start = value
+        start = fit, value
         for index in range(size):
             for card in pool:
                 if card in team:
@@ -355,10 +482,13 @@ def _best_team(pool, size):
                 trial = team.copy()
                 trial[index] = card
                 if _legal(trial, rental=bool(first)):
+                    candidate_fit = sp_fit(trial) if hif_sp else ()
+                    if candidate_fit < fit:
+                        continue
                     score, counts = formation_value(trial)
-                    if score > value + 1e-6:
-                        team, value, sp = trial, score, counts
-        if start == value:
+                    if candidate_fit > fit or score > value + 1e-6:
+                        team, fit, value, sp = trial, candidate_fit, score, counts
+        if start == (fit, value):
             break
 
     star = max(team, key=lambda s: card_value(s, sp)[0])
@@ -366,15 +496,18 @@ def _best_team(pool, size):
     alternate = None
     for card in ranked:
         if card is not star and _legal(rest + [card], rental=bool(first)):
+            if hif_sp and sp_fit(rest + [card]) < fit:
+                continue
             score, _ = formation_value(rest + [card])
             alternate = dict(without=star.name, replace_with=card.name, value=round(score), gap=round(value - score))
             break
-    return dict(summary(team, value, sp), main_attr=settings.main, runner_up=alternate,
+    return dict(summary(team, value, sp), **(sp_details(team) if hif_sp else {}),
+                main_attr=settings.main, runner_up=alternate,
                 own=[_describe(s, sp) for s in team if not s.rental],
                 rental=next((_describe(s, sp) for s in team if s.rental), None))
 
 
-def choose(inventory: dict, *, size=6) -> dict:
+def choose(inventory: dict, *, size=6, hif_sp=False) -> dict:
     inv = normalize_inventory(inventory)
     pool, excluded = [], []
     for section in ('cards', 'rentals'):
@@ -384,27 +517,32 @@ def choose(inventory: dict, *, size=6) -> dict:
                 pool.append(slot)
             else:
                 excluded.append(dict(support_card_id=entry.get('support_card_id'), rental=rental, why=plan_mismatch(entry)))
-    result = _best_team(pool, size) if pool else {'error': '库存为空'}
+    result = _best_team(pool, size, hif_sp=hif_sp) if pool else {'error': '库存为空'}
     if 'partial' not in result:
         result['excluded'] = excluded
     return result
 
 
 def choose_main(inventory: dict, *, plan=None, default_attr=None, size=6, main_count=None, min_gain=REVERSE_MIN_GAIN,
-                growth=None) -> dict:
+                growth=None, hif_sp=False) -> dict:
     choices, scores = {}, {}
     for axis in _AXES:
         with using(axis, plan, main_count):
-            result = choose(inventory, size=size)
+            result = choose(inventory, size=size, hif_sp=hif_sp)
         scores[axis] = result.get('value', result.get('error'))
         if 'error' not in result:
             choices[axis] = result
     if not choices:
         return dict(error='三个属性都凑不出 4-2 编成', main_attr_candidates=scores)
+    if hif_sp:
+        fit = {axis: _coverage_fit(row['sp_total'], row['sp_cards']) for axis, row in choices.items()}
+        best_fit = max(fit.values())
+        choices = {axis: row for axis, row in choices.items() if fit[axis] == best_fit}
     best = pick = max(choices, key=scores.get)
     why = f'主属性 {best}：价值最高'
     if default_attr and default_attr not in choices:
-        why = f'默认主属性 {default_attr} 凑不出 4 张（{scores[default_attr]}），改用价值最高的 {best}'
+        why = (f'默认主属性 {default_attr} 的编成离 SP 下限更远，改用 {best}' if isinstance(scores[default_attr], (int, float))
+               else f'默认主属性 {default_attr} 凑不出 4 张（{scores[default_attr]}），改用价值最高的 {best}')
     elif default_attr and default_attr != best:
         gain = scores[best] - scores[default_attr]
         if gain < min_gain:
@@ -419,21 +557,28 @@ def choose_main(inventory: dict, *, plan=None, default_attr=None, size=6, main_c
                 notes=[f'4 张集中在 {pick}，其余属性靠课程和考试补：稳妥线 一属性 2000 / 二属性 1400 / 三属性 1100 [ep08]'])
 
 
-def rental_scorer(own_entries: list[dict], main_attr=None, plan=None, *, any_attr=False):
+def rental_scorer(own_entries: list[dict], main_attr=None, plan=None, *, any_attr=False, hif_shares=None):
     """只评价已经读出身份与等级的租借行。推荐率和参考编成可以不按 4+2。"""
+    with using(main_attr, plan):
+        own = [slot for entry in own_entries if (slot := make_slot(entry))]
+
     @cache
-    def score_card(cid, level):
+    def score_card(cid, level, rank):
         with using(main_attr, plan):
-            candidate = make_slot(dict(support_card_id=cid, level=level), rental=True)
+            candidate = make_slot(dict(support_card_id=cid, level=level, limit_rank=rank), rental=True)
             if candidate is None:
                 return None
-            team = [s for row in own_entries if (s := make_slot(row))]
-            team.append(candidate)
-            return formation_value(team)[0] if _legal(team, any_attr=any_attr) else None
+            team = [*own, candidate]
+            if not _legal(team, any_attr=any_attr):
+                return None
+            if hif_shares is not None:
+                return sp_fit(team), *_rental_value(team, hif_shares)
+            return formation_value(team)[0]
 
     def score(row):
         card = row.get('card') or {}
         cid, level = card.get('support_card_id'), card.get('level')
-        return score_card(cid, level) if cid and level else None
+        if cid and level:
+            return score_card(cid, level, card.get('limit_rank') if hif_shares is not None else None)
 
     return score

@@ -4,46 +4,34 @@ import time
 from dataclasses import dataclass
 from collections.abc import Callable
 
+from agent.strategy_registry import ProviderSpec, PolicyRegistry
+from agent.route.battle_policy import (
+    UINET_HN,
+    FAST_PROFILE,
+    CHINAI_PROFILE,
+    STRONG_PROFILE,
+    BATTLE_PROFILES,
+    FORMAL_PROFILES,
+    HIF_EXPERIMENTS,
+    UINET21_PROFILE,
+)
+
 from .contracts import BattleStrategy, DecisionRequest
-
-if __package__.startswith('agent.'):
-    from ...route.battle_policy import (
-        UINET_HN,
-        FAST_PROFILE,
-        CHINAI_PROFILE,
-        STRONG_PROFILE,
-        FORMAL_PROFILES,
-        HIF_EXPERIMENTS,
-        UINET21_PROFILE,
-    )
-else:
-    from route.battle_policy import (
-        UINET_HN,
-        FAST_PROFILE,
-        CHINAI_PROFILE,
-        STRONG_PROFILE,
-        FORMAL_PROFILES,
-        HIF_EXPERIMENTS,
-        UINET21_PROFILE,
-    )
-
-
-_NETWORK_VERSIONS = {'uinet-1.1': 1, FAST_PROFILE: 1, 'uinet-2.1': 2, UINET21_PROFILE: 2, UINET_HN: 2,
-                     **{name: 2 for name in HIF_EXPERIMENTS}}
 
 
 def network_observation_version(profile):
     """Both rule hosts use the same profile-to-UIObs contract."""
-    if not isinstance(profile, str) or profile not in _NETWORK_VERSIONS:
+    spec = describe_policy(profile)
+    if spec is None or spec.version is None:
         raise ValueError('decision_box_unknown_network_profile')
-    return _NETWORK_VERSIONS[profile]
+    return spec.version
 
 
 def _check_version(model, version):
     # Runtime loaders label both versions. Keep lightweight unversioned
     # decision callbacks usable by offline hosts.
     declared = getattr(model, 'version', None)
-    if type(declared) is int and declared != version:
+    if declared is not None and (type(declared) is not int or declared != version):
         raise ValueError(f'decision_box_network_version_mismatch:uiobs.v{version}:model.v{declared}')
 
 
@@ -154,14 +142,17 @@ def network_policy(profile, kernel, context, initial, *, source, planning_seed, 
         options['secondary_factory'] = TowerChoicePolicy
     version = network_observation_version(profile)
     if model is None:
+        from .gkms_master_enchants import requires_memory_master
+
+        native_memory = requires_memory_master(kernel)
         if version == 2:
             from ..idol_road_card_rules import TowerCardKernel
 
             model = runtime.load_uinet21(model_path, model_sha256=(
                 runtime.UINET21_SHA256 if model_sha256 is None else model_sha256),
-                native_rules=isinstance(kernel, TowerCardKernel))
+                native_rules=isinstance(kernel, TowerCardKernel) or native_memory)
         else:
-            model = runtime.load_model()
+            model = runtime.load_model(native_rules=True) if native_memory else runtime.load_model()
     _check_version(model, version)
     if version == 2:
         observation_builder = (runtime.uinet21_observation_builder() if exam_effects is None
@@ -233,8 +224,7 @@ def _native_chinai(_profile, *, model=None, exam=None):
     from agent.route.chinai77_policy import IDOL
 
     campaign = current_campaign()
-    idol = campaign.idol if getattr(campaign, 'package_mode', False) else IDOL
-    if (campaign is None or not isinstance(exam, dict) or exam.get('idol') != idol
+    if (campaign is None or not isinstance(exam, dict) or exam.get('idol') != IDOL
             or exam.get('produce') not in ('produce-007', 'produce-008') or exam.get('lesson')):
         raise ValueError('chinai77_requires_active_hif_exam')
     if getattr(campaign, 'strict', False):
@@ -313,33 +303,188 @@ def _hif_joint_search(_profile, *, context, event, catalog_path):
     return None
 
 
-_PROVIDERS = {
-    CHINAI_PROFILE: {'native': _native_chinai},
-    **{name: {'native': _native_shuki} for name in HIF_EXPERIMENTS},
-    'uinet-1.1': {'python': _python_network, 'native': _native_network},
-    'uinet-2.1': {'python': _python_network, 'native': _native_network},
-    UINET_HN: {'native': _native_network},
-    'strong': {'python': _python_strong},
-    'rust-gnrpa': {'python': _python_rust, 'native': _native_rust},
-    'gakumas-engine': {'native': _native_gakumas_engine},
-    'recommended': {'screen': _screen_policy, 'maa': _maa_recommended, 'visible': _visible_recommended},
-    'hiro-screen': {'screen': _screen_policy},
-    FAST_PROFILE: {'python': _python_network, 'hif': _hif_network},
-    UINET21_PROFILE: {'python': _python_network, 'native': _native_network, 'hif': _hif_network},
-    STRONG_PROFILE: {'hif': _hif_search},
-    'hif-mcts-v22-trial': {'hif': _hif_search},
-    'hybrid-ppo27502-adaptive-v1': {'hif': _frozen_hybrid},
-    'hybrid-ppo27502-visible-d-trial-v1': {'hif': _visible_hybrid},
-    'joint-search': {'hif': _hif_joint_search},
+_ORDINARY = frozenset({'hajime', 'nia'})
+_HIF = frozenset({'qualify', 'main'})
+_TOWER = frozenset({'tower'})
+_MAIN = frozenset({'main'})
+_ALL = _ORDINARY | _HIF | _TOWER | {'legend'}
+
+
+@dataclass(frozen=True)
+class PolicySpec(ProviderSpec):
+    """One registration. Modes describe admission, not permission to dispatch."""
+
+    requires_stage: bool = False
+    full_deck: bool = False
+    raw_engine: bool = False
+    advisor: bool = False
+    screen_resume: bool = False
+    stage_fallback: str | None = None
+    # Never intercept an accepted action. A fallback may only replace a new proposal.
+    fallback: Callable | None = None
+
+
+def _check_hn():
+    from .exam_models import require_hn
+    require_hn()
+
+
+def _check_shuki():
+    from .exam_models import require_shuki
+    require_shuki()
+
+
+def _check_fast():
+    from agent.live_decision.hif_gkms_runtime import require_resources
+    require_resources()
+
+
+def _check_strong():
+    from agent.route.battle_policy import preflight_strong_provider
+    preflight_strong_provider()
+
+
+def _network(modes, version, **options):
+    return PolicySpec(dict(python=_python_network, native=_native_network), modes, version,
+                      advisor=True, screen_resume=True, **options)
+
+
+_BUILTINS = {
+    CHINAI_PROFILE: PolicySpec(dict(native=_native_chinai), _HIF, 2, raw_engine=True, screen_resume=True),
+    **{name: PolicySpec(dict(native=_native_shuki), _HIF, 2, preflight=_check_shuki,
+                        advisor=True, screen_resume=True) for name in HIF_EXPERIMENTS},
+    'uinet-1.1': _network(_ORDINARY | _TOWER | {'qualify'}, 1),
+    'uinet-2.1': _network(_ALL, 2),
+    UINET_HN: PolicySpec(dict(native=_native_network), _ORDINARY | {'legend'}, 2, preflight=_check_hn,
+                         advisor=True, screen_resume=True),
+    'strong': PolicySpec(dict(python=_python_strong), _TOWER, full_deck=True, screen_resume=True),
+    'rust-gnrpa': PolicySpec(dict(python=_python_rust, native=_native_rust), _TOWER,
+                             requires_stage=True, raw_engine=True, advisor=True, screen_resume=True, stage_fallback='uinet-2.1'),
+    'gakumas-engine': PolicySpec(dict(native=_native_gakumas_engine), _TOWER,
+                                 requires_stage=True, raw_engine=True, advisor=True, full_deck=True),
+    'recommended': PolicySpec(dict(screen=_screen_policy, maa=_maa_recommended, visible=_visible_recommended),
+                              _ALL - _MAIN, advisor=True, screen_resume=True),
+    'hiro-screen': PolicySpec(dict(screen=_screen_policy), advisor=True),
+    FAST_PROFILE: PolicySpec(dict(python=_python_network, hif=_hif_network), _MAIN, 1, preflight=_check_fast),
+    UINET21_PROFILE: PolicySpec(dict(python=_python_network, native=_native_network, hif=_hif_network),
+                                _MAIN, 2, advisor=True),
+    STRONG_PROFILE: PolicySpec(dict(hif=_hif_search), _MAIN, preflight=_check_strong),
+    'hif-mcts-v22-trial': PolicySpec(dict(hif=_hif_search)),
+    'hybrid-ppo27502-adaptive-v1': PolicySpec(dict(hif=_frozen_hybrid)),
+    'hybrid-ppo27502-visible-d-trial-v1': PolicySpec(dict(hif=_visible_hybrid)),
+    'joint-search': PolicySpec(dict(hif=_hif_joint_search)),
 }
 
 
+# Built-in loaders have their own detailed diagnostics and some are also used
+# outside their selectable modes in offline experiments.
+_CATALOG = PolicyRegistry('battle', _BUILTINS, reserved=BATTLE_PROFILES)
+_PROVIDERS = _CATALOG.providers
+
+
+def register_policy(key, *, modes, shared=None, model_loader=None, native=None, python=None, version=None,
+                    label=None, label_hant=None, preflight=None, requires_stage=False, full_deck=False, raw_engine=False,
+                    advisor=False, screen_resume=False, stage_fallback=None, fallback=None):
+    """Register trusted, local code. No discovery, downloads, devices or automatic mode promotion.
+
+    Pass a shared(opening) strategy, a model_loader(exam) for an existing UIObs contract,
+    or an explicit native(profile, *, model, exam) adapter. The latter two may also provide
+    python(profile, **options). Optional fallback(request, legal, error) owns proposal failures.
+    """
+    modes = frozenset(modes)
+    alternate = describe_policy(stage_fallback)
+    if (not modes or not modes <= _ALL or sum(f is not None for f in (shared, native, model_loader)) != 1
+            or any(f is not None and not callable(f) for f in (shared, native, model_loader, python, preflight, fallback))
+            or (shared is not None and python is not None)
+            or (version is not None and (type(version) is not int or version not in (1, 2)))
+            or (raw_engine and native is None)
+            or (requires_stage and (modes != _TOWER or native is None))
+            or (stage_fallback is not None and (not requires_stage or not supports_native_policy(stage_fallback)
+                                                or alternate.requires_stage))):
+        raise ValueError('battle_policy_registration_invalid')
+    if model_loader is not None:
+        if version is None:
+            raise ValueError('decision_box_unknown_observation_version')
+
+        def network(exam, model):
+            candidate = model if model is not None else model_loader(exam)
+            _check_version(candidate, version)
+            if not callable(getattr(candidate, 'decide', None)):
+                raise ValueError('decision_box_policy_interface_incomplete')
+            return candidate
+
+        def native(_profile, *, model=None, exam=None):
+            return NativePolicy(network(exam, model), version)
+
+        if python is None:
+            def python(profile, *, context, model=None, **options):
+                # The loader already owns its artifact. Never silently ignore
+                # a supplied checkpoint or load the built-in UINet in its place.
+                if options.get('model_path') is not None or options.get('model_sha256') is not None:
+                    raise ValueError('decision_box_registered_model_owns_weight')
+                exam = None
+                if getattr(context, 'produce', None) not in (None, 'tower'):
+                    exam = dict(produce=context.produce, step=context.step, plan=context.plan,
+                                idol=context.idol, crit=list(context.criteria))
+                return _python_network(profile, context=context, model=network(exam, model), **options)
+
+    providers = {k: v for k, v in dict(shared=shared, native=native, python=python).items() if v is not None}
+    spec = PolicySpec(providers, modes, version, label, preflight, requires_stage, full_deck,
+                      raw_engine=raw_engine, advisor=advisor, screen_resume=screen_resume,
+                      stage_fallback=stage_fallback, fallback=fallback, label_hant=label_hant)
+    return _CATALOG.register(key, spec)
+
+
+def describe_policy(profile):
+    spec = _CATALOG.describe(profile)
+    # Old in-process experiments registered a bare mapping with just a shared builder.
+    if isinstance(spec, dict):
+        return PolicySpec(spec, _ALL if 'shared' in spec else frozenset())
+    return spec
+
+
+def registered_profile(profile):
+    """A declared extension, distinct from old private builder-only experiments."""
+    value = _CATALOG.extensions.get(profile) if isinstance(profile, str) else None
+    return value is not None and not isinstance(value, dict)
+
+
+def policy_options():
+    """Stable IDs and display metadata, with no model loading at build time."""
+    return tuple((key, describe_policy(key)) for key in _PROVIDERS)
+
+
+def mode_for_exam(produce):
+    if produce == 'tower':
+        return 'tower'
+    if produce in ('produce-007', 'produce-008'):
+        return 'qualify' if produce == 'produce-007' else 'main'
+    from agent.production.state.modes import MODES
+    mode = MODES.get(produce)
+    return ('legend' if mode.difficulty == 'legend' else mode.family) if mode else None
+
+
+def supports_mode(profile, mode):
+    spec = describe_policy(profile)
+    return spec is not None and mode in spec.modes
+
+
+def allows_screen_resume(profile):
+    """The package or route may narrow this further when a dispatch is outstanding."""
+    spec = describe_policy(profile)
+    return spec is None or spec.screen_resume
+
+
+def prepare_policy(profile):
+    _CATALOG.prepare(profile)
+
+
 def _providers(profile):
-    return _PROVIDERS.get(profile, {}) if isinstance(profile, str) else {}
+    return spec.providers if (spec := describe_policy(profile)) is not None else {}
 
 
 def shared_policy_builder(profile):
-    """A single `shared` registration can consume the common battle contract."""
+    """A single shared registration can consume the common battle contract."""
     return _providers(profile).get('shared')
 
 
@@ -354,8 +499,10 @@ def exam_advisor_for(profile, backend):
     """Do not intercept registered packages, custom planners or recorded actions."""
     from agent.production.exam_advisor import current
 
-    provider = _providers(profile).get(backend)
-    if provider not in (_native_network, _native_shuki, _native_rust, _native_gakumas_engine, _screen_policy):
+    spec = describe_policy(profile)
+    if backend not in ('native', 'screen') or spec is None or not spec.advisor:
+        return None
+    if backend not in spec.providers and not (backend == 'native' and 'shared' in spec.providers):
         return None
     advisor = current()
     if advisor is not None:
@@ -368,12 +515,10 @@ def exam_advisor_for(profile, backend):
 
 
 def supports_native_policy(profile, *, cultivation=False):
-    providers = _providers(profile)
-    if profile in (CHINAI_PROFILE, UINET_HN, *HIF_EXPERIMENTS):
-        return cultivation and 'native' in providers
-    if cultivation and profile in ('rust-gnrpa', 'gakumas-engine'):
+    spec = describe_policy(profile)
+    if not spec or not ('native' in spec.providers or 'shared' in spec.providers):
         return False
-    return 'native' in providers or 'shared' in providers
+    return bool(spec.modes - _TOWER) if cultivation else 'tower' in spec.modes
 
 
 def uses_hif_transaction(profile):
@@ -385,6 +530,13 @@ def uses_hif_transaction(profile):
 def build_battle_policy(profile, *, backend='python', **options):
     """Construct one registered provider with the inputs its host supplies."""
     error = {'native': 'decision_box_unknown_native_profile', 'hif': 'unsupported_hif_policy_profile'}
+    spec = describe_policy(profile)
+    if registered_profile(profile):
+        exam = options.get('exam')
+        produce = exam.get('produce') if isinstance(exam, dict) else getattr(options.get('context'), 'produce', None)
+        mode = mode_for_exam(produce) or getattr(getattr(options.get('opening'), 'facts', None), 'mode', None)
+        if mode is not None and mode not in spec.modes:
+            raise ValueError(error.get(backend, 'decision_box_unknown_profile'))
     factory = _providers(profile).get(backend)
     if factory is None:
         shared = shared_policy_builder(profile)
@@ -395,4 +547,10 @@ def build_battle_policy(profile, *, backend='python', **options):
         raise ValueError(error.get(backend, 'decision_box_unknown_profile'))
     if backend == 'hif':
         return _bind_hif_policy(factory, profile, **options)
-    return factory(profile, **options)
+    provider = factory(profile, **options)
+    if backend == 'native' and registered_profile(profile) and spec.version is not None:
+        if provider.observation_version != spec.version:
+            raise ValueError('decision_box_observation_version_mismatch')
+        if provider.model is not None:
+            _check_version(provider.model, spec.version)
+    return provider

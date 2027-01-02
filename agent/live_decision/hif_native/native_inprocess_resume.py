@@ -204,7 +204,7 @@ def restore_inprocess_source(runtime, row, module, trail=()):
 
 def promote_verified_settlement(bundle, state, baseline):
     """Reuse the same state/physical-slot promotion after full source replay."""
-    from live_decision.high_score.opening import observed_hif_drink_slots, expected_permanent_inventory_keys
+    from agent.live_decision.high_score.opening import observed_hif_drink_slots, expected_permanent_inventory_keys
 
     from .native_rule_progress_resume import is_rule_progress, promote_rule_bundle
 
@@ -241,7 +241,7 @@ def promote_verified_settlement(bundle, state, baseline):
         raise ValueError('native in-process parent hand order is incomplete')
     state = replace(state, deck=state.deck.replace_zones(hand=tuple(
         by_id[key] for key in observed_hand)))
-    from live_decision.high_score.opening import verified_expired_start_drinks, verified_expired_start_scores
+    from agent.live_decision.high_score.opening import verified_expired_start_drinks, verified_expired_start_scores
     bundle = replace(bundle, state=state,
         expired_start_scores=verified_expired_start_scores(bundle, state),
         expired_start_drinks=verified_expired_start_drinks(bundle, state),

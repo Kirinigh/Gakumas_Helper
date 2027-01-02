@@ -4,16 +4,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.route import hiro_exam, hiro_product
+from agent.route import exam_handoff, campaign_entry
 from agent.production.loop.errors import ResumeBlocked
 from agent.live_decision.exam_loop import ExamSettlement
 from agent.live_decision.cultivation_maa_exam import CultivationEntry
 
 
-@pytest.fixture
-def audition_receipt(tmp_path):
+@pytest.fixture(params=['hiro-410-12345-1-maa-11002', 'hiro-410-12345-1-maa-11002-loop-2',
+                       'gkh-410-12345-1-maa-11002', 'gkh-410-12345-1-maa-11002-loop-3'])
+def audition_receipt(tmp_path, request):
     trace = 'hiro-410-12345-1-maa-11001'
-    owner = 'hiro-410-12345-1-maa-11002'
+    owner = request.param
     latest = 'hiro-410-12345-1-maa-11003'
     report = dict(trace_run=trace, produce='produce-003', idol='i_card-jsna-3-017',
                   exam_policies={'hajime': 'uinet-2.1'}, starts={'hajime': {'sdk_success': True}})
@@ -51,7 +52,7 @@ def test_deck_recovery_uses_confirmed_audition_receipt_from_same_paid_trace(tmp_
     original = json.dumps(saved).encode()
     position.write_bytes(original)
 
-    assert hiro_product._owned_hajime_combat_deck_pending(tmp_path, position, prior, report) is (outcome == 'same run')
+    assert campaign_entry._owned_hajime_combat_deck_pending(tmp_path, position, prior, report) is (outcome == 'same run')
     assert position.read_bytes() == original
 
 
@@ -75,7 +76,7 @@ def test_held_lesson_deck_requires_its_panel_stop_and_exact_paid_start(
     original = json.dumps(saved).encode()
     position.write_bytes(original)
 
-    assert hiro_product._owned_hajime_combat_deck_pending(tmp_path, position, prior, report) is expected
+    assert campaign_entry._owned_hajime_combat_deck_pending(tmp_path, position, prior, report) is expected
     assert position.read_bytes() == original
 
 
@@ -99,15 +100,14 @@ def test_pending_checkpoint_survives_fallback_until_verified_settlement(
         return result
 
     battle = SimpleNamespace(capture=object, restore_committed_exam=restore, run_cultivation=run)
-    monkeypatch.setitem(sys.modules, 'custom.action.produce',
-                        SimpleNamespace(_open_idol_road_maa=lambda *_, **__: (battle, None)))
+    monkeypatch.setattr('agent.live_decision.live_core.device.open_exam_host', lambda *_, **__: (battle, None))
     monkeypatch.setitem(sys.modules, 'custom.action.live_decision',
                         SimpleNamespace(_ocr_live_score=None, _locate_live_self_rank=None))
-    monkeypatch.setattr('agent.live_decision.hiro_maa_exam.run_maa_screen_exam',
+    monkeypatch.setattr('agent.live_decision.live_core.maa_exam.run_maa_screen_exam',
                         lambda *_, **__: pytest.fail('An unresolved pending action reached the screen policy'))
     session = SimpleNamespace(state=SimpleNamespace(produce={}),
                               trace=SimpleNamespace(native_position=position, produce_run_id=saved['run']))
-    play = hiro_exam.play_cultivation_exam(None, CultivationEntry(report['produce'], report['idol'], 43),
+    play = exam_handoff.ExamHandoff(None, CultivationEntry(report['produce'], report['idol'], 43),
                                            saved['algorithm'], log=lambda _: None)
     runtime = SimpleNamespace(gkh_resume_exam=resume_exam)
 

@@ -139,7 +139,7 @@ def test_exchange_grid_is_never_skipped_as_acquisition(monkeypatch, direct, read
     from agent.production.vision import deck, ui_templates
     from agent.production.devices import active
     from agent.production.produce import card_ops
-    from agent.route.hiro_cultivation import _hiro_purchase_runner
+    from agent.route.cultivation_run import _purchase_runner
     from agent.route.chinai77_execution import change_interval
 
     s = _buy_screen()
@@ -177,7 +177,7 @@ def test_exchange_grid_is_never_skipped_as_acquisition(monkeypatch, direct, read
 
     with active.bound(rt), card_ops.segment_scope():
         def change(action, fields):
-            return change_interval(rt, execute, action, fields, runner=_hiro_purchase_runner(rt, iv.Run))
+            return change_interval(rt, execute, action, fields, runner=_purchase_runner(rt, iv.Run))
 
         if returned:
             result = change(action, fields)
@@ -198,7 +198,7 @@ def test_exchange_grid_is_never_skipped_as_acquisition(monkeypatch, direct, read
 
 @pytest.mark.parametrize('delivered', [True, False])
 def test_late_purchase_remains_one_dispatch_until_matching_acquisition(monkeypatch, delivered):
-    from agent.route.hiro_cultivation import _hiro_purchase_runner, _hiro_interval_execution
+    from agent.route.cultivation_run import _purchase_runner, _interval_execution
     from agent.route.cultivation_dispatch import RouteReceipts
 
     s = _buy_screen()
@@ -233,7 +233,7 @@ def test_late_purchase_remains_one_dispatch_until_matching_acquisition(monkeypat
     def execute(action, fields, *, runner):
         return s.run(action, fields, runner=runner, confirm_reader=lambda _: dict(kind='exchange', item=CELL), purchased=lambda *_: False)
 
-    run = _hiro_interval_execution(rt, execute, runner=_hiro_purchase_runner(rt, iv.Run))
+    run = _interval_execution(rt, execute, runner=_purchase_runner(rt, iv.Run))
     action = Action(BUY, dict(index=0))
     if delivered:
         result = run(action, fields)
@@ -329,6 +329,42 @@ def test_interval_confirmation_polls_only_the_existing_dialog_without_claiming_s
 
     assert not s.run(action).ok
     assert s.taps == expected
+
+
+@pytest.mark.parametrize('word,y,expected', [
+    ('仕切り直しを強化しました', 989, True),
+    ('仕切り直しを強化しました', 500, False),
+    ('強化する', 989, False),
+    ('交換しました', 989, False),
+])
+def test_resume_interval_only_dismisses_the_upgrade_result(monkeypatch, word, y, expected):
+    from agent.production.produce import ops
+
+    img, taps = _frame(), []
+    monkeypatch.setattr(iv, 'device', Obj(screenshot=lambda: img, click=lambda *point: taps.append(point)))
+    monkeypatch.setattr(ops, 'ocr_boxes', lambda _: _boxes((word, 280, y)))
+    assert not iv.dismiss_upgrade_result(_frame(shelf=True))
+    assert iv.dismiss_upgrade_result(img) is expected
+    assert taps == ([(280, 989)] if expected else [])
+
+
+def test_known_interval_upgrade_returns_through_completion_bubble(monkeypatch):
+    from agent.production.produce import card_ops
+
+    s = Screen()
+    s.images.update(deck=_frame(dialog=True), bubble=_frame())
+    s.next.update({('idle', iv.UPGRADE_TAP): 'deck', ('bubble', (280, 989)): 'idle'})
+    s.labels['bubble'] = [('仕切り直しを強化しました', 280, 989)]
+
+    def select(kind, card_id, **kwargs):
+        assert (kind, card_id, kwargs['expected_size']) == ('enhance', 'p_card-00-men-3_005', 22)
+        s.frame = 'bubble'
+        return True
+
+    monkeypatch.setattr(card_ops, '_card_op', select)
+    result = s.run(Action(ActionKind.INTERVAL_UPGRADE_CARD, dict(card_id='p_card-00-men-3_005')), deck_size=22)
+    assert result.ok and result.page_after == iv.PAGE
+    assert s.taps == [iv.UPGRADE_TAP, (280, 989)]
 
 
 def test_index_upgrade_waits_for_selected_and_debit():

@@ -40,9 +40,21 @@ def selection_gain(phase, score, bonus):
     return base * rate // 1000
 
 
-def _record(label, thresholds, bonus, score, rank, star_gain):
-    from .chinai77_bundle import final_scores
+def final_scores(label, points, estimate=None):
+    """The host passes the displayed *round increment*, never the cumulative total."""
+    if label not in ('r1', 'r2') or type(points) is not int or points < 0:
+        raise ValueError('invalid HIF round points')
+    raw, source = points, 'round_increment'
+    if label == 'r1':
+        # floor(6s/5) is injective but not surjective. Do not round an invalid reading.
+        raw, source = (points * 5 + 5) // 6, 'inverted_exact'
+        if raw * 6 // 5 != points:
+            raw, source = None, 'inconsistent'
+    return dict(ranking_points=points, raw_score=raw, raw_source=source, model_estimate=estimate,
+                raw_minus_estimate=None if estimate is None or raw is None else raw - estimate)
 
+
+def _record(label, thresholds, bonus, score, rank, star_gain):
     mode, phase = _RESULTS[label]
     threshold = number(thresholds[mode, "Audition" + phase.capitalize()], "rank threshold")
     row = dict(score=number(score, "score"), threshold=threshold)

@@ -7,7 +7,7 @@ BOUNDARY = 'joint_opening_time'
 
 
 def verify_opening(record, source):
-    from route.new_run import JOINT_VALIDATION_AUTHORIZATION, start_record, validate_additional_start
+    from agent.route.new_run import JOINT_VALIDATION_AUTHORIZATION, start_record, validate_additional_start
 
     from .hif_navigation_recovery import verify_unstarted_notebook_source
 
@@ -35,7 +35,7 @@ def verify_opening(record, source):
 def bind_opening_time(control, latest, record, *, parent_deadline, authorise):
     import time
 
-    from route.cultivation import _budget_container
+    from agent.route.cultivation import _budget_container
 
     from .hif_battle_engineering_window import append_opening_parent
 

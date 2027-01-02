@@ -3,11 +3,12 @@ import unicodedata
 from typing import Union, Optional
 from difflib import SequenceMatcher
 
-from utils import logger
 from maa.define import RectType
 from maa.context import Context
 from maa.agent.agent_server import AgentServer
 from maa.custom_recognition import CustomRecognition
+
+from agent.utils import logger
 
 
 @AgentServer.custom_recognition("ProduceChooseIdolAuto")
@@ -196,12 +197,12 @@ class IdolRoadExamVisible(CustomRecognition):
         def classify(image):
             from agent.production.runtime import tower_play as runtime_tower_play
             from agent.live_decision.inventory import _inventory_ocr
-            from agent.live_decision.hiro_maa_device import hiro_maa_ocr
+            from agent.live_decision.live_core.device import maa_ocr
 
             def ocr(frame, **kwargs):
                 return _inventory_ocr(context, frame, 'IdolRoadResultOCR', **kwargs)
 
-            with hiro_maa_ocr(ocr):
+            with maa_ocr(ocr):
                 return runtime_tower_play.tower_classify(image).name
 
         image = argv.image

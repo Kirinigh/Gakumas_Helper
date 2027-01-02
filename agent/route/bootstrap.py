@@ -22,7 +22,7 @@ _NAVIGATION = frozenset({'recovery_menu', 'recovery_notebook', 'recovery_identit
 
 
 def _product_paths():
-    from utils.local_data import DEFAULT_RUNTIME_ROOT, PROJECT_ROOT
+    from agent.utils.local_data import PROJECT_ROOT, DEFAULT_RUNTIME_ROOT
 
     runtime = DEFAULT_RUNTIME_ROOT / 'hif'
     executable = ('runtimes/win-x64/native/MaaPiCli.exe' if os.environ.get('GKH_HIF_RESUME_CLI') == '1'
@@ -61,7 +61,7 @@ def _maa_client_size(hwnd):
     import ctypes
     from ctypes import wintypes
 
-    from utils.maa_input import MaaInputGeometryUnavailable
+    from agent.utils.maa_input import MaaInputGeometryUnavailable
 
     user32 = ctypes.WinDLL('user32', use_last_error=True)
     user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -74,7 +74,7 @@ def _maa_client_size(hwnd):
 
 def _endpoint(context, *, expected_maa=None, controller_info=None, require_calibrated_size=True):
     """Read geometry/tokens only; every actual input still uses the Maa SDK."""
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     info = context.tasker.controller.info if controller_info is None else controller_info
     if (not isinstance(info, dict) or info.get('type') != 'win32'
@@ -257,7 +257,7 @@ class _TaskScope:
         """
         from importlib.metadata import PackageNotFoundError, version
 
-        from live_decision.hif_recovery_memo import RecoveryCropMemo
+        from agent.live_decision.hif_recovery_memo import RecoveryCropMemo
 
         self.invalidate_recovery_memo()
         try:
@@ -354,7 +354,7 @@ class _TaskScope:
         self.permissions = frozenset(('capture',))
         self._probe = dict(original=deepcopy(record), clock=clock, navigation=None, dispatch=None, consumed=set())
         self.endpoint()
-        from live_decision.hif_capture_adapter import adapt_hif_context
+        from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
         # Guard the canonical action before the existing adapter maps it once
         # to Maa's slightly rounded 718..722px capture coordinates.
@@ -762,8 +762,8 @@ class _Context(_Proxy):
             raise
 
     def _recovery_crop_recognition(self, image, field, parameters, *, frame_id, epoch, roi, capture_controller):
-        from live_decision.hif_recovery_memo import recovery_field_spec
-        from live_decision.hif_capture_adapter import _existing_adapter
+        from agent.live_decision.hif_recovery_memo import recovery_field_spec
+        from agent.live_decision.hif_capture_adapter import _existing_adapter
 
         scope = self._product_scope
         if not scope.active:
@@ -930,7 +930,7 @@ def _bind_product_factory(context, argv, config, path, runtime, record, *, expec
             else:
                 network_profile = None
             if network_profile in (FAST_PROFILE, UINET21_PROFILE):
-                from live_decision.hif_gkms_runtime import require_resources, battle_identity_master, require_uinet21_resources
+                from agent.live_decision.hif_gkms_runtime import require_resources, battle_identity_master, require_uinet21_resources
 
                 (require_resources if network_profile == FAST_PROFILE else require_uinet21_resources)()
                 battle_identity_master()

@@ -5,7 +5,7 @@ from types import SimpleNamespace as Obj
 import numpy as np
 import pytest
 
-from agent.route import hiro_exam_deck
+from agent.route import exam_deck
 from agent.production.loop import comm_error
 from agent.production.vision import ocr, deck
 from agent.production.vision import pages as dialog_pages
@@ -14,7 +14,8 @@ from agent.production.produce import ops
 from agent.production.produce import deck_review as review
 from agent.production.runtime import frame as frames_module
 from agent.production.runtime import interrupts
-from agent.route.hiro_cultivation import _Trace, _new_runtime
+from agent.route.cultivation_run import _Trace, _new_runtime
+from agent.live_decision.live_core import deck_zones, deck_detail
 
 _REHEARSAL = 'p_card-02-men-2_054'
 _GESTURE = 'p_card-02-act-0_009'
@@ -37,12 +38,12 @@ def test_disputed_offhand_base_needs_readable_unprinted_suffix(monkeypatch, posi
         image[113:136, 326:331] = (220, 140, 10)
     frames = image, image.copy()
     readings = iter(positive)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_read_positive_detail', lambda *_: next(readings))
+    monkeypatch.setattr(deck_detail, 'read_positive_detail', lambda *_: next(readings))
     title = Obj(y1=109, y2=139, x2=title_right)
     monkeypatch.setattr(deck, 'card_from_name', lambda _: {'card_id': _BASIC, 'upgrade': 0})
     monkeypatch.setattr(ocr, 'screen_texts', lambda *_, **kw: [Obj(text='アピールの基本', rect=title, conf=.99)])
 
-    assert hiro_exam_deck._exam_deck_offhand_grade(frames, _BASIC, 0) == expected
+    assert deck_detail.offhand_grade(frames, _BASIC, 0) == expected
 
 
 def test_exact_offhand_grade_confirmation_survives_a_zone_merge():
@@ -50,9 +51,9 @@ def test_exact_offhand_grade_confirmation_survives_a_zone_merge():
              'row': 0, 'col': 0, 'offhand_grade_verified': True, 'identity_verified_by_detail': True}
     uncertain = {**exact, 'upgrade': None, 'offhand_grade_verified': False, 'identity_verified_by_detail': False}
     merged = {'new_rows': [1, 0], 'cards': [{'row': 0, 'col': 0}]}
-    assert hiro_exam_deck._verify_merged_cells([[uncertain], [exact]], merged) == []
+    assert deck_zones.verify_merged_cells([[uncertain], [exact]], merged) == []
     assert merged['cards'][0]['offhand_grade_verified'] is True
-    remapped, conflicts = hiro_exam_deck._exam_deck_merge_viewports(
+    remapped, conflicts = deck_zones.merge_viewports(
         ({(0, 0): [(uncertain, 1), (exact, 2)]}, [1, 0], [152]))
     assert not conflicts
     assert remapped['cards'][0]['offhand_grade_verified'] is True
@@ -86,7 +87,7 @@ def test_combat_deck_button_recognizes_scale_without_accepting_an_ambiguous_foot
     original = deck.find_deck_button(image)
 
     assert original == (point if case == 'stock' else None)
-    assert hiro_exam_deck._combat_deck_button(image, lambda _: case != 'without-HUD', deck.find_deck_button) == (
+    assert exam_deck._combat_deck_button(image, lambda _: case != 'without-HUD', deck.find_deck_button) == (
         point if case in ('stock', 'scaled') else None)
 
 
@@ -105,10 +106,10 @@ def test_strict_combat_deck_open_rechecks_the_discovered_footer_point(monkeypatc
     runtime = Obj(screen=Obj(shot=lambda: Obj(img=next(frames))), device=Obj(tap=lambda *xy: taps.append(xy)))
     if changed:
         with pytest.raises(ValueError, match='cultivation_hajime_deck_control_changed'):
-            hiro_exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
+            exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
         assert not taps
     else:
-        hiro_exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
+        exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
         assert taps == [point]
 
 
@@ -123,7 +124,7 @@ def test_combat_deck_open_uses_the_fresh_location_of_a_jittering_button(monkeypa
 
     monkeypatch.setattr(review, 'review_deck', review_once)
     runtime = Obj(screen=Obj(shot=lambda: Obj(img=next(images))), device=Obj(tap=lambda *xy: taps.append(xy)))
-    hiro_exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
+    exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
     assert taps == [fresh]
 
 
@@ -132,7 +133,7 @@ def test_combat_hand_growth_rejects_a_moved_footer_point(combat_deck_footer):
     runtime = Obj(screen=Obj(shot=lambda: Obj(img=next(frames))),
                   device=Obj(tap=lambda *_: pytest.fail('pressed stale combat deck control')))
 
-    result = hiro_exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True,
+    result = exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True,
                                                inspect_hand_growth=(_BASIC, 0, 1, lambda _: None))
 
     assert not result['opened'] and not result['closed']
@@ -154,7 +155,7 @@ def test_strict_deck_panel_action_window_stops_even_without_retries(monkeypatch,
                   device=Obj(tap=lambda *_: pytest.fail('pressed a control beyond the scan deadline')))
 
     with pytest.raises(ValueError, match='cultivation_hajime_deck_panel_changed'):
-        hiro_exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
+        exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan1', opening_seen=lambda _: True)
     assert [event['reason'] for event in events] == ['scan_panel_deadline']
 
 
@@ -202,10 +203,10 @@ def test_combat_deck_retry_requires_fresh_direct_button_on_the_same_covered_pane
     screen = Obj(shot=lambda: deepcopy(second))
     rt = Obj(screen=screen, device=Obj(tap=lambda *point: taps.append(point)),
              session=None, clock=lambda: 3., sleep=lambda _: None)
-    point = hiro_exam_deck._combat_deck_retry_point(before)
+    point = exam_deck._combat_deck_retry_point(before)
 
     assert point == (522, 1158)
-    assert hiro_exam_deck._retry_combat_deck_dialog(before, rt, point) == ('retry' if change == 'same' else 'no_input')
+    assert exam_deck._retry_combat_deck_dialog(before, rt, point) == ('retry' if change == 'same' else 'no_input')
     assert taps == ([point] if change == 'same' else []) and rt.screen is screen
 
 
@@ -235,17 +236,17 @@ def test_combat_deck_scan_resumes_only_on_the_same_panel_after_asset_retry(monke
     # Even when the obscured panel still scores positive, the dialog takes priority.
     monkeypatch.setattr(deck, 'is_deck_list', lambda _: True)
     monkeypatch.setattr(review, 'review_deck', do_review)
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', read_page)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(645, 665, 'hand', 1)])
+    monkeypatch.setattr(deck_zones, 'read_page', read_page)
+    monkeypatch.setattr(deck_zones, 'read_headings', lambda *_: [(645, 665, 'hand', 1)])
     rt = Obj(screen=Obj(shot=lambda: next(frames)), device=Obj(tap=lambda *xy: taps.append(xy),
              swipe=lambda *points: swipes.append(points)), clock=lambda: 3., sleep=lambda _: None, session=None)
 
     if after_retry == 'same-panel':
-        hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
+        exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
         assert len(swipes) == 1
     else:
         with pytest.raises(ValueError, match='cultivation_hajime_deck_panel_changed'):
-            hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
+            exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
         assert not swipes
     assert taps == [(522, 1158)]
 
@@ -301,16 +302,16 @@ def test_combat_deck_still_recovers_a_second_popup_only_for_proven_forward_scrol
     monkeypatch.setattr(deck, 'is_deck_list', lambda image: any(image is known for known in (top, fresh, later)))
     monkeypatch.setattr(review, 'review_deck', do_review)
     monkeypatch.setattr(review, '_view_diff', lambda *_: 0)
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', read)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(645, 665, 'hand', 3)])
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_thumbnail_upgrade', lambda *_: 0)
+    monkeypatch.setattr(deck_zones, 'read_page', read)
+    monkeypatch.setattr(deck_zones, 'read_headings', lambda *_: [(645, 665, 'hand', 3)])
+    monkeypatch.setattr(deck_detail, 'thumbnail_upgrade', lambda *_: 0)
     if after_swipe == 'budget':
         monkeypatch.setattr(interrupts, 'COMM_RETRY_MAX', 1)
     rt = Obj(screen=Obj(shot=lambda: next(shots)), device=Obj(tap=lambda *xy: taps.append(xy), swipe=swipe),
              clock=lambda: 3., sleep=lambda _: None, session=None, raw_device=Obj(log=events.append))
 
     def review_deck():
-        return hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
+        return exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
 
     if after_swipe in ('forward', 'emerging', 'moved-button', 'ocr-gap', 'entry-gap', 'blank-gap'):
         review_deck()
@@ -344,7 +345,7 @@ def test_emerging_asset_dialog_settle_does_not_click_or_wait_for_unproven_dialog
         reads.append(delayed)
         return delayed
 
-    assert hiro_exam_deck._settle_combat_deck_retry(initial, Obj(screen=Obj(shot=shot), sleep=waits.append)) is None
+    assert exam_deck._settle_combat_deck_retry(initial, Obj(screen=Obj(shot=shot), sleep=waits.append)) is None
     assert len(reads) == read_count and waits == [.25] * read_count
 
 
@@ -425,15 +426,15 @@ def test_a55_detail_retry_requires_immediately_preceding_verified_selection_and_
     monkeypatch.setattr(deck, 'is_deck_list', lambda scene: any(scene is x for x in images.values()))
     monkeypatch.setattr(deck, 'read_deck_size', lambda _: 27)
     monkeypatch.setattr(review, 'review_deck', run_review)
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', read)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(645, 665, 'hand', 3)])
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_thumbnail_upgrade', lambda *_: None)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_detail_form', title)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_cursor_cells', cursor)
-    monkeypatch.setattr(hiro_exam_deck, '_combat_deck_clipped_cursor',
+    monkeypatch.setattr(deck_zones, 'read_page', read)
+    monkeypatch.setattr(deck_zones, 'read_headings', lambda *_: [(645, 665, 'hand', 3)])
+    monkeypatch.setattr(deck_detail, 'thumbnail_upgrade', lambda *_: None)
+    monkeypatch.setattr(deck_detail, 'detail_form', title)
+    monkeypatch.setattr(deck_detail, 'cursor_cells', cursor)
+    monkeypatch.setattr(exam_deck, '_combat_deck_clipped_cursor',
                         lambda scene, _layout, slot: title(scene) == (slot[3], 1) and case != 'clipped-no-pair')
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_detail_customizations', customization)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_new_selection',
+    monkeypatch.setattr(deck_detail, 'detail_customizations', customization)
+    monkeypatch.setattr(deck_detail, 'new_selection',
                         lambda views, target: title(views[0]) == title(views[1]) and title(views[0]) != (target, 1))
     clock = lambda: 3.
     rt = Obj(screen=Obj(shot=lambda: next(frames)), device=Obj(tap=tap), clock=clock, sleep=lambda _: None,
@@ -442,7 +443,7 @@ def test_a55_detail_retry_requires_immediately_preceding_verified_selection_and_
         monkeypatch.setattr(interrupts, 'COMM_RETRY_MAX', 1)
 
     def scan():
-        hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
+        exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
 
     if stop is None:
         scan()
@@ -533,19 +534,19 @@ def test_a57_restores_an_unlabelled_detail_view_without_promoting_unread_thumbna
                                                                  (labelled, original, selected, recovered)))
     monkeypatch.setattr(deck, 'read_deck_size', lambda _: 27)
     monkeypatch.setattr(review, 'review_deck', run_review)
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', read)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(645, 665, 'hand', 3)])
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_thumbnail_upgrade', lambda *_: None)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_detail_form', title)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_new_selection',
+    monkeypatch.setattr(deck_zones, 'read_page', read)
+    monkeypatch.setattr(deck_zones, 'read_headings', lambda *_: [(645, 665, 'hand', 3)])
+    monkeypatch.setattr(deck_detail, 'thumbnail_upgrade', lambda *_: None)
+    monkeypatch.setattr(deck_detail, 'detail_form', title)
+    monkeypatch.setattr(deck_detail, 'new_selection',
                         lambda views, wire: title(views[0]) == title(views[1]) and title(views[0]) != (wire, 1))
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_cursor_cells',
+    monkeypatch.setattr(deck_detail, 'cursor_cells',
                         lambda image, _: ((None, 2, 0, previous, 1),) if title(image) else ())
     rt = Obj(screen=Obj(shot=lambda: next(shots)), device=Obj(tap=lambda *xy: taps.append(xy)),
              clock=lambda: 3., sleep=lambda _: None, session=None, raw_device=Obj(log=events.append))
 
     def scan():
-        hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
+        exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
 
     if stop is None:
         scan()
@@ -619,13 +620,13 @@ def test_a53_reissues_only_the_interrupted_swipe_after_the_same_stock_viewport_r
     monkeypatch.setattr(deck, 'is_deck_list', lambda image: any(image is known for known in (before, rebound, second, moved)))
     monkeypatch.setattr(review, 'review_deck', run_review)
     monkeypatch.setattr(review, '_view_diff', lambda *_: 0)
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', read)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(645, 665, 'hand', 3)])
+    monkeypatch.setattr(deck_zones, 'read_page', read)
+    monkeypatch.setattr(deck_zones, 'read_headings', lambda *_: [(645, 665, 'hand', 3)])
     rt = Obj(screen=Obj(shot=lambda: next(frames)), device=Obj(tap=lambda *xy: taps.append(xy), swipe=swipe),
              clock=lambda: 3., sleep=lambda _: None, session=None, raw_device=Obj(log=events.append))
 
     def scan():
-        return hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
+        return exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
 
     if failure is None:
         scan()
@@ -657,10 +658,10 @@ def test_recover_held_combat_deck_confirms_unoccluded_close(monkeypatch, combat_
     device = Obj(screenshot=lambda: next(images), tap=lambda *point: taps.append(point))
 
     if end == 'hud':
-        assert hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+        assert exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
     else:
         with pytest.raises(ValueError, match='cultivation_hajime_deck_(panel|control)_changed'):
-            hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+            exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
     assert taps == ([(522, 1158)] if end == 'count-changed' else [(522, 1158), (360, 1160)])
 
 
@@ -673,7 +674,7 @@ def test_combat_deck_close_with_icon_obeys_the_visible_button_and_total(monkeypa
     monkeypatch.setattr(ops, 'ocr_boxes', lambda _: hits if source == 'page' else [])
     monkeypatch.setattr(ocr, 'screen_texts', lambda *_: [
         ocr.Text(text, ocr.Box(*box), score) for text, score, box in hits])
-    point = hiro_exam_deck._deck_close_point
+    point = exam_deck._deck_close_point
     assert point(image, total=24) == (350, 1160)
     assert point(object(), total=24) is None
     assert point(image, total=25) is None
@@ -689,7 +690,7 @@ def test_held_deck_retries_only_the_visible_close_on_the_same_list(monkeypatch, 
     ticks, taps = [0.], []
     first, second, hud = object(), object(), object()
     clock = Obj(monotonic=lambda: ticks[0], sleep=lambda dt: ticks.__setitem__(0, ticks[0] + dt))
-    monkeypatch.setattr(hiro_exam_deck, 'time', clock)
+    monkeypatch.setattr(exam_deck, 'time', clock)
     monkeypatch.setattr(frames_module, 'Frame', lambda img, _: Obj(has_dialog=img is second and outcome == 'covered'))
     monkeypatch.setattr(deck, 'is_deck_list', lambda img: img is not hud)
     monkeypatch.setattr(deck, 'read_deck_size', lambda img: 25 if img is second and outcome == 'changed' else 24)
@@ -701,15 +702,15 @@ def test_held_deck_retries_only_the_visible_close_on_the_same_list(monkeypatch, 
 
     device = Obj(screenshot=lambda: (first, second, hud)[len(taps)], tap=tap)
     if outcome == 'miss':
-        assert hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+        assert exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
         assert taps == [(360, 1160), (362, 1160)] and ticks[0] == pytest.approx(1.6)
     elif outcome == 'failed':
         with pytest.raises(ops.DeviceError):
-            hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+            exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
         assert len(taps) == 1
     else:
         with pytest.raises(ValueError, match='cultivation_hajime_deck_(panel|control)_changed'):
-            hiro_exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
+            exam_deck.close_open_hajime_combat_deck(device, lambda _: [], recover_retry=True)
         assert len(taps) == 1
 
 
@@ -728,9 +729,9 @@ def test_deck_empty_preview_uses_two_stable_labels_inside_the_panel(monkeypatch,
         return [label] if (x <= label.rect.x1 <= label.rect.x2 <= x + width
                            and y <= label.rect.y1 <= label.rect.y2 <= y + height) else []
 
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_detail_form', lambda _: None)
+    monkeypatch.setattr(deck_detail, 'detail_form', lambda _: None)
     monkeypatch.setattr(ocr, 'screen_texts', read)
-    assert hiro_exam_deck._exam_deck_new_selection(frames, _BASIC) is expected
+    assert deck_detail.new_selection(frames, _BASIC) is expected
 
 
 @pytest.mark.parametrize('case', ('exact', 'duplicate-hand', 'wrong-heading', 'preselected', 'different-selected',
@@ -819,15 +820,15 @@ def test_combat_hand_growth_requires_the_exact_current_hand_cell(monkeypatch, ca
     monkeypatch.setattr(deck, 'find_deck_button', lambda image: opening if image is images[0] else None)
     monkeypatch.setattr(deck, 'read_deck_size', total)
     monkeypatch.setattr(deck, '_cursor_px', cursor)
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', read_page)
-    monkeypatch.setattr(hiro_exam_deck, '_deck_close_point', lambda *args, **kwargs: close)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_new_selection', lambda *_: True)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_detail_form', detail)
+    monkeypatch.setattr(deck_zones, 'read_page', read_page)
+    monkeypatch.setattr(exam_deck, '_deck_close_point', lambda *args, **kwargs: close)
+    monkeypatch.setattr(deck_detail, 'new_selection', lambda *_: True)
+    monkeypatch.setattr(deck_detail, 'detail_form', detail)
     monkeypatch.setattr(ocr, 'screen_texts',
                         lambda *_: [ocr.Text('確認', ocr.Box(15, 100, 90, 120), .99)] * 20)
     rt = Obj(screen=Obj(shot=shot), device=Obj(tap=tap), clock=lambda: elapsed, raw_device=Obj(log=events.append))
     expected = (wire, _BASIC) if case in ('partial-hand', 'conflicting-hud') else 2
-    result = hiro_exam_deck.review_combat_deck(
+    result = exam_deck.review_combat_deck(
         rt, 'ProducePlanType_Plan3', opening_seen=lambda image: image is images[0],
         inspect_hand_growth=(wire, 0, expected, read_value))
     expected_growth = (-2, 2) if case == 'unsigned-magnitude' else None
@@ -924,14 +925,14 @@ def test_combat_list_checks_multigrade_badges_with_the_selected_title(
     monkeypatch.setattr(deck, 'read_card_grid', grid)
     monkeypatch.setattr(ocr, 'screen_texts', rows)
     monkeypatch.setattr(ops, 'ocr_boxes', lambda _: [('閉じる', 1.0, (335, 1148, 385, 1172))])
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_thumbnail_upgrade', lambda *_: pytest.fail('binary badge reread'))
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_cursor_cells',
+    monkeypatch.setattr(deck_detail, 'thumbnail_upgrade', lambda *_: pytest.fail('binary badge reread'))
+    monkeypatch.setattr(deck_detail, 'cursor_cells',
                         lambda frame, _: (('hand', 0, 0, _REHEARSAL, None),)
                         if frame is images[2] and grade == 1 else ())
     rt = Obj(screen=Obj(shot=lambda: Obj(img=frame())), device=Obj(tap=tap, swipe=lambda *_: None),
              clock=lambda: elapsed, raw_device=Obj(log=events.append))
 
-    result = hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan2',
+    result = exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan2',
                                                opening_seen=lambda frame: frame is images[0])
 
     assert result['opened'] and result['closed']
@@ -968,7 +969,7 @@ def test_missing_ocr_suffix_can_only_use_inline_printed_crosses(
     monkeypatch.setattr(ocr, 'screen_texts', lambda *_a, **_k: [
         ocr.Text('祝福', ocr.Box(215, 118, 248, 142), .999)])
 
-    assert hiro_exam_deck._exam_deck_read_positive_detail(frame, target) == expected
+    assert deck_detail.read_positive_detail(frame, target) == expected
 
 
 @pytest.mark.parametrize(('exact', 'expected'), [(0, None), (1, 1), (2, 2), (3, 3)])
@@ -981,7 +982,7 @@ def test_overlap_preserves_exact_grades_and_refuses_a_positive_badge_against_zer
 
     part = dict(card_id=_GESTURE, row=0, col=0, upgrade=exact, customized=False)
     positive = dict(part, upgrade=None, positive_upgrade_badge=True)
-    result = hiro_exam_deck.finish_exam_deck([page(part, include_hand=True),
+    result = deck_zones.finish([page(part, include_hand=True),
                                              page(positive, include_hand=False)], strict=True)
 
     if expected is None:
@@ -1069,17 +1070,17 @@ def test_unlabelled_page_only_reviews_a_grade_after_its_rows_have_been_bound(
     monkeypatch.setattr(deck, 'find_deck_button', lambda frame: opening if frame is images[0] else None)
     monkeypatch.setattr(deck, 'read_deck_size', lambda _: 12)
     monkeypatch.setattr(ops, 'ocr_boxes', lambda _: [('閉じる', 1.0, (335, 1148, 385, 1172))])
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(413, 435, 'hand', 1)])
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', read)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_thumbnail_upgrade', thumbnail)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_new_selection',
+    monkeypatch.setattr(deck_zones, 'read_headings', lambda *_: [(413, 435, 'hand', 1)])
+    monkeypatch.setattr(deck_zones, 'read_page', read)
+    monkeypatch.setattr(deck_detail, 'thumbnail_upgrade', thumbnail)
+    monkeypatch.setattr(deck_detail, 'new_selection',
                         lambda _, card: current in (1, 2) and card != selected)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_detail_upgrade',
+    monkeypatch.setattr(deck_detail, 'detail_upgrade',
                         lambda _, card: {_IDOL_SOUL: 0, _GESTURE: 3}.get(card) if card == selected else None)
     rt = Obj(screen=Obj(shot=lambda: Obj(img=frame())), device=Obj(tap=tap, swipe=swipe),
              clock=lambda: elapsed)
 
-    result = hiro_exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan2',
+    result = exam_deck.review_combat_deck(rt, 'ProducePlanType_Plan2',
                                                opening_seen=lambda image: image is images[0])
 
     expected_taps = [opening, (hand_target[0], hand_target[1] + 2), *([draw_target] if overlap else []), close]
@@ -1133,11 +1134,11 @@ def test_combat_deck_preserves_verified_zones_when_draw_pile_has_an_overlap_conf
 
     monkeypatch.setattr(review, 'review_deck', run_review)
     monkeypatch.setattr(deck, 'is_deck_list', lambda _: True)
-    monkeypatch.setattr(hiro_exam_deck, 'read_exam_deck_page', lambda frame, _: frame)
-    monkeypatch.setattr(hiro_exam_deck, '_exam_deck_headings', lambda *_: [(645, 664, 'hand', 3)])
+    monkeypatch.setattr(deck_zones, 'read_page', lambda frame, _: frame)
+    monkeypatch.setattr(deck_zones, 'read_headings', lambda *_: [(645, 664, 'hand', 3)])
     runtime = Obj(screen=Obj(shot=lambda: Obj(img=panel)))
 
-    result = hiro_exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
+    result = exam_deck.review_combat_deck(runtime, 'ProducePlanType_Plan3', opening_seen=lambda _: True)
 
     assert result['deck'] is None and result['deck_size'] is None
     assert result['page']['merged']['unassigned'] == []
@@ -1202,7 +1203,7 @@ def test_strict_deck_recovers_a45_interior_overlap_only_with_exact_cell_evidence
         page(dict(grave=grave, lost=lost), [('grave', 527), ('lost', 743)]),
     ]
 
-    result = hiro_exam_deck.finish_exam_deck(candidate, strict=True)
+    result = deck_zones.finish(candidate, strict=True)
 
     pile = result['merged']['zones']['deck']
     assert (result['deck_size'] == 23) is complete
@@ -1275,9 +1276,9 @@ def test_a58_brackets_partial_unlabelled_grave_and_preserves_native_card_forms(c
         page(dict(grave=zone(14, grave_last), lost=zone(5, cells(lost, [714, 868]))), [('lost', 590)]),
     ]
 
-    prefix = hiro_exam_deck.finish_exam_deck(scans[:5], strict=True)
-    without_bridge = hiro_exam_deck.finish_exam_deck([*scans[:4], *scans[5:]], strict=True)
-    result = hiro_exam_deck.finish_exam_deck(scans, strict=True)
+    prefix = deck_zones.finish(scans[:5], strict=True)
+    without_bridge = deck_zones.finish([*scans[:4], *scans[5:]], strict=True)
+    result = deck_zones.finish(scans, strict=True)
     assert prefix['merged']['unassigned'][0]['screen'] == 5
     assert without_bridge['merged']['zones']['grave']['cells'] == (13 if case == 'unobserved-cell' else 14)
     assert not without_bridge['merged']['zones']['grave']['complete']

@@ -5,15 +5,16 @@ import json
 import math
 from dataclasses import asdict, replace
 
-from route.battle_policy import FORMAL_PROFILES
+from agent.route.battle_policy import FORMAL_PROFILES
 
 from . import diagnostic_depth_reached
+from .native_handoff_policy import matches_network_action
 
 
 def _submitted_observation_failure(row):
     """An audited card submit followed only by a failed, zero-input observer."""
-    from live_decision.hif_live_recovery import closed_observer_record
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.hif_live_recovery import closed_observer_record
+    from agent.live_decision.high_score.contracts import ActionKind
 
     from .native_card_evidence import _fresh
 
@@ -53,8 +54,8 @@ def _submitted_observation_failure(row):
 
 def is_submitted_completion_stop(row):
     """Recognize the old unresolved dispatch, never assert game consumption."""
-    from live_decision.hif_live_recovery import closed_observer_record
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.hif_live_recovery import closed_observer_record
+    from agent.live_decision.high_score.contracts import ActionKind
 
     from .native_submitted_navigation import is_pending_observation_stop
 
@@ -74,8 +75,8 @@ def is_submitted_completion_stop(row):
 
 def require_pending_completion_checkpoint(checkpoint):
     """Reuse a verified complete receipt, or reconstruct the dispatched intent."""
-    from live_decision.high_score.contracts import PlanType
-    from live_decision.high_score.hif_information_boundary import classify_information_boundary
+    from agent.live_decision.high_score.contracts import PlanType
+    from agent.live_decision.high_score.hif_information_boundary import classify_information_boundary
 
     if checkpoint.get('completed_observation'):
         from .native_handoff_policy import phase
@@ -85,7 +86,7 @@ def require_pending_completion_checkpoint(checkpoint):
         if (not completed_pending_observation(row) or pending_observation_report(row) is None
                 or checkpoint.get('pending') or checkpoint.get('selected') or checkpoint.get('untouched_opening')
                 or checkpoint['state'] != checkpoint['bundle'].state
-                or phase(policy) != 'observed_successor' or policy._pending is not None
+                or phase(policy) != 'observed_successor'
                 or checkpoint['cache_report'].get('restored') is not True):
             raise ValueError('HIF completed observation lacks its verified settled computation')
         return
@@ -93,12 +94,11 @@ def require_pending_completion_checkpoint(checkpoint):
         and checkpoint.get('cache_report', {}).get('deferred_until_observed_settlement') is True)
     if (not is_submitted_completion_stop(checkpoint['row']) or checkpoint.get('pending') is not True
             or checkpoint.get('selected') or checkpoint['state'] != checkpoint['bundle'].state
-            or not deferred and (checkpoint['policy']._phase != 'pending_intent'
-                or checkpoint['policy']._pending != (checkpoint['state'], checkpoint['action']))):
+            or not deferred and not matches_network_action(checkpoint)):
         raise ValueError('HIF completion recovery lacks the original submitted pending action')
     bundle, action = checkpoint['bundle'], checkpoint['action']
     dispatch_source = checkpoint.get('dispatch_source', checkpoint['row'])
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.contracts import ActionKind
 
     if action.kind is ActionKind.END_TURN:
         require_pending_gallery_checkpoint(dict(checkpoint, row=dispatch_source))
@@ -127,8 +127,8 @@ def require_pending_completion_checkpoint(checkpoint):
 
 def is_submitted_hand_identity_stop(row):
     """A successful PLAY reached an ambiguous new hand, never an unsubmitted retry."""
-    from live_decision.hif_live_recovery import closed_observer_record
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.hif_live_recovery import closed_observer_record
+    from agent.live_decision.high_score.contracts import ActionKind
     try:
         from .native_submitted_navigation import is_pending_inventory_read_stop
         if is_pending_inventory_read_stop(row):
@@ -163,13 +163,12 @@ def is_submitted_hand_identity_stop(row):
 
 
 def require_pending_hand_identity_checkpoint(checkpoint):
-    from live_decision.high_score.hif_rule_progress import needs_hand_inventory, resolve_rule_progress
+    from agent.live_decision.high_score.hif_rule_progress import needs_hand_inventory, resolve_rule_progress
 
     from .native_rule_progress_resume import source_receipt
     if (not is_submitted_hand_identity_stop(checkpoint['row']) or checkpoint.get('pending') is not True
             or checkpoint.get('selected') or checkpoint['state'] != checkpoint['bundle'].state
-            or checkpoint['policy']._phase != 'pending_intent'
-            or checkpoint['policy']._pending != (checkpoint['state'],checkpoint['action'])):
+            or not matches_network_action(checkpoint)):
         raise ValueError('HIF hand identity recovery lacks its original submitted checkpoint')
     saved, = [e['rule_progress'] for e in checkpoint['row']['live_events'] if e.get('event') == 'live_committed_state']
     after,proof = resolve_rule_progress(checkpoint['bundle'],checkpoint['expected'],
@@ -182,8 +181,8 @@ def require_pending_hand_identity_checkpoint(checkpoint):
 
 def is_submitted_gallery_stop(row):
     """One audited SKIP with an unresolved arrival; reason text grants nothing."""
-    from live_decision.hif_live_recovery import closed_observer_record
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.hif_live_recovery import closed_observer_record
+    from agent.live_decision.high_score.contracts import ActionKind
 
     try:
         events = row['live_events']
@@ -216,7 +215,7 @@ def is_submitted_gallery_stop(row):
 
 def require_pending_gallery_checkpoint(checkpoint):
     """The complete old chain must replay before observing the submitted END."""
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.contracts import ActionKind
 
     if (not is_submitted_gallery_stop(checkpoint['row']) or checkpoint.get('pending') is not True
             or checkpoint.get('selected') or checkpoint['action'].kind is not ActionKind.END_TURN
@@ -224,8 +223,7 @@ def require_pending_gallery_checkpoint(checkpoint):
         raise ValueError('HIF gallery recovery lacks its verified submitted END checkpoint')
     policy = checkpoint['policy']
     deferred = policy is None and checkpoint['cache_report'].get('deferred_until_observed_settlement') is True
-    if not deferred and (getattr(policy, '_phase', None) != 'pending_intent'
-            or policy._pending != (checkpoint['state'], checkpoint['action'])):
+    if not deferred and not matches_network_action(checkpoint):
         raise ValueError('HIF turn recovery lacks its original complete computation')
     expected = checkpoint['expected']
     states = expected if isinstance(expected, tuple) else (expected,)
@@ -264,7 +262,7 @@ def reports_pending_submission(row):
 
 def decoded_dispatched_action(row, bundle=None):
     """Read one actual card/drink/SKIP dispatch, never a proposal alone."""
-    from live_decision.high_score.contracts import ActionKind, GameAction
+    from agent.live_decision.high_score.contracts import ActionKind, GameAction
 
     game_pid = row['endpoints']['game']['pid']
     dispatches = row.get('native_input_dispatches', ())
@@ -273,7 +271,7 @@ def decoded_dispatched_action(row, bundle=None):
     for entry in dispatches:
         _verified_endpoints(entry.get('endpoints'), game_pid)
     if row.get('upstream_ui_journal') is not None:
-        from live_decision.hif_upstream_policy import decode_upstream_action
+        from agent.live_decision.hif_upstream_policy import decode_upstream_action
 
         action = decode_upstream_action(row, bundle=bundle)
         event_name = 'live_end_turn' if action.kind is ActionKind.END_TURN else 'live_upstream_card'
@@ -389,7 +387,7 @@ def decoded_dispatched_action(row, bundle=None):
                 or not valid_opening_frame_ids(before_frames) or len(before_frames) != 1
                 or not valid_opening_frame_ids(name_frames) or len(name_frames) != 1):
             raise ValueError('native drink submission evidence is incomplete')
-        from live_decision.status_panel import _normalize_status_text
+        from agent.live_decision.status_panel import _normalize_status_text
         observation = used.get('observation', {})
         if (observation.get('name') != _normalize_status_text(bundle.kernel.drinks[action.drink_id].name)
                 or observation.get('available') is not True or type(observation.get('confidence')) not in (int, float)
@@ -437,7 +435,7 @@ def load_result(runtime, name, *, allow_closed_transaction=False):
     if row.get('id') != name:
         raise ValueError('native evidence is incomplete')
     if finished.get('exit_code') != 0:
-        from live_decision.hif_live_recovery import closed_observer_record
+        from agent.live_decision.hif_live_recovery import closed_observer_record
 
         from .native_submitted_navigation import completed_observation_host_exited
 
@@ -450,7 +448,7 @@ def load_result(runtime, name, *, allow_closed_transaction=False):
 
 
 def exact_state(raw):
-    from live_decision.high_score.golden import _state
+    from agent.live_decision.high_score.golden import _state
     normalized = copy.deepcopy(raw)
     for zone in ('hand', 'draw_pile', 'discard', 'removed', 'held'):
         normalized['deck'][zone] = [card['instance_id'] for card in raw['deck'][zone]]
@@ -469,8 +467,8 @@ def exact_state(raw):
 
 
 def load_verified_source(runtime, name, module, trail=()):
-    from live_decision.high_score.opening import verify_hif_drink_consumption, verify_hif_committed_observation
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.opening import verify_hif_drink_consumption, verify_hif_committed_observation
+    from agent.live_decision.high_score.contracts import ActionKind
 
     from .native_opening_root import has_native_opening_root, load_native_opening_root, verify_native_round_context
     from .native_support_resume import restore_native_history
@@ -511,7 +509,7 @@ def load_verified_source(runtime, name, module, trail=()):
         from .native_pending_restart import load_verified_pending_restart_source
         return load_verified_pending_restart_source(runtime, name, module, trail)
     if row.get('native_restart_source'):
-        from live_decision.high_score.restart import prepare_hif_restart, finalize_hif_restart
+        from agent.live_decision.high_score.restart import prepare_hif_restart, finalize_hif_restart
 
         from .native_restart_source import collect_restart_source
 
@@ -605,7 +603,7 @@ def load_verified_source(runtime, name, module, trail=()):
     if action.kind is ActionKind.PLAY_CARD:
         from types import SimpleNamespace
 
-        from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+        from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
         from .native_selected_support import bind_recorded_selected_support
         support_policy = BoundHifOpeningPolicy(bundle, action_order=baseline['core']['fields'][5])
@@ -651,7 +649,7 @@ def load_verified_source(runtime, name, module, trail=()):
     if baseline_components is None:
         raise ValueError('native settlement baseline has no verified components')
     if bundle.state.hand_support or state.hand_support:
-        from live_decision.high_score.hif_support_continuity import hand_support_candidate_continuity
+        from agent.live_decision.high_score.hif_support_continuity import hand_support_candidate_continuity
         if not hand_support_candidate_continuity(bundle.state, state):
             raise ValueError('native settlement hand support has no current prestate source')
         if expected_support is None:
@@ -659,7 +657,7 @@ def load_verified_source(runtime, name, module, trail=()):
             expected_support = require_supported_outcome(bundle, action, submitted, dispatch_row, state)
     comparison = None
     if completed_observation:
-        from live_decision.high_score.opening import resolve_hif_pending_observation
+        from agent.live_decision.high_score.opening import resolve_hif_pending_observation
 
         if expected_support is None:
             raise ValueError('complete pending publication lacks its original rule outcomes')
@@ -680,7 +678,7 @@ def load_verified_source(runtime, name, module, trail=()):
             # for observed zero counters (948: item 442). Re-run that exact
             # producer against the original components; never normalize the
             # saved state or infer a missing effect from its recorded flags.
-            from live_decision.high_score.opening import resolve_hif_committed_observation
+            from agent.live_decision.high_score.opening import resolve_hif_committed_observation
             resolved, proof = resolve_hif_committed_observation(bundle, possible,
                 core=settlement['core'], components=settlement['components'],
                 baseline_components=baseline_components, committed_action=action,
@@ -746,7 +744,7 @@ def observe_verified_settlement_history(runtime, name, module, context, capture_
 
 
 def observe_history(context, module, capture_frames, expected=None, *, verified_history_settlement=None):
-    from live_decision.history import observe_latest_history
+    from agent.live_decision.history import observe_latest_history
     recognizer = module.EmbeddingCardRecognizer.load(module.MODEL_ROOT)
     context.gkh_hif_card_art = module.FrozenMaskedArt.load(recognizer, module.MODEL_ROOT / 'hif')
     def checkpoint(frames, **kwargs):
@@ -854,8 +852,8 @@ def replay_pending_submission(runtime, row, module, bundle, baseline, *, invento
     """
     from types import SimpleNamespace
 
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
     from .native_hand_support import bind_planning_hand_support
     from .native_preinput_history import verify_preinput_history
@@ -936,10 +934,10 @@ def replay_pending_submission(runtime, row, module, bundle, baseline, *, invento
         return bundle, replay_confirmed_hif_hold(policy, row, origin_dispatch_index=origin_index), baseline, row
     witness = None
     if observed_state is not None and inventory_expected is None:
-        from live_decision.high_score.hif_observed_transition import observed_committed_transition
+        from agent.live_decision.high_score.hif_observed_transition import observed_committed_transition
         witness = observed_committed_transition(policy, observed_state)
     elif observed_core is not None and inventory_expected is None:
-        from live_decision.high_score.hif_observed_transition import observed_core_transition
+        from agent.live_decision.high_score.hif_observed_transition import observed_core_transition
         witness = observed_core_transition(policy, observed_core)
     if inventory_expected is not None:
         expected = inventory_expected
@@ -970,7 +968,7 @@ def pending_inspection_geometry_proposal(frame_candidates, expected, module):
     The caller must run the ordinary complete fresh preflight before selection.
     No selected-state or identity evidence is synthesized from these two rows.
     """
-    from live_decision.selection import live_selection_geometry_evidence
+    from agent.live_decision.selection import live_selection_geometry_evidence
 
     states = expected if isinstance(expected, tuple) else (expected,)
     if not states or {len(state.deck.hand) for state in states} != {5}:

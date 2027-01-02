@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from route.battle_policy import FORMAL_PROFILES
+from agent.route.battle_policy import FORMAL_PROFILES
 
 from .native_opening_root import load_native_opening_root
 

@@ -12,8 +12,8 @@ from typing import Any, Protocol
 from pathlib import Path
 from collections.abc import Mapping, Callable, Sequence, Collection
 
-from p_item_recognition import PItemReferenceError, PItemReferenceRuntime, PItemReferenceDecision
-from card_selection.model import frame_identifier
+from agent.p_item_recognition import PItemReferenceError, PItemReferenceRuntime, PItemReferenceDecision
+from agent.card_selection.model import frame_identifier
 
 from .reader import TeamTarget
 from .stages import ContestSeasonDefinition
@@ -287,7 +287,7 @@ class PItemReadWorkflow:
                     MISSING_REFERENCE_IDENTITY_THRESHOLDS if missing else None for missing in missing_by_slot
                 )
             if not getattr(self.port, "_p_item_gallery_warning_shown", False):
-                from utils import logger as visible_logger
+                from agent.utils import logger as visible_logger
 
                 arena_task_log.gallery_fallback(
                     getattr(self.port, "context", None), missing_reference_ids, visible_logger, kind="P 道具"

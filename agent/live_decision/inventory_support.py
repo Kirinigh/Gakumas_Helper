@@ -3,10 +3,7 @@ import math
 import unicodedata
 from copy import deepcopy
 
-if __package__.startswith('agent.'):
-    from agent.utils.effect_text import normalize_score_effect_text
-else:
-    from utils.effect_text import normalize_score_effect_text
+from agent.utils.effect_text import normalize_score_effect_text
 
 from .opening_observer import valid_opening_frame_ids
 

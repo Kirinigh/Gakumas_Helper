@@ -39,7 +39,7 @@ def batch(tmp_path, monkeypatch):
     event = dict(number=1, supportCardId=cards[1]["id"])
     data = dict(SupportCard=cards, SupportCardLevelLimit=levels, ProduceItem=[item], ProduceEventSupportCard=[event])
     monkeypatch.setattr(builder, "read_master_tables", lambda *names: {k: data[k] for k in names})
-    monkeypatch.setattr(builder, "hiro_runtime_root", lambda: runtime)
+    monkeypatch.setattr(builder, "rule_root", lambda: runtime)
     previous = _image(tmp_path, keys[0], 42)
     addition = _image(original, keys[1], 43)
     index = [{k: row[k] for k in ("id", "name", "type", "rarity")} for row in cards]

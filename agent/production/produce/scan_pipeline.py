@@ -13,7 +13,7 @@ QUEUE_SIZE = 8
 
 
 def enabled() -> bool:
-    return os.getenv('HIRO_SCAN_PIPELINE', '1').strip().lower() not in {'off', 'no', 'false', '0'}
+    return os.getenv('GKH_SCAN_PIPELINE', '1').strip().lower() not in {'off', 'no', 'false', '0'}
 
 
 class ScanQueue:

@@ -85,6 +85,14 @@ class ExamLoop:
             outcome = port.reconcile(frame)
             if outcome is Effect.APPLIED:
                 self._progress()
+            elif outcome is Effect.REREAD:
+                # Only consecutive verified misses can force a SKIP. A
+                # rebind is not a completed action or an idle-clock reset.
+                self.misses = 0
+                self.force_skip = False
+            elif outcome is Effect.WAIT and getattr(getattr(port, 'attempt', None), 'untaken_sample', None):
+                # Hiro HAND_SAME_GAP, only for an unconfirmed play with a changing HUD.
+                self.next_poll = 0.3
             elif outcome is Effect.MISSED:
                 self.misses += 1
                 if self.misses >= 3:
@@ -121,11 +129,12 @@ class ExamLoop:
             return ExamCycle(ExamOutcome.RESULT, port.result)
         frame = port.recognize(image)
         if frame is not None and port.usable(frame):
-            # Hiro's stable-frame gap only on the ambiguous play transition.
-            # The next cycle handles dialogs, results and turn changes normally.
-            # Never promote the provisional hand to a committed position.
+            # The cards can arrive before StartPlay items settle. Keep both
+            # sides of the deal on the ordinary dialog/result observation path.
+            arrival = getattr(port, 'settling_turn', None)
             settle = getattr(port, 'settling_play', None)
-            if port.pending and settle is not None and settle(frame):
+            if ((arrival is not None and arrival(frame, self.last_turn))
+                    or (port.pending and settle is not None and settle(frame))):
                 self.next_poll = timing.STABLE_GAP
                 return ExamCycle(ExamOutcome.REOBSERVE, None)
             return ExamCycle(ExamOutcome.PROGRESS, frame)

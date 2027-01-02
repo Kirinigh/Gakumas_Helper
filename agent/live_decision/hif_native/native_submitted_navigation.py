@@ -1,7 +1,7 @@
 """Restore current pending settlement and its actual navigation observations."""
 import math
 
-from route.engine import has_single_frame_id
+from agent.route.engine import has_single_frame_id
 
 from .native_card_evidence import _same
 
@@ -24,7 +24,7 @@ def is_pending_inventory_read_stop(row):
 
 
 def pending_inventory_read_report(row):
-    from live_decision.hif_live_recovery import closed_observer_record
+    from agent.live_decision.hif_live_recovery import closed_observer_record
 
     from .native_inprocess_resume import _same_input_host
     from .native_settlement_resume import _verified_endpoints
@@ -152,7 +152,7 @@ def pending_observation_report(row):
     This receipt does not certify consumption. The recursive loader still
     validates the original dispatch, computation and complete business state.
     """
-    from live_decision.hif_live_recovery import closed_observer_record
+    from agent.live_decision.hif_live_recovery import closed_observer_record
 
     from .native_pending_outcome import is_unconsumed_observation
     from .native_inprocess_resume import _same_input_host

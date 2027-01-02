@@ -34,9 +34,9 @@ def migrated_identity(original, migrations):
 
 def battle_process_migrations(record):
     """Return this handoff's entries from the existing owned budget history."""
-    from route.host import windows_route_clock
-    from route.cultivation import _budget_container
-    from route.continuation import execution_process_migrations
+    from agent.route.host import windows_route_clock
+    from agent.route.cultivation import _budget_container
+    from agent.route.continuation import execution_process_migrations
 
     budget = (_budget_container(record['handoff']) or {}).get('automatic_cultivation')
     if not isinstance(budget, dict) or not budget.get('process_migrations'):

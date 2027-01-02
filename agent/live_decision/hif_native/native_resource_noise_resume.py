@@ -107,17 +107,20 @@ def require_repaired_selected_noise(checkpoint):
     """Replay old pixels and state, retaining old failure and its rejected intent."""
     import cv2
 
+    from agent.route.battle_policy import NETWORK_PROFILES
+
     from ..hif_gray_selection import ordinary_selected_resource_preview
 
     row, module = checkpoint['row'], checkpoint['observer_module']
     if (not selected_noise_stop(row) or checkpoint.get('selected') is not True
-            or checkpoint.get('pending') or checkpoint['policy']._phase != 'pending_intent'):
+            or checkpoint.get('pending') or checkpoint['policy'].profile not in NETWORK_PROFILES
+            or checkpoint['policy'].handoff_phase != 'pending_intent'):
         raise ValueError('HIF noisy resource recovery lacks one undispatched held selection')
     expected = ordinary_selected_resource_preview(checkpoint['bundle'],
         complete_event=checkpoint['event'],journal=row['gray_selection_journal'])
-    pending = checkpoint['policy']._pending
-    if (pending[0] != checkpoint['state'] or pending[1].source_slot != expected['selected_slot']
-            or pending[1].card_instance_id != checkpoint['state'].deck.hand[expected['selected_slot']].instance_id):
+    action = checkpoint['policy'].pending_action_for(checkpoint['state'])
+    if (action is None or action.source_slot != expected['selected_slot']
+            or action.card_instance_id != checkpoint['state'].deck.hand[expected['selected_slot']].instance_id):
         raise ValueError('HIF noisy resource recovery changed the retained action')
     for event in row['live_events'][0]['failure_events'][2:]:
         transaction = event['resource_transaction']

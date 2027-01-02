@@ -24,20 +24,24 @@ from .exam_loop import ExamNoProgress
 from .live_core import schedule as exam_schedule
 from .drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
 from .item_catalog import cultivation_item_forms
-from .idol_road_maa import TowerScreen, IdolRoadMaaBattle, _data, read_exam_card_catalog
 from .live_core.hud import note_items, live_ranking, note_ranking, schedule_texts, read_multiplier
 from .hif_upstream_ui import HIF_SKIP_RECOGNITION
 from .opening_support import opening_support_upgrade_visible
 from .idol_road_battle import _wire_card, read_idol_road_live_ranking
-from .idol_road_native import ChoiceReceipt, NativeTowerRules, LessonDrawInventory
+from .idol_road_native import NativeTowerRules, LessonDrawInventory
 from .idol_road_status import VisibleStatus, read_hajime_lesson_concentration
+from .live_core.finals import HIF_MODES
 from .live_core.master import read_master_tables
 from .high_score.kernel import PythonNiaProKernel
-from .idol_road_runtime import ATTRIBUTES, TowerFrame
+from .idol_road_runtime import ATTRIBUTES
+from .idol_road_runtime import TowerFrame as TowerFrame
 from .idol_road_timeline import TowerTurnHint
+from .live_core.maa_host import TowerScreen as TowerScreen
+from .live_core.maa_host import MaaBattleHost, _data, read_exam_card_catalog
 from .idol_road_formation import FormationIdol
 from .high_score.contracts import PlanType, ActionKind
 from .high_score.catalog_v2 import compile_item_catalog, compile_drink_catalog
+from .live_core.cultivation import sync_audition_rates
 from .high_score.tower_gnrpa import load_native_tower
 from .high_score.gkms_master_forms import PLAN_CODES
 
@@ -582,15 +586,15 @@ def pending_exam_panel(context, image, saved):
         if move_limit_prompt(image, read_ocr=reader.ocr):
             return 'choice'
     if kind is ActionKind.PLAY_CARD and any(
-            IdolRoadMaaBattle._hif_has_select(context, image, tuple(box)) for box in saved['boxes']):
+            MaaBattleHost._hif_has_select(context, image, tuple(box)) for box in saved['boxes']):
         return 'select'
     return None
 
 
-class CultivationMaaExam(IdolRoadMaaBattle):
+class CultivationMaaExam(MaaBattleHost):
     """Reuse the actual card, drink, secondary-choice and receipt loop."""
 
-    hiro_policy_route = True
+    shared_exam = True
     opening_bonus = None
     capture_exam = None
 
@@ -650,6 +654,9 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                        max_stamina=self.entry.max_stamina, lesson=self.lesson, lesson_base=self.lesson_base,
                        stage=stage.identity if stage else None, items=self.item_uses, deck=self.deck_ids,
                        timeline=[asdict(row) for row in self.timeline.values()])
+        if self.lesson is None and getattr(self, 'multiplier_sources', None):
+            binding.update(multiplier_sources=self.multiplier_sources,
+                           base_multipliers=getattr(self, '_base_multipliers', None))
         frame = self.live_screen.observation
         self._write_position(dict(position, binding=binding, label=self.exam_label(binding['exam']),
             frame_id=frame.frame_id, run=self.position_owner, skip_recovery=frame.skip_recovery, end_available=frame.end_available,
@@ -658,83 +665,13 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             explicit_upgrade_slots=sorted(frame.explicit_upgrade_slots)))
         self.pending_record = None
 
-    def click(self, point, *, purpose):
-        from .live_core.receipts import tap_intent, begin_exam_tap, finish_exam_tap, require_bound_action
+    def _read_position(self):
+        return json.loads(self.position_path.read_bytes())
 
+    def click(self, point, *, purpose):
         if getattr(self.context.tasker, 'stopping', False) is True:
             raise ExamNoProgress('maa_exam_stopped')
-        action = getattr(self, 'dispatched_exam_action', None)
-        phase = getattr(self, 'exam_tap_phase', None) or ('primary' if action is not None else None)
-        saved_frame = getattr(self, '_saved_exam_frame', None)
-        if saved_frame is not None and action is not None:
-            raw = json.loads(self.position_path.read_bytes())
-            if raw.get('pending') or raw['frame_id'] != saved_frame or raw['run'] != self.position_owner:
-                raise ValueError('考试输入前态已变化，保留原有回执。')
-            require_bound_action(raw, action)
-            raw['pending'] = dict(action=asdict(action), job=None, confirmed=False, run=self.position_owner, taps=[])
-            if target := getattr(self, 'dispatched_card_target', None):
-                raw['pending']['card_target'] = tuple(target)
-            self.pending_record = raw
-        raw = getattr(self, 'pending_record', None)
-        if action is not None and self.exam_position_cache() is not None:
-            if raw is None:
-                raise ValueError('考试输入缺少已提交的前态。')
-            tap = tap_intent(phase=phase, frame=self.frame_id, point=point, purpose=purpose, run=self.position_owner)
-            begin_exam_tap(raw['pending'], action, tap)
-            self.write_pending_record()
-        job = super().click(point, purpose=purpose)
-        if raw is not None and action is not None:
-            job = finish_exam_tap(raw['pending'], job)
-            self.write_pending_record()
-        elif saved_frame is not None:
-            self._saved_exam_frame = saved_frame
-        return job
-
-    def write_pending_record(self):
-        self._write_position(self.pending_record)
-
-    def record_card_confirmation(self, job):
-        from .live_core.receipts import verify_card_confirmation
-
-        if (raw := getattr(self, 'pending_record', None)) is not None:
-            job = verify_card_confirmation(raw['pending'], job)
-            if raw['pending']['confirmed'] is False:
-                raw['pending']['confirmed'] = job
-                self.write_pending_record()
-
-    def record_native_choice(self, menu, receipt):
-        from .live_core.receipts import verify_choice_confirmation
-
-        raw = getattr(self, 'pending_record', None)
-        progress = raw['pending'].get('choice_progress') if raw is not None else None
-        if progress is not None:
-            verify_choice_confirmation(menu, progress, receipt)
-        super().record_native_choice(menu, receipt)
-        if raw is not None:
-            raw['pending'].setdefault('choices', []).append(asdict(receipt))
-            if progress is not None:
-                raw['pending'].setdefault('choice_steps', []).append(progress['steps'])
-            if menu.effect_type == 9 and 0 < len(receipt.slots) < menu.maximum:
-                raw['pending']['move_limit'] = {'move_job': receipt.job_id}
-            else:
-                raw['pending'].pop('move_limit', None)
-            raw['pending'].pop('choice_progress', None)
-            raw['pending'].pop('choice_scrolls', None)
-            raw['pending']['awaiting_choice_close'] = True
-            self.write_pending_record()
-
-    def choice_closed(self):
-        if (raw := getattr(self, 'pending_record', None)) is not None and raw['pending'].pop('awaiting_choice_close', None):
-            self.write_pending_record()
-
-    @staticmethod
-    def _prior_frame(saved):
-        turns, attr, score, hp, genki, hand, drinks, playable, bottles, statuses, slots = saved['frame']
-        return TowerFrame(f"{saved['run']}:{saved['frame_id']}", turns, attr, score, hp, genki, tuple(hand),
-            tuple(map(tuple, drinks)), tuple(playable), None if bottles is None else tuple(bottles),
-            saved['end_available'], saved['skip_recovery'], tuple(map(tuple, statuses)),
-            tuple(VisibleStatus(*row[:7], tuple(row[7]), row[8], row[0] in saved['faint_slots']) for row in slots),
-            frozenset(saved['explicit_upgrade_slots']), frozenset(saved['estimated_upgrade_slots']))
+        return super().click(point, purpose=purpose)
 
     def _legacy_lesson_opening_bases(self, saved):
         """Recover omitted opening evidence from this course's original stop image."""
@@ -823,15 +760,18 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             self.log(dict(event='hajime_lesson_archived_opening_grades', exam=label, cards=proof))
         return proof
 
-    def _late_hif_deal(self, prior, fresh):
+    def _late_hif_deal(self, prior, fresh, *, image=None):
         """Recognize a deal that finished after the previous effect was observed."""
         from dataclasses import replace
 
         frame = fresh.observation
-        if (self.entry.produce != 'produce-008' or not frame.end_available
+        if (self.entry.produce not in HIF_MODES or not frame.end_available
                 or not 0 < len(prior.hand) < len(frame.hand)
-                or (frame.turns, frame.attribute, frame.score, frame.genki, frame.drinks) !=
-                (prior.turns, prior.attribute, prior.score, prior.genki, prior.drinks)):
+                or (frame.turns, frame.attribute, frame.genki, frame.drinks) !=
+                (prior.turns, prior.attribute, prior.genki, prior.drinks)
+                or (frame.score != prior.score and not (self.native_session
+                    and (self.native_session.settling_draw_effects(prior, frame)
+                         or self.native_session.late_card_draw(prior, frame))))):
             return None
         # Appending a card covers the right edge of the retained cards. Keep
         # their known grades only when the ordered identities still agree.
@@ -839,24 +779,150 @@ class CultivationMaaExam(IdolRoadMaaBattle):
             seen = frame.hand[slot]
             if seen == old:
                 continue
-            if (slot in frame.explicit_upgrade_slots or slot in prior.estimated_upgrade_slots
+            if (slot in prior.estimated_upgrade_slots
                     or (self.kernel.cards[old].base_card_id or old) != (self.kernel.cards[seen].base_card_id or seen)):
                 return None
+            if slot in frame.explicit_upgrade_slots:
+                # A visible first '+' does not rule out a second one behind
+                # the incoming card. Check the actual centered name as well.
+                if image is None or slot + 1 >= len(fresh.boxes):
+                    return None
+                box = fresh.boxes[slot]
+                if (fresh.boxes[slot + 1][0] >= box[0] + box[2] - 4
+                        or self.hiro_visible_grade(image, box, slot, old) is None):
+                    return None
         hand = prior.hand + frame.hand[len(prior.hand):]
         estimated = frozenset(i for i in frame.estimated_upgrade_slots if i >= len(prior.hand))
         return replace(fresh, observation=replace(frame, hand=hand, estimated_upgrade_slots=estimated))
 
     def reobserve_visible(self, image, request, fresh):
         if self.live_screen is not None:
-            fresh = self._late_hif_deal(self.live_screen.observation, fresh) or fresh
+            deal = self._observed_hif_deal(image, request, self.live_screen.observation, fresh)
+            if deal is not None:
+                return deal
         return super().reobserve_visible(image, request, fresh)
+
+    def _observed_hif_deal(self, image, request, prior, fresh):
+        """Resolve the preceding effect before a generic reorder can consume the new hand."""
+        session, frame = self.native_session, fresh.observation
+        if (self.entry.produce not in HIF_MODES or not session or frame.turns != prior.turns
+                or (frame.hand, frame.stamina) == (prior.hand, prior.stamina)):
+            return None
+        appended = self._late_hif_deal(prior, fresh, image=image)
+        if appended is not None:
+            # An append leaves the original slots in place, unlike a redeal.
+            observed = super().reobserve_visible(image, request, appended)
+            if observed is not None:
+                return observed
+        if (paid := self._late_drink_draw(request, fresh, prior)) is not None:
+            return paid
+        # A bottle or card can replace the whole row, including all three
+        # old slots. Use the same receipt and piles after a process restart.
+        if frame.hand != prior.hand and session.provisional_exchange():
+            from .live_core.hif_memory import last_consumed_drink
+
+            drink = last_consumed_drink(self.position_path.with_name('steps.jsonl'), self.label, prior,
+                                        self.native_rules.drink_forms)
+            current = session.observed_exchange(request, frame, drink=drink)
+            if drink or current is not None:
+                return (current, fresh) if current is not None else None
+        return self._late_extended_deal(image, request, fresh)
+
+    def _late_drink_draw(self, request, fresh, prior):
+        """Complete a paid draw's HUD and support grades, retaining the original hand identities."""
+        from .live_core.hif_memory import last_consumed_drink
+
+        session, frame = self.native_session, fresh.observation
+        path = getattr(self, 'position_path', None)
+        if (self.entry.produce not in HIF_MODES or not path or not session or not prior
+                or frame.stamina >= prior.stamina or frame.score < prior.score
+                or (frame.turns, frame.attribute, frame.genki, frame.drinks, len(frame.hand)) !=
+                (prior.turns, prior.attribute, prior.genki, prior.drinks, len(prior.hand))):
+            return None
+        receipt = last_consumed_drink(path.with_name('steps.jsonl'), self.label, prior,
+                                      self.native_rules.drink_forms, appended=True)
+        if not receipt or receipt[1] != prior.stamina or receipt[1] - frame.stamina != session.draw_drink_cost(receipt[0]):
+            return None
+        forms = {cid: form for form, ids in self.native_rules.cards.items() for cid in ids}
+        hand, grades = list(frame.hand), {}
+        for slot, (old, seen) in enumerate(zip(prior.hand, frame.hand, strict=True)):
+            if old == seen:
+                continue
+            if old not in forms or seen not in forms or forms[old][0] != forms[seen][0]:
+                return None
+            if slot in frame.explicit_upgrade_slots and forms[seen][1] > forms[old][1]:
+                grades[slot] = forms[seen][1]
+            elif slot not in fresh.visible_titles and slot not in frame.explicit_upgrade_slots:
+                hand[slot] = old
+            else:
+                return None
+        updated = replace(frame, hand=tuple(hand))
+        current = session.observed_grades(request, updated, grades, visible_titles=fresh.visible_titles)
+        if current is None:
+            return None
+        self.log(dict(event='hif_drink_draw_settled', frame_id=frame.frame_id, drink=receipt[0],
+                      stamina=frame.stamina, hand=hand, grades=grades))
+        return current, replace(fresh, observation=updated)
+
+    def _late_extended_deal(self, image, request, fresh):
+        """Resolve a completed HIF turn animation without another action."""
+        session, frame = self.native_session, fresh.observation
+        if (self.entry.produce not in HIF_MODES or session is None
+                or frame.turns != request.state.turns_remaining or len(frame.hand) < 3
+                or not (getattr(session.native, 'extra_turn', 0) or getattr(session, 'followup_play', None))
+                or not session.provisional_exchange(request)):
+            return None
+        # The neighbouring card can hide the entire suffix. Like Hiro, use
+        # deck then older discards for such slots, never a guessed downgrade.
+        covered = {i for i, (box, right) in enumerate(zip(fresh.boxes, fresh.boxes[1:]))
+                   if right[0] < box[0] + box[2] - 4 and i not in frame.explicit_upgrade_slots}
+        if image is not None and covered:
+            # Even with the right edge hidden, Hiro can measure a grade
+            # from the left edge of the centered name. Preserve that evidence.
+            hand, measured = list(frame.hand), {}
+            for slot in covered:
+                box = fresh.boxes[slot]
+                known = self.kernel.cards[hand[slot]]
+                form = self.hiro_card_id(image, box, slot)
+                if form is None or (grade := self.hiro_visible_grade(image, box, slot, form)) is None:
+                    continue
+                if (self.kernel.cards[form].base_card_id or form) == (known.base_card_id or hand[slot]):
+                    hand[slot] = form
+                    measured[slot] = grade
+            if measured:
+                covered.difference_update(measured)
+                frame = replace(frame, hand=tuple(hand), estimated_upgrade_slots=frame.estimated_upgrade_slots.difference(measured),
+                                explicit_upgrade_slots=frame.explicit_upgrade_slots |
+                                {i for i, grade in measured.items() if grade})
+                fresh = replace(fresh, observation=frame)
+        rebound = session.observed_exchange(request, frame, late_turn=True, covered=covered)
+        if rebound is None:
+            corrected = self.read_overlapping_forms(image, fresh, session.drawable_card_forms())
+            if corrected.observation.hand != frame.hand:
+                fresh, frame = corrected, corrected.observation
+                rebound = session.observed_exchange(request, frame, late_turn=True, covered=covered)
+        if rebound is None:
+            return None
+        bound = tuple(c.card_id for c in rebound.state.deck.hand)
+        if bound != frame.hand:
+            inferred = frozenset(i for i in covered if bound[i] != frame.hand[i])
+            frame = replace(frame, hand=bound, estimated_upgrade_slots=frame.estimated_upgrade_slots | inferred)
+            fresh = replace(fresh, observation=frame)
+        if image is not None:
+            self._hand_frame(image).reconcile(fresh.boxes, bound, frame.estimated_upgrade_slots)
+        self.log(dict(event='hif_late_turn_deal', frame_id=frame.frame_id, remaining=frame.turns,
+                      old_hand=tuple(c.card_id for c in request.state.deck.hand), hand=frame.hand, score=frame.score))
+        return rebound, fresh
 
     def restore_committed_exam(self, label):
         from .exam_hud import battle_choice_buttons
         from .exam_loop import ExamSettlement
-        from .hiro_maa_exam import _settled_exam_frame
+        from .live_core.hand import retained_idle_hand
+        from .live_core.ports import deal_progress, turn_end_in_flight
         from .live_core.rules import require_position_rules
         from .live_core.timing import possible_turn_end
+        from .live_core.maa_exam import _settled_exam_frame
+        from .live_core.policies import confirmed_dispatch
         from .live_core.receipts import verify_pending_dispatch
         from .idol_road_navigation import TowerLoadoutCache
         from .high_score.decision_box import open_native_decision_box
@@ -876,6 +942,8 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         self.item_uses = binding['items']
         self.configure_resources(None, PlanType(binding['plan']), binding['turns'], tuple(binding['multipliers']),
                                  binding['stage'])
+        self.multiplier_sources = tuple(binding.get('multiplier_sources') or ('checkpoint',) * 3)
+        self._base_multipliers = binding.get('base_multipliers')
         self.deck_ids = tuple(binding['deck'])
         state = saved['public']['state']
         if (total := state['turn'] + state['turns_remaining'] - 1) != binding['turns']:
@@ -935,30 +1003,44 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         fresh_key = current
         if fresh_key is None and not panel:
             raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
-        grades, deal = {}, None
+        grades, check_exchange = {}, False
         if pending:
             verify_pending_dispatch(pending, choice_panel=panel == 'choice')
-        elif saved['frame'][:7] != fresh_key[:7]:
+        elif saved['frame'][:7] != fresh_key[:7] and not retained_idle_hand(prior, fresh.observation):
             # A turn can finish after the play was already saved. Let the
             # normal idle observer reconcile that deal without another tap.
-            if not (exam['produce'] in ('produce-007', 'produce-008') and fresh.observation.turns == prior.turns - 1):
+            if not (exam['produce'] in HIF_MODES and fresh.observation.turns == prior.turns - 1):
                 grades = self.verified_hand_grades(image, fresh, prior)
-                deal = self._late_hif_deal(prior, fresh)
-                if not grades and not deal:
-                    raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
+                if not grades:
+                    if exam['produce'] not in HIF_MODES or fresh.observation.turns != prior.turns:
+                        raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
+                    check_exchange = True
         # A changed status icon also needs a transition from the saved frame.
         # Giving the restored box the new frame ID would reuse it on reobserve.
-        reobserve = not pending and (saved['frame'][:7] != fresh_key[:7] or saved['frame'][9:] != fresh_key[9:])
+        reobserve = not pending and self.needs_reobservation(saved, fresh_key)
         before = prior if pending or reobserve else fresh.observation
+        if (exam['produce'] in HIF_MODES and not panel
+                and (not pending or not pending['confirmed'] and pending['action']['kind'] == ActionKind.PLAY_CARD.value)):
+            from .live_core.hif_memory import restore_late_memory
+
+            saved = restore_late_memory(self, saved, prior, fresh)
         self._restored_exam_box, self.native_session = open_native_decision_box(
             self.algorithm, self.native_rules, None, self.loadout, self.observed_types, item_uses={}, statuses=(),
-            exam=exam, resumed=(saved, before))
-        self._note_observed_turn(state['turn'], before)
+            exam=exam, resumed=(saved, before), label=label, multiplier_sources=self.multiplier_sources)
         if pending:
             if pending['confirmed'] and pending['action']['kind'] == ActionKind.PLAY_CARD.value:
                 self._lesson_opening_bases = self._legacy_lesson_opening_bases(saved)
             self.pending_record = saved
             self.bind_dispatched_exam_action(before, saved)
+            if not panel and confirmed_dispatch(pending):
+                box = self._restored_exam_box
+                progress = deal_progress(self, box, fresh)
+                if progress.partial or progress.item_pending or turn_end_in_flight(self, box, fresh):
+                    # Keep the physical job. Let the normal observer finish
+                    # the deal rather than committing a partial hand here.
+                    panel = 'turn-ending'
+            if not panel:
+                panel = self.observe_dispatched_exam_action(image, fresh, before, pending)
             if panel:
                 box = self._restored_exam_box
                 if (panel == 'choice' and not pending.get('awaiting_choice_close')
@@ -970,64 +1052,28 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 self.log(dict(event='cultivation_exam_pending_panel_restored', exam=label, panel=panel,
                               prior_job=pending['job']))
                 return True
-            self.observe_dispatched_exam_action(image, fresh, before, pending)
         else:
             # The live masks choose today's legal moves. OCR of a faint buff
             # can also change; reconcile its current value through the normal
             # idle observation instead of requiring an identical status row.
             if reobserve:
                 box = self._restored_exam_box
-                if grades:
-                    current = self.native_session.observed_grades(
-                        box.request, fresh.observation, grades, visible_titles=fresh.visible_titles)
-                else:
-                    observed = self.reobserve_visible(image, box.request, deal or fresh)
-                    current, fresh = observed if observed is not None else (None, fresh)
-                if current is None:
+                exchange = self._observed_hif_deal if check_exchange else None
+                if not self.restore_idle_screen(box, saved, prior, image, fresh, grades=grades, exchange=exchange):
+                    if check_exchange:
+                        raise ValueError('当前考试画面与上次已结算的手牌或状态不符。')
                     raise ValueError('上次考试的状态效果与当前画面无法对账。')
-                box.reobserve_idle(current)
-                if current.state.turn != state['turn']:
+                if box.request.state.turn != state['turn']:
                     self._recovered_hand = None
-                self.accept_live_screen(fresh, current)
             else:
                 self.live_screen = fresh
         self._saved_exam_frame = None
+        sync_audition_rates(self, self.live_screen, box=self._restored_exam_box)
         self.save_committed_exam(self._restored_exam_box.request, self.live_screen.observation)
         self.log(dict(event='cultivation_exam_position_restored', exam=label, algorithm=self.algorithm,
                       source_run=saved['run'], source_frame=saved['frame_id'], prior_job=(pending or {}).get('job'),
                       frame_id=self.live_screen.observation.frame_id, remaining=self.live_screen.observation.turns))
         return True
-
-    def bind_dispatched_exam_action(self, before, saved):
-        from .live_core.policies import confirmed_dispatch
-        from .high_score.hif_mcts_cache import action_from_json
-
-        pending = saved['pending']
-        box = self._restored_exam_box
-        request, action = box.request, action_from_json(pending['action'])
-        self.live_screen = TowerScreen(before, tuple(map(tuple, saved['boxes'])), None, {})
-        box.bind_restored_action(request, action, self.native_session.legal_actions(request, before),
-                                 confirmed=confirmed_dispatch(pending))
-        if action.kind is ActionKind.USE_DRINK and any(t['phase'] == 'drink-use' and t['job'] for t in pending['taps']):
-            self.native_session.confirmed_drink = request.snapshot_id, action
-        if pending.get('move_cards'):
-            self.native_session.bind_observed_move_cards(request, action, pending['move_cards'],
-                                                         confirmed_card=bool(pending.get('confirmed')))
-        for raw in pending.get('choices', ()):
-            menu = self.native_session.pending_choice(request, action)
-            if menu is None:
-                raise ValueError('存档的选牌回执与当前待结算效果不符。')
-            receipt = ChoiceReceipt(**{**raw, 'slots': tuple(map(tuple, raw['slots']))})
-            self.native_session.record_choice(menu, receipt)
-        progress = pending.get('choice_progress')
-        if progress and (confirm := progress['steps'].get('confirm')) and confirm['job']:
-            menu = self.native_session.pending_choice(request, action)
-            if menu is None or progress['effect'] != menu.effect:
-                raise ValueError('存档的选牌回执与当前待结算效果不符。')
-            self.pending_record = saved
-            slots = tuple((slot, guid) for slot, _, guid in progress['targets'])
-            self.record_native_choice(menu, ChoiceReceipt(menu.effect, slots, confirm['frame'], confirm['job'],
-                                                          confirm['owner']))
 
     def observe_native_successor(self, image, before, action, fresh, previous_frame, *, confirmed,
                                  confirmed_draw_cost_growth=None, confirmed_draw_status_slots=(), draw_inventory=None):
@@ -1075,30 +1121,55 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         with draw_badges(self, image, before, fresh):
             if self.entry.produce in ('produce-004', 'produce-005') and not nia_frame_matches(self, image, before, fresh):
                 return None
-            return super().observe_native_successor(image, before, action, fresh, previous_frame, confirmed=confirmed,
+            observed = super().observe_native_successor(image, before, action, fresh, previous_frame, confirmed=confirmed,
                 confirmed_genki=confirmed_genki, confirmed_draw_copies=confirmed_draw_copies,
                 confirmed_support_draw=confirmed_support_draw, confirmed_full_power=confirmed_full_power,
                 confirmed_opening_bases=getattr(self, '_lesson_opening_bases', None),
                 confirmed_beginning_items=confirmed_beginning_items, confirmed_draw_cost_growth=confirmed_draw_cost_growth,
                 confirmed_draw_status_slots=confirmed_draw_status_slots if confirmed_genki is not None else ())
+            if (observed is None and self.entry.produce in HIF_MODES and action.kind is ActionKind.END_TURN
+                    and not confirmed and previous_frame is not None and previous_frame.frame_id == before.snapshot_id
+                    and frame.turns == previous_frame.turns and frame.hand != previous_frame.hand):
+                from .exam_loop import ExamReobserved
+
+                extended = self._late_extended_deal(image, before, fresh)
+                if extended is not None:
+                    rebound, fresh = extended
+                    self.accept_live_screen(fresh, rebound)
+                    return ExamReobserved(rebound)
+            return observed
 
     def observe_dispatched_exam_action(self, image, fresh, before, pending):
         from .exam_loop import ExamReobserved
+        from .live_core.hand import same_skip_turn, changed_under_hand
+        from .live_core.policies import confirmed_dispatch
 
         box = self._restored_exam_box
         request, action = box.request, box.pending_action
+        confirmed = confirmed_dispatch(pending) if action.kind is ActionKind.PLAY_CARD else bool(pending['confirmed'])
         lesson_confirmation = (getattr(self, 'lesson', None) is not None and self.entry.produce in _HAJIME_MODES
                                and action.kind is ActionKind.PLAY_CARD and pending['confirmed'])
 
         def reconcile(image, fresh):
             if fresh is None or self.same_live(fresh, self.live_screen):
                 return None
-            if action.kind is ActionKind.PLAY_CARD and not pending['confirmed']:
+            if action.kind is ActionKind.PLAY_CARD and not confirmed:
                 return self.reobserve_pending(image, request, action, first_tap=True)
-            return self.observe_native_successor(image, request, action, fresh, before,
-                                                 confirmed=bool(pending['confirmed']))
+            return self.observe_native_successor(image, request, action, fresh, before, confirmed=confirmed)
 
         observed = reconcile(image, fresh)
+        if (observed is None and fresh is not None and action.kind is ActionKind.END_TURN
+                and not confirmed and {tap['phase'] for tap in pending.get('taps', ())} == {'primary'}
+                and same_skip_turn(before, fresh.observation)):
+            # Preserve the original job. The common loop still checks for a
+            # confirmation dialog, turn change or visible SKIP before deciding.
+            return 'skip-observation'
+        if (observed is None and fresh is not None and action.kind is ActionKind.PLAY_CARD
+                and not confirmed and {t['phase'] for t in pending.get('taps', ())} == {'card-open'}
+                and changed_under_hand(before, fresh.observation)):
+            # One changed HUD does not settle a first tap. Let the ordinary
+            # loop see SELECT, an actual play or Hiro's unchanged hand again.
+            return 'first-card-tap'
         if observed is None and lesson_confirmation:
             # The stage is still animating while the restored position is read.
             # Let fresh frames settle the old confirmation without resending it.
@@ -1789,19 +1860,10 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 for index, attr in enumerate(schedule_types, turn):
                     if attr is not None:
                         self.timeline[index] = TowerTurnHint(index, exam_schedule.ATTRIBUTES[attr])
-                exam_schedule.bind_public(self, turn + checked.observation.turns - 1)
+                exam_schedule.accept_review(self, checked, panel, turn + checked.observation.turns - 1)
         return step
 
-    def _note_observed_turn(self, turn, frame):
-        # Older positions can have a shorter prefix, or an unread current slot.
-        # A matched frame establishes only its own absolute turn.
-        if len(self.observed_types) < turn:
-            self.observed_types.extend([None] * (turn - len(self.observed_types)))
-        if self.observed_types[turn - 1] in (None, 0):
-            self.observed_types[turn - 1] = ATTRIBUTES.index(frame.attribute) + 1
-
     def accept_live_screen(self, fresh, request):
-        self._note_observed_turn(request.state.turn, fresh.observation)
         super().accept_live_screen(fresh, request)
         # Ordinary rule transitions can add turns without a second panel.
         # Extend the public table with unknowns, not the engine's last colour.
@@ -1972,6 +2034,10 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                 bonus, image = self.verify_hajime_opening_schedule(image, turns, attribute, bonus)
             observed = (getattr(self, 'opening_panel', None) or {}).get('permil') or {}
             bonus = tuple(observed.get(attr) or value for attr, value in zip(('Vo', 'Da', 'Vi'), bonus, strict=True))
+            if self.entry.produce in _MODES:
+                self.multiplier_sources = tuple(
+                    'schedule' if observed.get(key) == value else source
+                    for key, value, source in zip(('Vo', 'Da', 'Vi'), bonus, self.multiplier_sources, strict=True))
             gimmick = row.get('produceExamGimmickEffectGroupId') or None
         exam.update(produce=self.entry.produce, idol=self.entry.idol, plan=PLAN_CODES[plan.value])
         self.configure_resources(image, plan, turns, bonus, gimmick)
@@ -2117,8 +2183,24 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return read_lesson_goal(image, self.ocr)
 
     def bind_audition_opening(self, image, turns, tables, upstream, audition_row):
-        return bind_audition(self.entry, turns, tables, upstream.master(), audition_row,
-                             upstream.score_bonus_permils, observed_bonus=self.opening_bonus)
+        from .live_core.finals import ATTRS, observed_multipliers
+
+        state = getattr(getattr(self, 'session', None), 'state', None)
+        briefing = getattr(state, 'exam_session', None)
+        seen, sources = {}, {}
+        label = getattr(self, 'label', None)
+        if label and self.entry.produce in ('produce-004', 'produce-005') and getattr(briefing, 'label', None) == label:
+            seen, sources = observed_multipliers(label, state, getattr(self, 'opening_panel', None))
+        supplied = self.opening_bonus
+        if supplied is None and len(seen) == len(ATTRS):
+            supplied = tuple(seen[k] for k in ATTRS)
+        exam, bonus, row = bind_audition(self.entry, turns, tables, upstream.master(), audition_row,
+                                        upstream.score_bonus_permils, observed_bonus=supplied)
+        self._base_multipliers = tuple(bonus) if supplied is None else None
+        origin = 'base' if supplied is None else 'bound'
+        self.multiplier_sources = tuple(sources.get(k, origin) for k in ATTRS)
+        bonus = tuple(seen.get(k, x) for k, x in zip(ATTRS, bonus, strict=True))
+        return exam, bonus, row
 
     @staticmethod
     def _csv(path):
@@ -2221,9 +2303,12 @@ class CultivationMaaExam(IdolRoadMaaBattle):
         return result
 
     def observed_item_uses(self):
+        from .live_core.hud import counted_items
+
         image = getattr(self, 'image', None)
         keys = self._counter_keys
-        if not any(self.item_uses.get(key) is not None for key in keys.values()):
+        limited = counted_items(self)
+        if not limited.intersection(keys.values()):
             return note_items(self, {})
         # Both grades sharing one picture must compete even when only one
         # of their counters has a known limit.
@@ -2233,8 +2318,7 @@ class CultivationMaaExam(IdolRoadMaaBattle):
                                          layouts=layouts, cultivation=True)
         except (OSError, ValueError, cv2.error):
             return note_items(self, {})
-        return note_items(self, {keys[key]: count for key, count in reads.items()
-                                if self.item_uses.get(keys[key]) is not None})
+        return note_items(self, {keys[key]: count for key, count in reads.items() if keys[key] in limited})
 
     def _audition_attribute(self, image):
         return self.read_audition_attribute(image, (95, 38, 172, 62))
@@ -2601,10 +2685,10 @@ class CultivationMaaExam(IdolRoadMaaBattle):
     def opening_skip_visible(self, image):
         return bool(self.target('ProduceRecognitionSkipRound', image, HIF_SKIP_RECOGNITION))
 
-    def run_cultivation(self, *, hiro_session=None):
+    def run_cultivation(self, *, exam_session=None):
         from .live_core.cultivation import run_native
 
-        return run_native(self, hiro_session)
+        return run_native(self, exam_session)
 
     def bind_opening_cards(self, session, exam):
         mode = self.entry.produce

@@ -3,7 +3,7 @@
 import sqlite3
 from types import SimpleNamespace as Obj
 from collections import Counter
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import pytest
 
@@ -220,15 +220,49 @@ def test_exclude_keeps_its_own_receipt_before_any_replacement(page, ok):
     page.deciders.decide.return_value = Decision(action)
     page.words.side_effect = [[_word("再抽選")], [_word("決定")]]
     page.on_select_card()
-    page.exclude.assert_called_once_with(1, candidates=[(110, 650), (290, 650), (470, 650)])
+    page.exclude.assert_called_once_with(1, candidates=[(110, 650), (290, 650), (470, 650)], shoot=ANY)
     assert page.records[0][1]["execution"] == page.exclude.return_value
     assert page.last.action.kind is (ActionKind.EXCLUDE_CARD if ok else ActionKind.REROLL)
     assert page.exclude_failures == int(not ok)
     ops.fast_acquire.assert_not_called()
 
 
+@pytest.mark.parametrize("reroll", [True, False])
+def test_exclusion_fallback_reuses_the_last_read_without_reusing_its_receipt(page, reroll):
+    from agent.production.loop.session import Session
+
+    seq = iter((70, 71))
+    recorded = []
+    page.s = Session(Obj(next_seq=seq.__next__, write=recorded.append, save_frame=lambda *_: None),
+                     shoot=lambda: pytest.fail("不补拍除去回执"))
+    fields = _offer("a", "b", "c") | dict(rerolls_left=int(reroll), excludes_left=1)
+    page._read_offer = lambda: ("first", fields, page.options, None, ("a", "b", "c"))
+    action = Action.exclude_card(1)
+    page.deciders.decide.return_value = Decision(action, candidates=[Candidate(Action.activate_effect(2))])
+
+    def failed(*_, shoot=None, **kwargs):
+        take = shoot or page.device.screenshot
+        assert [take(), take()] == ["before", "after"]
+        return ExecutionResult(action, ok=False, page_before="SELECT_CARD", taps=[[290, 650], [133, 1096]])
+
+    page.exclude.side_effect = failed
+    page.device.screenshot.side_effect = ["before", "after", "refresh", "dialog"]
+    page.words.side_effect = [[_word("再抽選")], [_word("決定")]]
+    page.on_select_card()
+    assert [r.seq for r in recorded] == [70, 71]
+    first, second = recorded
+    assert first.execution.action == action and not first.execution.ok
+    assert second.execution.action == (Action(ActionKind.REROLL) if reroll else Action.activate_effect(2))
+    assert second.observation.fields == {} and second.state.seq == second.observation.seq
+    assert second.state.page_fields["candidates"] == first.state.page_fields["candidates"]
+    assert page.s.img == "after"
+    assert page.device.screenshot.call_count == (4 if reroll else 2)
+    assert not first.events
+    assert [e.kind for e in second.events] == (["CARD_REROLL"] if reroll else ["CARD_ACQUIRE"])
+
+
 def test_previously_failed_exclusions_use_policy_pick_if_no_refresh(page):
-    type(page).exclude_failures = 2
+    page.exclude_failures = 2
     page.s.state.page_fields["rerolls_left"] = 0
     page.deciders.decide.return_value = Decision(Action.exclude_card(0), candidates=[Candidate(Action.activate_effect(2))])
     page.on_select_card()

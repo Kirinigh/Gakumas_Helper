@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from .kernel import EffectKind, EffectSpec, ConditionKind, EffectCondition
-from .contracts import SchedulePhase, EffectSourceKind
+from .kernel import EffectKind, EffectSpec, CardSelector, ConditionKind, EffectCondition
+from .contracts import CardZone, SchedulePhase, EffectSourceKind
 from ..hif_gkms_runtime import uinet21_master
 from .gkms_master_forms import card_form
 
@@ -79,13 +79,17 @@ def _match_item_enchant(stamina_permil, children):
     return matches[0] if len(matches) == 1 else None
 
 
-def _item_enchant(ref, spec):
-    if (not spec.scheduled_effects or spec.schedule_limit is None
-            or spec != EffectSpec(EffectKind.SCHEDULE, scheduled_effects=spec.scheduled_effects,
+def _after_card(ref, spec):
+    return (spec.scheduled_effects and spec.schedule_limit is not None
+            and spec == EffectSpec(EffectKind.SCHEDULE, scheduled_effects=spec.scheduled_effects,
                 delay_turns=0, schedule_phase=SchedulePhase.AFTER_CARD_USED, schedule_limit=spec.schedule_limit)
-            or ref.trigger_phase is not SchedulePhase.AFTER_CARD_USED or ref.turns_until_fire != 0
-            or ref.remaining_uses is None or not 0 < ref.remaining_uses <= spec.schedule_limit
-            or ref.remaining_turns is not None or ref.direct_on_trigger or ref.effect_counter):
+            and ref.trigger_phase is SchedulePhase.AFTER_CARD_USED and ref.turns_until_fire == 0
+            and ref.remaining_uses is not None and 0 < ref.remaining_uses <= spec.schedule_limit
+            and ref.remaining_turns is None and not ref.direct_on_trigger and not ref.effect_counter)
+
+
+def _item_enchant(ref, spec):
+    if not _after_card(ref, spec):
         return None
     condition = spec.scheduled_effects[0].condition
     if condition is None or condition.kind is not ConditionKind.ALL or len(condition.all_of) != 2:
@@ -103,6 +107,52 @@ def _item_enchant(ref, spec):
         return None
     enchant_id = _match_item_enchant(stamina_permil, children)
     return [enchant_id, ref.remaining_uses, -1] if enchant_id else None
+
+
+def _memory_rule(definition):
+    from agent.production.search.loadout import memory_for_title
+
+    if definition.name.endswith('使用後'):
+        return memory_for_title(definition.name.removesuffix('使用後'))
+    return None
+
+
+def requires_memory_master(kernel):
+    """Only opt older network profiles into the native tables for a missing enchant."""
+    return any(rule.active not in _tables()['ProduceExamStatusEnchant']
+               for definition in (getattr(kernel, 'memory_abilities', None) or {}).values()
+               if (rule := _memory_rule(definition)))
+
+
+def _memory_enchant(ref, spec, kernel):
+    from .gkms_shadow_mappings import CARD_FORMS
+
+    if ref.definition_effect_index or not _after_card(ref, spec):
+        return None
+    rule = _memory_rule(kernel.memory_abilities[ref.card_id])
+    condition = spec.scheduled_effects[0].condition
+    if (not rule or spec.schedule_limit > rule.uses or not condition
+            or condition != EffectCondition(ConditionKind.USED_CARD_BASE_ID, value=condition.value)):
+        return None
+    owner = CARD_FORMS.get(condition.value) or card_form(kernel.cards.get(condition.value), False, native=True)
+    # A memory may name an unowned card. The detail reader already bound
+    # its title to the full catalog, independently of the playable deck.
+    if owner and owner[0] != rule.card:
+        return None
+    if rule.removal:
+        target = next((cid for cid, (wire, grade, _) in CARD_FORMS.items()
+                       if wire == rule.removal and grade == 0), None)
+        if not target:
+            return None
+        expected = (EffectSpec(EffectKind.REMOVE_RANDOM, 1, condition=condition,
+            card_selector=CardSelector(zones=(CardZone.DRAW_PILE, CardZone.DISCARD), card_id=target)),)
+    else:
+        expected = (EffectSpec(EffectKind.EXTRA_ACTION, 1, condition=condition),)
+        if rule.draw:
+            expected += (EffectSpec(EffectKind.DRAW, rule.draw, condition=condition),)
+    if spec.scheduled_effects == expected:
+        return [rule.active, ref.remaining_uses, -1]
+    return None
 
 
 def _latent_opening_card(ref, spec, state, played, kernel):
@@ -153,6 +203,9 @@ def project_enchant(ref, state, history, kernel):
     try:
         if ref.source_kind is EffectSourceKind.ITEM:
             row = _item_enchant(ref, spec)
+            return row is not None, row
+        if ref.source_kind is EffectSourceKind.MEMORY:
+            row = _memory_enchant(ref, spec, kernel)
             return row is not None, row
         if ref.source_kind is EffectSourceKind.CARD and _latent_opening_card(ref, spec, state, history.played, kernel):
             return True, None

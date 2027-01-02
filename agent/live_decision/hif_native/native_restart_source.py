@@ -30,8 +30,8 @@ def _first_turn(state):
 
 
 def _bound_title(observed, expected):
-    from live_decision.history import normalize_history_text
-    from live_decision.upgrade import normalize_upgrade_title
+    from agent.live_decision.history import normalize_history_text
+    from agent.live_decision.upgrade import normalize_upgrade_title
 
     observed = normalize_upgrade_title(normalize_history_text(observed))
     expected = normalize_upgrade_title(normalize_history_text(expected))
@@ -42,8 +42,8 @@ def _bound_title(observed, expected):
 
 
 def _verified_card(row, bundle, baseline):
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
     action, event = decoded_dispatched_action(row, bundle)
     if (action.kind is not ActionKind.PLAY_CARD or type(action.source_slot) is not int
@@ -117,8 +117,8 @@ def collect_restart_source(runtime, pending_name, module):
     ``old_run``, ``old_pid`` and ``expected_history``. No current-process binding
     or input permission is produced. The final dispatch must still be pending.
     """
-    from live_decision.history import normalize_history_text, restore_verified_history
-    from live_decision.high_score.opening import assemble_hif_opening, verify_hif_committed_observation
+    from agent.live_decision.history import normalize_history_text, restore_verified_history
+    from agent.live_decision.high_score.opening import assemble_hif_opening, verify_hif_committed_observation
 
     seen = set()
     sources, titles, groups = [], [], []

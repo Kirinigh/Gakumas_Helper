@@ -6,10 +6,7 @@ from pathlib import Path
 from functools import lru_cache
 from dataclasses import dataclass
 
-if __package__.startswith('agent.'):
-    from agent.utils.runtime_paths import resolve_runtime_path
-else:
-    from utils.runtime_paths import resolve_runtime_path
+from agent.utils.runtime_paths import resolve_runtime_path
 
 
 @dataclass(frozen=True)

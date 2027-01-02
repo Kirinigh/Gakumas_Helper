@@ -61,7 +61,7 @@ def join_turn_tail_pages(pages, expected_turn):
 
 def scroll_open_history(context, *, expected_thumb, fresh, navigation_target, event, to_bottom=False):
     """Use the same fresh control/scrollbar proof for both existing scroll directions."""
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     controller = context.tasker.controller
     first, _ = fresh()

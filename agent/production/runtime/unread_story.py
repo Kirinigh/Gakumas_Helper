@@ -12,6 +12,7 @@ from pathlib import Path
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from agent.production import preferences
 from agent.production.devices import active
 from agent.production.loop.errors import ResumeBlocked
 from agent.production.loop.pause_flag import hold
@@ -44,7 +45,7 @@ class UnreadStoryTimeout(ResumeBlocked):
 
 
 def mode(env=None):
-    value = ((os.environ if env is None else env).get('HIRO_UNREAD_STORY') or 'skip').strip().lower()
+    value = (preferences.get('GKH_UNREAD_STORY', env=env) or 'skip').strip().lower()
     return 'stop' if value == 'stop' else 'skip'
 
 
@@ -54,17 +55,17 @@ def stopping(env=None):
 
 def timeout_s(env=None):
     try:
-        return max(15., float((os.environ if env is None else env).get('HIRO_UNREAD_TIMEOUT_S') or 60.))
+        return max(15., float(preferences.get('GKH_UNREAD_TIMEOUT_S', env=env) or 60.))
     except ValueError:
         return 60.
 
 
 def wait_file(env=None):
     settings = os.environ if env is None else env
-    if path := settings.get('HIRO_WAIT_FILE'):
+    if path := settings.get('GKH_WAIT_FILE'):
         return Path(path)
     base = settings.get('LOCALAPPDATA') or Path.home() / '.cache'
-    return Path(base) / 'hiro' / 'waiting-for-user.txt'
+    return Path(base) / 'Gakumas_Helper' / 'waiting-for-user.txt'
 
 
 def _runtime():
@@ -333,6 +334,6 @@ def handle(*, cancel, confirm, texts, snap=None, sleep=time.sleep, clock=time.mo
                 break
     # Maa 没有授予自行关闭进程的权限。只调用发起方显式提供的回调。
     if close is not None:
-        target = 'game' if (env.get('HIRO_CLOSE_GAME') or '').strip().lower() == 'game' else 'emulator'
+        target = 'game' if (env.get('GKH_CLOSE_GAME') or '').strip().lower() == 'game' else 'emulator'
         close(target, why='未读剧情等人超时')
     raise UnreadStoryTimeout(f'未读剧情 {limit:.0f} 秒没有推进，本次任务已停止')

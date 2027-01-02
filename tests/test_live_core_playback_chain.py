@@ -8,9 +8,9 @@ import pytest
 import test_live_core_choice_chain as common
 from test_idol_road_playback import Engine, position
 
-from agent.live_decision import idol_road_maa
 from agent.idol_road_search import playback
 from agent.idol_road_search.engine import Selection
+from agent.live_decision.live_core import maa_host
 from agent.live_decision.live_core.session import TargetChanged
 
 native_chain = common.chain
@@ -30,7 +30,7 @@ def replay(native_chain, monkeypatch):
     host.guard_tower_controls, host.native_session = True, None
     host.choice_visible = lambda frame, kind: frame is not None
     host.read_hiro_tower_settlement = lambda _: None
-    monkeypatch.setattr(playback, "battle_choice_buttons", idol_road_maa.battle_choice_buttons)
+    monkeypatch.setattr(playback, "battle_choice_buttons", maa_host.battle_choice_buttons)
     test.state = {}
     test.source = position(1, 0)
 

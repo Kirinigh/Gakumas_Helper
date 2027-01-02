@@ -3,13 +3,12 @@
 from types import SimpleNamespace as Obj
 from unittest.mock import Mock
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 
 def offline_runtime(frames):
-    loop = hiro_module('runtime.loop')
-    hit = hiro_module('vision.classify').PageHit
-    play = hiro_module('runtime.play')
+    from agent.production.vision import classify as service_vision_classify
+    from agent.production.runtime import loop, play
+
+    hit = service_vision_classify.PageHit
     now = [0.0]
     sequence = iter(frames)
     last = [None]

@@ -42,6 +42,8 @@ class _Interval:
         self.core = core
         self.session = core.s
         self.observation = None
+        self.cleanup_observation = None
+        self.lookup_target = False
         self.started = None
         self.observe_ms = self.decide_ms = 0.0
 
@@ -56,6 +58,7 @@ class _Interval:
         self.session.state.page_fields = fields
         before = time.monotonic()
         decision = self.core.deciders.decide(_INTERVAL, self.session.state)
+        self.lookup_target = decision.action.kind is ActionKind.INTERVAL_BUY and decision.action.args.get('service') == 'recover'
         self.decide_ms = 1000 * (time.monotonic() - before)
         log.info('轮间 %s ← %s：%s', decision.action, decision.source, decision.reason)
         return decision
@@ -63,7 +66,8 @@ class _Interval:
     def record(self, decision, result):
         elapsed = 0.0 if self.started is None else time.monotonic() - self.started
         timings = dict(total=1000 * elapsed, execute=1000 * (result.seconds or 0.0))
-        observation = None
+        observation, self.cleanup_observation = self.cleanup_observation, None
+        self.lookup_target = False
         if decision is not None:
             observation = self.observation
             timings.update(observe=self.observe_ms, decide=self.decide_ms)
@@ -78,7 +82,13 @@ class _Interval:
             produce = self.session.state.produce or {}
             return produce.get('stamina'), produce.get('max_stamina'), produce.get('produce_point')
 
-        return interval.screen_status(fallback=observed)
+        def remember(fields):
+            # 收尾的回体和离开各用自己的状态读数，复用 screen_status 的画面，不重新取图。
+            self.cleanup_observation = self.session.observe(scene=_INTERVAL, fields=fields, ready=True, save_frame=False)
+            self.started = time.monotonic()
+
+        # 普通轮间决策只查体力上限，仍以决策时的完整货架为输入。
+        return interval.screen_status(fallback=observed, on_read=None if self.lookup_target else remember)
 
     def target(self, max_hp):
         from . import hif
@@ -91,7 +101,6 @@ class ShopPages:
     CONSULT_P_REREADS = 2
     MAX_INTERVAL_STEPS = 12
     # 培育宿主每局初始化。强化失败由本局共享，删卡失败由事件和本次访问各自清理。
-    op_failed: dict[str, set[str]] = {}
     last_dialog_pick: tuple | None = None
 
     def on_consult(self, ctx):
@@ -149,7 +158,7 @@ class ShopPages:
             decision = self._consult_open_dialog(proposed, self._consult_done)
             action = decision.action if step < self.MAX_SHOP_STEPS else Action(ActionKind.SHOP_END)
             log.info('相談第 %d 步 %s ← %s：%s', step, action, decision.source, decision.reason)
-            type(self).last_dialog_pick = None
+            self.last_dialog_pick = None
             result = execute(action, self.s.state.page_fields.copy(), choose_card=self._choose_dialog_card, deck_size=self._deck_size())
             service = _service(action)
             if service and result.ok:
@@ -199,12 +208,11 @@ class ShopPages:
         message = f'相談 {action} 未成功：{error}'
         if service:
             last = self._consult_last()
-            cls = type(self)
-            pick = cls.last_dialog_pick
+            pick = self.last_dialog_pick
             if pick and pick[1] and '没打开选卡页' not in (error or ''):
                 kind, card_id = pick[:2]
-                cls.op_failed.setdefault(kind, set()).add(card_id)
-                cls.last_dialog_pick = None
+                self.op_failed.setdefault(kind, set()).add(card_id)
+                self.last_dialog_pick = None
                 if last is not None:
                     last['card_failed'] = True
                 message += f'，跳过 {card_id}，保留服务'
@@ -251,19 +259,19 @@ class ShopPages:
 
     def _choose_dialog_card(self, kind: str, cards: list) -> str | None:
         page = 'SKILL_CARD_ENHANCE' if kind == 'enhance' else 'SKILL_CARD_REMOVAL'
-        excluded = type(self).op_failed.setdefault(kind, set())
+        excluded = self.op_failed.setdefault(kind, set())
         eligible = [row for row in cards if row.get('card_id') not in excluded]
         state = self.s.state
         dialog = replace(state, page_fields=dict(state.page_fields, cards=eligible))
         choice = self.deciders.decide(page, dialog)
         card_id = choice.action.args.get('card_id')
         chosen = next((row for row in eligible if row.get('card_id') == card_id), {})
-        type(self).last_dialog_pick = (kind, card_id, chosen.get('upgrade'), chosen.get('name'))
+        self.last_dialog_pick = (kind, card_id, chosen.get('upgrade'), chosen.get('name'))
         log.info('相談 %s 选卡 %s ← %s：%s', kind, card_id, choice.source, choice.reason)
         return None if choice.action.args.get('cancel') else card_id
 
     def _consult_actual_card(self, d: Decision, service: str) -> Decision:
-        pick = type(self).last_dialog_pick
+        pick = self.last_dialog_pick
         if d.action.args.get('card_id') or not pick or not pick[1]:
             return d
         card_id = pick[1]
@@ -289,7 +297,12 @@ class ShopPages:
         from . import hif, interval
 
         self._forget_remove_failures()
-        self.rec.log('round_interval', image=hif.device.screenshot())
+        image = hif.device.screenshot()
+        self.rec.log('round_interval', image=image)
+        if interval.dismiss_upgrade_result(image):
+            # The next observation owns the new balance. Do not issue an
+            # upgrade or a purchase from the obscured, pre-debit shelf.
+            return
         visit = _Interval(self)
         execute = partial(interval.execute_interval, deck_size=self._deck_size())
         try:

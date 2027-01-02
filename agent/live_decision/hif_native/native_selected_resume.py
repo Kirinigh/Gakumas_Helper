@@ -63,8 +63,9 @@ def selected_reobservation_has_no_input(row):
 def restore_strong_selection_art(context, source, runtime, module):
     """Rebuild a visual reference after journal validation, never an input permit."""
     import cv2
-    from card_selection import CandidateBox, CardPrediction
-    from card_selection.model import frame_identifier
+
+    from agent.card_selection import CandidateBox, CardPrediction
+    from agent.card_selection.model import frame_identifier
 
     from ..hif_selected_neighbor_art import build_strong_hand_reference
 
@@ -119,12 +120,12 @@ def _restore_selected_support(row, bundle, baseline, journal):
     from types import SimpleNamespace
     from dataclasses import asdict
 
-    from live_decision.hif_skill_support import (
+    from agent.live_decision.hif_skill_support import (
         verify_selected_skill_support_observations,
         revalidate_original_support_body_observations,
     )
-    from live_decision.high_score.contracts import ActionKind, GameAction
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.contracts import ActionKind, GameAction
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
     from .native_selected_support import bind_recorded_selected_support
     replay_reasons = {
@@ -179,7 +180,7 @@ def _restore_selected_support(row, bundle, baseline, journal):
             try:
                 observations = revalidate_original_support_body_observations(observations)
             except ValueError:
-                from live_decision.hif_gray_selection import recovered_selected_support_visible_id
+                from agent.live_decision.hif_gray_selection import recovered_selected_support_visible_id
 
                 # Keep 1695's refused effect rows as refused. The existing
                 # selected recovery must freshly read a complete receipt first.
@@ -210,9 +211,9 @@ def _restore_selected_single_plus(row, bundle, baseline, journal, *, reobserved=
     """Carry verified zero-submit title evidence only in the returned journal."""
     from types import SimpleNamespace
 
-    from live_decision.hif_single_plus import SOURCE, verify_selected_single_plus_estimate
-    from live_decision.high_score.contracts import ActionKind, GameAction
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.hif_single_plus import SOURCE, verify_selected_single_plus_estimate
+    from agent.live_decision.high_score.contracts import ActionKind, GameAction
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
     def rejected_base_title(receipt):
         return (isinstance(receipt, dict) and receipt.get('source') == SOURCE
@@ -300,7 +301,7 @@ def _restore_selected_single_plus(row, bundle, baseline, journal, *, reobserved=
                 raise ValueError('native replayed support did not replace its original title estimate')
             return journal
         if receipt is None and bundle.state.deck.hand[action.source_slot].card_id in ('35','709'):
-            from live_decision.hif_gray_selection import recovered_selected_support_visible_id
+            from agent.live_decision.hif_gray_selection import recovered_selected_support_visible_id
 
             # 1695 raised after recording the title and refused body steps, so
             # neither local receipt reached the report's top-level fields.
@@ -396,7 +397,7 @@ def _verify_completed_selection_prefix(row, report):
 
 def _held_support_complementary_title(report, bundle, slot, fresh_title, *, permanent_id, visible_id):
     """Replay the current full blue title beside its verified held base card."""
-    from live_decision.opening_support import _verify_frame
+    from agent.live_decision.opening_support import _verify_frame
 
     ref = bundle.state.deck.hand[slot]
     events = report.get('identity_probe_events', ())
@@ -474,7 +475,7 @@ def _selection_identity_titles(report, *, verified_short_hand=None):
 
 def _completed_selection_report(row, bundle, *, verified_resume_prefix=False):
     """Describe an actual completed selection; never invent a pre-input journal."""
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
     reports = [event for event in row.get('live_events', ())
                if event.get('event') in ('live_selection_stop', 'live_decision_observe')
@@ -814,7 +815,7 @@ def load_selected_source(runtime, name, module, trail=()):
                 or original_action.get('card_instance_id') != ref.instance_id):
             raise ValueError('native ordinary preview lacks its original safe A decision')
     else:
-        from live_decision.hif_gray_selection import verify_recorded_gray_selection_reservation
+        from agent.live_decision.hif_gray_selection import verify_recorded_gray_selection_reservation
         verify_recorded_gray_selection_reservation(bundle, journal,
             slot=slot, box=box, generation=generation)
     dispatches = row.get('native_input_dispatches', ())
@@ -826,7 +827,7 @@ def load_selected_source(runtime, name, module, trail=()):
     x, y, width, height = box
     audited_targets = {(x + width // 2, y + height // 2)}
     if len(bundle.state.deck.hand) >= 4:
-        from live_decision.hif_visual import hif_selection_click_box
+        from agent.live_decision.hif_visual import hif_selection_click_box
 
         # First-selection clicks may use the independently visible strip,
         # while the journal keeps the complete card box for identity checks.
@@ -862,7 +863,7 @@ def load_selected_source(runtime, name, module, trail=()):
     # complete high-margin title proof; never rewrite the saved source record.
     from types import SimpleNamespace
 
-    from live_decision.hif_bound_title import bind_complete_base_title
+    from agent.live_decision.hif_bound_title import bind_complete_base_title
 
     bound_context = SimpleNamespace(gkh_hif_opening_state=bundle,
         gkh_hif_live_context=run,gkh_hif_committed_event=baseline)

@@ -1,7 +1,8 @@
 """Growth recovery must stay within one detail transaction."""
 
 import pytest
-from arena_winrate._detail_effect_layout import GrowthObservation
+
+from agent.arena_winrate._detail_effect_layout import GrowthObservation
 
 
 @pytest.mark.parametrize("change", ["none", "reused", "late", "contact", "title", "source"])

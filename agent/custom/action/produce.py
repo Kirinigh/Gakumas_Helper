@@ -5,14 +5,14 @@ import random
 from typing import Any, Dict, List, Optional
 from collections import Counter
 
-from utils import logger, log_diagnostic
 from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
 
-from agent.utils import task_control
+from agent.utils import logger, task_control, log_diagnostic
 from agent.route.battle_policy import FAST_PROFILE, STRONG_PROFILE, UINET21_PROFILE, cultivation_algorithm
 from agent.live_decision.ocr_nodes import read_ocr_node
+from agent.live_decision.live_core.device import open_exam_host
 from agent.live_decision.hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX
 
 _cultivation_entries = {}
@@ -41,6 +41,9 @@ def _report_cultivation(row, *, show_result=True):
     stage = _cultivation_stage(row.get('label') or row.get('exam') or '')
     if event == 'exam_enter':
         logger.info(f'{stage}开始。')
+    elif event == 'cultivation_batch':
+        total = row['limit'] if row['limit'] is not None else '∞'
+        logger.info(f"正在培育第 {row['index']}/{total} 局。")
     elif event == 'memory_settlement':
         logger.info(row['message'])
     elif event == 'hiro_cultivation_settled':
@@ -136,6 +139,10 @@ def _capture_stop_reason(detail):
 
 
 def _cultivation_stop_reason(detail):
+    if 'プロデュース終了' in detail and '再挑戦' in detail:
+        return '游戏提示仍可再挑战。请在游戏中选择重试或结束培育。'
+    if detail in ('培育次数必须是正整数或 ∞。', '连续培育的任务或进程已改变。', '上一步操作的回执尚未确认，已保留本局进度。'):
+        return detail
     if detail.startswith('回忆结算：'):
         return detail
     if detail.startswith(MAA_CAPTURE_ERROR_PREFIX):
@@ -193,7 +200,7 @@ class ProduceBindCultivationExam(CustomAction):
     def run(self, context, argv):
         task, settings = _cultivation_option(context, argv)
         try:
-            algorithm = cultivation_algorithm(settings.get('algorithm'))
+            algorithm = cultivation_algorithm(settings.get('algorithm'), produce=settings.get('produce'))
             if task is not None and argv.node_name == 'ProduceLauncher':
                 from agent.route.memory_settings import prepare_classic
 
@@ -202,8 +209,7 @@ class ProduceBindCultivationExam(CustomAction):
             _report_cultivation_stop(context, '培育考试开局读取', error)
             return False
         if task is not None and algorithm != 'recommended':
-            from live_decision.inventory import _inventory_ocr
-
+            from agent.live_decision.inventory import _inventory_ocr
             from agent.live_decision.cultivation_maa_exam import (
                 _stamina,
                 _parameters,
@@ -949,7 +955,7 @@ class ProduceCardsAuto(CustomAction):
         else:
             task, settings = _cultivation_option(context, argv)
             try:
-                algorithm = cultivation_algorithm(settings.get('algorithm'))
+                algorithm = cultivation_algorithm(settings.get('algorithm'), produce=settings.get('produce'))
             except ValueError as error:
                 _report_cultivation_stop(context, '培育考试', error)
                 return False
@@ -961,21 +967,21 @@ class ProduceCardsAuto(CustomAction):
         return self._run_recommended_exam(context, use_opening_drinks=True)
 
     def _run_recommended_cultivation(self, context):
-        from agent.route.hiro_exam import standalone_cultivation_exam
+        from agent.production.paths import require_resource
         from agent.production.vision import classify as vision_classify
+        from agent.route.exam_handoff import standalone_cultivation_exam
         from agent.live_decision.exam_hud import read_exam_ranking, exam_failed_header, lesson_turns_shown
         from agent.live_decision.exam_loop import ExamSettlement
-        from agent.live_decision.hiro_runtime import hiro_route_file
-        from agent.live_decision.hiro_maa_exam import run_maa_screen_exam
+        from agent.live_decision.live_core.maa_exam import run_maa_screen_exam
         from agent.live_decision.cultivation_maa_exam import _lesson_attribute, read_lesson_result
 
         try:
-            hiro_route_file('assets/pack/ui/templates.json')
+            require_resource('assets/pack/ui/templates.json')
         except (ImportError, FileNotFoundError) as error:
-            _report_cultivation_stop(context, '游戏推荐出牌', error, message='游戏推荐出牌已停止：无法加载 Hiro 考试识别资源。')
+            _report_cultivation_stop(context, '游戏推荐出牌', error, message='游戏推荐出牌已停止：无法加载考试识别资源。')
             return False
         try:
-            battle, _ = _open_idol_road_maa(context, _report_cultivation, guard_tower_controls=False)
+            battle, _ = open_exam_host(context, _report_cultivation, guard_tower_controls=False)
             lesson = None
 
             def read_result(image):
@@ -1016,7 +1022,7 @@ class ProduceCardsAuto(CustomAction):
         return IdolRoadPolicyBattle.run_challenge(context, node, {'resume': True})
 
     def _run_cultivation_policy(self, context, task, algorithm):
-        from agent.route.hiro_exam import standalone_cultivation_exam
+        from agent.route.exam_handoff import standalone_cultivation_exam
         from agent.live_decision.cultivation_maa_exam import CultivationMaaExam
 
         from .live_decision import _ocr_live_score, _locate_live_self_rank
@@ -1035,10 +1041,10 @@ class ProduceCardsAuto(CustomAction):
                                          client_size=client_size, score_reader=read_score)
 
             logger.info('培育考试开始。')
-            battle, _ = _open_idol_road_maa(context, _report_cultivation, factory=factory)
+            battle, _ = open_exam_host(context, _report_cultivation, factory=factory)
             with standalone_cultivation_exam(battle, _report_cultivation) as (session, capture):
                 battle.capture, battle.session = capture, session
-                result = battle.run_cultivation(hiro_session=session)
+                result = battle.run_cultivation(exam_session=session)
             if result is None:
                 _report_cultivation_stop(context, '培育考试', 'Maa exam returned without a settlement')
                 return False
@@ -1057,9 +1063,9 @@ class ProduceCardsAuto(CustomAction):
             if isinstance(info, dict) and info.get('type') == 'win32':
                 return self._run_recommended_cultivation(context)
 
-        from live_decision.exam_hud import read_lesson_goal, read_exam_ranking, lesson_turns_shown
-        from live_decision.exam_hand import anchor_exam_hand
-        from live_decision.exam_loop import (
+        from agent.live_decision.exam_hud import read_lesson_goal, read_exam_ranking, lesson_turns_shown
+        from agent.live_decision.exam_hand import anchor_exam_hand
+        from agent.live_decision.exam_loop import (
             LESSON_END_DELAY,
             EXAM_STALL_TIMEOUT,
             EXAM_CHANGE_TIMEOUT,
@@ -1068,18 +1074,18 @@ class ProduceCardsAuto(CustomAction):
             ExamRecovery,
             run_exam_session,
         )
-        from live_decision.inventory import _inventory_ocr
-        from live_decision.hif_card_retry import same_retry_scene, read_exam_select_markers
-        from live_decision.hif_entry_round import read_entry_turn
-        from live_decision.upstream_hif_card_ui import BattleRecognitionMixin
-        from live_decision.high_score.policy_factory import build_battle_policy
+        from agent.live_decision.inventory import _inventory_ocr
+        from agent.live_decision.hif_card_retry import same_retry_scene, read_exam_select_markers
+        from agent.live_decision.hif_entry_round import read_entry_turn
+        from agent.live_decision.live_core.card_geometry import CardGeometry
+        from agent.live_decision.high_score.policy_factory import build_battle_policy
 
         self.start_time = time.time()
         choose = build_battle_policy('recommended', backend='maa', card_info=self._get_card_info)
         if authorize is None:
             logger.info('游戏推荐出牌开始。')
         recovery = ExamRecovery()
-        detector = BattleRecognitionMixin()
+        detector = CardGeometry()
         opening = lesson = latest = None
         pending = None
         force_skip = False
@@ -1318,14 +1324,14 @@ class ProduceCardsAuto(CustomAction):
 
     def _play_a_card(self, context: Context, box: list, *, authorize=None) -> bool:
         """Play the current recommendation using the shared SELECT sequence."""
-        from live_decision.exam_hand import anchor_exam_hand, playable_exam_boxes
-        from live_decision.exam_loop import ExamNoProgress, select_exam_card
-        from live_decision.hif_card_retry import same_retry_scene, read_exam_select_markers
-        from live_decision.hif_entry_round import read_entry_turn
-        from live_decision.upstream_hif_card_ui import BattleRecognitionMixin
+        from agent.live_decision.exam_hand import anchor_exam_hand, playable_exam_boxes
+        from agent.live_decision.exam_loop import ExamNoProgress, select_exam_card
+        from agent.live_decision.hif_card_retry import same_retry_scene, read_exam_select_markers
+        from agent.live_decision.hif_entry_round import read_entry_turn
+        from agent.live_decision.live_core.card_geometry import CardGeometry
 
         controller = context.tasker.controller
-        detector = BattleRecognitionMixin()
+        detector = CardGeometry()
 
         def stopped():
             return context.tasker.stopping
@@ -1466,7 +1472,7 @@ def _report_idol_road(row):
     if event == 'idol_road_policy_fallback':
         logger.warning('当前楼层缺少搜索策略所需资料，已改用 UINet 2.1。')
     elif event == 'idol_road_screen_resume':
-        logger.info('偶像之路从当前画面续跑，使用 Hiro 本地规则。')
+        logger.info('偶像之路从当前画面续跑，使用本地考试规则。')
     elif event in ('hiro_tower_result', 'idol_road_battle_finished', 'idol_road_result_seen'):
         result = row.get('result') if event == 'idol_road_result_seen' else row
         if result is None:
@@ -1531,50 +1537,6 @@ def _report_idol_road_stop(context, phase, error):
     logger.error(f'偶像之路{phase}已停止：{reason}')
 
 
-def _open_idol_road_maa(context, log, *, factory=None, require_calibrated_size=False, guard_tower_controls=True):
-    from route.bootstrap import _endpoint, _PinnedContext, _product_paths, _maa_client_size
-
-    from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
-    from agent.live_decision.hif_capture_adapter import adapt_hif_context
-
-    maa = _product_paths()[2]
-    # Tower navigation can resize between captures. Cultivation holds one
-    # endpoint and size while Hiro normalizes its frames and maps its taps.
-    track_window_size = factory is None and guard_tower_controls and not require_calibrated_size
-    # A raw lookup replaces Maa's borrowed RemoteController. The cultivation
-    # factory and the tower both share that handle with the Hiro screen loop.
-    if not isinstance(context, _PinnedContext):
-        context = _PinnedContext(context)
-    controller = context.tasker.controller
-    controller_info = controller.info
-    endpoint = _endpoint(context, expected_maa=maa, controller_info=controller_info,
-                         require_calibrated_size=require_calibrated_size)
-    if controller.set_screenshot_target_long_side(1280) is not True:
-        raise ValueError('idol_road_maa_screenshot_profile_unavailable')
-
-    def identity(verified):
-        return {**verified, 'game': {key: value for key, value in verified['game'].items()
-                                    if not key.endswith('client_size')}}
-
-    def verify_input(bound_controller):
-        current_info = bound_controller.info
-        if track_window_size and current_info != controller_info:
-            return False
-        current = _endpoint(context, expected_maa=maa, controller_info=current_info,
-                            require_calibrated_size=require_calibrated_size)
-        return identity(current) == identity(endpoint) if track_window_size else current == endpoint
-
-    if factory is not None:
-        return factory(context, verify_input, log=log,
-                       client_size=tuple(endpoint['game']['observed_client_size'])), endpoint
-    if track_window_size:
-        context = adapt_hif_context(context)
-        context.gkh_hif_capture_adapter.bind_window_size(lambda: _maa_client_size(controller_info['hwnd']))
-    battle = IdolRoadMaaBattle(context, verify_input, log=log)
-    battle.guard_tower_controls = guard_tower_controls
-    return battle, endpoint
-
-
 def _tower_step(context, argv, battle, action):
     from agent.production.loop import comm_error as loop_comm_error
     from agent.live_decision.idol_road_maa import TowerDateChanged
@@ -1610,8 +1572,7 @@ def _tower_attempt_limit(context):
 
 
 def _tower_attempts(context):
-    from utils.local_data import DEFAULT_RUNTIME_ROOT
-
+    from agent.utils.local_data import DEFAULT_RUNTIME_ROOT
     from agent.live_decision.live_core import tower as tower_runtime
     from agent.live_decision.idol_road_navigation import TowerAttempts
 
@@ -1698,7 +1659,7 @@ class IdolRoadSearch(CustomAction):
 
         def connect():
             # An offline search must never bind a controller or change its capture profile.
-            battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
+            battle, endpoint = open_exam_host(context, _report_idol_road)
             battle.client_size = tuple(endpoint['game']['observed_client_size'])
             battle.algorithm = 'recorded'
             return battle
@@ -1723,7 +1684,7 @@ class IdolRoadSearch(CustomAction):
 class IdolRoadChooseFloor(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         try:
-            navigation, _ = _open_idol_road_maa(context, _report_idol_road)
+            navigation, _ = open_exam_host(context, _report_idol_road)
             params = getattr(argv, 'custom_action_param', None)
             params = json.loads(params) if isinstance(params, str) else params
             if (params or {}).get('hiro', True):
@@ -1753,11 +1714,10 @@ class IdolRoadChooseFloor(CustomAction):
 class IdolRoadTap(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         try:
-            battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
+            battle, endpoint = open_exam_host(context, _report_idol_road)
 
             def challenge_cache():
-                from route.bootstrap import _process_instance
-
+                from agent.route.bootstrap import _process_instance
                 from agent.live_decision.idol_road_navigation import TowerLoadoutCache
 
                 return TowerLoadoutCache(_tower_attempts(context).directory,
@@ -1774,16 +1734,15 @@ class IdolRoadTap(CustomAction):
                     return
                 resume = argv.node_name == 'IdolRoadResumeSaved'
                 algorithm = _tower_resume_options(context).get('algorithm') if resume else None
-                engine = algorithm == 'gakumas-engine'
                 if resume:
                     # The dialog may lead to either a live hand or a settlement.
                     cache = challenge_cache()
-                    cache.require_active_strategy(algorithm)
-                    if engine:
+                    algorithm = _tower_receipt_owner(cache, algorithm)
+                    if algorithm == 'gakumas-engine':
                         _prepare_engine_resume(context, battle, cache)
                 job = battle.tap_visible_control(argv.node_name)
-                if engine:
-                    from agent.live_decision.hiro_maa_exam import confirmed_tower_job
+                if algorithm == 'gakumas-engine':
+                    from agent.live_decision.live_core.maa_exam import confirmed_tower_job
 
                     confirmed_tower_job(job)
                 if resume and job is not None:
@@ -1807,7 +1766,7 @@ class IdolRoadNavigate(CustomAction):
             idol = (params or {}).get('idol', '').strip()
             if not idol:
                 return False
-            navigation, _ = _open_idol_road_maa(context, _report_idol_road)
+            navigation, _ = open_exam_host(context, _report_idol_road)
             from agent.live_decision.exam_hud import battle_dialog_header
 
             def enter():
@@ -1857,6 +1816,16 @@ def _tower_resume_options(context):
     return params
 
 
+def _tower_receipt_owner(cache, requested):
+    """The dialog, live hand and ranking all belong to the same active attempt."""
+    owner = cache.pending_policy(requested)
+    if owner != requested:
+        owner = _tower_algorithm(dict(algorithm=owner))
+        _report_idol_road(dict(event='idol_road_resume_pending_owner', algorithm=owner))
+    cache.require_active_strategy(owner)
+    return owner
+
+
 def _prepare_engine_resume(context, battle, cache):
     if not cache.active_id():
         raise ValueError('idol_road_engine_resume_unverified')
@@ -1881,21 +1850,26 @@ class IdolRoadPolicyBattle(CustomAction):
             algorithm = _tower_algorithm(params)
             is_retry = params.get('retry') is True
             resume = params.get('resume') is True
-            battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
+            battle, endpoint = open_exam_host(context, _report_idol_road)
             battle.tower_date_watch = True
-            from route.bootstrap import _process_instance
-            from utils.local_data import DEFAULT_RUNTIME_ROOT
-
+            from agent.route.bootstrap import _process_instance
+            from agent.utils.local_data import DEFAULT_RUNTIME_ROOT
             from agent.live_decision.idol_road_navigation import TowerAttempts, TowerLoadoutCache
 
             directory = DEFAULT_RUNTIME_ROOT / 'idol-road'
             cache = TowerLoadoutCache(directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
-            if resume or is_retry:
+            requested = algorithm
+            if resume:
+                algorithm = _tower_receipt_owner(cache, requested)
+            elif is_retry:
                 cache.require_active_strategy(algorithm)
             unbound_retry = is_retry and (not algorithm or not cache.active_id())
             if algorithm == 'gakumas-engine':
                 route = 'IdolRoadResumeBattle' if resume else 'IdolRoadRetryConfirm' if is_retry else 'IdolRoadStart'
-                if (node != route or (resume and is_retry) or (not resume and params.get('hiro') is not True)
+                # Recommended play can reach its in-exam callback directly.
+                # Only an existing dispatch can route that callback to this engine.
+                owned_auto = resume and node == 'IdolRoadAuto' and requested is None
+                if ((node != route and not owned_auto) or (resume and is_retry) or (not resume and params.get('hiro') is not True)
                         or unbound_retry or (resume and not cache.active_id())):
                     raise ValueError('idol_road_engine_resume_unverified')
                 battle.target_idol = _tower_engine_target(context)
@@ -1903,19 +1877,23 @@ class IdolRoadPolicyBattle(CustomAction):
             if params.get('hiro') or resume or unbound_retry:
                 from agent.live_decision.live_core import tower as tower_runtime
 
-                battle.hiro_policy_route = True
+                battle.shared_exam = True
                 attempts = _tower_attempts(context)
                 restored = bool(resume and algorithm and battle.restore_tower_position(algorithm, client_size, cache))
                 opening = bool(resume and not restored and algorithm and battle.restore_tower_opening(
                     algorithm, client_size, cache))
                 screen_mode = (resume and not (restored or opening)) or unbound_retry
-                if screen_mode and algorithm == 'gakumas-engine':
-                    raise ValueError('idol_road_engine_resume_unverified')
-                if screen_mode and algorithm and cache.committed_position() is not None:
-                    cache.record_position(None)
+                if screen_mode and algorithm:
+                    from agent.live_decision.high_score.policy_factory import allows_screen_resume
+
+                    if not allows_screen_resume(algorithm):
+                        if algorithm == 'gakumas-engine':
+                            raise ValueError('idol_road_engine_resume_unverified')
+                        raise ValueError(f'{algorithm} 不支持改用画面策略恢复。')
                 screen_run = tower_runtime.TowerRun(tower_id='idol-road') if screen_mode else None
                 active = cache.active_loadout() if screen_mode and algorithm and not unbound_retry else None
                 if screen_mode:
+                    battle.screen_resume_policy = algorithm
                     if active is not None:
                         battle.screen_tower_idol = active.idol.idol_card_id.split('-')[1]
                         battle.screen_idol_name = getattr(active.overview, 'idol_name', None)
@@ -1936,7 +1914,7 @@ class IdolRoadPolicyBattle(CustomAction):
                 while True:
                     if restored:
                         restored = False
-                        result = battle.run_live_exam(hiro_label=f'tower-{battle.loadout.overview.layer}')
+                        result = battle.run_live_exam(exam_label=f'tower-{battle.loadout.overview.layer}')
                         verdict = battle.settle_hiro_tower(result, attempts)
                     elif screen_mode:
                         if algorithm:
@@ -1979,7 +1957,7 @@ class IdolRoadPolicyBattle(CustomAction):
 
 def _resume_idol_road_after_date(context, node, battle, interrupted_day):
     from agent.production.runtime import play as runtime_play
-    from agent.route.hiro_cultivation import maa_next_nodes
+    from agent.route.cultivation_run import maa_next_nodes
     from agent.live_decision.idol_road_navigation import tower_game_day
 
     state = (context.get_node_data('IdolRoad') or {}).get('attach') or {}
@@ -2009,7 +1987,7 @@ class IdolRoadResumeDate(CustomAction):
         from agent.live_decision.idol_road_navigation import tower_game_day
 
         try:
-            battle, _ = _open_idol_road_maa(context, _report_idol_road)
+            battle, _ = open_exam_host(context, _report_idol_road)
             return _resume_idol_road_after_date(context, argv.node_name, battle, tower_game_day())
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             _report_idol_road_stop(context, '日切恢复', error)
@@ -2020,7 +1998,7 @@ class IdolRoadResumeDate(CustomAction):
 class IdolRoadConfirmRankingUpdate(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         try:
-            battle, _ = _open_idol_road_maa(context, _report_idol_road)
+            battle, _ = open_exam_host(context, _report_idol_road)
             return _tower_step(context, argv, battle, battle.confirm_ranking_update)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError) as error:
             _report_idol_road_stop(context, '结算', error)
@@ -2031,9 +2009,8 @@ class IdolRoadConfirmRankingUpdate(CustomAction):
 class IdolRoadResultContinue(CustomAction):
     @staticmethod
     def _settle_recorded_result(context, node):
-        from route.bootstrap import _process_instance
-
         from agent.production.loop import comm_error as loop_comm_error
+        from agent.route.bootstrap import _process_instance
         from agent.live_decision.live_core import tower as tower_runtime
         from agent.live_decision.idol_road_maa import TowerDateChanged
         from agent.live_decision.idol_road_navigation import TowerLoadoutCache, tower_game_day
@@ -2043,18 +2020,17 @@ class IdolRoadResultContinue(CustomAction):
             return False
         config = _tower_action_params(context.get_node_data('IdolRoadFloorOverview'))
         attempts = _tower_attempts(context)
-        battle, endpoint = _open_idol_road_maa(context, _report_idol_road)
-        battle.hiro_policy_route = True
+        battle, endpoint = open_exam_host(context, _report_idol_road)
+        battle.shared_exam = True
         battle.tower_date_watch = True
         resume = _tower_resume_options(context)
-        native = bool(resume.get('algorithm'))
         cache = TowerLoadoutCache(attempts.directory, _process_instance(endpoint['game']['pid'])['created_at_100ns'])
-        cache.require_active_strategy(resume.get('algorithm'))
-        if resume.get('algorithm') == 'gakumas-engine':
+        owner = _tower_receipt_owner(cache, resume.get('algorithm'))
+        if owner == 'gakumas-engine':
             _prepare_engine_resume(context, battle, cache)
             active = battle.loadout
         else:
-            active = cache.active_loadout() if native else None
+            active = cache.active_loadout() if owner else None
         if active is not None:
             battle.loadout = active
             battle.last_settled_layer = active.overview.layer

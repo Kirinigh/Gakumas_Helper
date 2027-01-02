@@ -7,12 +7,17 @@ dispatch path without rescaling points or posting a second capture.
 
 import time
 from copy import copy
+from time import perf_counter
 from typing import Literal
 from contextlib import nullcontext, contextmanager
 from dataclasses import dataclass
 
 import numpy as np
-from utils.maa_input import MaaInputGeometryUnavailable
+
+from agent.production import paths
+from agent.utils.maa_input import MaaInputGeometryUnavailable
+from agent.production.paths import require_resource
+from agent.production.devices.active import MAA_SESSION_OWNER, bound
 
 from ..hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX, HifCaptureAdapterError, wait_capture, _existing_adapter
 
@@ -85,7 +90,7 @@ class DispatchReceipt:
 def held_swipe(context, point, duration_ms, hold_ms):
     """Motion and the hold at the endpoint are one sanctioned Maa action."""
     x1, y1, x2, y2 = point
-    entry = 'HiroHeldSwipe'
+    entry = 'GkhHeldSwipe'
     node = dict(action='Swipe', begin=[x1, y1, 1, 1], end=[x2, y2, 1, 1], duration=duration_ms, end_hold=hold_ms)
     return context.run_action(entry, pipeline_override={entry: node})
 
@@ -253,8 +258,11 @@ class MaaDevice:
 
     name = 'maa'
 
-    def __init__(self, context, authorise, *, log, geometry, read_window_size=None, recover_window_swipes=False,
-                 clock=time.monotonic, sleep=time.sleep, capture=None):
+    def __init__(self, context, authorise, *, log, geometry=None, read_window_size=None, recover_window_swipes=False,
+                 clock=None, sleep=None, capture=None):
+        if geometry is None:
+            from agent.production.devices import base as geometry
+
         self.context, self.authorise, self.log = context, authorise, log
         self._inputs = MaaDispatch(context, log=log)
         self._route_capture = capture
@@ -267,7 +275,8 @@ class MaaDevice:
         self._frame_window_size = None
         self._recover_window_swipes = recover_window_swipes and read_window_size is not None
         self._last_frame = None
-        self._clock, self._sleep = clock, sleep
+        self._clock = time.monotonic if clock is None else clock
+        self._sleep = time.sleep if sleep is None else sleep
 
     @property
     def last_dispatch(self):
@@ -371,7 +380,7 @@ class MaaDevice:
             raw = self._capture_stable_window(deadline)
             adapter = _existing_adapter(self._inputs.controller)
             if adapter is None:
-                stamp = time.perf_counter()
+                stamp = perf_counter()
             else:
                 # HIF may return 720-wide pixels for two different raw widths.
                 # Preserve its original observation without a second capture.
@@ -478,3 +487,118 @@ class MaaDevice:
     def swipe(self, x1, y1, x2, y2, duration=.3, *, hold=0.):
         hold_ms = max(0, round(hold * 1000))
         return self._dispatch('Swipe' if hold_ms else 'post_swipe', (x1, y1, x2, y2), round(duration * 1000), end_hold=hold_ms)
+
+
+class _MaaTapScreen:
+    def __init__(self, screen, adapter):
+        self.screen, self.adapter = screen, adapter
+        self.clock = screen.clock
+
+    @property
+    def frame(self):
+        return self.screen.frame
+
+    def shot(self):
+        return self.adapter.refresh_for_tap(self.screen.shot)
+
+
+def maa_guard_screen(screen, context):
+    """Refresh the Maa input target without replacing the window geometry of the pending point."""
+    adapter = getattr(context, 'gkh_hif_capture_adapter', None)
+    if adapter is None or getattr(adapter, '_gkh_hif_capture_adapter', None) is not adapter:
+        return screen
+    return _MaaTapScreen(screen, adapter)
+
+
+@contextmanager
+def maa_ocr(read_ocr):
+    """Use a context-local reader. Calls from a nested exam restore the caller's reader."""
+    from agent.production.vision.ocr import bind_ocr
+
+    from ..simd_ocr import read_optional_simd_ocr
+
+    with bind_ocr(read_ocr, read_line=read_optional_simd_ocr):
+        yield
+
+
+@contextmanager
+def _master_source():
+    """Make the shared catalog available without replacing a database method."""
+    from agent.production.defaults.assets import source
+
+    with MAA_SESSION_OWNER:
+        yield source()
+
+
+@contextmanager
+def maa_vision(read_ocr):
+    """Reads use the same resource directory as the native rule engine."""
+    with _master_source(), maa_ocr(read_ocr):
+        yield
+
+
+@contextmanager
+def maa_route(device, read_ocr, *, session=None, clock=time.monotonic, sleep=time.sleep, dialog_words=()):
+    """One controller for initial selection, route transitions, nested exams and settlement."""
+    from agent.production.runtime.loop import Runtime
+    from agent.production.vision.classify import classify
+
+    require_resource('assets/pack/ui/templates.json')
+
+    def tap_screen(screen):
+        if isinstance(device, MaaDevice):
+            return _MaaTapScreen(screen, device)
+        return maa_guard_screen(screen, getattr(device, 'context', None))
+
+    with maa_vision(read_ocr):
+        paths.prepare_rules()
+        rt = Runtime(raw_device=device, classify=classify, session=session, clock=clock,
+                     sleep=sleep, rescue=False, dialog_words=dialog_words, tap_screen=tap_screen)
+        with bound(rt):
+            yield rt
+
+
+def open_exam_host(context, log, *, factory=None, require_calibrated_size=False, guard_tower_controls=True):
+    """Bind the current task once. Only tower navigation tracks a changing client size."""
+    from agent.route.bootstrap import _endpoint, _PinnedContext, _product_paths, _maa_client_size
+
+    maa = _product_paths()[2]
+    # Tower navigation can resize between captures. Cultivation holds one
+    # endpoint and size while the host maps the actual frame to Maa coordinates.
+    track_window_size = factory is None and guard_tower_controls and not require_calibrated_size
+    # A raw lookup replaces Maa's borrowed RemoteController. The cultivation
+    # factory and the tower share the same handle with the screen loop.
+    if not isinstance(context, _PinnedContext):
+        context = _PinnedContext(context)
+    controller = context.tasker.controller
+    controller_info = controller.info
+    endpoint = _endpoint(context, expected_maa=maa, controller_info=controller_info,
+                         require_calibrated_size=require_calibrated_size)
+    if controller.set_screenshot_target_long_side(1280) is not True:
+        raise ValueError('idol_road_maa_screenshot_profile_unavailable')
+
+    def identity(verified):
+        return {**verified, 'game': {key: value for key, value in verified['game'].items()
+                                    if not key.endswith('client_size')}}
+
+    def verify_input(bound_controller):
+        current_info = bound_controller.info
+        if track_window_size and current_info != controller_info:
+            return False
+        current = _endpoint(context, expected_maa=maa, controller_info=current_info,
+                            require_calibrated_size=require_calibrated_size)
+        return identity(current) == identity(endpoint) if track_window_size else current == endpoint
+
+    if factory is not None:
+        return factory(context, verify_input, log=log,
+                       client_size=tuple(endpoint['game']['observed_client_size'])), endpoint
+    from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
+
+    if track_window_size:
+        from agent.live_decision.hif_capture_adapter import adapt_hif_context
+
+        context = adapt_hif_context(context)
+        context.gkh_hif_capture_adapter.bind_window_size(lambda: _maa_client_size(controller_info['hwnd']))
+    battle = IdolRoadMaaBattle(context, verify_input, log=log)
+    battle.guard_tower_controls = guard_tower_controls
+    return battle, endpoint

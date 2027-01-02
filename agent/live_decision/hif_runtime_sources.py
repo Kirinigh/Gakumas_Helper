@@ -44,15 +44,18 @@ def hif_runtime_sources():
         raise ValueError('HIF runtime source dependencies are missing from this code tree')
     names = {path.stem for path in native.glob('*.py')}
     _verify_loaded(root, names)
-    previous = list(sys.path)
+    scope = str(root)
+    sys.path.insert(0, scope)
     try:
-        sys.path.insert(0, str(root))
         # This is the installed source root, never an external checkout.
         _verify_loaded(root, names)
         yield native
         _verify_loaded(root, names)
     finally:
-        sys.path[:] = previous
+        # First use of the rule library can bind its own vendor path here.
+        # Retire only this scope's insertion. The rule loader is cached.
+        if scope in sys.path:
+            sys.path.remove(scope)
 
 
 def with_hif_runtime_sources(method):

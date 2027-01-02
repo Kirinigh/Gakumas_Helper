@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass
 
 from agent.live_decision.idol_road_maa import _center
-from agent.live_decision.hiro_maa_device import hiro_maa_vision
+from agent.live_decision.live_core.device import maa_vision
 from agent.live_decision.live_core.choices import covers_point
 from agent.live_decision.live_core.session import TargetChanged
 from agent.live_decision.live_core.receipts import checked_job
@@ -310,7 +310,7 @@ class Session:
         self._settle(seed, route, result)
 
     def run(self, page, resume, plan):
-        with hiro_maa_vision(self.battle.ocr):
+        with maa_vision(self.battle.ocr):
             self._run(page, resume or {}, plan)
 
     def _run(self, page, resume, plan):

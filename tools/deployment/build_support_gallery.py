@@ -19,8 +19,10 @@ from PIL import Image
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from agent.production.paths import MASTER_REVISION as HIRO_MASTER_REVISION
+from agent.production.paths import REFERENCE_REVISION as HIRO_REVISION
+from agent.production.paths import root as rule_root
 from agent.production.vision import support_bank
-from agent.live_decision.hiro_runtime import HIRO_REVISION, HIRO_MASTER_REVISION, hiro_runtime_root
 from tools.deployment.compact_runtime import check, support_features
 from agent.live_decision.live_core.master import read_master_tables
 from tools.task275.live_core_gallery_audit import support_coverage
@@ -112,7 +114,7 @@ def _payloads(runtime, source, data):
 
 
 def build(source, output, *, verify=False):
-    runtime = hiro_runtime_root()
+    runtime = rule_root()
     data = read_master_tables(*TABLE_NAMES)
     updates, added = _payloads(runtime, source, data)
 

@@ -245,16 +245,13 @@ def opening_review(battle):
     from agent.live_decision.cultivation_maa_exam import PLAN_CODES
 
     from .chinai77 import current_campaign
-    from .hiro_product import _review_hif_deck
+    from .campaign_entry import _review_hif_deck
 
     advisor = current_campaign()
     if advisor is None or getattr(battle, 'recovered_position', None) is not None:
         return None
     state = battle.session.state
-    # The daily ledger does not establish the physical hand or temporary
-    # support upgrades for a new Rule 91 exam.
-    package = getattr(advisor, 'package_mode', False) is True
-    if (not package and not {'produce.deck', 'produce.deck_size'}.intersection(state.pending_review)
+    if (not {'produce.deck', 'produce.deck_size'}.intersection(state.pending_review)
             and state.field_status.get('produce.deck') == 'verified' and advisor.opening is None):
         return None
     if (getattr(battle, 'opening_panel', None) or {}).get('current_turn') not in (None, 1):
@@ -263,14 +260,14 @@ def opening_review(battle):
     from agent.production.devices.active import device
 
     plan = f'ProducePlanType_Plan{PLAN_CODES[battle.loadout.idol.plan.value] - 1}'
-    capture_dir = None if package else battle.session.trace.dir / 'exam-deck'
+    capture_dir = battle.session.trace.dir / 'exam-deck'
     with deck.readers(grid=_badge_grid(battle, advisor.tracker, deck)):
         review = _review_hif_deck(capture_dir, plan, shoot=device.screenshot,
                                   click=device.click, swipe=device.swipe)
     if review['opened'] and not review['closed']:
-        raise ValueError('Hiro did not confirm closing the HIF deck panel')
+        raise ValueError('未确认 HIF 牌组面板已经关闭')
     page = review.get('page') or {}
-    if package and (conflicts := page.get('merged', {}).get('conflicts')):
+    if conflicts := page.get('merged', {}).get('conflicts'):
         battle.log(dict(event='chinai77_exam_review', exam=battle.label, status='zone_difference',
                         conflicts=conflicts))
         return None
@@ -296,17 +293,6 @@ def opening_review(battle):
         battle.log(dict(event='chinai77_exam_review', exam=battle.label, status='partial',
                         problems=review['problems'], unread=unread))
         return None
-    if package:
-        # The native opening can represent only the actual hand and a bag
-        # of remaining cards. Keep duplicates and distinguish unknown badges.
-        observed = [card for group in zones.values() for card in group['cards']]
-        if (not review['opened'] or not review['closed'] or not {'hand', 'deck', 'grave'} <= zones.keys()
-                or len(cards) != page.get('total_cards')
-                or any(group['count'] != len(group['cards']) or not group.get('aligned') for group in zones.values())
-                or any(type(c.get('customized')) is not bool for c in observed)
-                or Counter(map(_form, observed)) != Counter(map(_form, cards))):
-            battle.log(dict(event='chinai77_exam_review', exam=battle.label, status='unverified_zones'))
-            return None
     hand = zones['hand']['cards']
     rows = tuple(dict(card_id=cid, upgrade=up, customized=custom)
                  for cid, up, custom in sorted(map(_form, cards)))
@@ -329,7 +315,7 @@ def review_unplayed_opening(battle):
     exam = battle.native_session.exam
     stats = advisor.details['battle'].get(f"{exam['produce']}/{exam['step']}", {})
     if ((stats.get('last') or {}).get('reason') not in ('unknown_deck', 'customization_unresolved')
-            or any(stats.get(k) for k in ('opening_v2', 'opening_v3', 'gkms77', 'gkms91', 'host'))):
+            or any(stats.get(k) for k in ('opening_v2', 'gkms77', 'host'))):
         return
     # restore_committed_exam has already matched the live hand, HUD and
     # ownership. Only the unplayed, incomplete opening may be rebuilt.

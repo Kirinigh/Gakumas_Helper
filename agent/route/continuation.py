@@ -515,7 +515,7 @@ def _retains_execution_source(current, source):
 def _execution_limits(budget, *, now):
     import re
 
-    from live_decision.hif_joint_time import BOUNDARY
+    from agent.live_decision.hif_joint_time import BOUNDARY
 
     from .ownership import validate_ownership
 
@@ -636,10 +636,10 @@ def _validate_battle_execution_resume(proof, ownership, *, source=None, run_id=R
     """Retain the verified Native boundary, without any input coordinates."""
     import re
 
-    from live_decision.hif_joint_time import RUN_ID as joint_run_id
-    from live_decision.hif_joint_time import HANDOFF, BOUNDARY
-    from live_decision.hif_live_recovery import validate_control
-    from live_decision.hif_battle_engineering_window import parent_source_matches
+    from agent.live_decision.hif_joint_time import RUN_ID as joint_run_id
+    from agent.live_decision.hif_joint_time import HANDOFF, BOUNDARY
+    from agent.live_decision.hif_live_recovery import validate_control
+    from agent.live_decision.hif_battle_engineering_window import parent_source_matches
 
     fields = {'version', 'source', 'identity', 'live_context', 'source_control', 'boundary'}
     if isinstance(proof, dict) and 'process_migrations' in proof:
@@ -664,7 +664,7 @@ def _validate_battle_execution_resume(proof, ownership, *, source=None, run_id=R
         if not parent_source_matches(proof, source['automatic_battle']):
             raise ValueError('battle execution window changed its original control')
     bound, live = proof['identity'], proof['live_context']
-    from live_decision.hif_battle_process_binding import migrated_identity
+    from agent.live_decision.hif_battle_process_binding import migrated_identity
 
     current = migrated_identity(bound, proof.get('process_migrations', []))
     if (proof['source_control']['identity'] != bound or bound.get('route_run_id') != run_id
@@ -709,7 +709,7 @@ def _validate_compact_battle_control(control):
     """
     import math
 
-    from live_decision.hif_battle_engineering_window import _compact_parent, _completion_parent
+    from agent.live_decision.hif_battle_engineering_window import _compact_parent, _completion_parent
 
     parent_field = 'engineering_window' if _completion_parent(control) else 'opening_parent_window'
     required = {'version', 'identity', 'root', 'previous_record', 'sequence', 'windows_used',
@@ -739,7 +739,7 @@ def _validate_compact_battle_control(control):
 def append_execution_window(budget, *, now, epoch, process_id, native_task_id, ownership, game_identity,
                             battle_resume=None, battle_source=None, run_id=RUN_ID):
     """Reconstruct a candidate with the original v2 grant protocol for offline replay."""
-    from live_decision.hif_joint_time import BOUNDARY
+    from agent.live_decision.hif_joint_time import BOUNDARY
 
     from .run_budget import remaining_ms, advance_budget, validate_budget
 

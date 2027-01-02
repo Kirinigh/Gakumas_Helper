@@ -125,7 +125,12 @@ def _validated(data):
         if (confirmed is None or checked_job(claimed['job']) != confirmed['job']
                 or (claimed['run'], claimed['phase']) != (confirmed['run'], confirmed['phase'])):
             raise ValueError('screen_exam_receipt_mismatch')
-    return dict(token=token, signature=signature, card_point=point, layout=layout, taps=taps, phases=sorted(phases),
+    dial = data.get('turn_dial')
+    if type(dial) is not int or not 0 <= dial <= signature[0]:
+        dial = None
+    draws = data.get('draws')
+    return dict(token=token, signature=signature, turn_dial=dial, card_point=point, layout=layout, taps=taps, phases=sorted(phases),
+                draws=draws if type(draws) is int and draws >= 0 else None, exchange=data.get('exchange') is True,
                 receipts=receipts, sending=sending, confirmed=confirmed, moves=moves,
                 unavailable=data.get('unavailable', False), reason=data.get('reason'))
 
@@ -139,6 +144,7 @@ def snapshot(attempt, moves=None):
             raise ValueError('screen_exam_primary_receipt_missing')
         return None
     return restore(dict(token=attempt.token, signature=attempt.frame.signature, card_point=attempt.card_point,
-                        layout=attempt.layout,
+                        draws=attempt.draws, exchange=attempt.exchange,
+                        layout=attempt.layout, turn_dial=getattr(attempt.frame, 'turn_dial', None),
                         receipts=attempt.receipts, sending=attempt.sending, unavailable=attempt.unavailable,
                         reason=attempt.reason, moves=moves))

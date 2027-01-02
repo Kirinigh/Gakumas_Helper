@@ -3,7 +3,7 @@ import copy
 import json
 import math
 
-from route.engine import has_single_frame_id as _frames
+from agent.route.engine import has_single_frame_id as _frames
 
 from ..opening_observer import direct_item_observation
 
@@ -46,7 +46,7 @@ def load_pending_components_source(runtime, name, module, pending_name, bundle, 
     pending = load_result(runtime, pending_name)
     run = module.HifLiveRunContext(**pending['observed_live_context'])
     if name == pending_name:
-        from live_decision.high_score.contracts import ActionKind
+        from agent.live_decision.high_score.contracts import ActionKind
         action, _ = decoded_dispatched_action(row, bundle)
         if action.kind is ActionKind.PLAY_CARD:
             events = [event for event in row.get('live_events', ())
@@ -119,7 +119,7 @@ def load_pending_components_source(runtime, name, module, pending_name, bundle, 
         raise ValueError('pending components source lacks the complete five-component batch')
     reusable_names = COMPONENT_NAMES
     if 'items' in event.get('maintained_components', ()):
-        from live_decision.high_score.maintenance import maintained_components
+        from agent.live_decision.high_score.maintenance import maintained_components
 
         maintained = maintained_components(bundle, expected, core=before, baseline=baseline, action=action)
         if (set(maintained) != {'items', 'drinks', 'turns'}
@@ -144,7 +144,7 @@ def load_pending_components_source(runtime, name, module, pending_name, bundle, 
         # 1692's final drink activation leaves a one-turn UI row. Reuse this
         # complete batch only after the corrected observation lifecycle proves
         # one full outcome; admitting its old failed label is not sufficient.
-        from live_decision.high_score.opening import resolve_hif_committed_observation
+        from agent.live_decision.high_score.opening import resolve_hif_committed_observation
 
         resolved, proof = resolve_hif_committed_observation(bundle, possibilities,
             core=core, components=all_components, baseline_components=baseline['components'],
@@ -187,8 +187,8 @@ def _navigation_dispatch_matches(actual, recorded, *, status=False, inventory_cu
 def _complete_resumed_status_source(runtime, row, module, pending_name, bundle, expected,
                                     baseline, run, action, trail):
     """Extend verified cards with one complete new status reader after a rule fix."""
-    from live_decision.high_score.opening import resolve_hif_committed_observation
-    from live_decision.high_score.maintenance import maintained_components
+    from agent.live_decision.high_score.opening import resolve_hif_committed_observation
+    from agent.live_decision.high_score.maintenance import maintained_components
 
     from .native_single_plus import recorded_single_plus_estimate
     from .native_opening_root import verify_native_round_context
@@ -284,7 +284,7 @@ def _verify_complete_status_pages(status, frame_groups):
     """Rebuild the complete status list using the observations recorded for each page."""
     from dataclasses import asdict
 
-    from live_decision.status_panel import (
+    from agent.live_decision.status_panel import (
         StatusPanelRow,
         StatusPanelPage,
         status_panel_consensus,
@@ -324,8 +324,8 @@ def _partial_status_source(row, event, run, bundle, expected, baseline, action, 
     next fresh core. Only status is reused; the old initial core and reader
     return certificate remain subject to the existing completion verifier.
     """
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.maintenance import maintained_components
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.maintenance import maintained_components
 
     from .native_opening_root import verify_native_round_context
 
@@ -411,9 +411,9 @@ def _partial_status_source(row, event, run, bundle, expected, baseline, action, 
 
 def _complete_submitted_card_source(row, run, bundle, expected, baseline, module):
     """Reuse complete readers after one independently reconstructed card."""
-    from live_decision.high_score.opening import verify_hif_committed_observation
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.maintenance import maintained_components
+    from agent.live_decision.high_score.opening import verify_hif_committed_observation
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.maintenance import maintained_components
 
     from .native_opening_root import verify_native_round_context
     from .native_inprocess_resume import _same_input_host
@@ -590,8 +590,8 @@ def _partial_submitted_drink_source(row, run, bundle, expected, baseline, module
     them again from its fresh core. Only the genuine status observation is
     returned as a reusable fresh component. No final core is invented.
     """
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.maintenance import maintained_components
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.maintenance import maintained_components
 
     from .native_opening_root import verify_native_round_context
     from .native_inprocess_resume import _same_input_host
@@ -707,7 +707,7 @@ def _partial_submitted_drink_source(row, run, bundle, expected, baseline, module
 
 def _partial_submitted_card_source(row, run, bundle, expected, baseline, module):
     """Reuse cards after one audited submission and an unchanged status failure."""
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.contracts import ActionKind
 
     from .native_inprocess_resume import _same_input_host
     from .native_settlement_resume import _verified_endpoints, decoded_dispatched_action
@@ -901,8 +901,8 @@ def _partial_cards_source(row, event, run, possibilities, module, *, submitted=N
     prefix_count = submitted_prefix_count if submitted is not None else context.get('input_click_count')
     context_prefix_count = prefix_count
     if submitted is None and row.get('inspected_art_reference'):
-        from live_decision.catalog import SkillCardFeatureCatalog
-        from live_decision.hif_inspected_art import restore_reference
+        from agent.live_decision.catalog import SkillCardFeatureCatalog
+        from agent.live_decision.hif_inspected_art import restore_reference
 
         receipt = restore_reference(row, run, SkillCardFeatureCatalog.load(module.CATALOG_PATH))
         preflight = row.get('pending_inspection_preflight', {})

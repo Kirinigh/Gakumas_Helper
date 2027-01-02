@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from dataclasses import replace
 
+from .finals import HIF_MODES
 from ..idol_road_battle import _wire_card
 from ..idol_road_runtime import bind_tower_slots
 from ..high_score.contracts import CardRef, DeckBelief, DeckKnowledge
@@ -107,10 +108,12 @@ def rebind_hand(native, order):
     native.set_zone('hand', order)
 
 
-def align_visible_grades(trial, visible, eligible_grave, *, allow_swaps):
+def align_visible_grades(trial, visible, eligible_grave, *, allow_swaps, empty_deal=False, new_deal=False,
+                         support=None):
     """Resolve screen slots before touching the trial. Never swap a just-spent card."""
     hand = trial.zone('hand')
-    if len(hand) != len(visible):
+    observed_deal = (empty_deal and not hand) or (new_deal and len(hand) < len(visible))
+    if len(hand) != len(visible) and not (allow_swaps and observed_deal):
         return False
     forms = {g: (wire, grade) for g, wire, grade, _ in trial.cards_info()}
     sources = {'hand': list(hand), 'deck': trial.zone('deck'), 'grave': trial.zone('grave')}
@@ -127,19 +130,27 @@ def align_visible_grades(trial, visible, eligible_grave, *, allow_swaps):
         needed -= draw_counts[origin]
     if needed:
         return False
+    # Temporary blue marks disappear on leaving the hand. Reserve the
+    # corresponding underlying copy before an uncoloured total can take it.
+    bases = {slot: black for slot, (black, blue) in (support or {}).items()
+             if visible[slot][1] == black + blue}
+    if bases:
+        grades = {c['guid']: c['base_upgrade'] + c['tmp_upgrade']
+                  for c in json.loads(trial.export_json())['cards']}
     bound, swapped = {}, {}
-    for exact in (True, False):
+    for phase in (('base', 'exact', 'family') if bases else ('exact', 'family')):
         for slot, (wire, grade) in enumerate(visible):
-            if slot in bound or (exact and grade is None):
+            if slot in bound or (phase == 'exact' and grade is None) or (phase == 'base' and slot not in bases):
                 continue
             for origin, pile in sources.items():
                 if origin != 'hand' and not draw_counts[origin][wire]:
                     continue
                 matches = [g for g in pile if g in available and forms[g][0] == wire
-                           and (not exact or forms[g][1] == grade)]
+                           and (phase != 'exact' or forms[g][1] == grade)
+                           and (phase != 'base' or grades[g] == bases[slot])]
                 if not matches:
                     continue
-                if hand[slot] in matches:
+                if slot < len(hand) and hand[slot] in matches:
                     guid = hand[slot]
                 elif equivalent_copies(trial, matches):
                     guid = matches[0]
@@ -151,23 +162,40 @@ def align_visible_grades(trial, visible, eligible_grave, *, allow_swaps):
                     swapped[slot] = (origin, guid)
                     draw_counts[origin][wire] -= 1
                 break
-    if len(bound) != len(hand):
+    if len(bound) != len(visible):
         return False
     outgoing = [g for g in hand if g in available]
-    for slot, old in zip(sorted(swapped), reversed(outgoing), strict=True):
-        origin, incoming = swapped[slot]
-        pile = sources[origin]
-        pile[pile.index(incoming)] = old
-    ordered = [bound[slot] for slot in range(len(hand))]
+    if len(hand) < len(visible):
+        # Like _align_observed_draw on a shortfall, return unseen draws
+        # to the deck. A projected card never entered the real discard.
+        for origin, incoming in swapped.values():
+            sources[origin].remove(incoming)
+        sources['deck'].extend(outgoing)
+    else:
+        for slot, old in zip(sorted(swapped), reversed(outgoing), strict=True):
+            origin, incoming = swapped[slot]
+            pile = sources[origin]
+            pile[pile.index(incoming)] = old
+    ordered = [bound[slot] for slot in range(len(visible))]
     rebind_hand(trial, ordered)
     if swapped:
         for name in ('deck', 'grave'):
             trial.set_zone(name, sources[name])
-    for guid, (wire, grade) in zip(ordered, visible, strict=True):
+    for i, (guid, (wire, grade)) in enumerate(zip(ordered, visible, strict=True)):
         if grade is not None and forms[guid][1] != grade:
             trial.set_card_upgrade(guid, grade)
             if trial.card_info(guid)[:2] != (wire, grade):
-                return False
+                # After a reshuffle the projected hand is a sample. Never
+                # downgrade a permanent copy to impersonate its plain twin.
+                if not new_deal or not allow_swaps:
+                    return False
+                deck = trial.zone('deck')
+                twins = [g for g in deck if forms[g] == (wire, grade)]
+                if not twins or not equivalent_copies(trial, twins):
+                    return False
+                ordered[i], deck[deck.index(twins[0])] = twins[0], guid
+                rebind_hand(trial, ordered)
+                trial.set_zone('deck', deck)
     return True
 
 
@@ -350,6 +378,27 @@ class NativeCardZones:
         card = self.rules.kernel.cards.get(cid)
         return getattr(card, 'base_card_id', None) or cid
 
+    def _next_deal(self, before, frame, trial, *, played=None):
+        """Match the turn boundary, not just the sum of normal and extra turns."""
+        if (trial.ended or trial.current_turn != self.native.current_turn + 1
+                or trial.remain_turn != frame.turns):
+            return False
+        if frame.turns == before.state.turns_remaining - 1:
+            return True
+        # A grant can leave the total unchanged (2 -> 1+1). A grant alone
+        # is not a deal: the previous row or its survivors can still be on
+        # screen while the old effects tick. Covered grades may change too.
+        if (trial.extra_turn <= self.native.extra_turn or not frame.hand or not frame.end_available
+                or frame.frame_id == before.snapshot_id):
+            return False
+        old = before.state.deck.hand
+        visible = tuple(self._base_card_id(cid) for cid in frame.hand)
+        prior = tuple(self._base_card_id(c.card_id) for c in old)
+        if len(visible) == len(prior) - 1:
+            return not any(visible == prior[:i] + prior[i + 1:] for i, card in enumerate(old)
+                           if played is None or card.instance_id == played)
+        return visible != prior
+
     def _observed_draw_prefix(self, rx, before, frame, *, played=None):
         refs = self._cards(rx, before.state, frame.hand)
         survivors = Counter(refs[guid].card_id for guid in rx.zone('hand') if guid != played)
@@ -420,9 +469,9 @@ class NativeCardZones:
         same_turn = predicted.current_turn == self.native.current_turn
         # The host tries the raw frame before re-reading a covered grade
         # against the confirmation. Do not invent a second form on that pass.
-        covered_draw = (self.exam['produce'] == 'produce-008' and same_turn
+        covered_draw = (self.exam['produce'] in HIF_MODES and same_turn
                         and len(frame.hand) >= len(predicted_hand) and frame.estimated_upgrade_slots)
-        hif_draw = self.exam['produce'] in ('produce-007', 'produce-008') and confirmed_draw and limit == 0
+        hif_draw = self.exam['produce'] in HIF_MODES and confirmed_draw and limit == 0
         if (self.exam['produce'] == 'tower' and (same_turn or confirmed_draw)) or covered_draw or hif_draw:
             old_hand = set(self.native.zone('hand')) if same_turn else set()
             tracked = (known if not same_turn or hif_draw else
@@ -444,7 +493,8 @@ class NativeCardZones:
                     return 0
         learned = 0
         hand = []
-        for card_id in frame.hand:
+        support = frame.support_bases() if self.exam.get('produce') in HIF_MODES else {}
+        for slot, card_id in enumerate(frame.hand):
             matches = [guid for guid in pool if refs[guid].card_id == card_id]
             observed = next((g for g in matches if g in predicted_hand), None)
             if observed is None and matches:
@@ -455,7 +505,12 @@ class NativeCardZones:
                 card = self.rules.kernel.cards[card_id]
                 upgraded = card.base_card_id not in (None, card_id)
                 wire_id, grade = _wire_card(self.rules.kernel, card_id, upgraded, native=True)
-                observed = predicted.new_card(wire_id, grade)
+                # A partial formation can first reveal a card while its
+                # support is active. Do not make that bonus permanent.
+                black, blue = support.get(slot, (grade, 0))
+                observed = predicted.new_card(wire_id, black if black + blue == grade else grade)
+                if blue and black + blue == grade:
+                    predicted.set_card_upgrade(observed, grade)
                 learned += 1
             else:
                 pool.remove(observed)
@@ -501,9 +556,9 @@ class NativeCardZones:
             # A complete HIF turn can show the normal three cards even when
             # a projected extra draw did not fire. Follow Hiro's visible draw
             # and return unobserved instances to the deck below.
-            full_hif_draw = (self.exam['produce'] in ('produce-007', 'produce-008') and len(frame.hand) >= 3
+            full_hif_draw = (self.exam['produce'] in HIF_MODES and len(frame.hand) >= 3
                              and frame.frame_id != before.snapshot_id
-                             and frame.turns == before.state.turns_remaining - 1)
+                             and self._next_deal(before, frame, predicted))
             if shortfall > 0 and not full_hif_draw:
                 # The first frame of a deal may show a partial hand. The previous
                 # draw penalty explains when the stable opening can be shorter.
@@ -537,7 +592,7 @@ class NativeCardZones:
                 guid = matches[0]
                 deck.remove(guid)
             else:
-                if held_draw and not same_form and self.exam.get('produce') != 'produce-008':
+                if held_draw and not same_form and self.exam.get('produce') not in HIF_MODES:
                     return False
                 matches = [guid for guid in grave if guid in older_discards and refs[guid].card_id == cid]
                 if not matches:

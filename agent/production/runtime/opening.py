@@ -33,6 +33,7 @@ _INDICATORS = {step: f'Produce.TextStepIndicator{suffix}' for step, suffix in en
 @dataclass(frozen=True)
 class _Handlers:
     charge: Callable | None = None
+    refill_finals: Callable | None = None
     hif_entry: Callable | None = None
     chained_finals: bool = False
     formation_ready: Callable | None = None
@@ -480,14 +481,23 @@ def step2(rt, *, set_no, plan=None, rental_attr=None, main_attr=None):
                                hold=0. if hold is None else hold)
 
     handlers = _handlers.get()
+    arena = getattr(getattr(rt, 'raw_device', None), 'arena_training', None)
+    manual = arena and not ((plan or {}).get('support') or {}).get('own')
     write = handlers.autofix_support or formation_steps.autofix_support
-    write(Device(shoot=shoot, click=rt.device.tap, swipe=swipe, sleep=rt.sleep), plan)
+    if not manual:
+        write(Device(shoot=shoot, click=rt.device.tap, swipe=swipe, sleep=rt.sleep), plan)
     formation_steps.check_support(shoot(), plan, set_no, shoot=shoot, sleep=rt.sleep)
     key = 'Produce.Step2.ButtonNext'
     if _next_enabled(rt.screen.shot(), key) is None:
+        if manual:
+            raise ResumeBlocked('竞技场练卡：请先手动选好支援与租借，未改动编成。')
         pick = handlers.rental_pick or formation_steps.rental_pick
         if not pick(plan, rental_attr, main_attr):
             _rental_failure(rt, set_no, plan, rental_attr or main_attr)
+    if arena:
+        from agent.route.arena_support import confirm_team
+
+        confirm_team(rt, arena)
 
     def advance(frame):
         if _on_step(frame, 3):
@@ -646,6 +656,16 @@ def check_main_memory(rt, expect):
             raise memory_select.MemoryMismatch(f'选拔回忆不符，确认页未找到 {missing}')
 
 
+def check_arena_assist(rt, frame):
+    """Assisted qualifying saves force assisted finals, which have no Stage memory."""
+    if not getattr(getattr(rt, 'raw_device', None), 'arena_training', None):
+        return
+    words = [_normal(t.text) for t in frame.texts]
+    if any(ASSIST_START_TEXT in word or ('アシストモード' in word and
+           any(tag in word.upper() for tag in ('ON', '適用中', '有効'))) for word in words):
+        raise ResumeBlocked('竞技场练卡：辅助模式的本战回忆没有舞台信息，请使用非辅助选拔存档。')
+
+
 def _assist_start_dialog(frame):
     from agent.production.vision.textnorm import contains
 
@@ -663,7 +683,10 @@ def _confirm_assist_start(rt):
     while rt.clock() < deadline:
         frame, handled = rt.tick()
         if handled is None:
+            check_arena_assist(rt, frame)
             if choice := _assist_start_dialog(frame):
+                if getattr(getattr(rt, 'raw_device', None), 'arena_training', None):
+                    raise ResumeBlocked('竞技场练卡：辅助模式不生成舞台信息，未确认本战。')
                 if attempts == 3:
                     raise ResumeBlocked('本战辅助模式弹窗已确认 3 次，仍未关闭')
                 rt.device.tap(*choice)
@@ -675,11 +698,27 @@ def _confirm_assist_start(rt):
         rt.sleep(.3)
 
 
+def finals_ap_prompt(rt, frame):
+    """A remaining template after entry is not a refusal of the recorded start."""
+    if nav.find(frame, 'Produce.TextAPInsufficient') is None:
+        return False
+    if any('不足' in row.text or '回復する' in row.text for row in frame.texts):
+        return True
+    if not _finals_start(frame) and (any(re.search(r'\d+日目$', _normal(row.text)) for row in frame.texts)
+                                     or _in_produce(rt, frame)):
+        return False
+    return True
+
+
 def _press_finals_start(rt):
     submitted = False
 
     def press(frame):
         nonlocal submitted
+        # A chained qualifier can land directly on this page, bypassing
+        # choose_mode. Its first tap can open AP不足 instead of starting.
+        if submitted and finals_ap_prompt(rt, frame):
+            return frame
         if not _finals_start(frame):
             return True
         if target := _finals_button(frame):
@@ -689,7 +728,11 @@ def _press_finals_start(rt):
             rt.sleep(1.5)
         return None
 
-    rt.drive(press, STEP_TIMEOUT, '开始 H.I.F 本战')
+    while (result := rt.drive(press, STEP_TIMEOUT, '开始 H.I.F 本战')) is not True:
+        refill = _handlers.get().refill_finals
+        if refill is None or not refill(rt, result):
+            raise ResumeBlocked('本战 AP 不足，未开始培育。')
+        submitted = False
     _confirm_assist_start(rt)
     return True
 
@@ -787,6 +830,7 @@ def start(rt, timeout=STEP_TIMEOUT):
     while rt.clock() < deadline:
         frame, handled = rt.tick()
         if handled is None and not _shown(frame, _START):
+            check_arena_assist(rt, frame)
             radio = nav.find(frame, 'Produce.RadioTextSkipCommu')
             if radio is not None:
                 nav.tap_match(rt, radio)

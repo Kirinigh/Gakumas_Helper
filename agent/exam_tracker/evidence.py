@@ -255,7 +255,7 @@ class Replay:
 
 
 def track(binary: Path, master: Path, request: dict, *, worker=False, runner=None) -> dict:
-    """Return private diagnostics only. The response is never fed to V3."""
+    """Return private diagnostics only, independent of action selection."""
     wire = {k: request[k] for k in ("mode", "loadout", "initial", "events", "pool") if k in request}
     data = json.dumps(wire, allow_nan=False, separators=(",", ":")).encode() + b"\n"
     options = {}

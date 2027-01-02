@@ -9,8 +9,8 @@ import cv2
 import numpy as np
 import pytest
 
-from agent.route.hiro_opening import HiroOpening
-from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root, hiro_ui_templates
+from agent.production.paths import root as rule_root
+from agent.route.cultivation_opening import CultivationOpening
 
 COST = 20
 MEMORY = ('1331', '2171', '1646')
@@ -44,22 +44,27 @@ class Stage:
     persisted = None
 
     def __init__(self, ui, mode):
+        from agent.production.devices import base
+        from agent.production.runtime import loop
+        from agent.production.runtime import guard as service_runtime_guard
+        from agent.production.runtime import opening as service_runtime_opening
+
         self.ui = ui
         self.segment = 'qualify' if mode == 'qualify' else 'main'
         self.direct = mode == 'direct'
-        self.opening = hiro_module('runtime.opening')
-        self.guard = hiro_module('runtime.guard')
-        self.blocked = hiro_module('runtime.loop').ResumeBlocked
-        self.device_error = hiro_module('devices.base').DeviceError
+        self.opening = service_runtime_opening
+        self.guard = service_runtime_guard
+        self.blocked = loop.ResumeBlocked
+        self.device_error = base.DeviceError
         self.clicks, self.records, self.preflight = [], [], []
         self.tiles, self.ticked, self.desired = {}, set(), OFF.copy()
         self.checkboxes = {key: ui.tpl(key).slice_rect for key in (NOTE, PT)}
         self.boost_taps = []
         self.words = []
-        self.checkout = HiroOpening(costs={'qualify': COST, 'main': COST}, persist=self.persist, refill=False)
+        self.checkout = CultivationOpening(costs={'qualify': COST, 'main': COST}, persist=self.persist, refill=False)
         if self.segment == 'main':
             self.checkout.starts['qualify'] = dict(sdk_success=True, job_id=5, quoted_ap=dict(before=120, after=100, cost=COST))
-        self.rt = hiro_module('runtime.loop').Runtime(raw_device=self, classify=lambda _: NS(name='TRANSITION'),
+        self.rt = loop.Runtime(raw_device=self, classify=lambda _: NS(name='TRANSITION'),
                                                      clock=self.clock, sleep=self.sleep, interrupts=())
 
     def clock(self):
@@ -69,7 +74,8 @@ class Stage:
         self.now += delay
 
     def text(self, word, x, y, w=75, conf=.99):
-        ocr = hiro_module('vision.ocr')
+        from agent.production.vision import ocr
+
         self.words.append(ocr.Text(word, ocr.Box(x, y, x + w, y + 22), conf))
 
     def stamp(self, image, name):
@@ -158,23 +164,27 @@ class Stage:
 
 @pytest.fixture
 def stage(monkeypatch, request):
-    if not (hiro_runtime_root() / 'assets/pack/ui/templates.json').is_file():
+    from agent.production.produce import memory_select
+
+    if not (rule_root() / 'assets/pack/ui/templates.json').is_file():
         pytest.skip('optional pinned Hiro templates absent')
-    with hiro_ui_templates() as ui:
-        rig = Stage(ui, request.param)
-        opening = rig.opening
-        # Begin at the actual Step 4 / post-qualifier confirmation boundary. Earlier
-        # formation screens and every native input endpoint remain out of scope.
-        monkeypatch.setattr(opening, 'enter_produce', lambda *a, **kw: 'new')
-        monkeypatch.setattr(opening, 'select_hif', lambda *a, **kw: None)
-        monkeypatch.setattr(opening, 'choose_mode', lambda *a, **kw: True)
-        for op in ('step1', 'step2', 'step3'):
-            monkeypatch.setattr(opening, op, lambda *a, **kw: None)
-        for module in ('runtime.frame', 'runtime.guard', 'vision.ocr'):
-            monkeypatch.setattr(hiro_module(module), 'screen_texts', lambda *a, **kw: list(rig.words))
-        monkeypatch.setattr(hiro_module('produce.memory_select'), 'select_memory',
-                            lambda *a, **kw: pytest.fail('wrong memory would trigger selection'))
-        yield rig
+    from agent.production.vision import ui_templates as ui
+    rig = Stage(ui, request.param)
+    opening = rig.opening
+    # Begin at the actual Step 4 / post-qualifier confirmation boundary. Earlier
+    # formation screens and every native input endpoint remain out of scope.
+    monkeypatch.setattr(opening, 'enter_produce', lambda *a, **kw: 'new')
+    monkeypatch.setattr(opening, 'select_hif', lambda *a, **kw: None)
+    monkeypatch.setattr(opening, 'choose_mode', lambda *a, **kw: True)
+    for op in ('step1', 'step2', 'step3'):
+        monkeypatch.setattr(opening, op, lambda *a, **kw: None)
+    from agent.production.vision import ocr
+    from agent.production.runtime import frame, guard
+    for module in (frame, guard, ocr):
+        monkeypatch.setattr(module, 'screen_texts', lambda *a, **kw: list(rig.words))
+    monkeypatch.setattr(memory_select, 'select_memory',
+                        lambda *a, **kw: pytest.fail('wrong memory would trigger selection'))
+    yield rig
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'main', 'direct'], indirect=True)
@@ -435,13 +445,35 @@ def test_insufficient_ap_interrupt_before_or_after_dispatch_never_refills(stage,
             rig.marker = 'Produce.TextAPInsufficient'
 
     stage.fault = marker
-    if already_sent:
+    if already_sent and stage.direct:
+        # The refusal must still be on the confirmation page. The day-one
+        # screenshot tests a different outcome with the same stale template.
+        stage.hold = 10.
+        # The chained finals can acknowledge an AP refusal, but this marker
+        # alone supplies no shortfall. Keep the one start and never refill.
+        with pytest.raises(stage.blocked, match='尚未核实缺口或开始回执'):
+            stage.launch()
+        assert stage.checkout.starts['main']['sdk_success'] is True
+    elif already_sent:
         stage.launch()
     else:
         with pytest.raises(stage.blocked, match='体力'):
             stage.launch()
     assert len(stage.clicks) == int(already_sent) and not stage.boost_taps
     assert len(stage.records) == 2 * int(already_sent)
+
+
+@pytest.mark.parametrize('stage', ['direct'], indirect=True)
+def test_first_day_after_finals_start_takes_precedence_over_a_stale_marker(stage):
+    def marker(rig):
+        if rig.paid is not None:
+            rig.marker = 'Produce.TextAPInsufficient'
+
+    stage.fault = marker
+    stage.launch()
+    assert [word.text for word in stage.words] == ['1日目']
+    assert stage.checkout.starts['main']['sdk_success'] is True
+    assert len(stage.records) == 2 and len(stage.clicks) == 1 and not stage.boost_taps
 
 
 @pytest.mark.parametrize('stage', ['qualify', 'direct'], indirect=True)

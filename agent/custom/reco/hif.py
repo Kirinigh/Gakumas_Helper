@@ -1,8 +1,9 @@
 """HIF read-only scene recognition; never calls an action node."""
 
-from route.observation import observe_hif_scene
 from maa.agent.agent_server import AgentServer
 from maa.custom_recognition import CustomRecognition
+
+from agent.route.observation import observe_hif_scene
 
 
 @AgentServer.custom_recognition("ProduceHifSceneObserve")

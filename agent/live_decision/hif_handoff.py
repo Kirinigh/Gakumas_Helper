@@ -8,9 +8,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from route.ledger import restore_ledger
-from route.ownership import HifInputSession
-from route.battle_policy import FORMAL_PROFILES
+from agent.route.ledger import restore_ledger
+from agent.route.ownership import HifInputSession
+from agent.route.battle_policy import FORMAL_PROFILES
 
 from .hif_session import resolve_hif_round_context
 from .hif_capture_adapter import adapt_hif_context

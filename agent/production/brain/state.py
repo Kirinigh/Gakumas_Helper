@@ -178,14 +178,14 @@ class ExamMemory:
                     return max(0., (current - previous) / distance)
         return None
 
-    def observe_turn(self, remaining):
+    def observe_turn(self, remaining, *, deal_observed=False):
         if remaining is None:
             return False
         before, resync = self.last_remaining, self.resync_turn
         self.last_remaining, self.resync_turn = remaining, False
-        if before is not None and remaining >= before:
-            return False  # 追加回合不消耗持续效果，也不重置行动
-        elapsed = before - remaining if resync and before is not None else 1
+        if before is not None and remaining >= before and not deal_observed:
+            return False  # 单独增加剩余回合不代表已换手。
+        elapsed = before - remaining if resync and before is not None and not deal_observed else 1
         if self.turn > 0:
             self.installed = [effect for effect in self.installed if effect.advance(elapsed)]
         self.turn += elapsed

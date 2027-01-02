@@ -58,7 +58,7 @@ Gakumas Helper 基于 [MaaGakumasu](https://github.com/SuperWaterGod/MaaGakumasu
 
 | 培育模式 | 可以怎么用 |
 | --- | --- |
-| 初 | 支持 REGULAR、PRO、MASTER，另有独立的初 LEGEND 入口。初的 Hiro 全流程可将最终试镜目标设为过线或第 1 名 |
+| 初 | 支持 REGULAR、PRO、MASTER，另有独立的初 LEGEND 入口。开启培育失败重试后，初的全流程、常规开局搭配 UINet 和初 LEGEND 可将最终试镜目标设为过线或第 1 名 |
 | NIA | 支持 PRO、MASTER，可设置试镜降难或手动接管 |
 | H.I.F. | 可只准备编成、只跑选拔领取回忆、用已有选拔回忆进入本战，或从选拔一路跑到本战 |
 
@@ -115,7 +115,7 @@ Gakumas Helper 基于 [MaaGakumasu](https://github.com/SuperWaterGod/MaaGakumasu
 本页跟随主分支（`main`）更新。**已安装版本包含哪些功能，请以[对应版本的更新记录](@REPOSITORY@/releases)为准。** 下面这些功能已进入源码，较早的安装包可能没有相应选项。
 
 - **竞技场模拟引擎**可在 GKArenaTool 和 RIS / unoeins 之间选择。未显示该选项的版本沿用内置引擎。
-- **H.I.F.** 增加指定借卡、最低等级和回忆结算设置。规则 91 需要另备与偶像匹配的[本机策略包](@REPOSITORY@/blob/main/guides/HIF_PACKAGES.md)，该接入尚未实机验证。
+- **H.I.F.** 仅选拔与全流程的分项设置支持[编成预览、手选偶像和指定借卡](@REPOSITORY@/blob/main/guides/HIF_FORMATION.md)。按卡名选支援，可选填最低等级。
 
 <a id="docs"></a>
 

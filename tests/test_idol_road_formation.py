@@ -238,7 +238,7 @@ def test_formation_memory_library_adds_only_missing_local_references(monkeypatch
     monkeypatch.setattr(items, 'MIN_SCORE', .5)
     monkeypatch.setattr(items, 'MIN_MARGIN', .15)
     monkeypatch.setattr(items, '_highpass', lambda image: image)
-    monkeypatch.setattr(formation, 'hiro_route_file', lambda path: tmp_path / path)
+    monkeypatch.setattr(formation, 'require_resource', lambda path: tmp_path / path)
     directory = tmp_path / 'official-art'
     directory.mkdir()
     (directory / 'shared.webp').write_bytes(b'already supplied by Hiro')

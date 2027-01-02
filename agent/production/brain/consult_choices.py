@@ -30,18 +30,36 @@ def _delete_kind(row):
     return CULL_TIERS.get(cull_tier(row['card_id']), '')
 
 
-def _core_offer(shelf, owned, points):
-    """同优先级维持屏幕顺序，选拔和本战都用当前总点数判断核心牌。"""
+def missing_core(cards, owned):
+    """Rank only affordable, unpurchased rows. Ties retain the original shelf order."""
     from agent.production.state.knowledge import YARUKI_CARDS
 
-    from .deck_value import _card_priority
-    from .decision_common import _items, _affordable
+    from .deck_value import _card_label, _card_priority
+    from .cultivation_policy import active_deck
 
-    for row in sorted(_items(shelf, 'card'), key=lambda item: _card_priority(item.get('card_id')), reverse=True):
+    policy = active_deck()
+    if policy:
+        eligible = [item for item in cards if policy.core(item.get('card_id'), item.get('card_id') in owned)]
+        if eligible:
+            best = max(eligible, key=lambda item: policy.rank(item['card_id']))
+            return best, f'买流派核心卡 {_card_label(best)}'
+        if policy.adaptive:
+            return None
+
+    for row in sorted(cards, key=lambda item: _card_priority(item.get('card_id')), reverse=True):
         card = row.get('card_id')
         info = YARUKI_CARDS.get(card)
-        if info and info.get('must') and card not in owned and _affordable(row, points):
-            return Action(ActionKind.SHOP_BUY, {'index': row['index']}), f"买缺的核心卡 {info['name']}", row['price']
+        if info and info.get('must') and card not in owned:
+            return row, f"买缺的核心卡 {info['name']}"
+
+
+def _core_offer(shelf, owned, points):
+    from .decision_common import _items, _affordable
+
+    selection = missing_core([r for r in _items(shelf, 'card') if _affordable(r, points)], owned)
+    if selection:
+        row, label = selection
+        return Action(ActionKind.SHOP_BUY, {'index': row['index']}), label, row['price']
 
 
 def _changed(last, ps, shelf, services):
@@ -179,20 +197,21 @@ class ConsultChoices:
         return True
 
     def _guidance_reserve(self, ps: ProduceState, deck_known: bool) -> tuple[int, str]:
-        from agent.production.state.knowledge import CUSTOMIZE_LEVELS, CUSTOMIZE_PRIORITY, SELECTION_GUIDANCE_DAY, selection_p_income
+        from agent.production.state.knowledge import SELECTION_GUIDANCE_DAY, selection_p_income
 
-        from .deck_choices import _customize_cost
+        from .deck_choices import _guidance_plan, _customize_cost
 
         if ps.step >= SELECTION_GUIDANCE_DAY:
             return 0, '第 19 天之后没有特別指導'
         owned = {c.card_id: c for c in ps.deck} if deck_known else None
         plan = []
         # 必做项在前，同组仍按优先表次序。没读到牌组时按表预留，读到则跳过已有定制的牌。
-        order = sorted(CUSTOMIZE_PRIORITY, key=lambda x: not CUSTOMIZE_LEVELS.get(x[0], (1, False))[1])
+        priority, levels = _guidance_plan(ps.mode, ps.idol_card_id)
+        order = sorted(priority, key=lambda x: not levels.get(x[0], (1, False))[1])
         for code, name, keys, _ in order:
             if owned is not None and (code not in owned or getattr(owned[code], 'customized', False)):
                 continue
-            cost = _customize_cost(code, keys, CUSTOMIZE_LEVELS.get(code, (1, False))[0])
+            cost = _customize_cost(code, keys, levels.get(code, (1, False))[0])
             if cost:
                 plan.append((name, cost))
                 if len(plan) == 2:

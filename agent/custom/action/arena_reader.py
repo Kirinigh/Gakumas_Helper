@@ -20,10 +20,11 @@ from collections import defaultdict
 from collections.abc import Mapping, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 
-from utils import logger as _base_logger
 from maa.context import Context
 from maa.pipeline import JClick, JActionType
-from arena_winrate import (
+
+from agent.utils import logger as _base_logger
+from agent.arena_winrate import (
     TeamTarget,
     ArenaPageState,
     MemberSlotState,
@@ -44,8 +45,8 @@ from arena_winrate import (
     validate_conservative_cost_fallback,
     is_duplicate_marker_visual_candidate,
 )
-from card_selection import EmbeddingCardRecognizer
-from p_item_recognition import (
+from agent.card_selection import EmbeddingCardRecognizer
+from agent.p_item_recognition import (
     PItemReferenceError,
     PItemReferenceDecision,
     PItemRenderedReferenceGallery,
@@ -53,90 +54,98 @@ from p_item_recognition import (
     p_item_content_generation_signatures,
     measure_p_item_content_generation_from_signatures,
 )
-from arena_winrate.task_log import diagnostic_logger
-from arena_winrate._reader_io import IoReader
-from card_selection.embedding import OnnxCardEmbedder
-from arena_winrate.cancellation import cancellation_for
-from arena_winrate.challenge_flow import DEFAULT_CHALLENGE_RECORD_ROOT
-from arena_winrate.badge_reference import CardIdentityCache
-from arena_winrate._arena_page_flow import ArenaPageFlow, PageRecoveryState, RecoveryPageObservation
-from arena_winrate._detail_identity import (
+from agent.arena_winrate.task_log import diagnostic_logger
+from agent.arena_winrate._reader_io import IoReader
+from agent.card_selection.embedding import OnnxCardEmbedder
+from agent.arena_winrate.cancellation import cancellation_for
+from agent.arena_winrate.challenge_flow import DEFAULT_CHALLENGE_RECORD_ROOT
+from agent.arena_winrate.badge_reference import CardIdentityCache
+from agent.arena_winrate._arena_page_flow import ArenaPageFlow, PageRecoveryState, RecoveryPageObservation
+from agent.arena_winrate._detail_identity import (
     DetailIdentityTransaction,
     detail_identity_proof_diagnostic,
 )
-from arena_winrate._reader_evidence import (
+from agent.arena_winrate._reader_evidence import (
     _PItemOcrObservation,
     _DetailIdentityObservation,
 )
-from arena_winrate.badge_glyph_pool import BadgeGlyphDomain, badge_glyph_task_pools
-from arena_winrate._reader_resources import manifest_identity, reader_resource_pools
-from arena_winrate._reader_telemetry import TelemetryReader
-from arena_winrate._reader_telemetry import _member_read_metrics_event as _component_function_member_read_metrics_event
-from arena_winrate.recognition_probe import RecognitionProbe
-from arena_winrate._card_detail_state import CardDetailState, ClosedCardDetail, card_detail_field, card_detail_state
-from arena_winrate._detail_effect_ocr import DetailEffectOcr
-from arena_winrate._detail_text_layout import (
+from agent.arena_winrate.badge_glyph_pool import BadgeGlyphDomain, badge_glyph_task_pools
+from agent.arena_winrate._reader_resources import manifest_identity, reader_resource_pools
+from agent.arena_winrate._reader_telemetry import TelemetryReader
+from agent.arena_winrate._reader_telemetry import _member_read_metrics_event as _component_function_member_read_metrics_event
+from agent.arena_winrate.recognition_probe import RecognitionProbe
+from agent.arena_winrate._card_detail_state import CardDetailState, ClosedCardDetail, card_detail_field, card_detail_state
+from agent.arena_winrate._detail_effect_ocr import DetailEffectOcr
+from agent.arena_winrate._detail_text_layout import (
     recover_distant_number_text,
     recover_wrapped_signed_text,
 )
-from arena_winrate._reader_card_layout import CardLayoutReader
-from arena_winrate._reader_card_layout import _stable_reference_visual_group as _component_function_stable_reference_visual_group
-from arena_winrate._reader_card_layout import _card_content_generation_shifted as _component_function_card_content_generation_shifted
-from arena_winrate._reader_card_layout import _fixed_slot_aligned_content_proof as _component_function_fixed_slot_aligned_content_proof
-from arena_winrate._reader_card_layout import _stable_reference_identity_candidates as _component_function_stable_reference_identity_candidates
-from arena_winrate._reader_card_layout import (
+from agent.arena_winrate._reader_card_layout import CardLayoutReader
+from agent.arena_winrate._reader_card_layout import _stable_reference_visual_group as _component_function_stable_reference_visual_group
+from agent.arena_winrate._reader_card_layout import _card_content_generation_shifted as _component_function_card_content_generation_shifted
+from agent.arena_winrate._reader_card_layout import _fixed_slot_aligned_content_proof as _component_function_fixed_slot_aligned_content_proof
+from agent.arena_winrate._reader_card_layout import (
+    _stable_reference_identity_candidates as _component_function_stable_reference_identity_candidates,
+)
+from agent.arena_winrate._reader_card_layout import (
     _reference_identity_projection_is_strict as _component_function_reference_identity_projection_is_strict,
 )
-from arena_winrate._skill_detail_retry import SkillDetailRetrySession
-from arena_winrate._member_read_session import (
+from agent.arena_winrate._skill_detail_retry import SkillDetailRetrySession
+from agent.arena_winrate._member_read_session import (
     MemberDetailRecoveryState,
     end_member_detail_recovery,
     begin_member_detail_recovery,
     member_detail_recovery_state,
 )
-from arena_winrate._p_item_read_workflow import PItemReadWorkflow, PItemDetailWorkflow
-from arena_winrate._p_item_read_workflow import p_item_decision_evidence as _component_function_p_item_decision_evidence
-from arena_winrate._reader_badge_capture import BadgeCapture
-from arena_winrate._reader_badge_capture import _parallel_badge_jobs as _component_function_parallel_badge_jobs
-from arena_winrate._reader_badge_capture import _badge_detail_inferable as _component_function_badge_detail_inferable
-from arena_winrate._reader_badge_capture import (
+from agent.arena_winrate._p_item_read_workflow import PItemReadWorkflow, PItemDetailWorkflow
+from agent.arena_winrate._p_item_read_workflow import p_item_decision_evidence as _component_function_p_item_decision_evidence
+from agent.arena_winrate._reader_badge_capture import BadgeCapture
+from agent.arena_winrate._reader_badge_capture import _parallel_badge_jobs as _component_function_parallel_badge_jobs
+from agent.arena_winrate._reader_badge_capture import _badge_detail_inferable as _component_function_badge_detail_inferable
+from agent.arena_winrate._reader_badge_capture import (
     _badge_glyph_observations_need_fresh_group as _component_function_badge_glyph_observations_need_fresh_group,
 )
-from arena_winrate._reader_badge_capture import (
+from agent.arena_winrate._reader_badge_capture import (
     _badge_glyph_observations_are_temporally_stable as _component_function_badge_glyph_observations_are_temporally_stable,
 )
-from arena_winrate._reader_badge_runtime import BadgeRuntime
-from arena_winrate._reader_badge_runtime import _badge_glyph_descriptor_sha256 as _component_function_badge_glyph_descriptor_sha256
-from arena_winrate._reader_badge_runtime import _normalized_badge_glyph_domain as _component_function_normalized_badge_glyph_domain
-from arena_winrate._reader_badge_runtime import _badge_glyph_comparison_metrics as _component_function_badge_glyph_comparison_metrics
-from arena_winrate._reader_badge_runtime import _badge_glyph_calibration_outer_near as _component_function_badge_glyph_calibration_outer_near
-from arena_winrate._reader_badge_runtime import _badge_glyph_calibration_inner_match as _component_function_badge_glyph_calibration_inner_match
-from arena_winrate._reader_card_identity import CardIdentityReader
-from arena_winrate._skill_detail_session import SkillDetailSession
-from arena_winrate._detail_title_identity import DetailTitleIdentity
-from arena_winrate._detail_title_identity import skill_card_title_ocr_segments as _component_function_skill_card_title_ocr_segments
-from arena_winrate._p_item_detail_session import PItemDetailSession
-from arena_winrate._reader_badge_inference import BadgeInference
-from arena_winrate._source_restore_session import SourceRestoreSession
-from arena_winrate._detail_capture_evidence import FrameEvidenceState, DetailCaptureEvidence, frame_evidence_field, frame_evidence_state
-from arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence as _FullFrameOcrEvidence
-from arena_winrate._detail_capture_evidence import _TitleAnchorOcrEvidence as _TitleAnchorOcrEvidence
-from arena_winrate._detail_capture_evidence import _TrustedSkillCardTitleRowsEvidence as _TrustedSkillCardTitleRowsEvidence
-from arena_winrate._p_item_page_observation import PItemPageObservation
-from arena_winrate._reader_arena_navigation import ArenaNavigationReader
-from arena_winrate._reader_detail_lifecycle import DetailLifecycleReader
-from arena_winrate._reader_detail_lifecycle import _same_clicked_card_resolution as _component_function_same_clicked_card_resolution
-from arena_winrate._reader_detail_lifecycle import _detail_confirmation_wait_message as _component_function_detail_confirmation_wait_message
-from arena_winrate._reader_badge_calibration import BadgeCalibration
-from arena_winrate._reader_badge_calibration import (
+from agent.arena_winrate._reader_badge_runtime import BadgeRuntime
+from agent.arena_winrate._reader_badge_runtime import _badge_glyph_descriptor_sha256 as _component_function_badge_glyph_descriptor_sha256
+from agent.arena_winrate._reader_badge_runtime import _normalized_badge_glyph_domain as _component_function_normalized_badge_glyph_domain
+from agent.arena_winrate._reader_badge_runtime import _badge_glyph_comparison_metrics as _component_function_badge_glyph_comparison_metrics
+from agent.arena_winrate._reader_badge_runtime import (
+    _badge_glyph_calibration_outer_near as _component_function_badge_glyph_calibration_outer_near,
+)
+from agent.arena_winrate._reader_badge_runtime import (
+    _badge_glyph_calibration_inner_match as _component_function_badge_glyph_calibration_inner_match,
+)
+from agent.arena_winrate._reader_card_identity import CardIdentityReader
+from agent.arena_winrate._skill_detail_session import SkillDetailSession
+from agent.arena_winrate._detail_title_identity import DetailTitleIdentity
+from agent.arena_winrate._detail_title_identity import skill_card_title_ocr_segments as _component_function_skill_card_title_ocr_segments
+from agent.arena_winrate._p_item_detail_session import PItemDetailSession
+from agent.arena_winrate._reader_badge_inference import BadgeInference
+from agent.arena_winrate._source_restore_session import SourceRestoreSession
+from agent.arena_winrate._detail_capture_evidence import FrameEvidenceState, DetailCaptureEvidence, frame_evidence_field, frame_evidence_state
+from agent.arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence as _FullFrameOcrEvidence
+from agent.arena_winrate._detail_capture_evidence import _TitleAnchorOcrEvidence as _TitleAnchorOcrEvidence
+from agent.arena_winrate._detail_capture_evidence import _TrustedSkillCardTitleRowsEvidence as _TrustedSkillCardTitleRowsEvidence
+from agent.arena_winrate._p_item_page_observation import PItemPageObservation
+from agent.arena_winrate._reader_arena_navigation import ArenaNavigationReader
+from agent.arena_winrate._reader_detail_lifecycle import DetailLifecycleReader
+from agent.arena_winrate._reader_detail_lifecycle import _same_clicked_card_resolution as _component_function_same_clicked_card_resolution
+from agent.arena_winrate._reader_detail_lifecycle import (
+    _detail_confirmation_wait_message as _component_function_detail_confirmation_wait_message,
+)
+from agent.arena_winrate._reader_badge_calibration import BadgeCalibration
+from agent.arena_winrate._reader_badge_calibration import (
     _stable_badge_glyph_exemplar_signature as _component_function_stable_badge_glyph_exemplar_signature,
 )
-from arena_winrate._reader_badge_calibration import (
+from agent.arena_winrate._reader_badge_calibration import (
     _badge_glyph_frames_are_bounded_raster_settling as _component_function_badge_glyph_frames_are_bounded_raster_settling,
 )
-from arena_winrate._reader_member_navigation import MemberNavigationReader
-from arena_winrate._reader_card_customizations import CardCustomizationsReader
-from arena_winrate._skill_card_effect_recovery import recover_skill_effect_body
+from agent.arena_winrate._reader_member_navigation import MemberNavigationReader
+from agent.arena_winrate._reader_card_customizations import CardCustomizationsReader
+from agent.arena_winrate._skill_card_effect_recovery import recover_skill_effect_body
 
 logger = diagnostic_logger(_base_logger)
 PROJECT_ROOT = Path(__file__).resolve().parents[3]

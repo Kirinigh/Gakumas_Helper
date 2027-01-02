@@ -4,11 +4,12 @@
 （AGPL-3.0-or-later，原文件的 KAA 培育部分为 GPL-3.0）。
 """
 
-import os
 import re
 from dataclasses import dataclass
 
 import cv2
+
+from agent.production import preferences
 
 from ..vision.textnorm import contains, contains_any
 
@@ -114,10 +115,63 @@ class RetryPages:
     exam_restarted = _retry_comm_error = _retry_interrupted = _handoff_in_exam = False
     _retry_declined_why = ''
 
+    _handoff_page = None
+
+    def _offer_retry(self, label, image, button, texts):
+        from ..runtime import retry_handoff
+
+        self._handoff_page = None
+        if retry_handoff.enabled():
+            if not self.retry_allowed():
+                return False
+            receipt = getattr(self, 'route_receipts', None)
+            if receipt and (receipt.pending or {}).get('phase') == 'retrying':
+                self._retry_interrupted = True
+                return True
+            if (not self._budget_available(label, texts) or retry_button_greyed(image, button.rect)
+                    or (getattr(self, '_guard_package_retry', None) and self._guard_package_retry(label))):
+                return False
+        return self._handoff_retry(label)
+
     def _handoff_retry(self, label):
-        # GKH 的会话只用当前 Maa 任务的重试选项。宿主可以在当前页显式接管。
+        from ..runtime import retry_handoff
+
         self._handoff_in_exam = False
-        return False
+        if not retry_handoff.enabled():
+            return False
+
+        def started():
+            self.s.note(f'{label} 玩家手动使用再挑戦，费用未知')
+            self.rec.log('exam_retry', exam=label, retry_kind='manual', manual=True)
+
+        def finished(page):
+            callback = getattr(self, '_manual_result', None)
+            if callback:
+                callback(label, page)
+            if label.startswith('nia-') and 'passed' not in page.fields:
+                self._record_rank_result(label, page.image, page.fields)
+            elif label in ('r1', 'r2'):
+                if not callback:
+                    self._record_round_result(page.image, label, set())
+            else:
+                self.rec.log('exam_result', exam=label, image=page.image, result=page.fields, manual=True)
+                self.s.observe(scene='HIF_EXAM_RESULT', img=page.image, fields=page.fields)
+                if listener := getattr(self, '_on_exam_result', None):
+                    listener(label, page.fields)
+            return (page.kind == 'failed' and page.button is not None
+                    and (page.fields.get('retry') or {}).get('left') != 0
+                    and self._budget_available(label, page.texts)
+                    and not retry_button_greyed(page.image, page.button.rect))
+
+        page = retry_handoff.wait(label, look=lambda details: retry_handoff._read(self, label, details),
+                                  on_start=started, on_result=finished)
+        if page.kind == 'failed':
+            self._handoff_page = page
+            return False
+        # The result or overlay changed. Let the normal loop read the new page
+        # before considering any Next / end-of-produce target.
+        self._retry_interrupted = True
+        return True
 
     def retry_allowed(self):
         # 宿主再按分段开关及 NIA 选档收窄。
@@ -125,14 +179,14 @@ class RetryPages:
 
     def retry_cap(self):
         try:
-            value = int(os.environ.get('HIRO_RETRY_MAX') or self.MAX_RETRIES_PER_EXAM)
+            value = int(preferences.get('GKH_RETRY_MAX') or self.MAX_RETRIES_PER_EXAM)
         except ValueError:
             return self.MAX_RETRIES_PER_EXAM
         return max(0, min(value, self.MAX_RETRIES_PER_EXAM))
 
     def _retry_gap_max(self):
         try:
-            return float(os.environ.get('HIRO_RETRY_GAP_MAX') or self.RETRY_GAP_MAX)
+            return float(preferences.get('GKH_RETRY_GAP_MAX') or self.RETRY_GAP_MAX)
         except ValueError:
             return self.RETRY_GAP_MAX
 
@@ -301,7 +355,7 @@ class RetryPages:
         pending, self._retry_pending = self._retry_pending, None
         if pending:
             _, kind, detail = pending
-            counters = type(self).retries_used
+            counters = self.retries_used
             counters[kind] = counters.get(kind, 0) + 1
             self.s.note(f'{label} 再挑戦：用了{detail}')
 
@@ -373,13 +427,21 @@ class RetryPages:
         if button is None:
             self.s.note(f"{label} 敗退（{row.get('score')} Pt），没有再挑戦按钮")
             return False
-        if self._handoff_retry(label):
+        if self._offer_retry(label, image, button, labels):
             return self._handoff_in_exam
+        if fresh := self._handoff_page:
+            self._handoff_page = None
+            if label in ('r1', 'r2') and fresh.fields.get('kind') == 'final':
+                self._retry_interrupted = True
+                return False  # Let the ranking handler recompute the score gap.
+            row, labels, button = fresh.fields, fresh.texts, fresh.button
+            if button is None or (row.get('retry') or {}).get('left') == 0:
+                return False
         kind = self._click_retry(label, button, labels)
         if kind is None or not self._retry_took_effect(label):
             return False
         self.s.note(f"{label} 敗退（{row.get('score')} Pt），使用再挑戦（{kind}）")
         self.exam_restarted = True
-        self.exam_count = type(self).exams_done = self.exam_count - 1
+        self.exam_count = self.exam_count - 1
         self.rec.log('exam_retry', exam=label, retry_kind=kind)
         return True

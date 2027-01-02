@@ -18,9 +18,16 @@ def prepare(context, master, idol, *, hif):
         return None
     book = MemoryCatalog.load(master)
     plan = parse_plan(fields, book, hif=hif)
+    for target in plan.targets:
+        if target.group == 'pitems' and book.items[target.text].idol not in ('', None, idol):
+            raise ValueError(f'回忆结算：{target.text} 属于其他偶像卡，请更换 P 道具目标。')
+    return plan, book, identity(master, idol)
+
+
+def identity(master, idol):
     card, = (c for c in master.rows('IdolCard') if c['id'] == idol)
     character, = (c for c in master.rows('Character') if c['id'] == card['characterId'])
-    return plan, book, compact(card['name'] + character['lastName'] + character['firstName'])
+    return compact(card['name'] + character['lastName'] + character['firstName'])
 
 
 def prepare_classic(context, idol=None):
@@ -29,7 +36,7 @@ def prepare_classic(context, idol=None):
         return None
     from agent.production.state.catalog import catalog
 
-    from .hiro_product import _selected_skin
+    from .campaign_entry import _selected_skin
 
     master = catalog()
     if not idol:
@@ -47,21 +54,21 @@ def bind(device, selection, log):
 
 @contextmanager
 def direct_report(context, argv, authorize, endpoint, produce, idol, algorithm, mode, log):
-    """Keep the usual run format for entries outside run_hiro_product.
+    """Keep the usual run format for entries outside run_campaign.
 
     One task may hit ProduceGeneration several times. The recognition job
     identifies this occurrence, without task-global counters or extra ledgers.
     """
-    from agent.live_decision.hiro_maa_device import HiroMaaDevice
+    from agent.live_decision.live_core.device import MaaDevice
 
     prepared = prepare_classic(context, idol)
     if not prepared:
-        yield HiroMaaDevice(context, authorize, log=log)
+        yield MaaDevice(context, authorize, log=log)
         return
 
     from .bootstrap import _product_paths
     from .ownership import write_hif_record, locked_hif_record
-    from .hiro_product import _trace_run, _latest_hiro_cultivation
+    from .campaign_entry import _trace_run, cultivation_run_id, _latest_cultivation
 
     idol, selection = prepared
     path, runtime, _ = _product_paths()
@@ -71,8 +78,7 @@ def direct_report(context, argv, authorize, endpoint, produce, idol, algorithm, 
             or type(task.task_id) is not int or task.task_id <= 0):
         raise ValueError('回忆结算：无法核对当前培育的识别回执。')
     game = endpoint['game']
-    run = (f"hiro-{game['pid']}-{game['created_at_100ns']}-{task.task_id}"
-           f"-maa-{endpoint['maa']['created_at_100ns']}-loop-{occurrence}")
+    run = cultivation_run_id(endpoint, task.task_id, iteration=occurrence)
     report = dict(run_id=run, task_id=task.task_id, trace_run=run, produce=produce, idol=idol,
                   status='running', starts={}, exams=[], events=[], inputs=[], exam_policies={mode: algorithm})
     record_file = runtime / f'result-{run}.json'
@@ -83,9 +89,9 @@ def direct_report(context, argv, authorize, endpoint, produce, idol, algorithm, 
         log(data)
 
     with locked_hif_record(path):
-        device = HiroMaaDevice(context, authorize, log=report_event)
+        device = MaaDevice(context, authorize, log=report_event)
         legacy = argv.node_name == 'ProduceGeneratedMemory'
-        if legacy and (prior := _latest_hiro_cultivation(runtime, game)) and prior[1]:
+        if legacy and (prior := _latest_cultivation(runtime, game)) and prior[1]:
             # A re-entry after an unfinished selection is not a fresh budget.
             pending = prior[1].get('memory_settlement') or {}
             if pending and pending['phase'] not in ('ready', 'complete'):
@@ -110,10 +116,10 @@ def direct_report(context, argv, authorize, endpoint, produce, idol, algorithm, 
 def after_generation(context, argv, log):
     """Handle only the interval between the old Generate click and its rewards."""
     from agent.production.runtime import nav
-    from agent.live_decision.hiro_maa_device import hiro_maa_route
+    from agent.live_decision.live_core.device import maa_route
 
-    from .hiro_hif import _read_ocr
     from .bootstrap import _endpoint, _PinnedContext, _product_paths, _instance_endpoint
+    from .hif_campaign import _read_ocr
 
     task = argv.task_detail
     if (task.entry != 'Produce' or not task.status.running or argv.node_name != 'ProduceGeneratedMemory'
@@ -139,7 +145,7 @@ def after_generation(context, argv, log):
             raise ValueError('回忆结算：当前培育任务或输入端已变化。')
 
     with direct_report(context, argv, authorize, endpoint, produce, None, 'recommended', mode, log) as device:
-        with hiro_maa_route(device, lambda img: _read_ocr(context, img)) as rt:
+        with maa_route(device, lambda img: _read_ocr(context, img)) as rt:
             target = device.memory_settlement
 
             def step(frame):

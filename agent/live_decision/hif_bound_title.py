@@ -54,7 +54,7 @@ def full_view_art_evidence(context, frame, candidates, prediction, family_ids, *
     try:
         from agent.card_selection.model import frame_identifier
     except ModuleNotFoundError:
-        from card_selection.model import frame_identifier
+        from agent.card_selection.model import frame_identifier
 
     prepared = getattr(context, 'gkh_hif_card_art', None)
     recognizer = getattr(prepared, 'recognizer', None)
@@ -345,7 +345,7 @@ def selected_singleton_title_evidence(context, frames, candidates, prediction, d
     try:
         from agent.card_selection.model import frame_identifier
     except ModuleNotFoundError:
-        from card_selection.model import frame_identifier
+        from agent.card_selection.model import frame_identifier
 
     frame_ids = tuple(frame_identifier(frame) for frame in frames)
     if (len(candidates) != 1 or prediction.slot != 0 or prediction.accepted

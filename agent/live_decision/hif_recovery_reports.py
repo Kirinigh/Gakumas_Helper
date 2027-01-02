@@ -43,7 +43,7 @@ def read_recovery_report(path):
     stamp = path.stat()
     key = (path.resolve(), stamp.st_ino, stamp.st_size, stamp.st_mtime_ns)
     if key not in cache:
-        from route.cultivation_factory import _decode_private_control_history
+        from agent.route.cultivation_factory import _decode_private_control_history
 
         row = _decode_private_control_history(path.read_bytes())
         if 'automatic_battle' in row:

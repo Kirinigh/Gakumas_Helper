@@ -9,7 +9,7 @@ import numpy as np
 from . import deck
 from .ocr import Box, Text
 from .memory_result import label, lines
-from ..brain.memory_targets import compact, effect_key
+from ..brain.memory_targets import compact, effect_key, permanent_grade
 
 
 def active_tab(frame, page):
@@ -156,10 +156,39 @@ class Panel:
             unread = [r for r in unread if r not in rows]
         return None if unread else tuple(values)
 
-    def cards(self, book):
+    def stats(self):
+        """The Stage row immediately above P items, left to right Vo/Da/Vi/max HP."""
+        heading = self.heading('Pアイテム')
+        if not self.complete or not heading:
+            return None
+        values = []
+        for row in self.rows:
+            x, y = row.rect.center
+            if not 8 < heading.rect.y1 - y <= 118:
+                continue
+            text = label(row)
+            if not any(c.isdecimal() for c in text):
+                continue
+            number = re.fullmatch(r'(?:[A-FS]{1,3}[+]?)?([1-9][0-9]{0,3})', text)
+            if not number or row.conf < .92:
+                return None
+            values.append((x, y, int(number[1])))
+        values.sort()
+        if (len(values) != 4 or max(v[1] for v in values) - min(v[1] for v in values) > 19
+                or not all(start <= v[0] <= stop for v, (start, stop) in zip(
+                    values, ((55, 210), (221, 366), (378, 521), (538, 688)), strict=True))
+                or values[-1][2] > 999):
+            return None
+        return tuple(v[2] for v in values)
+
+    def cards(self, book, *, locations=None):
         header = self.heading('スキルカード')
         if not self.complete or not header:
             return None
+        end = self.heading('Pアイテム')
+        if end and end.rect.y1 > header.rect.y2:
+            y = end.rect.y1
+            return Panel(self.image[:y], [r for r in self.rows if r.rect.center.y < y], True).cards(book, locations=locations)
         top = header.rect.y2
         cells = _squares(self.image, top, 90, 158)
         if not cells or cells[0][1] > top + 50:
@@ -187,12 +216,78 @@ class Panel:
                 if card is None:
                     return None
                 result.append(card)
+                if locations is not None:
+                    locations.append((x, y, w, h))
         # A lost last cell or missing row must not be counted as a smaller deck.
         if _unread_art(self.image, top, cells) or any(r.rect.center.y > top and not any(
                 x-7 <= r.rect.center.x <= x+w+7 and y-4 <= r.rect.center.y <= y+h+30 for x, y, w, h in cells)
                 for r in self.rows):
             return None
         return tuple(result)
+
+    def pitems(self, book, *, unresolved=None):
+        """Require one bounded row on this candidate's Stage page, independent of qualifier receipts."""
+        header = self.heading('Pアイテム')
+        cards = self.heading('スキルカード')
+        if not self.complete or not header or not cards:
+            return None
+        top = header.rect.y2
+        bottom = cards.rect.y1 if cards.rect.y1 > top else len(self.image)
+        area = self.image[:bottom]
+        cells = sorted(_squares(area, top, 54, 160))
+        if (not cells or len(cells) > 4 or cells[0][0] > 178 or cells[0][1] - top > 55
+                or _unread_art(area, top, cells, color=True)):
+            return None
+        captions = [r for r in self.rows if top < r.rect.center.y < bottom]
+        result, variants, seen = [], [], set()
+        for i, (x, y, w, h) in enumerate(cells):
+            if (abs(y - cells[0][1]) > 9 or abs(w - cells[0][2]) > 10 or y + h + 4 >= bottom
+                    or i and not w - 3 <= x - cells[i-1][0] <= w + 88):
+                return None
+            rows = [r for r in captions if x - 9 <= r.rect.center.x <= x+w+9 and y+h-3 <= r.rect.center.y <= y+h+51]
+            if any(r.conf < .90 for r in rows):
+                return None
+            captions = [r for r in captions if r not in rows]
+            names = _item_names(self.image[y:y+h, x:x+w], compact(''.join(lines(rows))), book)
+            if not names or names & seen:
+                return None
+            seen.update(names)
+            if len(names) == 1:
+                result.append(next(iter(names)))
+            elif (unresolved is not None and len({n.rstrip('+') for n in names}) == 1
+                  and all(n in book.items and book.items[n].idol for n in names)
+                  and len({book.items[n].idol for n in names}) == 1):
+                # A confirmed personal icon need not identify its grade to
+                # tell us whether a distinct support reward was present.
+                variants.append(tuple(sorted(names)))
+            else:
+                return None
+        if captions:
+            return None
+        if unresolved is not None:
+            unresolved.extend(variants)
+        return tuple(result)
+
+
+def _item(crop, caption, book):
+    names = _item_names(crop, caption, book)
+    return next(iter(names)) if names and len(names) == 1 else None
+
+
+def _item_names(crop, caption, book):
+    from . import items
+
+    # An item can share its image with a different grade. A matching caption must
+    # disambiguate that case. A weak/conflicting picture never supplies negative evidence.
+    size = items.PITEM_SIZE
+    patch = cv2.resize(crop, (size, size), interpolation=cv2.INTER_AREA)
+    (score, asset), (second, _) = items._library('pitem', size).match(patch)
+    if not (score >= max(.86, items.MIN_SCORE) and score - second >= max(.08, items.MIN_MARGIN)):
+        return None
+    names = book.item_icons.get(asset, set())
+    if caption:
+        return {caption} if caption in names else None
+    return names or None
 
 
 def _unread_art(image, top, boxes, *, right=684, color=False):
@@ -233,18 +328,19 @@ def _card(crop, rows, book):
         return None
     text = compact(''.join(lines(rows)))
     badge = deck.read_upgrade(crop)
+    if not rows or not permanent_grade(badge) or text.count('+') > 1:
+        return None  # Never trim a temporary upgrade into an apparent permanent one.
     if text in book.cards.values() and all(r.conf >= .90 for r in rows):
-        # A single positive badge cannot distinguish +, ++ and +++.
-        return text if badge is not None and bool(badge) == text.endswith('+') else None
-    if not rows or badge is None:
-        return None
+        return text if bool(badge) == text.endswith('+') else None
     # Weak text can corroborate the local artwork only when it leaves a
     # single possible grade. Never treat a missing plus as a plain card.
     art = deck.match_grid_card(crop)
     if art is None:
         return None
-    forms = [name for (key, level), name in book.cards.items() if key == art._id and bool(level) == bool(badge)]
+    if '+' in text and not badge:
+        return None
+    name = book.cards.get((art._id, badge))
     prefix = re.sub(r'[+…\.]+$', '', text)
-    if len(prefix) >= 2 and len(forms) == 1 and forms[0].startswith(prefix):
-        return forms[0]
+    if name and len(prefix) >= 2 and name.startswith(prefix):
+        return name
     return None

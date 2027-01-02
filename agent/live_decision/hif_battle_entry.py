@@ -15,8 +15,8 @@ from pathlib import Path
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 
-from route.ownership import HifInputSession, valid_terminal_frame_ids
-from route.battle_policy import FORMAL_PROFILES
+from agent.route.ownership import HifInputSession, valid_terminal_frame_ids
+from agent.route.battle_policy import FORMAL_PROFILES
 
 from .hif_session import HifRoundContext
 from .hif_live_host import HifLiveHost, HifBattleContext

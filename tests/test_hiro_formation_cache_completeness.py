@@ -4,9 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.route import hiro_formation
-from agent.live_decision.hiro_runtime import hiro_module
-from agent.live_decision.hiro_maa_device import _master_source
+from agent.route import inventory_supports, cultivation_formation
+from agent.live_decision.live_core.device import _master_source
 
 SENA = 'i_card-skin-jsna-3-017'
 ACCOUNT = 'CACHEQA1'
@@ -19,6 +18,10 @@ CURRENT = '2026-12-07 18:20:00'
 
 @pytest.fixture
 def formation_entry(monkeypatch, tmp_path):
+    from agent.production.brain import formation_plan
+    from agent.production.produce import formation_menu
+    from agent.production.runtime import nav
+
     account = SimpleNamespace(id=ACCOUNT)
     device = SimpleNamespace(shoot=lambda: None, click=lambda *_: None, sleep=lambda _: None, ocr=lambda _: [])
     menu = SimpleNamespace(open=lambda: None, ensure_mode=lambda _: None,
@@ -31,19 +34,19 @@ def formation_entry(monkeypatch, tmp_path):
         assert skin == SENA
         return {'support': {}, 'memory': {}, 'main_attr': 'Vi'}
 
-    monkeypatch.setattr(hiro_formation, '_inventory_root', lambda: tmp_path)
-    monkeypatch.setattr(hiro_formation, 'formation_account', lambda _: account.id)
-    monkeypatch.setattr(hiro_formation, '_formation_device', lambda _: device)
-    monkeypatch.setattr(hiro_module('produce.formation_menu'), 'Menu', lambda _: menu)
-    monkeypatch.setattr(hiro_module('produce.formation_menu'), 'run',
+    monkeypatch.setattr(cultivation_formation, '_inventory_root', lambda: tmp_path)
+    monkeypatch.setattr(cultivation_formation, 'formation_account', lambda _: account.id)
+    monkeypatch.setattr(cultivation_formation, '_formation_device', lambda _: device)
+    monkeypatch.setattr(formation_menu, 'Menu', lambda _: menu)
+    monkeypatch.setattr(formation_menu, 'run',
                         lambda *_args, **kwargs: written.append(kwargs['what']) or {})
-    monkeypatch.setattr(hiro_module('runtime.nav'), 'goto_home', lambda _: None)
-    monkeypatch.setattr(hiro_module('brain.formation_plan'), 'build', plan)
+    monkeypatch.setattr(nav, 'goto_home', lambda _: None)
+    monkeypatch.setattr(formation_plan, 'build', plan)
 
     def run(kind, report, **options):
         rt = SimpleNamespace(clock=lambda: 0, sleep=device.sleep)
         with _master_source():
-            return hiro_formation.build_qualifier_formation(
+            return cultivation_formation.build_qualifier_formation(
                 rt, SENA, {'main_attr': 'Vi'}, report, tmp_path, consent={kind: 5},
                 mode='hajime', produce='produce-003', what=(kind,), inventory_options=options,
             )
@@ -61,18 +64,20 @@ def _card(identity, level=40):
 
 
 def _support_reads(monkeypatch, device, pages):
+    from agent.production.vision import support_screens
+
     swipes, clicks = [], []
     device.shoot = lambda: len(swipes)
     device.swipe = lambda *points, **options: swipes.append(points)
     device.click = lambda *point: clicks.append(point)
-    monkeypatch.setattr(hiro_module('vision.support_screens'), 'read_support_list',
+    monkeypatch.setattr(support_screens, 'read_support_list',
                         lambda index: pages[min(index, len(pages) - 1)])
     return swipes, clicks
 
 
 def _save_supports(cache, account=ACCOUNT):
-    with hiro_formation._inventory_store(account) as store:
-        hiro_formation._save_inventory(store, 'supports', cache)
+    with cultivation_formation._inventory_store(account) as store:
+        cultivation_formation._save_inventory(store, 'supports', cache)
 
 
 @pytest.mark.parametrize('reason', ['cap', 'formation-only', 'unfinished'])
@@ -82,7 +87,7 @@ def test_incomplete_legacy_support_snapshot_triggers_account_local_scan(formatio
     if reason == 'unfinished':
         legacy = dict(legacy, scan_finished=False, complete=False)
     elif reason == 'cap':
-        legacy = dict(legacy, screens=hiro_formation._support_inventory_tool().LIST_MAX_SCREENS)
+        legacy = dict(legacy, screens=inventory_supports.LIST_MAX_SCREENS)
     else:
         legacy = dict(legacy, source='formations')
     _save_supports(legacy)
@@ -95,7 +100,7 @@ def test_incomplete_legacy_support_snapshot_triggers_account_local_scan(formatio
     assert report['formation_inventory']['support_complete'] is True
     assert len(swipes) == 2 and clicks[-1] == (640, 1170)
     assert list(formation_entry.entered[-1]['support_inventory']['cards']) == [actual]
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         assert store.latest('supports')[0]['complete'] is True
     formation_entry.run('support', report)
     assert report['formation_inventory']['support_source'] == 'cache' and len(swipes) == 2
@@ -118,7 +123,7 @@ def test_existing_list_with_an_unknown_cell_needs_no_fresh_scan(formation_entry,
     assert report['formation_inventory']['support_source'] == 'cache'
     assert formation_entry.entered[-1]['support_inventory']['cards'] == known
     assert not swipes and not clicks
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         assert store.latest_raw('supports') == saved and len(store.history('supports')) == 1
 
 
@@ -133,7 +138,7 @@ def test_cached_missing_level_is_not_invented_or_used_for_planning(formation_ent
     assert report['formation_inventory']['support_source'] == 'cache'
     assert report['formation_inventory']['support_complete'] is False
     assert formation_entry.entered[-1]['support_inventory']['cards'] == {SUPPORT: _card(SUPPORT)}
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         assert store.latest_raw('supports') == saved
 
 
@@ -153,7 +158,7 @@ def test_finished_list_saves_observed_cards_for_next_run_even_with_gaps(
     assert report['formation_inventory']['support_complete'] is False
     assert list(formation_entry.entered[-1]['support_inventory']['cards']) == [SUPPORT]
     assert formation_entry.written == [('support',)]
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         saved = store.latest_raw('supports')
         assert saved and saved['scan_finished'] and not saved['complete']
         assert saved['scan_diagnostics']['issues']
@@ -170,7 +175,7 @@ def test_finished_list_saves_observed_cards_for_next_run_even_with_gaps(
     assert report['formation_inventory']['support_complete'] is False
     assert formation_entry.entered[-1]['support_inventory'] == saved
     assert formation_entry.written == [('support',), ('support',)]
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         assert store.latest_raw('supports') == saved and len(store.history('supports')) == 1 + int(refresh)
 
 
@@ -197,8 +202,7 @@ def test_unverified_support_scan_stops_before_planning(formation_entry, monkeypa
     if refresh:
         _save_supports(previous)
     if end == 'screen-limit':
-        tool = hiro_formation._support_inventory_tool()
-        pages = [_support_page(_card(f's_card-3-{number:04}')) for number in range(tool.LIST_MAX_SCREENS)]
+        pages = [_support_page(_card(f's_card-3-{number:04}')) for number in range(inventory_supports.LIST_MAX_SCREENS)]
     elif end == 'end-without-cancel':
         pages = [_support_page(_card(SUPPORT), cancel=False)]
     else:
@@ -208,7 +212,7 @@ def test_unverified_support_scan_stops_before_planning(formation_entry, monkeypa
     with pytest.raises(ValueError, match='未确认扫到底'):
         formation_entry.run('support', {}, refresh_support=refresh)
     assert formation_entry.entered == formation_entry.written == []
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         assert store.latest_raw('supports') == (previous if refresh else None)
 
 
@@ -216,16 +220,19 @@ def test_unverified_support_scan_stops_before_planning(formation_entry, monkeypa
 def test_incomplete_memory_whole_can_be_repaired_through_production_formation(
     formation_entry, monkeypatch, option
 ):
-    slices = hiro_module('state.memory_slices')
+    from agent.production import memory_scan as scanner
+    from agent.production.state import memory_slices as slices
+    from agent.production.produce import formation_menu as menus
+
     needed = slices.slices_for_plan('logic')
     assert len(needed) == 6
     with _master_source():
-        assert hiro_formation._memory_style(SENA) == 'logic'
+        assert cultivation_formation._memory_style(SENA) == 'logic'
     old_whole = {'entries': [], 'complete': True, 'source': 'older-full'}
     partial_whole = {'entries': [], 'complete': False, 'source': 'newer-partial'}
-    with hiro_formation._inventory_store(OTHER_ACCOUNT) as store:
+    with cultivation_formation._inventory_store(OTHER_ACCOUNT) as store:
         store.save_snapshot('memories', [], 'test', raw=old_whole, complete=True, scanned_at=CURRENT)
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         old_snapshot = store.save_snapshot('memories', [], 'test', raw=old_whole, complete=True, scanned_at=OLDER)
         for i, key in enumerate(needed):
             # Only the newer slice from the same formation context can use Hiro's KnownSet.
@@ -234,8 +241,6 @@ def test_incomplete_memory_whole_can_be_repaired_through_production_formation(
         store.save_snapshot('memories', [], 'test', raw=partial_whole, complete=False, scanned_at=PARTIAL)
         assert store.memories_for_plan('logic') == partial_whole
 
-    menus = hiro_module('produce.formation_menu')
-    scanner = hiro_module('memory_scan')
     monkeypatch.setattr(menus, 'open_picker', lambda *_args, **_kwargs: {'empty': True})
     observed = {}
 
@@ -261,7 +266,7 @@ def test_incomplete_memory_whole_can_be_repaired_through_production_formation(
         assert len(formation_entry.written) == 1
     assert list(observed) == (needed if option in ('cache', 'failed') else list(slices.SLICES))
     assert [key for key, reused in observed.items() if reused] == ([] if option == 'full' else [needed[-1]])
-    with hiro_formation._inventory_store(ACCOUNT) as store:
+    with cultivation_formation._inventory_store(ACCOUNT) as store:
         assert store.latest_raw('memories') == partial_whole
         assert store.db.execute('SELECT complete FROM snapshots WHERE id=?', (old_snapshot,)).fetchone() == (1,)
         if option != 'failed':

@@ -23,7 +23,7 @@ def _texts(image):
 def _excluded(image, top, plan):
     from agent.production.vision.deck import match_grid_card
 
-    from .hiro_exam_deck import exam_deck_card_reader
+    from .exam_deck import exam_deck_card_reader
 
     reader = exam_deck_card_reader(match_grid_card, plan)
     if top < 0 or top + 85 > 1045:
@@ -199,11 +199,12 @@ def selected_facts(tracker, *, basic, formation, events, abilities, inventory, o
 
 def account_memories(rt, skin):
     """Use only the active account's existing inventory, without a new scan."""
+    from agent.production.paths import inventory_database
     from agent.production.runtime import nav
 
-    from .hiro_formation import _memory_style, _inventory_root, _inventory_store, formation_account
+    from .cultivation_formation import _memory_style, _inventory_root, _inventory_store, formation_account
 
-    if not (_inventory_root() / 'hiro.db').is_file() or not nav.at_home(rt.screen.shot()):
+    if not inventory_database(_inventory_root()).is_file() or not nav.at_home(rt.screen.shot()):
         return None
     with _inventory_store(formation_account(rt)) as store:
         return store.memories_for_plan(_memory_style(skin)) if store is not None else None
@@ -245,8 +246,8 @@ def _scroll_pages(rt, frame, tab):
     return frames
 
 
-def collect_selected(rt, advisor, inventory):
-    """Use only the already-selected memory; Hiro owns selection, AP and start."""
+def selected_pages(rt, issue, *, abilities=True, cards=False, support=True):
+    """Inspect the current selection only. Do not choose a save or start a run."""
     from agent.production.produce import formation_menu as menu
     from agent.production.runtime import opening
 
@@ -254,15 +255,26 @@ def collect_selected(rt, advisor, inventory):
     target = [row.rect.center for row in frame.texts if '詳細' in row.text
               and 450 <= row.rect.center.x < 570 and 540 <= row.rect.center.y <= 610]
     if not opening.on_start_confirm(frame) or len(target) != 1:
-        advisor.issue('selected memory', 'detail button unavailable')
+        issue('selected memory', 'detail button unavailable')
         return
     rt.device.tap(*target[0])
     opened, frame = rt.wait_until(lambda f: _tab(f) == 93, menu.WAIT_TRIES * menu.WAIT_GAP, every=menu.WAIT_GAP)
     if not opened:
-        advisor.issue('selected memory', 'detail not observed')
+        issue('selected memory', 'detail not observed')
         return
     pages = dict(basic=frame.img, formation=None, events=[], abilities=[])
-    for key, tab in (('formation', 226), ('events', 493), ('abilities', 360)):
+    if cards:
+        pages['cards'] = _scroll_pages(rt, frame, 93)
+        last = rt.screen.shot()
+        thumb = np.flatnonzero(last.img[35:1015, 706].max(axis=1) < 180)
+        if _tab(last) != 93 or (len(thumb) and thumb[-1] < 960):
+            issue('selected memory', '未确认基本情报已滚动到牌组末尾')
+            return
+        pages['cards'][-1] = last.img
+    tabs = (('formation', 226), ('events', 493), ('abilities', 360))
+    for key, tab in tabs if support else ():
+        if key == 'abilities' and not abilities:
+            break
         rt.device.tap(tab, 1081)
         ok, frame = rt.wait_until(lambda f: _tab(f) == tab, menu.WAIT_TRIES * menu.WAIT_GAP, every=menu.WAIT_GAP)
         if not ok:
@@ -273,7 +285,15 @@ def collect_selected(rt, advisor, inventory):
         rt.device.tap(82, 1213)
     back, _ = rt.wait_until(opening.on_start_confirm, menu.WAIT_TRIES * menu.WAIT_GAP, every=menu.WAIT_GAP)
     if not back:
-        advisor.issue('selected memory', 'confirmation not observed')
+        issue('selected memory', 'confirmation not observed')
+        return
+    return pages
+
+
+def collect_selected(rt, advisor, inventory):
+    """Use only the already-selected memory; Hiro owns selection, AP and start."""
+    pages = selected_pages(rt, advisor.issue)
+    if pages is None:
         return
     try:
         facts = selected_facts(advisor.tracker, **pages, inventory=inventory, on_missing=advisor.issue)

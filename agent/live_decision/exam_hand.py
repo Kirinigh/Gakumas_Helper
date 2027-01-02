@@ -17,13 +17,13 @@ _TITLE_BORDER = 2
 
 
 def hand_row_ready(boxes):
-    from .upstream_hif_card_ui import BattleRecognitionMixin
+    from .live_core.card_geometry import CardGeometry
 
     if not boxes:
         return True
     # A clipped detector box can cover only the part before the next card.
     return (abs(boxes[0][0] + boxes[-1][0] + max(box[2] for box in boxes) - 720) <= 24
-            and not any(BattleRecognitionMixin._hif_card_is_raised(box) for box in boxes))
+            and not any(CardGeometry._hif_card_is_raised(box) for box in boxes))
 
 
 def _letter_hand(image, detected, detector):
@@ -249,7 +249,7 @@ def read_hiro_hand_slot(image, box, slot, ocr):
     """Read one card using Hiro's original artwork and title reader."""
     if getattr(image, 'shape', ()) != (1280, 720, 3):
         return None
-    from .hiro_maa_device import hiro_maa_vision
+    from .live_core.device import maa_vision
 
     try:
         from agent.production.vision import hand_slots as locator
@@ -260,7 +260,7 @@ def read_hiro_hand_slot(image, box, slot, ocr):
         index, = matches
         letter = letters[index]
         next_center = letters[index + 1].center.x if index + 1 < len(letters) else None
-        with hiro_maa_vision(ocr):
+        with maa_vision(ocr):
             from agent.production.vision import hif
             row = _visible_grade(hif, image, letter, next_center, hif._read_card(image, slot, letter, next_center))
             cx, top = letter.center.x, letter.y1

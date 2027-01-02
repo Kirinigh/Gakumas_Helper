@@ -18,6 +18,6 @@ def _set_env(name):
         raise ValueError(f'{name} 应为编成号（整数）或 auto，收到 {value!r}') from None
 
 
-SUPPORT_SET = _set_env('HIRO_SUPPORT_SET')
-MEMORY_SET = _set_env('HIRO_MEMORY_SET')
-MEMORY_CARDS = tuple(filter(None, map(str.strip, os.getenv('HIRO_MEMORY_CARDS', '').split(','))))
+SUPPORT_SET = _set_env('GKH_SUPPORT_SET')
+MEMORY_SET = _set_env('GKH_MEMORY_SET')
+MEMORY_CARDS = tuple(filter(None, map(str.strip, os.getenv('GKH_MEMORY_CARDS', '').split(','))))

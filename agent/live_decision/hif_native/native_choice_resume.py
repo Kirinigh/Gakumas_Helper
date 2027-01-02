@@ -3,7 +3,7 @@ import json
 import math
 from dataclasses import asdict
 
-from route.battle_policy import FORMAL_PROFILES
+from agent.route.battle_policy import FORMAL_PROFILES
 
 from . import diagnostic_depth_reached
 from ..live_core.receipts import verify_hif_click
@@ -151,7 +151,7 @@ def _verify_selected_job(row, parent=None):
 
 
 def load_choice_source(runtime, name, module, trail=(), *, allow_closed_transaction=False):
-    from live_decision.high_score.choice import verify_hif_pending_choice
+    from agent.live_decision.high_score.choice import verify_hif_pending_choice
 
     from .native_support_resume import restore_native_history
 
@@ -225,8 +225,8 @@ def _same(left, right):
 
 
 def _panel(projected, panel, *, selected, action):
-    from live_decision.high_score.choice import build_hif_choice_request
-    from live_decision.high_score.contracts import CapabilityReport
+    from agent.live_decision.high_score.choice import build_hif_choice_request
+    from agent.live_decision.high_score.contracts import CapabilityReport
 
     preplanned = panel.get('target_instance_only') is True
     target_only = (selected or preplanned) and panel.get('observed_target_slot') == action.source_slot
@@ -268,9 +268,9 @@ def _panel(projected, panel, *, selected, action):
 
 
 def _confirmed_outcomes(runtime, projected, row):
-    from live_decision.high_score.choice import hif_choice_settlements
-    from live_decision.hif_choice_execution import choice_target_binding
-    from live_decision.high_score.contracts import ActionKind, GameAction
+    from agent.live_decision.high_score.choice import hif_choice_settlements
+    from agent.live_decision.hif_choice_execution import choice_target_binding
+    from agent.live_decision.high_score.contracts import ActionKind, GameAction
 
     journal = row['choice_journal']
     choice = journal.get('choice', {})
@@ -341,7 +341,7 @@ def load_confirmed_choice_source(runtime, name, module, trail=(), *, allow_close
 
 def load_verified_choice_source(runtime, name, module, trail=()):
     """Reverify completed choice receipts and full components for native resume."""
-    from live_decision.high_score.opening import resolve_hif_committed_observation
+    from agent.live_decision.high_score.opening import resolve_hif_committed_observation
 
     projected, expected, baseline, row = load_confirmed_choice_source(runtime, name, module, trail)
     settlement = row.get('settlement', row['choice_journal'].get('settlement', {}))

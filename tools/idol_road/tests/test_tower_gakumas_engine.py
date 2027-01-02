@@ -538,7 +538,7 @@ def test_tower_preload_never_sends_until_current_snapshot(floor, monkeypatch, en
 
 
 def test_tower_preload_discard_on_observation_failure(floor, monkeypatch):
-    from agent.live_decision.hiro_maa_exam import _drive_exam
+    from agent.live_decision.live_core.maa_exam import _drive_exam
 
     port, session, _ = _trial_port(floor, monkeypatch)
     spawn, child = _fake_child(monkeypatch)

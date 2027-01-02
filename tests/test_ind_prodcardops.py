@@ -354,6 +354,45 @@ def test_selected_grade_conflict_never_submits_edit(dev, monkeypatch):
     assert dev.taps == [(140, 740), (140, 740)]
 
 
+@pytest.mark.parametrize('grid,detail', [(0, 0), (None, 1), (1, None), (1, 0)])
+def test_training_exchange_cannot_take_another_grade_after_a_miss(dev, monkeypatch, grid, detail):
+    cells = [_cell('goal', grid)]
+    _exchange(dev, monkeypatch, cells, lambda: dict(selected_card=_cell('goal', detail)), event=True)
+    card_ops._STAGE2_CANCELS['goal', 1] = card_ops.STAGE2_MAX_CANCELS
+    assert not card_ops.change_stage2(None, card_id='goal', remove_upgrade=1, exact_grade=True)
+    assert (360, 1161) not in dev.taps and card_ops.LAST_CHANGED is None
+
+
+def test_training_exchange_keeps_known_source_and_rejects_missing_outgoing(dev, monkeypatch):
+    from agent.production.contracts import Action, Decision, ActionKind
+    from agent.production.loop.errors import ResumeBlocked
+    from agent.production.produce.hif_deck import DeckPages
+
+    _exchange(dev, monkeypatch, [_cell('material', 1)], lambda: dict(selected_card=_cell('material', 1)), event=True)
+    dev.read = lambda: 'grid' if len(dev.taps) < 2 else 'gone'
+    assert card_ops.change_stage2(None, card_id='material', remove_upgrade=1, exact_grade=True)
+    assert dev.taps == [(140, 740), (360, 1161)] and card_ops.LAST_CHANGED == dict(card_id='material', upgrade=1)
+    core = DeckPages()
+    core._arena_training = object()
+    core.s = SimpleNamespace(state=SimpleNamespace(produce={'step': 4}))
+    core._change_missing_key, core._change_missing = 4, {'material': 1}
+    decision = Decision(Action(ActionKind.CHANGE_CARD, dict(remove_card_id='material', remove_upgrade=1)))
+    with pytest.raises(ResumeBlocked, match='其他卡'):
+        core._exchange_target(None, decision, False)
+    assert core._exchange_target(None, decision, True) == {'cancel': True}
+    with pytest.raises(ResumeBlocked, match='保护牌'):
+        core._exchange_target(None, decision, True)
+
+
+def test_training_removal_needs_the_requested_copy_even_when_same_name_is_visible(dev, monkeypatch):
+    _edit(monkeypatch, [_cell('card', 1)], lambda _: {})
+    assert not card_ops.remove_card(None, 'card', exact_grade=0, ocr=lambda _: [])
+    assert not dev.taps
+    _edit(monkeypatch, [_cell('card', 1), _cell('card', 0, 1)], lambda _: dict(selected_card=_cell('card', None, 1)))
+    assert not card_ops.remove_card(None, 'card', exact_grade=0, ocr=lambda _: [])
+    assert dev.taps == [(287, 740), (287, 740)]
+
+
 def test_reselect_preview_and_close_once(dev, monkeypatch):
     _edit(monkeypatch, [_cell('a')], lambda _: dict(selected_card=_cell('a') if len(dev.taps) >= 2 else None))
     dev.read = lambda: 'closed' if len(dev.taps) == 3 else 'grid'

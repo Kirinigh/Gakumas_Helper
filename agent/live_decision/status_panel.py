@@ -19,10 +19,7 @@ from dataclasses import asdict, dataclass
 import cv2
 import numpy as np
 
-if __package__.startswith('agent.'):
-    from agent.utils.effect_text import normalize_score_effect_text
-else:
-    from utils.effect_text import normalize_score_effect_text
+from agent.utils.effect_text import normalize_score_effect_text
 
 from .hif_capture_adapter import captured_at as frame_captured_at
 
@@ -1408,7 +1405,7 @@ def _status_navigation_target(context, image, template, roi, node):
 
 def _resume_status_scroll(source, event):
     """Recover the observed prefix and optional actual pre-swipe geometry."""
-    from route.engine import has_single_frame_id
+    from agent.route.engine import has_single_frame_id
 
     saved = source['status']
     inputs = saved['inputs']
@@ -1463,7 +1460,7 @@ def observe_status_transaction(context, *, capture_frames, checkpoint, frame_ide
     inspection. Every actual input uses native Maa and checks all endpoint
     tokens plus a fresh, uniquely recognized page before dispatch.
     """
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     if type(maximum_age_ms) not in (int,float) or not 0 < maximum_age_ms <= 1000:
         raise ValueError('status navigation freshness gate is invalid')

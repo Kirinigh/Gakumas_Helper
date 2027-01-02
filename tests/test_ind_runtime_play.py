@@ -182,7 +182,7 @@ def test_start_performance_only_for_observed_landscape_using_selected_driver(rt)
         assert scenes.live_start(rt, frame(start, width=1280, height=720))
         assert not scenes.live_start(rt, frame(width=1280, height=720))
         assert scenes.live_start(rt, frame(line("作詞"), width=1280, height=720))
-    with live_mode.bind(driver=live_mode.LiveDriver({"HIRO_LIVE": "auto"}, clock=rt.clock)):
+    with live_mode.bind(driver=live_mode.LiveDriver({"GKH_PRODUCE_LIVE": "auto"}, clock=rt.clock)):
         assert scenes.live_start(rt, frame(line("SKIP", 1200, 60), width=1280, height=720))
     assert rt.taps == [(640, 615), (640, 612), (1200, 60)]
 

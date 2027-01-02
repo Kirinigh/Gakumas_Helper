@@ -24,6 +24,7 @@ for line in sys.stdin:
     result = p
     if op == "initialize":
         assert p["role"] == "advisor" and p["contracts"] == "1.3"
+        assert os.environ.get("GKH_PLUGIN_ROLE") == p["role"]
         assert "PYTHONPATH" not in os.environ and "TEST_SECRET" not in os.environ
         result = {"ok":True, "notify":["exam.executed"]}
     if op == "shutdown":

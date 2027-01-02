@@ -43,6 +43,14 @@ class TowerFrame:
     estimated_upgrade_slots: frozenset[int] = frozenset()
     rejected_score: int | None = None
     stance: dict | None = field(default=None, compare=False, repr=False)
+    # This capture only: (slot, resolved face, black, blue). Never transfer
+    # the split to a different face during a covered-slot reread.
+    support_marks: tuple[tuple[int, str, int, int], ...] = field(default=(), compare=False, repr=False)
+
+    def support_bases(self):
+        return {slot: (black, blue) for slot, cid, black, blue in self.support_marks
+                if slot in self.explicit_upgrade_slots and slot not in self.estimated_upgrade_slots
+                and 0 <= slot < len(self.hand) and self.hand[slot] == cid and blue}
 
 
 def _observed_fields(frame):

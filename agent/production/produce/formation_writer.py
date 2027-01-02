@@ -437,21 +437,41 @@ class _Grid:
         self.last_row = -1
         self.reads = 0
         self.remaining = None
+        self._rows = self._current = None
+        self._notice = 0.
 
-    def scan(self, indices=None):
+    @property
+    def exhausted(self):
+        return self._rows is not None and self._current is None
+
+    def _through(self, start, stop):
+        """Keep the live row iterator on the same screen between search phases."""
         from agent.production.produce.memory_picker import iter_rows
 
+        if self._current is None or start < self._current[0]:
+            self._rows = iter(iter_rows(self.picker))
+            self._current = next(self._rows, None)
+        while self._current is not None:
+            row, cells = self._current
+            self.last_row = max(self.last_row, row)
+            if row >= start:
+                yield row, cells
+            # Advancing past the last requested row could scroll away from
+            # another cell on this very row, forcing a needless trip to the top.
+            if stop is not None and row >= stop:
+                return
+            self._current = next(self._rows, None)
+
+    def scan(self, indices=None):
         if indices is not None:
             indices = {index for index in indices if index >= 0} - self.seen
             if not indices:
                 return
-        stop = max(indices) if indices else None
-        next_log = monotonic() + SEARCH_PROGRESS_S
-        first = True
-        for row, cells in iter_rows(self.picker):
-            self.last_row = max(self.last_row, row)
-            if stop is not None and row * self.cols > stop:
-                return
+        start = min(indices) // self.cols if indices else 0
+        stop = max(indices) // self.cols if indices else None
+        if self.exhausted and start > self.last_row and getattr(self.picker, 'iter_end', None) == 'bottom':
+            return
+        for row, cells in self._through(start, stop):
             for cell in sorted(cells, key=lambda c: c['col']):
                 pos = row * self.cols + cell['col']
                 if pos in self.seen or (indices is not None and pos not in indices):
@@ -460,17 +480,16 @@ class _Grid:
                     if not self.remaining:
                         return
                     self.remaining -= 1
-                if first or monotonic() >= next_log:
+                if monotonic() >= self._notice:
                     logger.info('回忆选择：正在核对第 %d 行第 %d 列，已读 %d 份候选', row + 1, cell['col'] + 1, self.reads)
-                    first = False
-                    next_log = monotonic() + SEARCH_PROGRESS_S
+                    self._notice = monotonic() + SEARCH_PROGRESS_S
                 if _select(self.picker, cell, pos):
                     self.seen.add(pos)
                     self.reads += 1
                     yield pos, self.picker.read_selected()
-            if monotonic() >= next_log:
+            if monotonic() >= self._notice:
                 logger.info('回忆选择：已翻到第 %d 行，已读 %d 份候选', row + 1, self.reads)
-                next_log = monotonic() + SEARCH_PROGRESS_S
+                self._notice = monotonic() + SEARCH_PROGRESS_S
 
     def revisit(self, position):
         self.seen.discard(position)
@@ -479,15 +498,6 @@ class _Grid:
     def confirm(self, decide):
         _tap(self.picker, decide)
         self.picker.sleep(1.5)
-
-
-def _search_order(pos, shift, last):
-    if shift:
-        yield [pos + shift]
-    yield [pos]
-    if last and last != shift:
-        yield [pos + last]
-    yield range(pos + 1, pos + SHIFT_FWD + 1)
 
 
 def _similar(a, b):
@@ -504,43 +514,61 @@ def _snap_near(picker, pos, i):
             logger.debug('近似回忆诊断帧未保存', exc_info=True)
 
 
-def pick_memory(picker, target, *, decide=PICKER_DECIDE, hint=None):
-    """Try the recorded cell and measured offsets, then bounded neighbors. Re-read any fallback before confirming."""
-    if not target.get('cell') and target.get('locate') == 'content':
-        return pick_memory_by_content(picker, target, decide=decide)
-    grid = _Grid(picker)
-    row, col = target['cell']
-    pos = row * grid.cols + col
+def _same_copy_hint(key, other):
+    """Allow minor OCR noise to suggest a location, not to approve the selection."""
+    from .memory_sig import ability_numbers, screen_distance
+
+    if key == other:
+        return True
+    old, new = _parts(key), _parts(other)
+    if min(len(old), len(new)) < 8 or not old[7] or not new[7]:
+        return False
+    return (_similar(_abilities_text(key), _abilities_text(other)) >= ABILITY_SIMILAR
+            and screen_distance(new[7], ability_numbers(old[7])) is not None)
+
+
+def _find_memory(grid, target, pos, group, offsets, anchors, decide):
+    from .memory_positions import Displacement
+
     key = target['key']
     core, abilities = _core(key), _abilities_text(key)
-    group = target.get('slice')
+    locations = offsets.get('positions')
+    # Old whole-list captures have no known ordering. Never lend their
+    # offsets to a filtered view or another ordering of the same collection.
     if group:
-        from agent.production.produce import memory_filter
-
-        memory_filter.apply_slice(picker, group)
-    offsets = hint if hint is not None else {}
-    shift = (offsets.get('slice') or {}).get(group) if group else None
+        shift = (offsets.get('slice') or {}).get(group)
+    else:
+        shift = offsets.get('d') if anchors is not None or locations is None else None
+    alignment = Displacement(anchors)
     siblings = str(target.get('vs_same_card') or '').startswith('同卡另一份')
     rivals = target.get('rivals')
     exact, near = [], []
 
     def accept(index, *, strong=True):
         grid.confirm(decide)
-        offsets['d'] = index - pos
+        if locations is None or (not group and anchors is not None and strong):
+            offsets['d'] = index - pos
         if strong and group:
             offsets.setdefault('slice', {})[group] = index - pos
+        return True
 
-    def scan(indices):
+    def scan(indices, *, projected=False):
         for index, item in grid.scan(indices):
             observed = memory_key(item)
             candidate = _core(observed)
             if observed == key or (target.get('core_unique') and _core_exact(candidate, core)):
                 return index
+            # A different copy of the same card can also be a landmark.
+            # Its presence must not crowd the actual target out of the
+            # existing short same-card fallback search.
+            alignment.observe(index, item)
             if not _core_match(candidate, core):
                 continue
             text = _abilities_text(observed)
             similarity = _similar(text, abilities)
-            if _core_exact(candidate, core):
+            # An extra probe cannot nominate a fallback by card identity alone.
+            outside = projected and not pos - SHIFT_BACK <= index <= pos + SHIFT_FWD
+            if not outside and _core_exact(candidate, core):
                 exact.append((index, similarity))
                 if grid.remaining is None:
                     grid.remaining = CORE_EXTRA_READS
@@ -548,22 +576,88 @@ def pick_memory(picker, target, *, decide=PICKER_DECIDE, hint=None):
                 continue
             if not siblings or _same_numbers(text, abilities) or closer_than_rivals(observed, key, rivals):
                 return index
-            if shift is not None and index == pos + shift and not rival_at_least_as_close(observed, key, rivals):
+            if (target.get('slice') and shift is not None and index == pos + shift
+                    and not rival_at_least_as_close(observed, key, rivals)):
                 return index
-            _snap_near(picker, pos, index)
-            near.append((index, similarity))
+            if not outside or (_core_exact(candidate, core) and _same_copy_hint(key, observed)):
+                _snap_near(grid.picker, pos, index)
+                near.append((index, similarity))
         return None
 
-    for positions in _search_order(pos, shift, offsets.get('d')):
-        if (index := scan(positions)) is not None:
-            return accept(index)
-        if grid.remaining == 0:
+    repeated = bool(anchors and locations is not None and pos in locations.repeated.get(group, ()))
+
+    def nearby(guess):
+        # Before opening indistinguishable copies, prefer the closest unique
+        # neighbours of this instance. A deletion can split the list into
+        # regions with different displacements.
+        preceding = set(range(max(0, guess - grid.cols), guess)) - grid.seen
+        local = Displacement(anchors)
+        for index, item in grid.scan(preceding):
+            local.observe(index, item)
+        grid.seen.difference_update(preceding)
+        return local.nearest(pos)
+
+    def projected(guess):
+        if guess < 0 or guess in grid.seen:
+            return None
+        if repeated and (delta := nearby(guess)) is not None:
+            guess = pos + delta
+        hit = scan([guess], projected=True)
+        if hit is not None or not anchors or (near and near[-1][0] == guess):
+            return hit
+        # The projected cell may be just across a deletion. Use that
+        # landmark, or one row on either side, before returning to the
+        # original window. A probe cannot spend the fallback's read budget.
+        delta = alignment.offsets.get(guess)
+        if delta is not None and 0 < abs(pos + delta - guess) <= SHIFT_BACK:
+            neighbours = [pos + delta]
+        else:
+            neighbours = range(guess - grid.cols, guess + grid.cols + 1)
+        remaining, grid.remaining = grid.remaining, None
+        try:
+            return scan(neighbours, projected=True)
+        finally:
+            grid.remaining = remaining
+
+    first = nearby(pos) if repeated and shift is None else shift
+    if (group or anchors) and first and (index := projected(pos + first)) is not None:
+        return accept(index)
+    if (index := scan([pos])) is not None:
+        return accept(index)
+    if not group and not anchors and shift and (index := scan([pos + shift])) is not None:
+        return accept(index)
+
+    # Learn from misses, without asking for any extra inventory scans. Only a
+    # real target confirmation above can transfer an offset to the next slot.
+    for offset in alignment.probes(SHIFT_FWD, SEARCH_ROWS):
+        if grid.remaining == 0 or grid.exhausted:
             break
+        if (index := scan([pos + offset], projected=True)) is not None:
+            return accept(index)
+        delta = alignment.estimate()
+        if delta is None:
+            delta = alignment.nearest(pos, count=2)
+        if delta is not None and (len(alignment.offsets) > 1 or offset >= grid.cols):
+            guess = pos + delta
+            if guess >= 0 and guess not in grid.seen:
+                logger.info('回忆定位：%s，%d 个基准，预计偏移 %+d 格', group or '整表', len(alignment.offsets), delta)
+                if (index := projected(guess)) is not None:
+                    return accept(index)
+            break
+    if grid.remaining != 0 and (index := scan(range(pos + 1, pos + SHIFT_FWD + 1))) is not None:
+        return accept(index)
+
     grid.remaining = None
-    if (index := scan(range(pos - SHIFT_BACK, pos))) is not None:
+    back = set(range(pos - SHIFT_BACK, pos))
+    column = {pos + d * grid.cols for d in range(-SEARCH_ROWS, SEARCH_ROWS + 1)}
+    # The unique copy has no sibling preference. Visit earlier rows in a
+    # single pass, preserving the old priority for multiple copies.
+    if target.get('core_unique') and not exact:
+        back.update(column)
+        column.clear()
+    if (index := scan(back)) is not None:
         return accept(index)
     if not exact:
-        column = (pos + d * grid.cols for d in range(-SEARCH_ROWS, SEARCH_ROWS + 1))
         if (index := scan(column)) is not None:
             return accept(index)
 
@@ -582,6 +676,53 @@ def pick_memory(picker, target, *, decide=PICKER_DECIDE, hint=None):
         if valid:
             logger.warning('按原有候选复读规则选择位置 %d，未把偏移记入该分组', best)
             return accept(best, strong=False)
+    return False
+
+
+def pick_memory(picker, target, *, decide=PICKER_DECIDE, hint=None):
+    """Keep the chosen copy intact. An alternative address is only a search hint."""
+    from . import memory_filter
+
+    if not target.get('cell') and target.get('locate') == 'content':
+        return pick_memory_by_content(picker, target, decide=decide)
+    offsets = hint if hint is not None else {}
+    positions = offsets.get('positions')
+    row, col = target['cell']
+    group = target.get('slice')
+    anchors = None
+    prior = offsets.get('original_order')
+    retry_original = False
+    if group:
+        memory_filter.apply_slice(picker, group)
+        if positions is not None:
+            anchors = positions.anchors.get(group)
+    elif positions is not None:
+        key = target['key']
+        alias = positions.equivalent(_core(key), key, lambda other: _same_copy_hint(key, other))
+        if alias:
+            view, slot = alias
+            if memory_filter.prefer_newest(picker, view):
+                logger.info('回忆定位：沿用原方案，先查 %s 第 %d 格', view, slot + 1)
+                if _find_memory(_Grid(picker), target, slot, view, offsets, positions.anchors.get(view), decide):
+                    return
+        # A legacy address has no sort metadata. If its slice did not work,
+        # retry the original list directly rather than searching three views.
+        if alias and prior and prior.get('sort'):
+            memory_filter.try_restore(picker, prior)
+        elif memory_filter.prefer_newest(picker):
+            if positions.ordered:
+                anchors = positions.anchors.get(None)
+            elif prior and prior.get('sort') and prior != {'sort': '入手', 'dir': 'desc'}:
+                retry_original = True
+
+    grid = _Grid(picker)
+    pos = row * grid.cols + col
+    if _find_memory(grid, target, pos, group, offsets, anchors, decide):
+        return
+    if retry_original and memory_filter.try_restore(picker, prior):
+        grid = _Grid(picker)
+        if _find_memory(grid, target, pos, None, {}, None, decide):
+            return
 
     _cancel(picker)
     rows = grid.last_row + 1
@@ -781,7 +922,7 @@ def _memory_receipt(dev, read_icons, slot, key):
         raise FormationWriteError(failure)
 
 
-def fix_memory(dev, plan, *, read_icons, make_picker, slots=STEP3_SLOTS):
+def fix_memory(dev, plan, *, read_icons, make_picker, slots=STEP3_SLOTS, positions=None):
     from agent.production.produce import memory_filter, memory_picker
     from agent.production.vision.memory_icons import card_key
 
@@ -798,13 +939,17 @@ def fix_memory(dev, plan, *, read_icons, make_picker, slots=STEP3_SLOTS):
         raise FormationWriteError('方案里的回忆没有库存位置，请重扫回忆库存后重新生成方案')
 
     changes, offsets, restore = [], {}, None
+    if positions is not None:
+        offsets['positions'] = positions
     try:
         for slot, key, target in moves:
             label = _card_label(target, '目标回忆')
             logger.info('编成修正：回忆第 %d 格正在换成%s', slot + 1, label)
             picker = _open_slot(dev, make_picker, slots[slot])
-            if target.get('slice') and restore is None:
+            if (target.get('slice') or positions is not None) and restore is None:
                 restore = memory_filter.read_state(picker)
+                if positions is not None:
+                    offsets['original_order'] = restore
             pick_memory(picker, target, hint=offsets)
             logger.info('回忆第 %d 格：已确认选择，正在回读编成', slot + 1)
             _memory_receipt(dev, read_icons, slot, key)

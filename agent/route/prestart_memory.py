@@ -5,7 +5,8 @@ from pathlib import Path
 from functools import lru_cache
 
 import cv2
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 from .nonbattle_observation import _within
 
@@ -62,7 +63,7 @@ def memory_list_page(rows):
 
 
 def read_idol(context, image, rows):
-    from live_decision.hif_profiles import notebook_hif_identity
+    from agent.live_decision.hif_profiles import notebook_hif_identity
 
     from .production import _row, _text
 
@@ -94,7 +95,7 @@ def _number(text):
     return int(digits[1]) if digits and '%' not in text else None
 
 
-def _read_confirm_fields(context, image, rows):
+def _read_confirm_fields(context, image, rows, *, read_line=None):
     top, bottom = 475, 510
     values = []
     for left, right in _CONFIRM_COLUMNS:
@@ -103,7 +104,7 @@ def _read_confirm_fields(context, image, rows):
             and top <= row['box'][1] + row['box'][3] / 2 < bottom
             and (value := _number(row['text'])) is not None]
         value = candidates[0] if len(candidates) == 1 else None
-        if context is not None:
+        if context is not None or (read_line is not None and not candidates):
             # Whole-screen OCR may include the attribute icon or truncate the
             # final digit. Read the entire number up to the next column.
             region = image[top:bottom, left:right]
@@ -113,6 +114,14 @@ def _read_confirm_fields(context, image, rows):
             if len(solid) >= 8:
                 region = region[:, int(solid[-1]) + 1:]
                 zoom = cv2.resize(region, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                if context is None:
+                    # 自动衔接没有预设目标。Da/Vi 常合框，只对缺失的物理列去图标读数字。
+                    try:
+                        value = _number(read_line(zoom, scale=1.0) or '')
+                    except (LookupError, OSError, ValueError, cv2.error):
+                        value = None
+                    values.append(value)
+                    continue
                 node = 'HifStartMemoryNumber'
                 detail = context.run_recognition(node, zoom,
                     pipeline_override={node: dict(recognition='OCR', only_rec=True, expected='.+')})
@@ -123,9 +132,9 @@ def _read_confirm_fields(context, image, rows):
     return tuple(values)
 
 
-def read_confirm_memory(context, image, rows):
+def read_confirm_memory(context, image, rows, *, read_line=None):
     """Return the three observed numbers, leaving an incomplete frame unread."""
-    values = _read_confirm_fields(context, image, rows)
+    values = _read_confirm_fields(context, image, rows, read_line=read_line)
     return values if None not in values else None
 
 

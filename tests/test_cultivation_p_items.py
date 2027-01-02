@@ -220,7 +220,7 @@ def test_cache_is_scoped_to_snapshot_and_returns_no_mutable_session_state(inputs
 
 
 def test_template_views_are_reused_but_required_ids_and_missing_competitors_are_rechecked(tmp_path):
-    from live_decision import item_hud as other_import
+    from agent.live_decision import item_hud as other_import
 
     art = tmp_path / 'official-art'
     art.mkdir()

@@ -5,8 +5,9 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from arena_winrate._screencap import ArenaCaptureError, checked_screencap
-from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+
+from agent.arena_winrate._screencap import ArenaCaptureError, checked_screencap
+from agent.arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
 
 
 def _controller(*jobs):

@@ -31,12 +31,16 @@ def test_legend_selects_hiros_full_route_from_the_start_cultivation_task(variant
     assert {'HIF 编成方式', '初 LEGEND 出牌策略'} <= set(legend['option'])
     assert {'Hiro 开局方式', 'Hiro 从主页开始', '初／NIA 出牌策略', '跳过准备阶段'}.isdisjoint(legend['option'])
 
+    from agent.live_decision.high_score.policy_factory import policy_options
+
+    extra = {'gkh-policy-' + key: key for key, spec in policy_options() if spec.label and 'legend' in spec.modes}
     battle = options['初 LEGEND 出牌策略']
     assert battle['default_case'] == '游戏推荐'
     assert {
         case['name']: case['pipeline_override']['ProduceCultivationBattleSettings']['attach']['algorithm']
         for case in battle['cases']
-    } == {'游戏推荐': 'recommended', 'UINet 2.1': 'uinet-2.1'}
+    } == {'游戏推荐': 'recommended', 'UINet 2.1': 'uinet-2.1', **extra}
+    assert len(battle['cases']) == 2 + len(extra)
 
     for language in ('zh-CN', 'zh-Hant'):
         labels = load(f'assets/lang/{language}.json')

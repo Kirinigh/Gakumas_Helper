@@ -1,11 +1,12 @@
 from typing import Union, Optional
 
-from utils import logger
 from maa.define import RectType
 from maa.context import Context
 from maa.library import Library
 from maa.agent.agent_server import AgentServer
 from maa.custom_recognition import CustomRecognition
+
+from agent.utils import logger
 
 
 @AgentServer.custom_recognition("ScreenRotateCheck")

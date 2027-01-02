@@ -7,6 +7,7 @@ Opening behavior from matto49/hiro-gakumas-hero df0d2ae9 produce/formation_steps
 import os
 import logging
 from contextlib import contextmanager
+from collections import Counter
 from contextvars import ContextVar
 
 from agent.production.runtime.loop import _pass_through
@@ -135,7 +136,7 @@ def check_support(img, plan, set_no=None, *, shoot=None, sleep=None):
 
 
 def autofix_on(plan):
-    return bool(plan) and os.getenv('HIRO_FORMATION_AUTOFIX') == '1'
+    return bool(plan) and os.getenv('GKH_FORMATION_AUTOFIX') == '1'
 
 
 def autofix_support(dev, plan):
@@ -152,6 +153,27 @@ def autofix_support(dev, plan):
         logger.info('开局自动编成（支援卡）：改了 %d 格', len(changes))
 
 
+def _hif_rental_shares(plan, support):
+    # Only ordinary HIF plans use a team-wide floor. Imported teams keep
+    # their five specified cards and can still improve the borrowed slot.
+    if 'total' not in (support.get('sp_need') or {}) and support.get('method') != 'import':
+        return None
+    from agent.production.state.modes import HIF, MODES
+
+    scenario = MODES.get(plan.get('mode'))
+    if not scenario or scenario.family != HIF:
+        return None
+    from agent.production import preferences
+    from agent.production.brain import support_rank
+
+    idol = (plan.get('idol') or {}).get('idol_card_id')
+    if not idol or support.get('method') not in ('rate', 'import') or preferences.get('GKH_PLAN_METHOD') == 'value':
+        return {}
+    # Resolve once from the same guide snapshot used to build this plan.
+    shares, _ = support_rank.ranking_shares(scenario.family, scenario.difficulty, idol)
+    return shares
+
+
 def rental_pick(plan, attr, main_attr=None):
     from agent.production.produce import rental
 
@@ -163,9 +185,15 @@ def rental_pick(plan, attr, main_attr=None):
         from agent.production.brain import support_select
 
         main = attr or main_attr or plan.get('main_attr')
-        cards = [dict(support_card_id=c['support_card_id'], level=c.get('level')) for c in own]
-        make_scorer = _score.get() or support_select.rental_scorer
-        scorer = make_scorer(cards, main, (plan.get('idol') or {}).get('plan'), any_attr=support.get('method') == 'rate')
+        any_attr = support.get('method') in ('rate', 'import')
+        bound = _score.get()
+        shares = _hif_rental_shares(plan, support) if bound is None else None
+        idol_plan = (plan.get('idol') or {}).get('plan')
+        if shares is not None:
+            scorer = support_select.rental_scorer(own, main, idol_plan, any_attr=any_attr, hif_shares=shares)
+        else:
+            cards = [dict(support_card_id=c['support_card_id'], level=c.get('level')) for c in own]
+            scorer = (bound or support_select.rental_scorer)(cards, main, idol_plan, any_attr=any_attr)
         if main:
             need_main = sum(c.get('attr') == main for c in own) < support_select.MAIN_COUNT
 
@@ -175,21 +203,44 @@ def rental_pick(plan, attr, main_attr=None):
     return rental.pick_rental(attr=attr or rental.WANT_ATTR, scorer=scorer, fallback=fallback)
 
 
+def _planned_icons(img, plan):
+    from agent.production.vision import memory_icons
+    from agent.production.state.produce import SELECTION
+
+    expected = list((plan.get('memory') or {}).get('cards') or ())
+    reads = memory_icons.read_step3_icons(img, expect=expected)
+    if plan.get('mode') != SELECTION or not expected:
+        return reads
+    from agent.route.hif_memory_icons import observe
+
+    # 只补选拔编成的卡名核对。格序可不同，不能用计划或缓存位置证明是哪一份回忆。
+    planned = Counter(memory_icons.card_key(card) for card in expected)
+    seen = Counter(row.get('card') for row in reads)
+    checked = list(reads)
+    for i, row in enumerate(reads):
+        card = row.get('card')
+        if row.get('known') or not card or seen[card] > planned[card]:
+            continue
+        # 手选已有的同格对齐与图案复核不接收目标卡。保留原图标读数供库存及详情核验。
+        match = observe(img, row, memory_icons)
+        if match.get('known') and match.get('card') == card and not match.get('plan_mismatch'):
+            checked[i] = match
+            logger.info('回忆第 %d 格同帧复核通过（%s），初读分 %s，分差 %s', i + 1, card, row.get('score'), row.get('margin'))
+    return checked
+
+
 def memory_card_problems(img, plan):
-    mode = (os.getenv('HIRO_MEMORY_CARD_CHECK') or 'block').lower()
+    mode = (os.getenv('GKH_MEMORY_CARD_CHECK') or 'block').lower()
     if mode == 'off':
         return [], []
-    from agent.production.vision.memory_icons import read_step3_icons
-
     try:
-        expected = list((plan.get('memory') or {}).get('cards') or ())
-        errors, warnings = check_memory_cards(read_step3_icons(img, expect=expected), plan)
+        errors, warnings = check_memory_cards(_planned_icons(img, plan), plan)
     except _pass_through():
         raise
     except Exception as exc:
         return [], [f'回忆卡面核对失败（不拦开局）：{exc}']
     if mode == 'warn':
-        return [], warnings + [f'{message}（HIRO_MEMORY_CARD_CHECK=warn，不拦）' for message in errors]
+        return [], warnings + [f'{message}（GKH_MEMORY_CARD_CHECK=warn，不拦）' for message in errors]
     return errors, warnings
 
 

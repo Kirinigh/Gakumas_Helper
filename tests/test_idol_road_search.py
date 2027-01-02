@@ -575,7 +575,7 @@ def test_empty_profile_auto_reads_once_then_starts_first_sample(monkeypatch, sto
     monkeypatch.setattr(workflow, "prepare_battle", prepare)
     monkeypatch.setattr(workflow, "scanner_path", scanner)
     monkeypatch.setattr(live, "Playback", Mock())
-    monkeypatch.setattr(live, "hiro_maa_vision", lambda _: nullcontext())
+    monkeypatch.setattr(live, "maa_vision", lambda _: nullcontext())
     start = Mock(side_effect=InterruptedError("at challenge"))
     monkeypatch.setattr(live.Session, "_challenge", start)
     with pytest.raises(InterruptedError, match="at challenge"):
@@ -613,7 +613,7 @@ def test_maa_offline_entry_never_opens_an_input_endpoint(monkeypatch, store, doc
     plan = Mock(return_value=route())
     monkeypatch.setattr(workflow, "_plan", plan)
     endpoint = Mock(side_effect=AssertionError("No input or capture required"))
-    monkeypatch.setattr(produce, "_open_idol_road_maa", endpoint)
+    monkeypatch.setattr(produce, "open_exam_host", endpoint)
     assert produce.IdolRoadSearch().run(context, params) is not stopped
     assert plan.call_count == int(not stopped)
     endpoint.assert_not_called()
@@ -630,6 +630,6 @@ def test_formation_entry_refuses_unverified_endpoint(monkeypatch, store):
     monkeypatch.setattr(workflow, "Archive", lambda _: store)
     monkeypatch.setattr(workflow, "navigate", Mock(side_effect=AssertionError("No navigation without endpoint proof")))
     endpoint = Mock(side_effect=ValueError("input ownership is not active"))
-    monkeypatch.setattr(produce, "_open_idol_road_maa", endpoint)
+    monkeypatch.setattr(produce, "open_exam_host", endpoint)
     assert produce.IdolRoadSearch().run(context, params) is False
     endpoint.assert_called_once_with(context, produce._report_idol_road)

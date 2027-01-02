@@ -23,21 +23,46 @@ def root():
 
 
 def resource(relative):
-    """Use the data-only layout or the existing pinned assets in an unmodified checkout."""
+    """The app consumes data only. Raw source checkouts belong to the offline comparator."""
     directory = root()
     path = Path(relative)
     if path.parts and path.parts[0] in ('vision', 'defaults', 'contracts', 'state', 'brain'):
-        data = directory / 'data' / 'production'
-        if data.is_dir():
-            return data / path
-        return directory / 'src' / 'hiro' / path
+        return directory / 'data' / 'production' / path
     return directory / path
+
+
+def require_resource(relative):
+    path = resource(relative)
+    if not path.is_file():
+        raise FileNotFoundError(f'Cultivation asset unavailable: {path}')
+    return path
 
 
 def user_root():
     from agent.utils.local_data import DEFAULT_RUNTIME_ROOT
 
     return Path(DEFAULT_RUNTIME_ROOT)
+
+
+def inventory_database(directory):
+    """Open the account inventory in place. A read must never fork the account history."""
+    current = Path(directory) / 'inventory.sqlite3'
+    old = current.with_name('hiro.db')
+    return old if not current.is_file() and old.is_file() else current
+
+
+def formation_root():
+    # Use one directory for the support/memory store, locks and scan settings.
+    if directory := os.getenv('GKH_PRODUCE_HOME'):
+        return Path(directory)
+    root = user_root()
+    new, old = root / 'formation', root / 'hiro-formation'
+    if inventory_database(new).is_file():
+        return new
+    # Keep the original account locks and settings even if the DB is not created yet.
+    if inventory_database(old).is_file() or (old.is_dir() and not new.is_dir()):
+        return old
+    return new
 
 
 @lru_cache(maxsize=1)

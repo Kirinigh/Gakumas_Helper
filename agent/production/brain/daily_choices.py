@@ -340,6 +340,19 @@ class DailyChoices:
             why = f'只剩一个可选行动（休息被拦：{next(iter(blocked.values()))}）' if blocked else '只有一个体力够的行动'
             return Decision(candidates[legal[0]].action, why, 'rule', 1.0, candidates, decider='action_select')
 
+        from .cultivation_policy import current
+
+        policy = current()
+        preferred = policy.route_options(indexed, legal, ps) if policy else []
+        if preferred:
+            # Keep the existing per-attribute, SP and R1 evaluation within a preferred activity.
+            index, why = preferred[0], ''
+            if len(preferred) > 1:
+                answer = self._action_select_rule(ps, indexed, preferred)
+                index, why = answer or self._action_select_fallback(ps, indexed, preferred, None)
+            reason = f'日程优先 {indexed[index]["选项"]}' + (f'（{why}）' if why else '')
+            return Decision(candidates[index].action, reason, 'rule', 0.9, candidates, decider='action_select')
+
         plan = _schedule(ps)
         warning = _template_miss(ps, indexed, legal, plan)
         if warning:

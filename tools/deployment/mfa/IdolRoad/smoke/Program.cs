@@ -30,7 +30,7 @@ internal sealed class TestApplication : Application
     }
 }
 
-internal static class Program
+internal static partial class Program
 {
     private const string Mode = "偶像之路运行模式";
     private const string Operation = "偶像之路高分操作";
@@ -44,7 +44,9 @@ internal static class Program
             var path = Path.Combine(args[0], "libs", name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
-        Run(args[0]);
+        if (args.Length == 3 && args[1] == "--memory") RunMemory(args[0], args[2]);
+        else if (args.Length == 3 && args[1] == "--strategy") RunStrategy(args[0], args[2]);
+        else Run(args[0]);
     }
 
     private static void Pump(int milliseconds)
@@ -87,10 +89,19 @@ internal static class Program
         Pump(250);
     }
 
-    private static MaaInterface Definitions(string client)
+    private static MaaInterface Definitions(string client, string language = "zh-CN", bool produce = false)
     {
         var data = JObject.Parse(File.ReadAllText(Path.Combine(client, "interface.json")));
-        var labels = JObject.Parse(File.ReadAllText(Path.Combine(client, "lang", "zh-CN.json")));
+        if (produce)
+        {
+            foreach (var file in new[] { "produce.json", "produce_cn.json" })
+            {
+                var task = JObject.Parse(File.ReadAllText(Path.Combine(client, "tasks", file)));
+                foreach (var definition in ((JObject)task["option"]!).Properties())
+                    data["option"]![definition.Name] = definition.Value;
+            }
+        }
+        var labels = JObject.Parse(File.ReadAllText(Path.Combine(client, "lang", language + ".json")));
         foreach (var token in data.Descendants().OfType<JValue>())
         {
             if (token.Value is string key && key.StartsWith('$') && labels[key[1..]] is { } text)
@@ -112,7 +123,8 @@ internal static class Program
         }
     }
 
-    private static Control CreatePanel(MaaInterface definitions, Option mode)
+    private static Control CreatePanel(MaaInterface definitions, Option mode,
+        MFAAvalonia.Helper.ValueType.DragItemViewModel? source = null)
     {
         // Only the idle binding and the save callback are stubbed. Avoid
         // booting the real queue, instance manager or device controllers.
@@ -121,10 +133,11 @@ internal static class Program
         var field = typeof(Instances).GetField("ServiceCache", BindingFlags.Static | BindingFlags.NonPublic)!;
         var cache = (ConcurrentDictionary<Type, Lazy<object>>)field.GetValue(null)!;
         cache[typeof(RootViewModel)] = new Lazy<object>(() => root);
-        typeof(MaaProcessor).GetProperty("Interface")!.SetValue(null, definitions);
+        if (!ReferenceEquals(MaaProcessor.Interface, definitions))
+            typeof(MaaProcessor).GetProperty("Interface")!.SetValue(null, definitions);
         var generator = new TaskOptionGenerator(null!, () => { });
         var render = typeof(TaskOptionGenerator).GetMethod("CreateComboBoxControl", PrivateMember)!;
-        return (Control)render.Invoke(generator, [mode, definitions.Option![Mode], null])!;
+        return (Control)render.Invoke(generator, [mode, definitions.Option![mode.Name!], source])!;
     }
 
     private static void Run(string client)

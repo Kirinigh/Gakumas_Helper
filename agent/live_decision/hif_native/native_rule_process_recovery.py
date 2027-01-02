@@ -8,11 +8,11 @@ from dataclasses import asdict
 
 
 def process_recovery(row, source, bundle, action, settlement):
-    from route.engine import has_single_frame_id
-    from live_decision.history import normalize_history_text
-    from live_decision.upgrade import normalize_upgrade_title
-    from live_decision.high_score.restart import _title, _frame_sets
-    from live_decision.high_score.contracts import ActionKind
+    from agent.route.engine import has_single_frame_id
+    from agent.live_decision.history import normalize_history_text
+    from agent.live_decision.upgrade import normalize_upgrade_title
+    from agent.live_decision.high_score.restart import _title, _frame_sets
+    from agent.live_decision.high_score.contracts import ActionKind
 
     from .native_settlement_resume import exact_state, _verified_endpoints
     from .native_rule_progress_resume import _same, is_rule_progress

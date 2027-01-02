@@ -4,10 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.route import hiro_exam_deck
 from agent.live_decision import inventory_customization
 from agent.production.vision import ocr
-from agent.route.hiro_exam_deck import _customizations_from_detail, _exam_deck_detail_customizations
+from agent.live_decision.live_core import deck_detail
 
 
 @pytest.mark.parametrize(('wire', 'grade', 'rows', 'expected'), [
@@ -36,7 +35,7 @@ def test_recorded_a27_detail_resolves_to_the_same_branch_as_a28(monkeypatch, wir
                  for frame, frame_rows in zip(frames, rows, strict=True)}
     monkeypatch.setattr(inventory_customization, 'read_inventory_detail_text_rows', lambda _, frame: witnesses[frame])
     runtime = SimpleNamespace(raw_device=SimpleNamespace(context=object()))
-    assert _exam_deck_detail_customizations(runtime, frames, wire, grade) == {expected: 1}
+    assert deck_detail.detail_customizations(runtime, frames, wire, grade) == {expected: 1}
 
 
 @pytest.mark.parametrize(('lines', 'expected'), [
@@ -53,11 +52,11 @@ def test_recorded_a27_detail_resolves_to_the_same_branch_as_a28(monkeypatch, wir
     (('パラメータ+21', 'スコア+28', '好調3ターン', '集中+2'), None),  # Conflicting direct reads.
 ])
 def test_master_variants_resolve_a_different_family_with_multiple_levels(lines, expected):
-    assert _customizations_from_detail('p_card-01-act-1_002', 1, lines) == expected  # 軽い足取り+
+    assert deck_detail.customizations_from_detail('p_card-01-act-1_002', 1, lines) == expected  # 軽い足取り+
 
 
 def test_low_confidence_competing_effect_cannot_prove_a_customization():
-    assert _customizations_from_detail('p_card-01-act-1_002', 1, ('スコア+21', '好調3ターン', '集中+2'),
+    assert deck_detail.customizations_from_detail('p_card-01-act-1_002', 1, ('スコア+21', '好調3ターン', '集中+2'),
                                        corroborated=('スコア+21', '好調3ターン', '\n')) is None
 
 
@@ -86,7 +85,7 @@ def test_wrapped_complete_detail_distinguishes_cost_destination_and_added_effect
         body = (*body[:2], 'すべてのスキルカードのコスト値増加+1')
     elif case == 'unanchored-cost':
         first = ()
-    assert _customizations_from_detail(wire, 1, body, first_lines=first, customization_count=count,
+    assert deck_detail.customizations_from_detail(wire, 1, body, first_lines=first, customization_count=count,
                                        complete_body=body) == expected
 
 
@@ -100,8 +99,8 @@ def test_combat_detail_requires_blank_pixels_beyond_the_read_tail(monkeypatch):
     tail = SimpleNamespace(text='少-1', rect=SimpleNamespace(y1=271, y2=297), conf=.99)
     monkeypatch.setattr(ocr, 'screen_texts', lambda *args, **kwargs: [tail])
 
-    assert hiro_exam_deck._combat_detail_complete_body(frame, rows) == (
+    assert deck_detail.complete_body(frame, rows) == (
         (*tuple(row.text for row in rows), '少-1'), ('温存に変更',),
     )
     frame[320:328, 250:269] = 100  # Footer text OCR dropped.
-    assert hiro_exam_deck._combat_detail_complete_body(frame, rows) is None
+    assert deck_detail.complete_body(frame, rows) is None

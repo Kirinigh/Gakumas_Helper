@@ -2,16 +2,16 @@
 
 页面协议与节拍对照 matto49/hiro-gakumas-hero df0d2ae9 produce/rental.py
 （含 kotones-auto-assistant 派生的 GPL-3.0 逻辑，其余 AGPL-3.0-or-later）。
-候选与回找条件沿用 GKH 640642cd agent/route/hiro_formation.py。
+候选与回找条件沿用 GKH 640642cd agent/route/cultivation_formation.py。
 """
 
-import os
 import logging
 from functools import cache
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from agent.production import preferences
 from agent.production.devices import active
 from agent.production.runtime.loop import _pass_through
 from agent.production.devices.active import sleep as _sleep
@@ -34,13 +34,13 @@ _LAST_FAILURE = None
 
 def _env_int(name, default, *, minimum=0):
     try:
-        return max(minimum, int(os.environ.get(name, default)))
+        return max(minimum, int(preferences.get(name, default)))
     except ValueError:
         return default
 
 
-FALLBACK_ON = os.environ.get('HIRO_RENTAL_FALLBACK', '1') != '0'
-RENTAL_REFRESHES = _env_int('HIRO_RENTAL_REFRESHES', 10)
+FALLBACK_ON = True
+RENTAL_REFRESHES = 10
 
 
 @contextmanager
@@ -57,7 +57,7 @@ def last_failure():
 
 
 def progress(why):
-    session = getattr(active._RT, 'session', None)
+    session = getattr(active.current(), 'session', None)
     if guard := getattr(session, 'guard', None):
         guard.touch()
     logger.debug('%s', why)
@@ -330,7 +330,8 @@ def _relocate(target, scorer, attr, exclude):
 
 def _pick_once(attr, exclude, scorer=None, refreshes=None, fallback=None, *, _record_failure=True):
     global _LAST_FAILURE
-    limit = RENTAL_REFRESHES if refreshes is None else max(0, refreshes)
+    limit = _env_int('GKH_RENTAL_REFRESHES', RENTAL_REFRESHES) if refreshes is None else max(0, refreshes)
+    allow_fallback = preferences.enabled('GKH_RENTAL_FALLBACK', FALLBACK_ON)
     count, secondary = 0, False
     while True:
         dispatch(device.click, RENTAL_SLOT)
@@ -360,7 +361,7 @@ def _pick_once(attr, exclude, scorer=None, refreshes=None, fallback=None, *, _re
                     dispatch(device.click, cancel)
                     _sleep(1.5)
                     continue
-            if not secondary and scorer is not None and fallback is not None and FALLBACK_ON:
+            if not secondary and scorer is not None and fallback is not None and allow_fallback:
                 logger.warning('租借：刷新 %s 次未找到推荐卡，按对应属性的等级、突破选择', count)
                 dispatch(device.click, cancel)
                 _sleep(1.5)

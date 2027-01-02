@@ -14,7 +14,7 @@ def _same_history(left, right):
     # The factory already interns equal old source controls. Compare their
     # graph once per pair, rather than expanding that graph at every edge.
     # This retains every value check, not its result across invocations.
-    from route.cultivation_factory import _same_private_json
+    from agent.route.cultivation_factory import _same_private_json
 
     return _same_private_json(left, right)
 

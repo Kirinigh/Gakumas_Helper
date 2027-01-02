@@ -7,14 +7,14 @@ from collections import Counter
 from dataclasses import field, asdict, dataclass
 
 from .validation_cache import immutable_validation
+from ..live_core.policies import ActionKind as ActionKind
+from ..live_core.policies import GameAction as GameAction
+from ..live_core.policies import DecisionIntent
+from ..live_core.policies import HighScoreContractError as HighScoreContractError
 
 HIGH_SCORE_PROTOCOL_VERSION = "2.0"
 NIA_PRO_RULESET_ID = "nia-pro-task275-probe-v25"
 HIF_SENSE_RULESET_ID = "hif-sense-task275-offline-v3"
-
-
-class HighScoreContractError(ValueError):
-    """Raised when a high-score request cannot describe a trustworthy decision."""
 
 
 class PlanType(str, Enum):
@@ -35,18 +35,6 @@ class DecisionOutcome(str, Enum):
     DECIDE = "DECIDE"
     REOBSERVE = "REOBSERVE"
     STOP_TASK = "STOP_TASK"
-
-
-class ActionKind(str, Enum):
-    PLAY_CARD = "PLAY_CARD"
-    USE_DRINK = "USE_DRINK"
-    END_TURN = "END_TURN"
-    HOLD_CARD = "HOLD_CARD"
-    MOVE_CARD = "MOVE_CARD"
-    FREE_PLAY = "FREE_PLAY"
-    PAID_PLAY = "PAID_PLAY"
-    CHOOSE_TARGET = "CHOOSE_TARGET"
-    FINISH_SELECTION = "FINISH_SELECTION"
 
 
 class RiskProfile(str, Enum):
@@ -802,30 +790,6 @@ class UtilitySpec:
 
 
 @dataclass(frozen=True)
-class GameAction:
-    kind: ActionKind
-    card_instance_id: str | None = None
-    drink_id: str | None = None
-    target_id: str | None = None
-    source_slot: int | None = None
-
-    def validate(self) -> None:
-        if self.kind in {
-            ActionKind.PLAY_CARD,
-            ActionKind.HOLD_CARD,
-            ActionKind.MOVE_CARD,
-            ActionKind.FREE_PLAY,
-            ActionKind.PAID_PLAY,
-        }:
-            if not self.card_instance_id:
-                raise HighScoreContractError(f"{self.kind.value} requires card_instance_id")
-        if self.kind is ActionKind.USE_DRINK and not self.drink_id:
-            raise HighScoreContractError("USE_DRINK requires drink_id")
-        if self.kind is ActionKind.CHOOSE_TARGET and not self.target_id:
-            raise HighScoreContractError("CHOOSE_TARGET requires target_id")
-
-
-@dataclass(frozen=True)
 class DecisionRequest:
     snapshot_id: str
     plan_type: PlanType
@@ -887,7 +851,7 @@ class BattleStep:
 class BattleStrategy(Protocol):
     """A strategy receives observations and legal actions, and proposes one action."""
 
-    def choose(self, request: DecisionRequest, legal: tuple[GameAction, ...], /) -> GameAction: ...
+    def choose(self, request: DecisionRequest, legal: tuple[GameAction, ...], /) -> GameAction | DecisionIntent: ...
 
 
 @dataclass(frozen=True)

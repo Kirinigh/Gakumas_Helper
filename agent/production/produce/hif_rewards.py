@@ -158,7 +158,7 @@ class RewardPages:
         return True
 
     def _change_offer(self, obs, decision, options, start):
-        """返回仍可执行的领取决策。候选已更换时交回主循环。"""
+        """交回领取动作使用的观察、决策及起点。候选已更换时返回主循环。"""
         can_refresh = self._rerolls_this_page < self.MAX_REROLLS_PER_PAGE
         if decision.action.kind is ActionKind.REROLL:
             if can_refresh and self._reroll(obs, decision, start):
@@ -169,27 +169,40 @@ class RewardPages:
             reason = f"刷新没做成（本页已刷 {self._rerolls_this_page} 次），按刷新已用完重新决策"
             decision = replace(choice, warnings=[*choice.warnings, reason])
         if decision.action.kind is not ActionKind.EXCLUDE_CARD:
-            return decision
+            return obs, decision, start
 
         failed = None
-        if type(self).exclude_failures >= 2:
+        if self.exclude_failures >= 2:
             decision = replace(decision, warnings=[*decision.warnings, "カード除去 本局已连续失败，改用再抽選"])
         elif self.s.state.page_fields.get("excludes_left") == 0:
-            return decision
+            return obs, decision, start
         else:
-            from . import card_exclude
+            from . import hif, card_exclude
+
+            last = None
+
+            def shoot():
+                nonlocal last
+                last = hif.device.screenshot()
+                return last
 
             index = int(decision.action.args.get("pick_index", 0))
-            result = card_exclude.exclude_card(index, candidates=[_center(o) for o in options])
+            result = card_exclude.exclude_card(index, candidates=[_center(o) for o in options], shoot=shoot)
             self._record_reward(obs, decision, result, start)
             if result.ok:
-                type(self).exclude_failures = 0
+                self.exclude_failures = 0
                 return None
-            type(self).exclude_failures += 1
+            self.exclude_failures += 1
             failed = f"カード除去失败（{result.error}），改为拿卡"
+            if last is not None:
+                # 除去已经单独记账。后续重抽或领取复用其最后一帧，不把旧候选记作新读数。
+                start = hif.time.monotonic()
+                obs = self.s.observe(scene="SELECT_CARD", img=last, fields=False, save_frame=False, page_source="exclude_fallback")
         if can_refresh and self._reroll(obs, replace(decision, action=Action(ActionKind.REROLL)), start):
             return None
-        return replace(decision, warnings=[*decision.warnings, failed]) if failed else decision
+        if failed:
+            decision = replace(decision, warnings=[*decision.warnings, failed])
+        return obs, decision, start
 
     def _dismiss_acquired(self, message):
         from . import hif
@@ -299,9 +312,10 @@ class RewardPages:
         size = len(options)
         obs, decision = self._reward_choice("SELECT_CARD", image, fields, size)
         self._note_fallback("SELECT_CARD", decision)
-        decision = self._change_offer(obs, decision, options, start)
-        if decision is None:
+        remaining = self._change_offer(obs, decision, options, start)
+        if remaining is None:
             return
+        obs, decision, start = remaining
         index = self._pick_index(decision, size, -1)
         if index not in range(size):
             if size < 3 and self._short_reads < self.SHORT_READ_RETRIES:

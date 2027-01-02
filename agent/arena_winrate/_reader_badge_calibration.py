@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Protocol
 from collections.abc import Sequence
 
-from arena_winrate import TeamTarget, ArenaReaderError, ClickedSkillCard
+from agent.arena_winrate import TeamTarget, ArenaReaderError, ClickedSkillCard
 
 
 class BadgeCalibrationPort(Protocol):

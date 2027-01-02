@@ -10,12 +10,12 @@ from gkms_release_fixtures import ROOT, CONTEXT, Job, Network, load_action_modul
 from gkms_release_fixtures import continuous_initial as initial
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'agent'))
-from route.battle_policy import FAST_PROFILE, UINET21_PROFILE  # noqa: E402
-from live_decision.high_score import contracts as native  # noqa: E402
-from live_decision.high_score.hif import HifSenseKernel  # noqa: E402
-from live_decision.high_score.kernel import TransitionBranch  # noqa: E402
-from live_decision.high_score.catalog_v2 import compile_drink_catalog, compile_skill_card_catalog  # noqa: E402
-from live_decision.high_score.hif_fast_native import HifFastNativePolicy, business_copy  # noqa: E402
+from agent.route.battle_policy import FAST_PROFILE, UINET21_PROFILE  # noqa: E402
+from agent.live_decision.high_score import contracts as native  # noqa: E402
+from agent.live_decision.high_score.hif import HifSenseKernel  # noqa: E402
+from agent.live_decision.high_score.kernel import TransitionBranch  # noqa: E402
+from agent.live_decision.high_score.catalog_v2 import compile_drink_catalog, compile_skill_card_catalog  # noqa: E402
+from agent.live_decision.high_score.hif_fast_native import HifFastNativePolicy, business_copy  # noqa: E402
 
 
 @pytest.fixture(scope='module')
@@ -45,9 +45,16 @@ def request(state):
 
 
 def test_bridge_copies_rules_and_enums_without_executable_objects(kernel):
+    # Retain the independent legacy-module counterexample even though both
+    # production hosts now get their types from the canonical package.
+    from live_decision.high_score import contracts as legacy
+    from live_decision.high_score.hif_fast_native import business_copy as export_legacy
+
     from agent.live_decision.high_score.contracts import PlanType
     assert business_copy(native.PlanType.SENSE, offline=True) is PlanType.SENSE
-    assert PlanType.SENSE is not native.PlanType.SENSE
+    assert PlanType.SENSE is not legacy.PlanType.SENSE
+    assert export_legacy(legacy.PlanType.SENSE, offline=True) is PlanType.SENSE
+    assert export_legacy(PlanType.SENSE, offline=False) is legacy.PlanType.SENSE
     assert business_copy(business_copy(kernel.cards, offline=True), offline=False) == kernel.cards
     with pytest.raises(ValueError, match='not_supported'):
         business_copy(lambda: None, offline=True)
@@ -97,10 +104,9 @@ def test_hiro_end_turn_recovery_preserves_history_until_actual_result(kernel):
 
 @pytest.mark.parametrize(('profile', 'version'), [(FAST_PROFILE, 'uiobs.v1'), (UINET21_PROFILE, 'uiobs.v2')])
 def test_automatic_card_callback_uses_fast_decision_and_commits_its_history(kernel, monkeypatch, profile, version):
-    from live_decision import hif_upstream_policy as bridge
-    from live_decision.high_score import hif_fast_native
-
     from agent.live_decision import hif_gkms_runtime
+    from agent.live_decision import hif_upstream_policy as bridge
+    from agent.live_decision.high_score import hif_fast_native
 
     model = Network(['play', 0])
     bundle, _, _ = setup(kernel, model)
@@ -318,8 +324,8 @@ def test_drink_choice_uses_local_bridge_and_restores_selected_choice_without_res
 
 
 def test_unfinished_secondary_still_cannot_receive_new_budget(kernel,tmp_path,monkeypatch):
-    from live_decision.hif_native import native_search_cache
-    from live_decision.hif_native.native_fast_cache import restore_fast_cache
+    from agent.live_decision.hif_native import native_search_cache
+    from agent.live_decision.hif_native.native_fast_cache import restore_fast_cache
 
     bundle,policy,_ = setup(kernel,Network())
     payload = policy.export_search_cache()

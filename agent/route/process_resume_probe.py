@@ -240,8 +240,8 @@ class ProcessResumeProbe:
         import csv
         from pathlib import Path
 
-        from utils.runtime_paths import resolve_runtime_path
-        from live_decision.catalog import SkillCardFeatureCatalog
+        from agent.utils.runtime_paths import resolve_runtime_path
+        from agent.live_decision.catalog import SkillCardFeatureCatalog
 
         from .production import HifRecoveryProducer
         from .process_resume import read_bound_game_pid, reviewed_stopped_budget

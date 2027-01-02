@@ -9,8 +9,8 @@ def _same(left, right):
 
 
 def _page(raw):
-    from live_decision.history import normalize_history_text
-    from live_decision.history_chain import HistoryLine, HistoryPage, VerifiedHistoryPage, _line_kind
+    from agent.live_decision.history import normalize_history_text
+    from agent.live_decision.history_chain import HistoryLine, HistoryPage, VerifiedHistoryPage, _line_kind
 
     try:
         page = raw['page']
@@ -59,7 +59,7 @@ def history_navigation_proofs(history):
     if not tail:
         return [dict(entry, phase='close' if entry.get('closing') else 'open') for entry in inputs]
 
-    from live_decision.history_turn_tail import join_turn_tail_pages
+    from agent.live_decision.history_turn_tail import join_turn_tail_pages
 
     if (tail not in ({'turn_tail_pages', 'turn_tail_frame_ids', 'turn_tail_overlaps'},
                      {'turn_tail_pages', 'turn_tail_frame_ids', 'turn_tail_overlaps', 'turn_tail_bottom_restored'})

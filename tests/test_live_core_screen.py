@@ -5,11 +5,11 @@ from types import SimpleNamespace as NS
 import pytest
 
 from agent.live_decision.live_core import screen
-from agent.live_decision.hiro_runtime import hiro_module
 
 
 def bottle(slot, asset='tea', *, available=True):
-    items = hiro_module('vision.items')
+    from agent.production.vision import items
+
     cx, cy = items.DRINK_CENTERS[slot]
     size = items.DRINK_SIZE
     return dict(slot=slot, asset=asset, drink_id=asset, state='drink', available=available, center=[cx, cy],
@@ -18,9 +18,12 @@ def bottle(slot, asset='tea', *, available=True):
 
 @pytest.fixture
 def visible(monkeypatch):
-    box = hiro_module('vision.ocr').Box
-    hif = hiro_module('vision.hif')
-    source = hiro_module('defaults.exam_state')
+    from agent.production import master
+    from agent.production.brain import cards as service_brain_cards
+    from agent.production.vision import hif, ocr, items, hand_slots
+    from agent.production.defaults import exam_state as source
+
+    box = ocr.Box
     cards = [hif.HandCard(box(x - 57, 933, x, 1081), box(x - 12, 1081, x + 12, 1105), x != 114, None)
              for x in (114, 278, 442, 606)]
     observed = NS(image=object(), cards=cards, bottles=[], turns=2, layout='ok', now=100., filled=[],
@@ -55,12 +58,12 @@ def visible(monkeypatch):
     monkeypatch.setattr(screen, 'time', NS(monotonic=lambda: observed.now))
     monkeypatch.setattr(hif, 'read_hif_hud', lambda img, **_: dict(remaining_turns=observed.turns, hp=42, genki=0))
     monkeypatch.setattr(hif, 'hand_cards', lambda image, **_: observed.cards)
-    monkeypatch.setattr(hiro_module('vision.hand_slots'), 'card_letters',
+    monkeypatch.setattr(hand_slots, 'card_letters',
                         lambda img: [card.letter for card in reversed(observed.cards) if card])
-    monkeypatch.setattr(hiro_module('vision.hand_slots'), 'played_card_floating', lambda img: observed.floating)
-    monkeypatch.setattr(hiro_module('vision.items'), 'read_drink_slots', lambda img, **_: observed.bottles)
-    monkeypatch.setattr(hiro_module('master'), 'drink_by_asset', lambda asset: NS(id=asset, name='同名'))
-    monkeypatch.setattr(hiro_module('brain.cards'), '_drink_text', lambda _: '')
+    monkeypatch.setattr(hand_slots, 'played_card_floating', lambda img: observed.floating)
+    monkeypatch.setattr(items, 'read_drink_slots', lambda img, **_: observed.bottles)
+    monkeypatch.setattr(master, 'drink_by_asset', lambda asset: NS(id=asset, name='同名'))
+    monkeypatch.setattr(service_brain_cards, '_drink_text', lambda _: '')
     monkeypatch.setattr(source, 'read_screen', read)
     return observed
 
@@ -157,6 +160,241 @@ def test_uncommitted_miss_uses_readable_resources_only(visible, kind, phases, ol
     port.attempt = Attempt(kind, visible.now - 10, before, phases=phases)
     assert port.reconcile(fresh) is (Effect.MISSED if release else Effect.WAIT)
     assert port.pending != release and not port.memory.history
+
+
+@pytest.mark.parametrize('token,phases', [('skip', {'primary'}), ('play:0', {'card-open', 'card-confirm'}),
+                                         ('play:0', {'card-open'})])
+def test_visible_extra_turn_uses_dial_and_new_cards_without_crediting_a_first_tap(visible, monkeypatch, token, phases):
+    from agent.production.vision import hif
+    from agent.live_decision.live_core.loop import Effect
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    reader = screen.ScreenReader(visible.host, policy='recommended')
+    visible.host.log = lambda _: None
+    port = ScreenPort(visible.host, 'r1', pytest.fail, None, reader, NS(sequence=0), pytest.fail,
+                      guard=pytest.fail, communication=pytest.fail, source='recommended', clock=lambda: visible.now)
+    commits = []
+    reader.commit = lambda memory, key: commits.append((memory.turn, key))
+    dial = 2
+    monkeypatch.setattr(hif, 'read_hif_hud',
+                        lambda *_a, **_kw: dict(remaining_turns=2, turn_dial=dial, hp=42, genki=0))
+
+    def shot(names):
+        frame = reader.frame(visible.image)
+        frame.cards = [NS(card=NS(name=n), available=True) if n else None for n in names]
+        return frame
+
+    port.memory.observe_turn(2)
+    port.memory.blocked.append('drink:0')
+    port.attempt = Attempt(token, visible.now, shot('ABC'), phases=phases)
+    assert port.reconcile(shot('CBA')) is Effect.WAIT
+    dial = 1
+    assert port.reconcile(shot('ABC')) is Effect.WAIT
+    assert port.reconcile(shot(('A', None, 'C'))) is Effect.WAIT
+    if token == 'skip':
+        assert port.reconcile(shot(('A+++', 'B', 'C'))) is Effect.WAIT
+        assert port.reconcile(shot('CBA')) is Effect.WAIT
+    assert port.pending and port.memory.turn == 1 and not commits
+    # One card may be redrawn. No three-frame or all-names requirement.
+    result = port.reconcile(shot(('D', None, 'A')))
+    confirmed = phases != {'card-open'}
+    assert result is (Effect.APPLIED if confirmed else Effect.REREAD)
+    assert commits == ([(1, token)] if token == 'play:0' and confirmed else [])
+    assert not port.pending and not port.memory.blocked
+    assert port.memory.turn == 2 and port.memory.last_remaining == 2
+    port.memory.observe_turn(2)
+    assert port.memory.turn == 2
+
+
+@pytest.mark.parametrize('old,new,replaced', [
+    ((), ('A', 'B'), True), (('A', 'B', 'C'), ('B', 'B', 'C'), True),
+    (('A', 'B', 'C'), ('A', 'B', 'C', 'D'), False),
+    (('A', None, 'C'), ('A', 'B', 'C'), False),
+    (('A', 'B'), ('A＋', 'B++'), False),
+])
+def test_screen_deal_requires_an_observed_replacement(old, new, replaced):
+    from agent.live_decision.live_core.hand import new_hand_visible
+
+    assert new_hand_visible([(n, 0) for n in old], [(n, 1) for n in new]) is replaced
+
+
+@pytest.mark.parametrize('source', ['recommended', 'hiro-screen'])
+@pytest.mark.parametrize('old, now, point, hp, genki, dial, count, effect, turn', [
+    ('ABCD', 'EFG', 'play:1', 42, 11, 2, 2, 'APPLIED', 1),  # exchange, e.g. 練習再開！+
+    ('ABC', 'ACBD', 'play:1', 41, 14, 2, 2, 'APPLIED', 1),  # redraw the same art on the right
+    ('ABC', 'CAB', 'play:1', 41, 14, 1, 2, 'APPLIED', 2),
+    ('ABC', 'CAB', 'play:1', 41, 14, 1, 3, 'APPLIED', 2),
+    ('ABC', 'CAB', 'skip', 44, 14, 1, 2, 'APPLIED', 2),
+    ('ABC', 'CAB', 'skip', 42, 14, 1, 2, 'WAIT', 1),        # order alone
+    ('ABC', 'ABC', 'skip', 42, 14, 2, 3, 'WAIT', 1),        # bonus alone
+    ('ABC', 'ABC', 'skip', 42, 14, 1, 2, 'WAIT', 1),
+    ('ABC', ('A', 'B+++', 'C'), 'play:1', 42, 14, 2, 2, 'WAIT', 1),
+    ('ABC', ('A', 'B＋', 'C'), 'play:1', 41, 14, 2, 2, 'WAIT', 1),
+    ('ABC', ('A', None, 'C'), 'play:1', 41, 14, 2, 2, 'WAIT', 1),
+    ('ABC', 'ADC', 'play:1', 42, 14, 1, 2, 'APPLIED', 2),
+])
+def test_receipt_uses_survivors_and_turn_evidence(visible, source, old, now, point, hp, genki, dial,
+                                                 count, effect, turn):
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    visible.host.log = lambda _: None
+    reader = screen.ScreenReader(visible.host, policy=source)
+    port = ScreenPort(visible.host, 'r1', pytest.fail, None, reader, NS(sequence=0), pytest.fail,
+                      guard=pytest.fail, communication=pytest.fail, source=source, clock=lambda: visible.now)
+    commits = []
+    reader.commit = lambda memory, key: commits.append((memory.turn, key))
+
+    def sample(names, dial, count, hp, genki):
+        frame = reader.frame(visible.image)
+        frame.cards = [NS(card=NS(name=n), available=True) if n else None for n in names]
+        frame.turn_dial, frame.remaining, frame.hp, frame.genki = dial, count, hp, genki
+        return frame
+
+    phases = {'primary'} if point == 'skip' else {'card-open', 'card-confirm'}
+    port.memory.observe_turn(2)
+    port.attempt = Attempt(point, visible.now, sample(old, 2, 2, 42, 14), phases=phases)
+    assert port.reconcile(sample(now, dial, count, hp, genki)).name == effect
+    assert port.memory.turn == turn
+    if effect == 'APPLIED' and turn == 2:
+        assert port.memory.last_remaining == count
+    assert port.pending == (effect == 'WAIT')
+    assert commits == ([(1, point)] if effect == 'APPLIED' and point != 'skip' else [])
+    if effect == 'WAIT' and old == ''.join((n or '').rstrip('+＋') for n in now):
+        visible.now += 9
+        assert port.reconcile(sample(now, dial, count, hp, genki)).name == 'REREAD'
+        assert not port.pending and not commits and port.memory.turn == 1
+
+
+def test_recognized_art_is_only_a_hint_when_all_grades_share_the_draw(monkeypatch):
+    from agent.production import master
+    from agent.live_decision.live_core.hand import draw_hint
+
+    plain = master.Card('id', 0, 'name', produce_descriptions='[{"text":"スキルカードを2枚引く"}]')
+    upgrade = master.Card('id', 1, 'name+', produce_descriptions='[{"text":"スキルカードを1枚引く"}]')
+    monkeypatch.setattr(master, 'cards', lambda: (plain, upgrade))
+    hand = [('other', True), ('name＋', True)]
+    assert draw_hint(None, 'play:1', hand) == (1, False)
+    monkeypatch.setattr(master, 'cards', lambda: (plain, upgrade, master.Card('copy', 0, 'name')))
+    assert draw_hint(None, 'play:1', hand) == (0, False)
+
+
+def test_draw_hint_uses_only_the_actual_slot_and_does_not_require_a_predicted_count(visible):
+    from agent.live_decision.live_core import timing
+    from agent.live_decision.live_core.hand import draw_hint
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    text = '手札を入れ替える'
+    assert draw_hint(NS(hand=[NS(slot=1, text=text)]), 'play:0') == (0, False)
+    assert draw_hint(NS(hand=[NS(slot=1, text=text)]), 'play:1') == (0, True)
+    assert draw_hint(NS(hand=[NS(slot=1, text='2ターン後、スキルカードを1枚引く')]), 'play:1') == (0, False)
+    visible.host.log = lambda _: None
+    reader = screen.ScreenReader(visible.host, policy='recommended')
+    port = ScreenPort(visible.host, 'r1', pytest.fail, None, reader, NS(sequence=0), pytest.fail,
+                      guard=pytest.fail, communication=pytest.fail, source='recommended', clock=lambda: visible.now)
+    reader.commit = lambda *_: None
+    old, now = reader.frame(visible.image), reader.frame(visible.image)
+    old.cards = [NS(card=NS(name=n), available=True) for n in 'ABC']
+    now.cards = [NS(card=NS(name=n), available=True) for n in 'ACD']
+    port.attempt = Attempt('play:1', visible.now, old, phases={'card-open', 'card-confirm'}, draws=2)
+    assert port.reconcile(now).name == 'WAIT'
+    visible.now += timing.SETTLE_FAST_MAX
+    assert port.reconcile(now).name == 'APPLIED'
+
+
+@pytest.mark.parametrize('slot, hand, now, text, expected', [
+    (0, [('a', 1), ('b', 0)], [('a', None), ('b', 0)], 'カードを引く', True),
+    (0, [('a', 1), ('b', 0)], [('b', 0), ('a', 1)], 'カードを引く', False),
+    (0, [('a', 1)], [('a', 0)], '集中', False),
+    (0, [('a', 1)], [('a', 1)], '手札を入れ替える', False),
+    (0, [('a', 1), ('a', 1)], [('a', 1), ('a', 1)], 'カードを引く', False),
+    (0, [('a', 1), (None, None)], [('a', 1), (None, None)], None, False),
+    (0, [(None, None)], [(None, None)], '集中', False),
+    (1, [('a', 1), ('b', 0)], [('a', 1), ('b', 0)], '集中', True),
+])
+def test_untaken_play_distinguishes_a_redraw_from_the_original_order(monkeypatch, slot, hand, now, text, expected):
+    from agent.production import master
+    from agent.live_decision.live_core.hand import untaken_hand
+
+    monkeypatch.setattr(master, 'card', lambda *_: NS(effect_display_text=text) if text else None)
+    assert untaken_hand(hand, now, slot) is expected
+
+
+@pytest.mark.parametrize('outcome', ['miss', 'selected', 'confirmed', 'redraw', 'hand-changed', 'choice'])
+def test_screen_play_during_a_late_score_does_not_commit_or_retap(visible, monkeypatch, outcome):
+    from agent.production import master
+    from agent.live_decision.live_core.loop import Effect
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    visible.host.log = visible.host.check_tower_date = lambda _: None
+    visible.host.context.tasker = NS(stopping=False)
+    reader = screen.ScreenReader(visible.host, policy='recommended')
+    device = NS(sequence=0)
+
+    def capture():
+        device.sequence += 1
+        visible.image = object()
+        return visible.image
+
+    device.screenshot = capture
+    port = ScreenPort(visible.host, 'r1', pytest.fail, None, reader, device, pytest.fail,
+                      guard=pytest.fail, communication=pytest.fail, source='recommended', clock=lambda: visible.now)
+    notes = []
+    port.advisor = NS(resolve=notes.append)
+    text = 'カードを引く' if outcome == 'redraw' else '集中'
+    monkeypatch.setattr(master, 'card', lambda *_: NS(effect_display_text=text))
+
+    def shot(points):
+        frame = port.recognize(port.capture())
+        frame.raw = dict(my_score=points, hand=[dict(card_id=str(i), upgrade=1) for i in range(4)])
+        return frame
+
+    port.attempt = Attempt('play:3', visible.now, shot(0), phases={'card-open'})
+    port.memory.plan = [dict(action='skip')]
+    reader._proposal = port.memory, NS(action='play:3')
+    assert port.reconcile(shot(10)) is Effect.WAIT
+    if outcome == 'selected':
+        port.selects = lambda _: ((606, 1090),)
+    if outcome == 'confirmed':
+        port.attempt.phases.add('card-confirm')
+    if outcome == 'choice':
+        port.moves.receipts.append({'job': 10})
+    changed = shot(20)
+    if outcome == 'hand-changed':
+        changed.raw['hand'][0]['card_id'] = 'new'
+    expected = outcome == 'miss'
+    assert port.reconcile(changed) is (Effect.REREAD if expected else Effect.WAIT)
+    assert port.pending != expected and not port.memory.history and not port.memory.blocked
+    assert notes == ([False] if expected else [])
+    assert (reader._proposal is None) == expected and bool(port.memory.plan) != expected
+    if outcome == 'redraw':
+        visible.now += 10
+        assert port.reconcile(shot(20)) is Effect.REREAD
+        assert notes == [None] and not port.memory.history and not port.memory.plan
+
+
+@pytest.mark.parametrize('cost,genki,rejected', [(2, 0, True), (0, 0, False), (2, 2, False)])
+def test_screen_automatic_end_retracts_only_an_observable_miss(visible, monkeypatch, cost, genki, rejected):
+    from agent.production import master
+    from agent.live_decision.live_core.loop import Effect
+    from agent.live_decision.live_core.ports import Attempt, ScreenPort
+
+    visible.host.log = lambda _: None
+    reader = screen.ScreenReader(visible.host, policy='recommended')
+    port = ScreenPort(visible.host, 'r1', pytest.fail, None, reader, NS(sequence=0), pytest.fail,
+                      guard=pytest.fail, communication=pytest.fail, source='recommended')
+    notes = []
+    port.advisor = NS(resolve=notes.append)
+    card = NS(stamina=cost, force_stamina=0, cost_value=None, produce_descriptions='', effect_display_text='')
+    monkeypatch.setattr(master, 'card', lambda *_: card)
+    before = reader.frame(visible.image)
+    before.raw = dict(hand=[dict(card_id=str(i), upgrade=1) for i in range(4)])
+    port.attempt = Attempt('play:2', 0, before, phases={'card-open'})
+    visible.turns -= 1
+    current = reader.frame(visible.image)
+    current.genki = genki
+    assert port.reconcile(current) is Effect.REREAD
+    assert not port.pending and not port.memory.history and not port.same_misses
+    assert notes == [False if rejected else None]
 
 
 @pytest.mark.parametrize('kind, phases', [('skip', {'primary', 'dialog-confirm'}),
@@ -409,12 +647,14 @@ def test_missing_letters_do_not_prove_zero_cards(visible, policy):
 
 
 def test_hiro_screen_uses_gkh_filled_hand_and_default_advice(visible, monkeypatch):
+    from agent.production.vision import cards
+
     reader = screen.ScreenReader(visible.host, policy='hiro-screen')
     memory = reader.new_memory('tower-x')
     card = NS(_id='known', name='テスト+', upgrade_count=1, produce_descriptions=None, effect_display_text='',
               play_move_position_type=None, cost_value=None, category='ProduceCardCategory_Active', stamina=0,
               force_stamina=0)
-    monkeypatch.setattr(hiro_module('vision.cards'), 'card_version',
+    monkeypatch.setattr(cards, 'card_version',
                         lambda identifier, upgrade: card if (identifier, upgrade) == ('known', 1) else None)
 
     def fill(image, raw, controls):
@@ -432,21 +672,28 @@ def test_hiro_screen_uses_gkh_filled_hand_and_default_advice(visible, monkeypatc
 
 
 def test_light_signature_reads_positions_without_card_art_or_full_observation(visible, monkeypatch):
+    from agent.production.vision import hif, ui_templates
+    from agent.production.defaults import exam_state
+    from agent.production.perception import lesson
+
     reader = screen.ScreenReader(visible.host, policy='recommended')
-    monkeypatch.setattr(hiro_module('vision.hif'), 'hand_cards', pytest.fail)
-    monkeypatch.setattr(hiro_module('defaults.exam_state'), 'read_screen', pytest.fail)
+    monkeypatch.setattr(hif, 'hand_cards', pytest.fail)
+    monkeypatch.setattr(exam_state, 'read_screen', pytest.fail)
     assert reader.signature(visible.image) == ((2, 42, 0), ((12, 135), (33, 135), (53, 135), (74, 135)))
     visible.turns = None
-    monkeypatch.setattr(hiro_module('vision.ui_templates'), 'box', lambda name: name)
-    monkeypatch.setattr(hiro_module('perception.lesson'), '_read_int', lambda *_: 8)
-    monkeypatch.setattr(hiro_module('vision.hif'), 'read_extra_turns', lambda *_: None)
+    monkeypatch.setattr(ui_templates, 'box', lambda name: name)
+    monkeypatch.setattr(lesson, '_read_int', lambda *_: 8)
+    monkeypatch.setattr(hif, 'read_extra_turns', lambda *_: None)
     assert reader.signature(visible.image) is None
-    monkeypatch.setattr(hiro_module('vision.hif'), 'read_extra_turns', lambda *_: 2)
+    monkeypatch.setattr(hif, 'read_extra_turns', lambda *_: 2)
     assert reader.signature(visible.image)[0] == (10, 42, 0)
 
 
 @pytest.mark.parametrize(('policy', 'label'), [('recommended', 'tower-recommended'), ('hiro-screen', 'tower-x')])
 def test_screen_uses_shared_rank_and_right_edge_digits_without_a_loadout(visible, monkeypatch, policy, label):
+    from agent.production.vision import hif
+    from agent.production.defaults import exam_state as source
+
     visible.host.read_stamina = pytest.fail
     visible.host.ranking_number = pytest.fail
     reads = []
@@ -463,10 +710,9 @@ def test_screen_uses_shared_rank_and_right_edge_digits_without_a_loadout(visible
         return 1012
 
     visible.host.read_genki = genki
-    source = hiro_module('defaults.exam_state')
     raw = dict(source.read_screen(visible.image), my_score=29, my_rank_index=6, genki=101)
     monkeypatch.setattr(source, 'read_screen', lambda image: raw)
-    monkeypatch.setattr(hiro_module('vision.hif'), 'read_hif_hud', lambda *_a, **_k: dict(
+    monkeypatch.setattr(hif, 'read_hif_hud', lambda *_a, **_k: dict(
         remaining_turns=2, hp=15, genki=101))
     monkeypatch.setattr('agent.live_decision.idol_road_battle.read_idol_road_live_ranking', rank)
     reader = screen.ScreenReader(visible.host, policy=policy)
@@ -493,8 +739,9 @@ def test_screen_uses_shared_rank_and_right_edge_digits_without_a_loadout(visible
     (0, 3, 120, 120, None),
 ])
 def test_player_column_must_agree_before_using_shared_score(visible, monkeypatch, prior, rank, column, score, expected):
+    from agent.production.defaults import exam_state as source
+
     visible.host.ranking_number = pytest.fail
-    source = hiro_module('defaults.exam_state')
     raw = dict(source.read_screen(visible.image), my_score=prior, my_rank_index=3, tower={'my_rank': 3})
     monkeypatch.setattr(source, 'read_screen', lambda image: raw)
     columns = [491213, 350555, None, 210790, 105196, 105083]
@@ -509,8 +756,9 @@ def test_player_column_must_agree_before_using_shared_score(visible, monkeypatch
 
 
 def test_short_finals_strip_preserves_rivals_and_lessons_do_not_read_a_ranking(visible, monkeypatch):
+    from agent.production.defaults import exam_state as source
+
     visible.host.ranking_number = pytest.fail
-    source = hiro_module('defaults.exam_state')
     raw = dict(source.read_screen(visible.image), my_score=None, my_rank_index=3, finals=True,
                npc_scores=[600859, 464026])
     monkeypatch.setattr(source, 'read_screen', lambda image: raw)
@@ -528,8 +776,10 @@ def test_short_finals_strip_preserves_rivals_and_lessons_do_not_read_a_ranking(v
 
 
 def test_unrelated_genki_digits_do_not_replace_a_truncated_read(visible, monkeypatch):
+    from agent.production.vision import hif
+
     visible.host.read_genki = lambda _: 4567
-    monkeypatch.setattr(hiro_module('vision.hif'), 'read_hif_hud',
+    monkeypatch.setattr(hif, 'read_hif_hud',
                         lambda *_a, **_k: dict(remaining_turns=2, hp=15, genki=101))
     reader = screen.ScreenReader(visible.host, policy='recommended')
     memory = reader.new_memory('cultivation-recommended')

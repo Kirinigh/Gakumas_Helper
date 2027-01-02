@@ -5,7 +5,7 @@ from functools import partial
 import pytest
 
 from agent.route import chinai77 as campaign
-from agent.route import hiro_cultivation as route
+from agent.route import cultivation_run as route
 from agent.route import chinai77_execution as execution
 from agent.production import contracts
 from agent.production.loop import events as ledger
@@ -49,7 +49,7 @@ def test_chinai_shop_uses_gallery_only_for_conflicting_category(
     monkeypatch.setattr(card_vision, 'card_version', lambda key, grade: other)
     monkeypatch.setattr(idol_road_formation, 'load_formation_thumbnail_matcher',
                         lambda: NS(identify_deck_family=lambda crop: seen.append(crop.shape) or 'active'))
-    from agent.route import hiro_exam_deck  # noqa: F401
+    from agent.route import exam_deck  # noqa: F401
 
     # Load the exam before substituting the mark reader for the two shop layouts.
     monkeypatch.setattr(ui_templates, 'tpl', lambda name: NS(find_all=lambda _, **kw: name[-1] in marks))
@@ -233,7 +233,7 @@ def test_receipt_projection_only_after_delivery_and_uses_actual_instance(active)
     produce = dict(deck=[dict(card_id=CARD, upgrade=0), dict(card_id=CARD, upgrade=1)])
     state = contracts.GameState(mode='produce', produce=produce)
     original = ledger.events_from_step
-    with route._hiro_card_changes():
+    with route._record_card_changes():
         def read(page, kind, args, ok=True):
             events = ledger.events_from_step(page, dict(kind=kind, args=args), ok, {}, produce, seq=41)
             assert all(not e.problems() for e in events)
@@ -445,7 +445,7 @@ def test_change_cells_go_through_hiro_buy_and_actual_change_receipt(monkeypatch,
                                            item=dict(card_id=old if case == 'wrong' else CARD)))
 
     with devices.bound(rt):
-        result = route._hiro_interval_execution(rt, execute)(action, fields)
+        result = route._interval_execution(rt, execute)(action, fields)
     assert physical == result.taps
     assert physical.count(cell) == int(case != 'stale')
     assert list(shop.SKIP_TAP) not in physical
@@ -458,7 +458,7 @@ def test_change_cells_go_through_hiro_buy_and_actual_change_receipt(monkeypatch,
     assert [e.kind for e in emitted] == (['UNMODELED_CHANGE'] if case == 'unread' else [])
     state = contracts.GameState(mode='produce', produce=dict(deck=[
         dict(card_id=old, upgrade=0), dict(card_id=old, upgrade=1, customize={'a': 2})]))
-    with route._hiro_card_changes():
+    with route._record_card_changes():
         events = ledger.events_from_step(iv.PAGE, action.to_dict(), result.ok, fields, state.produce, seq=55)
         if not result.ok:
             assert not events
@@ -562,7 +562,7 @@ def test_interval_reuses_grid_and_confirmation_without_buying_wrong_slot(monkeyp
     action = c.Action(c.ActionKind.INTERVAL_BUY, args)
     rt = NS(clock=lambda: 0, sleep=lambda _: None)
     fields = dict(interval=dict(customize=dict(left=2)))
-    dispatch = route._hiro_interval_execution(rt, lambda *_: pytest.fail('regular buy called'))
+    dispatch = route._interval_execution(rt, lambda *_: pytest.fail('regular buy called'))
     if case == 'unconfirmed':
         result = dispatch(action, fields)
         result.action = action
@@ -748,17 +748,26 @@ def test_resume_open_interval_grid_uses_only_unbilled_chinai_proposal(monkeypatc
 
 @pytest.mark.parametrize('chosen', [True, False])
 def test_only_explicit_chinai_end_suppresses_automatic_heal(active, chosen):
+    from agent.production.produce import shop
+
     c = contracts
     calls = []
-    core = NS(deciders=NS(interval_target_hp=30), profile=NS())
+    core = object.__new__(route._HifRun)
+    core.rt = NS()
+    core.deciders, core.profile = NS(interval_target_hp=30), NS()
+
     def decide(pf):
         active.interval_end = chosen
         return c.Decision(c.Action(c.ActionKind.INTERVAL_END))
-    def run(action, fields):
+
+    def run(action, fields, *, runner=None):
+        if action.kind is c.ActionKind.INTERVAL_BUY:
+            assert runner is not None and action.args == {'service': 'recover', 'target_hp': 30}
         calls.append(action.kind.value)
-        return NS(ok=True)
-    result = route._hiro_interval_loop(core, iv.interval_loop)(
-        lambda: {}, decide, execute=run, hp_target=lambda m: m,
+        return NS(ok=True, taps=[list(shop.END_TAP)] if action.kind is c.ActionKind.INTERVAL_END else [])
+
+    result = core._interval_loop(
+        lambda: {}, decide, None, execute=run, hp_target=lambda m: m,
         status=lambda: (30 if calls else 28, 30, 40))
     assert result and calls == (['IntervalEnd'] if chosen else ['IntervalBuy', 'IntervalEnd'])
 
@@ -819,7 +828,7 @@ def test_consult_purchase_dispatches_both_dialogs_instead_of_tapping_through(mon
     sequence = iter([NS(page='PDRINK_MAX', idle=False), NS(page='PDRINK_MAX_CONFIRM', idle=False),
                      NS(page='CONSULT', idle=True)])
     action = c.Action(c.ActionKind.SHOP_BUY, {'index': 6})
-    runner = route._hiro_purchase_runner(rt, shop.Run)
+    runner = route._purchase_runner(rt, shop.Run)
     run = runner(action, 'CONSULT', lambda: next(sequence), rt.raw_device.tap, rt.clock, rt.sleep)
     run.tap(shop.CONFIRM_TAP)
     run.until(lambda img: img.idle, 12, tick=lambda _: pytest.fail('tapped through drink dialog'))

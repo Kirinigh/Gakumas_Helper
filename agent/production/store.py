@@ -175,6 +175,32 @@ class Store:
     def _owner(self):
         return self._account or ''
 
+    def arena_switch_original(self):
+        """One unreturned set of game preferences per actual formation account."""
+        if not self._owner:
+            raise ValueError('Switch 没有已确认的账号。')
+        value = self._meta('arena_switch:' + self._owner)
+        return json.loads(value) if value is not None else None
+
+    def bind_arena_switch(self, trace, original, changed):
+        """Retain the first value of each touched pair across title recovery or interruption."""
+        saved = self.arena_switch_original()
+        if saved is None:
+            saved = dict(trace=trace, original={})
+        if saved['trace'] != trace:
+            raise ValueError('上一次练卡的 Switch 尚未恢复。')
+        for key in changed:
+            saved['original'].setdefault(key, original[key])
+        with self.db:
+            self._set_meta('arena_switch:' + self._owner, _dump(saved))
+
+    def clear_arena_switch(self, trace):
+        saved = self.arena_switch_original()
+        if not saved or saved['trace'] != trace:
+            raise ValueError('Switch 恢复记录与当前任务不一致。')
+        with self.db:
+            self.db.execute('DELETE FROM meta WHERE key=?', ('arena_switch:' + self._owner,))
+
     def unlocks(self):
         from .state import unlocks
 

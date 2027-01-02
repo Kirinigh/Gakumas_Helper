@@ -6,11 +6,11 @@ df0d2ae9 的 state/context.py 与 brain/hif_rules.py (AGPL-3.0-or-later)。
 
 from __future__ import annotations
 
-import os
 from threading import local
 from collections import Counter
 from dataclasses import dataclass
 
+from agent.production import preferences
 from agent.production.brain import hif_rules as rules
 
 from .produce import ATTRS, FINALS, SELECTION, LessonOption, ProduceState
@@ -29,7 +29,7 @@ TIER = {'Great': '◎', 'Good': '○', 'Normal': '△', 'Bad': '×'}
 ASSESS_PERMIL = 110
 _ENUM = {'Vo': 'Vocal', 'Da': 'Dance', 'Vi': 'Visual'}
 SUPPORT_TYPE = {f'SupportCardType_{name}': attr for attr, name in _ENUM.items()}
-R1_TURN_PROXY = os.environ.get('HIRO_R1_TURN_PROXY') == '1'
+R1_TURN_PROXY = False
 _LOCAL = local()
 
 
@@ -88,7 +88,7 @@ def schedule(mode: str) -> Schedule:
 
 
 def _requirements() -> dict:
-    if os.getenv('HIRO_SIM') == '0':
+    if not preferences.rules_enabled():
         raise ExamRequirementsUnavailable('本局不使用考试模拟')
     if getattr(_LOCAL, 'requirements', None) is None:
         from agent.production.paths import prepare_rules
@@ -418,7 +418,7 @@ def preview_action_select(state: ProduceState, available: list[dict] | None = No
         row['index'] = i
         if row['option'] in ('class', 'training') and state.mode == FINALS:
             gain = r1_bonus_gain(state, row['delta'])
-            if gain is None and R1_TURN_PROXY:
+            if gain is None and preferences.get('GKH_R1_TURN_PROXY', str(int(R1_TURN_PROXY))) == '1':
                 gain = r1_turn_weighted_gain(state, row['delta'])
                 if gain is not None:
                     row['R1倍率增量说明'] = '按各属性的回合数与属性增量估算，仅比较本步选项'
@@ -441,11 +441,14 @@ def _is_hajime_nia(mode):
 
 def preview_card_pick(state: ProduceState, candidates: list[dict], *, change=False, unknown=frozenset()) -> dict:
     from agent.production import master
+    from agent.production.brain import flows
     from agent.production.brain.cards import card_view
+    from agent.production.brain.cultivation_policy import active_flow
 
     from .knowledge import YARUKI_CARDS
 
     hif = not _is_hajime_nia(state.mode)
+    flow = active_flow() if hif else None
     amount = int(not change)
     stars = _card_stars(state, unknown) if hif and not change else 0
     owned = Counter(c.card_id for c in state.deck)
@@ -457,12 +460,17 @@ def preview_card_pick(state: ProduceState, candidates: list[dict], *, change=Fal
         cost = f"{exact['stamina']}（先扣元气，不够扣体力）"
         if extra := exact.get('forceStamina'):
             cost += f'，另直接扣体力 {extra}'
-        info = YARUKI_CARDS.get(cid)
+        if flow:
+            rule = flows.priority(state.idol_card_id, cid)
+            rating = f"流派权重 {rule['weight']}（{rule['role']}）" if rule else '流派表未收录'
+        else:
+            info = YARUKI_CARDS.get(cid)
+            rating = _rating(info) + ('：' + info['note'] if info else '')
         delta = dict(deck_size=amount)
         if hif:
             delta['star'] = stars
         row = {'index': index, '卡': card_name(cid, level), '效果': view.text, '费用': cost,
-               '社区评级': _rating(info) + ('：' + info['note'] if info else ''), 'delta': delta}
+               '社区评级': rating, 'delta': delta}
         if view.tags.extra_actions:
             row['压缩'] = '增加技能卡使用数'
         if view.tags.once:

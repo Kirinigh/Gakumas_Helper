@@ -598,8 +598,9 @@ def write_support(dev, plan, *, read_formation, read_list, dry_run=False, blank_
     return _apply('support', read, partial(support_diff, plan), update, dry_run=dry_run, blank_only=blank_only, on_write=on_write)
 
 
-def write_memory(dev, plan, make_picker, *, dry_run=False, blank_only=False, on_write=None):
-    update = partial(fix_memory, dev, plan, read_icons=read_memory_icons, make_picker=make_picker, slots=MEMORY_TILES)
+def write_memory(dev, plan, make_picker, *, dry_run=False, blank_only=False, on_write=None, positions=None):
+    update = partial(fix_memory, dev, plan, read_icons=read_memory_icons, make_picker=make_picker, slots=MEMORY_TILES,
+                     positions=positions)
     changes = _apply('memory', partial(_verified_icons, dev, plan), partial(memory_diff, plan), update,
                      dry_run=dry_run, blank_only=blank_only, on_write=on_write)
     if not dry_run:
@@ -613,7 +614,7 @@ def write_memory(dev, plan, make_picker, *, dry_run=False, blank_only=False, on_
 
 
 def run(dev, plan, mode, *, what=('support', 'memory'), make_picker=None, read_formation=None, read_list=None,
-        blank_only=(), dry_run=False, on_write=None):
+        blank_only=(), dry_run=False, on_write=None, memory_positions=None):
     menu = Menu(dev)
     menu.open()
     menu.ensure_mode(mode)
@@ -626,7 +627,7 @@ def run(dev, plan, mode, *, what=('support', 'memory'), make_picker=None, read_f
         menu.ensure_set(int(number))
         options = dict(blank_only=kind in blank_only, dry_run=dry_run, on_write=partial(on_write, kind, int(number)) if on_write else None)
         if kind == 'memory':
-            changes[kind] = write_memory(dev, plan, make_picker, **options)
+            changes[kind] = write_memory(dev, plan, make_picker, positions=memory_positions, **options)
         else:
             changes[kind] = write_support(dev, plan, read_formation=read_formation, read_list=read_list, **options)
     return changes

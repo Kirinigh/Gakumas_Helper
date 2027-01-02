@@ -8,6 +8,7 @@ import os
 import time
 from dataclasses import dataclass
 
+from agent.production import preferences
 from agent.production.runtime import live_mode
 from agent.production.vision.textnorm import contains
 
@@ -27,13 +28,13 @@ REWAIT_MAX = 3
 def mode(env=None):
     if (selected := live_mode.photo_override(env)) is not None:
         return selected
-    preference = (os.environ if env is None else env).get('HIRO_PHOTO_PICK') or ''
+    preference = (os.environ if env is None else env).get('GKH_PHOTO_PICK') or ''
     return 'stop' if preference.strip().lower() == 'stop' else 'auto'
 
 
 def timeout_s(env=None):
     try:
-        return max(30., float((os.environ if env is None else env).get('HIRO_PHOTO_TIMEOUT_S') or 600))
+        return max(30., float(preferences.get('GKH_PHOTO_TIMEOUT_S', env=env) or 600))
     except ValueError:
         return 600.
 

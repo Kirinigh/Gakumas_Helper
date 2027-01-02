@@ -430,9 +430,11 @@ RANK_CYAN_MIN_W, RANK_CYAN_TOL = 50, 8
 FINALS_SCORE_Y = (128, 168)
 FINALS_SCORE_OVERHANG = 6
 FINALS_ME_W = 122
-FINALS_ME_LEFTS = (223, 292, 361)
-FINALS_ME_RIGHTS = tuple(x + FINALS_ME_W for x in FINALS_ME_LEFTS)
 FINALS_NPC_W = 69
+# The 16/32 cut line can occupy a third rival column. The player's
+# white frame still moves by the same NPC pitch as the three-place strip.
+FINALS_ME_LEFTS = tuple(223 + rank * FINALS_NPC_W for rank in range(4))
+FINALS_ME_RIGHTS = tuple(x + FINALS_ME_W for x in FINALS_ME_LEFTS)
 FINALS_NPC_BANDS = {1: ((397457, 409161), (293847, 322182)), 2: ((590229, 618779), (417672, 507672))}
 
 
@@ -477,15 +479,24 @@ def six_strip_right(img):
     return sum(4 <= w <= 40 for _, _, w in _runs(columns >= .85)) >= 2
 
 
+def qualifier_marker(img):
+    return _match_white(img, 'hif_exam_breakthrough', TOP_STRIP)[0] >= BREAKTHROUGH_MIN
+
+
 def is_finals_strip(img):
     gold = cv2.inRange(_hsv(img, (220, 2, 480, 45)), (5, 150, 200), (25, 255, 255))
-    return cv2.countNonZero(gold) >= 400 and not six_strip_right(img)
+    if cv2.countNonZero(gold) < 400 or six_strip_right(img):
+        return False
+    # On a bright stage the last rivals' dark edges can disappear and a
+    # blonde portrait can look like a gold badge. The qualifier's own
+    # breakthrough marker still identifies the strip on that same frame.
+    return not qualifier_marker(img)
 
 
 def is_hif_exam(img, threshold=.6):
     turns, _ = _match(img, 'hif_exam_remaining_turns', (0, 0, 160, 45))
     if turns >= threshold:
-        return _match_white(img, 'hif_exam_breakthrough', TOP_STRIP)[0] >= BREAKTHROUGH_MIN or is_finals_strip(img)
+        return qualifier_marker(img) or is_finals_strip(img)
     if turns >= .38 and is_finals_strip(img) and card_letters(img):
         return True
     return turns >= .45 and _match_white(img, 'hif_exam_breakthrough', TOP_STRIP)[0] >= .75
@@ -656,7 +667,7 @@ def _digits(img, box):
 def read_ranking(img):
     if is_finals_strip(img):
         return read_finals_ranking(img)
-    if _match_white(img, 'hif_exam_breakthrough', TOP_STRIP)[0] < BREAKTHROUGH_MIN:
+    if not qualifier_marker(img):
         from .tower import read_tower_ranking
 
         tower = read_tower_ranking(img)
@@ -783,7 +794,6 @@ BOX_MULT = (105, 82, 205, 120)
 EXTRA_TEXT = (88, 112, 165, 162)
 ATTRS = {'ボーカル': 'vocal', 'ダンス': 'dance', 'ビジュアル': 'visual'}
 ATTR_TAILS = {'カル': 'vocal', 'ンス': 'dance', 'ュアル': 'visual'}
-_MULT_SEEN = {}
 
 
 def _parse_attr(joined):
@@ -793,14 +803,11 @@ def _parse_attr(joined):
 
 
 def _vote_multiplier(img, ocr_pct, cache, attr=None):
-    number = cached(cache, 'num:mult', _crop(img, BOX_MULT), lambda: digits.read_dddd(img, BOX_MULT))
+    number = cached(cache, 'num:mult', _crop(img, BOX_MULT), lambda: digits.read_percent_digits(img, BOX_MULT))
     votes = [ocr_pct, number]
-    if number is not None and number == ocr_pct:
-        if attr:
-            _MULT_SEEN[attr] = number
-        return number, votes
-    prior = _MULT_SEEN.get(attr)
-    return (prior if prior in votes else None), votes
+    # A previously verified rate belongs to this exam's memory, not this
+    # process. A conflicting crop must not seed a different exam or attribute.
+    return (number if number and number == ocr_pct else None), votes
 
 
 def _parse_breakthrough(texts):
@@ -877,8 +884,9 @@ def read_genki(img):
 
 def read_hif_hud(img, *, fallback=False):
     read = digits.read_number if fallback else digits.read_int
-    remaining = _with_extra(read(img, BOX_TURNS, align=True), read_extra_turns(img, EXAM_CACHE))
-    return dict(remaining_turns=remaining, hp=read(img, BOX_HP, align=True),
+    dial = read(img, BOX_TURNS, align=True)
+    remaining = _with_extra(dial, read_extra_turns(img, EXAM_CACHE))
+    return dict(remaining_turns=remaining, turn_dial=dial, hp=read(img, BOX_HP, align=True),
                 genki=read_genki(img) if fallback else read(img, BOX_GENKI, align=True))
 
 

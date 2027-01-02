@@ -137,8 +137,8 @@ def _supported_history(history_row, source_row, module, before, card_phase, outc
 
 def collect_support_source(runtime, pending_name, history_name, module):
     """Recompute 919, keep its false record intact, and verify its existing five components."""
-    from live_decision.high_score.opening import verify_hif_committed_observation
-    from live_decision.high_score.skill_support import (
+    from agent.live_decision.high_score.opening import verify_hif_committed_observation
+    from agent.live_decision.high_score.skill_support import (
         SUPPORT_SOURCE,
         project_supported_card_once,
         supported_deep_breath_definition,
@@ -200,7 +200,7 @@ def resume_support_source(source, current_row, module, current_history):
 
 
 def _restore_support_history(source, module, history, new_run, new_pid):
-    from live_decision.history import restore_verified_history
+    from agent.live_decision.history import restore_verified_history
 
     bundle, state, event = restore_verified_history(source['bundle'], source['state'], settlement=source['settlement'],
         reference=source['reference'], current=history,
@@ -217,7 +217,7 @@ def _restore_support_history(source, module, history, new_run, new_pid):
 def restore_native_history(runtime, module, bundle, expected, *, settlement, reference, current,
                            old_run, new_run, old_pid, new_pid):
     """Bind the current settlement and its observed history to the active battle."""
-    from live_decision.history import restore_verified_history
+    from agent.live_decision.history import restore_verified_history
 
     return restore_verified_history(bundle, expected, settlement=settlement,
         reference=reference, current=current, old_run=old_run, new_run=new_run,

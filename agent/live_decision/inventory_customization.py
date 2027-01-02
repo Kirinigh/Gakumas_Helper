@@ -9,20 +9,12 @@ from collections import Counter
 
 import cv2
 
-try:
-    from agent.utils.effect_text import normalize_score_effect_text
-    from agent.route.customization import CustomizationCatalog
-    from agent.arena_winrate.customization_badge import (
-        measure_customization_badge,
-        stable_customization_badge_presence,
-    )
-except ModuleNotFoundError:
-    from utils.effect_text import normalize_score_effect_text
-    from route.customization import CustomizationCatalog
-    from arena_winrate.customization_badge import (
-        measure_customization_badge,
-        stable_customization_badge_presence,
-    )
+from agent.utils.effect_text import normalize_score_effect_text
+from agent.route.customization import CustomizationCatalog
+from agent.arena_winrate.customization_badge import (
+    measure_customization_badge,
+    stable_customization_badge_presence,
+)
 
 
 def load_customization_catalog(card_path, customization_path):
@@ -47,7 +39,7 @@ def inspect_thumbnail_customizations(frames, slots):
 
 def live_slot_badge_absence(frames, checkpoint, run):
     """Observe only exposed, enabled Live badges; never infer a positive tier."""
-    from card_selection.model import frame_identifier
+    from agent.card_selection.model import frame_identifier
 
     core = {k:checkpoint[k] for k in ('fields','families','frame_ids')}
     boxes = checkpoint['candidate_boxes']
@@ -99,7 +91,7 @@ def _live_badge_exposed(groups,slot):
         # A rectangle behind this card does not occlude its badge pixels.
         foreground_order = False
         if len(boxes) in (4, 5):
-            from card_selection.types import CandidateBox
+            from agent.card_selection.types import CandidateBox
 
             from .partial_card import build_live_card_views
 

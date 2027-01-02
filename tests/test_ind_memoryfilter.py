@@ -167,7 +167,7 @@ def test_finals_host_may_refuse_to_close_or_commit_the_wrong_id(monkeypatch):
 
 @pytest.mark.parametrize('matches', [True, False])
 def test_finals_confirm_uses_one_header_per_frame_and_the_upstream_ok(monkeypatch, matches):
-    from agent.route import hiro_product, hiro_formation
+    from agent.route import campaign_entry, cultivation_formation
 
     target, other = 'i_card-jsna-3-017', 'i_card-amao-1-001'
     taps, headers = [], []
@@ -176,25 +176,25 @@ def test_finals_confirm_uses_one_header_per_frame_and_the_upstream_ok(monkeypatc
     cell = {'center': (147, 499)}
     monkeypatch.setattr(selector, 'MEMORY_PAGES', 1)
     monkeypatch.setattr(selector, 'MEMORY_CELLS', selector.MEMORY_CELLS[:1])
-    monkeypatch.setattr(hiro_product, '_finals_idol', lambda *_: other)
+    monkeypatch.setattr(campaign_entry, '_finals_idol', lambda *_: other)
 
     def read(rows, tables):
         headers.append(rows)
         return target if matches else other
 
-    monkeypatch.setattr(hiro_product, '_idol_from_title_and_name', read)
+    monkeypatch.setattr(campaign_entry, '_idol_from_title_and_name', read)
     monkeypatch.setattr(opening, 'on_start_confirm', lambda _: False)
-    monkeypatch.setattr(hiro_formation, 'finals_memory_cells', lambda *_: {(0, 0): cell})
+    monkeypatch.setattr(cultivation_formation, 'finals_memory_cells', lambda *_: {(0, 0): cell})
     monkeypatch.setattr(memory_picker, 'cell_selected', lambda *_: False)
     monkeypatch.setattr(ops, 'ocr_boxes', lambda _: _boxes(('入手', (189, 331)), ('決定', (490, 1138))))
     monkeypatch.setattr(ocr, 'screen_texts', lambda *_: [ocr.Text('OK', ocr.Box(338, 1067, 360, 1087))])
     master = Obj(rows=lambda _: [])
     if matches:
-        hiro_product.select_finals_memory(rt, master, target)
+        campaign_entry.select_finals_memory(rt, master, target)
         assert len(headers) == 1
     else:
         with pytest.raises(ResumeBlocked, match='未派发确认'):
-            hiro_product.select_finals_memory(rt, master, target)
+            campaign_entry.select_finals_memory(rt, master, target)
     expected = [selector.MEMORY_CHANGE_BTN, selector.MEMORY_SORT_BTN, (189, 331), (490, 1138), cell['center']]
     assert taps == expected + ([selector.MEMORY_OK_BTN] if matches else [])
 
@@ -224,8 +224,8 @@ def test_numeric_tolerance_is_local_to_a_single_token():
 
 @pytest.mark.parametrize('raw, expected', [(' 4 ', 4), (' AuTo ', 'auto'), (' ', None)])
 def test_explicit_preset(monkeypatch, raw, expected):
-    monkeypatch.setenv('HIRO_MEMORY_SET', raw)
-    assert formation_env._set_env('HIRO_MEMORY_SET') == expected
-    monkeypatch.setenv('HIRO_MEMORY_SET', '??')
-    with pytest.raises(ValueError, match='HIRO_MEMORY_SET'):
-        formation_env._set_env('HIRO_MEMORY_SET')
+    monkeypatch.setenv('GKH_MEMORY_SET', raw)
+    assert formation_env._set_env('GKH_MEMORY_SET') == expected
+    monkeypatch.setenv('GKH_MEMORY_SET', '??')
+    with pytest.raises(ValueError, match='GKH_MEMORY_SET'):
+        formation_env._set_env('GKH_MEMORY_SET')

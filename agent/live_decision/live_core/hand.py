@@ -12,6 +12,71 @@ from ..upgrade import compact_ocr_text
 HALF_WIDTH = 96
 
 
+def retained_idle_hand(prior, current):
+    """All previously held cards are still visible, with their multiplicities.
+
+    A delayed deal can relocate a retained card while HUD counters settle.
+    This only selects the ordinary observer. The rules must still bind the
+    physical instances, grades, customizations and any newly visible cards.
+    """
+    return (prior.turns == current.turns and prior.attribute == current.attribute
+            and sorted(prior.drinks) == sorted(current.drinks)
+            and Counter(prior.hand) <= Counter(current.hand))
+
+
+def _play_effect(wire, grade):
+    from agent.production import master
+    from agent.production.state.catalog import CatalogUnavailable
+
+    try:
+        card = master.card(wire, grade or 0)
+        return (card, card.effect_display_text) if card else (None, None)
+    except CatalogUnavailable:
+        return None, None
+
+
+def play_observable(wire, grade):
+    """Hiro D34: unchanged HP and genki say nothing about a zero-effect card."""
+    card, text = _play_effect(wire, grade)
+    if card is None:
+        return True
+    cost = card.cost_value and (card.cost_type or '').rsplit('_', 1)[-1] not in ('', 'Unknown')
+    effects = (card.produce_descriptions or '') + text
+    return bool(card.stamina or card.force_stamina or cost or '元気' in effects or '体力' in effects)
+
+
+def redraw_excluded(hand, slot):
+    """Hiro 6e381a58 _play_not_taken: a redraw can hide a play at the right edge."""
+    if not 0 <= slot < len(hand):
+        return False
+    wire, grade = hand[slot]
+    if not wire:
+        return False
+    if any(other and other != wire for other, _ in hand[slot + 1:]):
+        return True
+    _, text = _play_effect(wire, grade)
+    return text is not None and '手札' not in text and '引く' not in text
+
+
+def untaken_hand(before, after, slot):
+    return (len(before) == len(after)
+            and all(a == b and (x is None or y is None or x == y) for (a, x), (b, y) in zip(before, after))
+            and redraw_excluded(before, slot))
+
+
+def changed_under_hand(before, after):
+    """The prior effect can update the HUD after the next first tap."""
+    return ((before.turns, before.attribute, before.hand, before.drinks) ==
+            (after.turns, after.attribute, after.hand, after.drinks)
+            and (before.stamina, before.genki, before.score) != (after.stamina, after.genki, after.score))
+
+
+def same_skip_turn(before, after):
+    """Hiro Frame.signature excludes rolling scores and late buff icons."""
+    return (before.turns, before.attribute, before.stamina, before.genki, before.hand, before.playable, before.drinks) == (
+        after.turns, after.attribute, after.stamina, after.genki, after.hand, after.playable, after.drinks)
+
+
 def hand_or_empty(host, frame):
     if any(card is not None for card in frame.cards):
         return True
@@ -47,6 +112,131 @@ def hand_changed(before, current):
     """Use only actual conflicting cards, never turn a blank neighbour into progress."""
     return (len(before) != len(current)
             or any(a is not None and b is not None and a != b for a, b in zip(before, current)))
+
+
+def faces(hand):
+    """An upgrade or a change in playability is not the removal of a card."""
+    return tuple(name.rstrip('+＋') if name else None for name, _ in hand)
+
+
+def replacement_visible(old, new):
+    incoming = Counter(filter(None, new)) - Counter(filter(None, old))
+    if not old:
+        return bool(incoming)
+    return any(left and right and left != right and right in incoming for left, right in zip(old, new))
+
+
+def new_hand_visible(before, current):
+    """A changed row with a new face or copy, ignoring availability and upgrade suffixes."""
+    return replacement_visible(faces(before), faces(current))
+
+
+def superseded_row(old, new):
+    """Use a positive append or a replaced row, never a blank neighbour or a permutation."""
+    if len(new) > len(old):
+        return any(new[len(old):])
+    if not old or len(old) != len(new) or not all(old):
+        return False
+    visible = [value for value in new if value]
+    return len(visible) >= min(2, len(old)) and set(old).isdisjoint(visible)
+
+
+def screen_superseded(before, current):
+    if before is current or not (hasattr(before, 'signature') and hasattr(current, 'signature')):
+        return False
+    return (dealt_on_extension(before, current)
+            or superseded_row(faces(before.signature[3]), faces(current.signature[3])))
+
+
+def resources_changed(prior, actual):
+    # A masked digit, the rolling score and the playability tint are not evidence of payment.
+    return any(a is not None and b is not None and a != b for a, b in zip(prior[1:3], actual[1:3]))
+
+
+def _draw_text(source):
+    from agent.production.brain.cards import parse_tags
+
+    text = getattr(source, 'text', '') or ''
+    if not text or any(term in text for term in ('の場合', 'ターン後', 'ターン開始時', '以降', '使用時')):
+        return 0, False
+    tags = getattr(source, 'tags', None) or parse_tags('', text)
+    return tags.draws, '入れ替え' in text
+
+
+def art_draw_hint(name):
+    """If only the art is readable, use effects shared by every form. Never infer an instance."""
+    from agent.production import master
+    from agent.production.brain.cards import card_view
+    from agent.production.state.catalog import CatalogUnavailable
+
+    if not name:
+        return 0, False
+    try:
+        variants = [_draw_text(card_view(0, row, available=True)) for row in master.cards()
+                    if row.name.rstrip('+＋') == name]
+    except CatalogUnavailable:
+        return 0, False
+    if not variants:
+        return 0, False
+    return min(count for count, _ in variants), all(exchange for _, exchange in variants)
+
+
+def draw_hint(state, token, hand=()):
+    """Read only the already bound slot. Optional or delayed effects do not require a draw."""
+    if token == 'skip':
+        return 0, False
+    group, number = token.split(':')
+    rows = getattr(state, 'hand' if group == 'play' else 'drinks', ())
+    source = next((card for card in rows if card.slot == int(number)), None)
+    if group == 'play' and not getattr(source, 'text', None) and int(number) < len(hand):
+        return art_draw_hint(faces(hand)[int(number)])
+    return _draw_text(source)
+
+
+def arriving_hand(prior, actual, played, draws, exchange):
+    """A bounded animation hint. An unrelated new hand is always passed to reconciliation."""
+    if not (draws or exchange) or prior[0] != actual[0]:
+        return False
+    kept, new = faces(prior[3]), faces(actual[3])
+    if played is not None:
+        kept = kept[:played] + kept[played + 1:]
+    if any(a and b and a != b for a, b in zip(kept, new)):
+        return False
+    return len(new) < min(5, len(kept) + draws) or (exchange and len(new) <= len(kept))
+
+
+def dealt_on_extension(before, current):
+    dial = getattr(before, 'turn_dial', None)
+    if dial is None or getattr(current, 'turn_dial', None) != dial - 1:
+        return False
+    prior, actual = before.signature, current.signature
+    if prior[4] != actual[4]:
+        return False
+    old, new = faces(prior[3]), faces(actual[3])
+    # An entire hand may recur in another order. The order alone is not evidence.
+    return replacement_visible(old, new) or (
+        old != new and all(old) and Counter(old) == Counter(new) and resources_changed(prior, actual))
+
+
+def visible_play(prior, actual, slot, *, confirmed, exchange=False, draws=0):
+    """Use the physical survivors first. A redraw can cancel the net loss of a title."""
+    old, new = faces(prior[3]), faces(actual[3])
+    target = old[slot]
+    kept = old[:slot] + old[slot + 1:]
+    if not target:
+        return confirmed and new == kept
+    if not all(old) or not all(new):
+        return False
+    missing = Counter(old) - Counter(new)
+    if missing == {target: 1}:
+        return True
+    if not confirmed or prior[4] != actual[4] or old == new:
+        return False
+    cost = resources_changed(prior, actual)
+    if new[:len(kept)] == kept and target in new[len(kept):]:
+        return bool(draws or cost or len(new) > len(old))
+    # Whole-row exchange, e.g. a paid play followed by a completely new hand.
+    return replacement_visible(old, new) and (exchange or (cost and missing[target] and sum(missing.values()) > 1))
 
 
 def badge_layout(observed, detected, *, ready, same_box, preview=None):
@@ -377,9 +567,15 @@ def _suffix_colors(image, title):
     crosses = []
     for color, lower, upper in (('blue', (85, 100, 100), (112, 255, 255)),
                                 ('black', (0, 0, 0), (180, 65, 95))):
-        for row in _components(cv2.inRange(hsv, lower, upper), (0, 0)):
+        mask = cv2.inRange(hsv, lower, upper)
+        for row in _components(mask, (0, 0)):
             if _cross(row, 7, 13):
-                left, _, width, _ = row['box']
+                left, top, width, height = row['box']
+                # A kanji immediately before a suffix can contain an inner
+                # cross. A long vertical outer stroke belongs to the glyph.
+                edges = mask[top:top + height, [left, left + width - 1]]
+                if np.count_nonzero(edges, axis=0).max() > height / 2:
+                    continue
                 crosses.append((left, left + width, color))
     # Only count a contiguous suffix at the right end. An isolated cross in
     # the body of a title (e.g. a katakana glyph) is not an upgrade.

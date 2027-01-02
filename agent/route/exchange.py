@@ -58,7 +58,7 @@ def exchange_offer_boxes(image):
 
 
 def read_exchange_offers(reader, frames, *, registered_boxes=None, plan='sense', preferred=(), selected_index=None):
-    from live_decision.inventory_customization import inspect_thumbnail_customizations
+    from agent.live_decision.inventory_customization import inspect_thumbnail_customizations
     if len(frames) != 1:
         raise ValueError('lesson exchange requires the current offer frame')
     if registered_boxes is not None:
@@ -230,7 +230,7 @@ def _nonbasic_marker_exclusion(reader, identity, state, basic_ids=frozenset({'64
 
 
 def basic_source_group(parent, reader, frames, frame_ids, *, plan='sense'):
-    from live_decision.inventory_customization import inspect_thumbnail_customizations
+    from agent.live_decision.inventory_customization import inspect_thumbnail_customizations
 
     from .ledger import CardInstance, PartialDeckLedgerState
     state = parent.host.ledger.state

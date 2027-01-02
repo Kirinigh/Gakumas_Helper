@@ -15,7 +15,7 @@ PASSIVE = '【センス専用】最終オーディション開始時、50%の確
 @pytest.fixture
 def catalog():
     return MemoryCatalog(
-        {(name, n): name + '+' * n for name in (CARD, OTHER) for n in range(4)},
+        {(name, n): name + '+' * n for name in (CARD, OTHER) for n in range(2)},
         {INITIAL + '15', INITIAL + '20', BONUS + '2.1%', BONUS + '2.8%', PASSIVE},
         {HIF},
     )
@@ -34,7 +34,8 @@ def test_join_memory_skills_by_id_and_level():
             dict(id='b', level=1, produceTriggerId1='p_trigger-start_audition-for_hif_memory',
                  produceDescriptions=[dict(text=HIF + 'H.I.F専用　重複発動不可')]),
         ],
-        'ProduceCard': [dict(id='a', upgradeCount=1, name='軌道修正＋')],
+        'ProduceCard': [dict(id='a', upgradeCount=n, name=CARD + '＋' * n) for n in (1, 2, 3)],
+        'ProduceItem': [],
     }
     catalog = MemoryCatalog.load(SimpleNamespace(rows=tables.__getitem__))
     assert catalog.ordinary == {INITIAL + '15'}
@@ -71,8 +72,8 @@ def test_ambiguous_trigger_and_other_routes(catalog):
 @pytest.mark.parametrize('mode, hit', [('all', False), ('any', True)])
 def test_distinct_sources_grade_and_quantities(catalog, mode, hit):
     rules = plan(catalog, mode=mode, inherited=CARD + '＋', ordinary=INITIAL + '15；' + PASSIVE,
-                 hif=OTHER, stage='軌道修正++×2;アドリブ*1', attempts='2', tickets=1)
-    memory = Memory(CARD + '+', (PASSIVE, INITIAL + '20'), HIF, (CARD + '++', CARD + '++', OTHER, OTHER))
+                 hif=OTHER, stage='軌道修正+×2;アドリブ*1', attempts='2', tickets=1)
+    memory = Memory(CARD + '+', (PASSIVE, INITIAL + '20'), HIF, (CARD + '+', CARD + '+', OTHER, OTHER))
     evaluation = rules.evaluate(memory)
     assert evaluation['matches'] == [True, False, True, True, True, False]
     assert evaluation['hits'] == 4 and evaluation['satisfied'] is hit
@@ -81,12 +82,23 @@ def test_distinct_sources_grade_and_quantities(catalog, mode, hit):
 
 
 def test_grade_and_count_are_independent(catalog):
-    cards = Memory(CARD + '++', stage=(CARD + '++', CARD + '+', CARD, CARD + '+++'))
-    options = dict(inherited=CARD + '+', stage=CARD + '+×2')
+    cards = Memory(CARD + '+', stage=(CARD + '+', CARD + '+', CARD, CARD + '+'))
+    options = dict(inherited=CARD, stage=CARD + '×2')
     assert plan(catalog, **options).evaluate(cards)['matches'] == [False, False]
     assert plan(catalog, **options, grade='minimum').evaluate(cards)['matches'] == [True, False]
     assert plan(catalog, **options, quantity='minimum').evaluate(cards)['matches'] == [False, False]
     assert plan(catalog, **options, grade='minimum', quantity='minimum').evaluate(cards)['satisfied']
+
+
+@pytest.mark.parametrize('extra', ['++', '＋＋＋'])
+def test_temporary_grades_never_become_goals_or_spendable_misses(catalog, extra):
+    for field in ('inherited', 'stage'):
+        with pytest.raises(ValueError, match='临时强化'):
+            plan(catalog, **{field: CARD + extra}, grade='minimum')
+    rules = plan(catalog, inherited=CARD + '+', stage=CARD + '+', grade='minimum', attempts=2, tickets=2)
+    assert all(t.matches == {CARD + '+'} for t in rules.targets)
+    assert rules.evaluate(Memory(CARD + extra, stage=(CARD + '+',)))['satisfied'] is None
+    assert rules.evaluate(Memory(CARD + '+', stage=(CARD + '+', OTHER + extra)))['satisfied'] is None
 
 
 def test_numeric_lower_bound_does_not_mix_chance_effect_or_attribute(catalog):

@@ -8,7 +8,6 @@ import cv2
 import numpy as np
 
 from agent.production.vision import support_bank
-from agent.live_decision.hiro_runtime import hiro_module
 
 # Smallest supported full bank. Never search just the current model's allowed subset.
 _MIN_BANK = 215
@@ -107,13 +106,14 @@ def _match(image, x, y, gallery, *, rental=False):
 
 def visible_art(image, x, y, gallery, *, rental=False):
     """Recheck a visible 211px support tile against its own full source bank."""
+    from agent.production.vision import support_screens as screens
+
     if (not isinstance(image, np.ndarray) or image.shape != (1280, 720, 3)
             or image.dtype != np.uint8):
         return None
     match = _match(image, x, y, gallery, rental=rental)
     if match is None:
         return None
-    screens = hiro_module('vision.support_screens')
     meta, rect, score, margin = match
     attr = screens.TYPE_ATTR.get(meta['type'])
     left, top, width, _ = rect
@@ -139,16 +139,19 @@ def recover_tile(image, observed, x, y):
     The caller still verifies levels, the offer, repeat frames and the final
     slot. No previous identity or attribute may be silently replaced here.
     """
+    from agent.production.vision import support as vision_support
+    from agent.production.vision import support_screens as vision_support_screens
+
     if (not isinstance(image, np.ndarray) or image.shape != (1280, 720, 3) or image.dtype != np.uint8
             or type(x) is not int or type(y) is not int or observed is not None and not isinstance(observed, dict)):
         return None
     previous = observed if observed is not None else {}
     try:
-        screens = hiro_module('vision.support_screens')
+        screens = vision_support_screens
         if ((x, y) not in (*screens.STEP2_TILES, screens.STEP2_RENTAL)
                 and not (x == 44 and 555 <= y <= 872)):
             return None
-        found = visible_art(image, x, y, hiro_module('vision.support')._library(), rental=(x, y) == screens.STEP2_RENTAL)
+        found = visible_art(image, x, y, vision_support._library(), rental=(x, y) == screens.STEP2_RENTAL)
         if found is None:
             return None
         meta, rect, score, margin, attr, icon = found

@@ -4,7 +4,6 @@ Interface and selection rules from matto49/hiro-gakumas-hero df0d2ae9
 (defaults/assets.py, AGPL-3.0-or-later). Artwork has its own terms.
 """
 
-import os
 import json
 import sqlite3
 from pathlib import Path
@@ -12,6 +11,7 @@ from zipfile import ZipFile
 from functools import cache
 from threading import RLock, local
 
+from agent.production import preferences
 from agent.production.paths import MASTER_REVISION, resource, prepare_rules
 
 # The compact index replaces the pinned pack's 2,290 physical files. A local
@@ -180,7 +180,7 @@ class PublicAssetSource:
         return self._rules.catalog
 
     def support_effects(self, support_id: str, level: int, *, limit_rank=None, plan=None) -> list[dict] | None:
-        if os.environ.get('HIRO_SIM') == '0':
+        if not preferences.rules_enabled():
             return None
         try:
             db = self._produce_catalog()
@@ -207,7 +207,7 @@ class PublicAssetSource:
         return None
 
     def exam_requirements(self, scenario: str) -> dict | None:
-        if scenario != 'hif' or os.environ.get('HIRO_SIM') == '0':
+        if scenario != 'hif' or not preferences.rules_enabled():
             return None
         try:
             self._produce_catalog()

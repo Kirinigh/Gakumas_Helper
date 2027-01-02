@@ -3,9 +3,10 @@
 输入由 Maa 执行。这里读取本次动作前后的画面并把两者交给同一条记录，恢复时不重发动作。
 """
 
-import os
 import time
 from collections import Counter
+
+from agent.production import preferences
 
 from .ledger import recorded_action
 from .transitions import successors, is_transient
@@ -47,8 +48,12 @@ class Session:
         self.steps = self.repeat_streak = self.advance_taps = 0
         self.recoveries, self.check_counts = Counter(), Counter()
         self.notes, self.listeners = [], []
+        # A daily reset can recreate the page host without leaving this segment.
+        self.exam_count = self.lesson_count = 0
+        self.retries_used = {}
+        self.op_failed = {}
         self.resume_broken = False
-        self.debug_recog = os.environ.get('HIRO_DEBUG_RECOG') == '1'
+        self.debug_recog = preferences.get('GKH_DEBUG_RECOG') == '1'
         self.predictions, self._recent_events = [], []
         # _buffer 也给 ChinAI 核对两次读数之间经过的实际画面。
         self._buffer = []

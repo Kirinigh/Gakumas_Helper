@@ -112,7 +112,7 @@ class _Reader:
 def inspect_memory(rt, frame, page, book, plan):
     """Use only evidence from this candidate, never the formation inventory."""
     reader = _Reader(rt, frame, page)
-    inherited = timing = special = ordinary = stage = None
+    inherited = timing = special = ordinary = stage = pitems = None
     if any(plan.requested(group) for group in ('inherited', 'ordinary', 'hif')):
         produce = reader.panel('produce', whole=plan.requested('ordinary'))
         if plan.requested('inherited'):
@@ -123,6 +123,22 @@ def inspect_memory(rt, frame, page, book, plan):
                 special = reader.panel('produce', whole=True).special(book)
         if plan.requested('ordinary'):
             ordinary = produce.abilities(book)
-    if plan.requested('stage'):
-        stage = reader.panel('stage', whole=True).cards(book)
-    return Memory(inherited, ordinary, special, stage, timing)
+    stats = custom = None
+    variants = []
+    if plan.requested('stage') or plan.requested('pitems') or plan.requested('stats'):
+        panel = reader.panel('stage', whole=True)
+        if plan.requested('stage'):
+            if plan.requested('stage_custom'):
+                from .arena_detail import read_customizations
+
+                locations = []
+                stage = panel.cards(book, locations=locations)
+                if stage:
+                    custom = read_customizations(reader, panel, stage, locations, plan, book)
+            else:
+                stage = panel.cards(book)
+        if plan.requested('pitems'):
+            pitems = panel.pitems(book, unresolved=variants)
+        if plan.requested('stats'):
+            stats = panel.stats()
+    return Memory(inherited, ordinary, special, stage, timing, pitems, custom, stats, tuple(variants))

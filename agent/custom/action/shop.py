@@ -1,10 +1,11 @@
 import re
 import time
 
-from utils import logger
 from maa.context import Context
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
+
+from agent.utils import logger
 
 
 @AgentServer.custom_action("ShoppingCoinGachaAuto")

@@ -4,33 +4,33 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.route import hiro_formation
-from agent.live_decision.hiro_runtime import hiro_module
-from agent.route.hiro_inventory_account import formation_account
+from agent.route import cultivation_formation
+from agent.route.inventory_account import formation_account
 
 
 def test_inventory_store_keeps_accounts_separate_across_opens(monkeypatch, tmp_path):
-    monkeypatch.setattr(hiro_formation, '_inventory_root', lambda: tmp_path)
-    with hiro_formation._inventory_store(None) as unknown:
+    monkeypatch.setattr(cultivation_formation, '_inventory_root', lambda: tmp_path)
+    with cultivation_formation._inventory_store(None) as unknown:
         assert unknown is None
     assert not (tmp_path / 'hiro.db').exists()
 
     older = {'cards': [{'support_card_id': 's_card-3-0001', 'level': 10}]}
     refreshed = {'cards': [{'support_card_id': 's_card-3-0001', 'level': 40}]}
-    with hiro_formation._inventory_store('AAA00001') as first:
+    with cultivation_formation._inventory_store('AAA00001') as first:
         first.save_snapshot('supports', older['cards'], 'maa', raw=older)
-        with hiro_formation._inventory_store('BBB00002') as second:
+        with cultivation_formation._inventory_store('BBB00002') as second:
             assert second.latest_raw('supports') is None
             assert first.latest_raw('supports') == older
             first.save_snapshot('supports', refreshed['cards'], 'maa', raw=refreshed)
             assert second.latest_raw('supports') is None
-    with hiro_formation._inventory_store('AAA00001') as reopened:
+    with cultivation_formation._inventory_store('AAA00001') as reopened:
         assert reopened.latest_raw('supports') == refreshed
 
 
 @pytest.mark.parametrize('account', [None, 'QWER5678'])
 def test_inventory_account_uses_the_current_profile(monkeypatch, account):
-    nav = hiro_module('runtime.nav')
+    from agent.production.runtime import nav
+
     calls = []
     monkeypatch.setattr(nav, 'goto_home', lambda _: calls.append('home'))
     menu = [('プロフィール', 1., (70, 210, 230, 240)), ('名刺', 1., (500, 210, 540, 240))]
@@ -49,9 +49,9 @@ def test_inventory_account_uses_the_current_profile(monkeypatch, account):
 
 
 def test_deferred_memory_refresh_does_not_use_a_different_account(monkeypatch):
-    monkeypatch.setattr(hiro_formation, 'formation_account', lambda _: 'BBB00002')
-    monkeypatch.setattr(hiro_formation, '_inventory_store', lambda _: pytest.fail('opened another account'))
+    monkeypatch.setattr(cultivation_formation, 'formation_account', lambda _: 'BBB00002')
+    monkeypatch.setattr(cultivation_formation, '_inventory_store', lambda _: pytest.fail('opened another account'))
     keys = ['sense:hif']
-    outcome = hiro_formation.finish_deferred_memories(
+    outcome = cultivation_formation.finish_deferred_memories(
         object(), account='AAA00001', style='sense', memory_slot=('hif', 19), keys=keys)
     assert outcome['pending'] == keys and not outcome['complete']

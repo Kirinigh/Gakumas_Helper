@@ -11,7 +11,7 @@ import json
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 
-from .hif import active_hif_role, known_hif_role
+from .hif import known_hif_role, active_hif_role
 from .ledger import HifLedgerState
 from .ownership import validate_ownership
 from .checkpoint import restore_transition
@@ -65,7 +65,7 @@ def _semantic(state):
 
 
 def _endpoints(endpoints, game_pid):
-    from utils.maa_input import calibrated_live_client_size
+    from agent.utils.maa_input import calibrated_live_client_size
     if (not isinstance(endpoints, dict) or not {'game', 'maa', 'agent'} <= set(endpoints)
             or any(key not in ('game', 'maa', 'agent') and not re.fullmatch(r'input_child_[1-9][0-9]*', key)
                 for key in endpoints)
@@ -216,7 +216,7 @@ def _same_probe_instance(previous, current):
     calls. They do not create a new process. Actual geometry remains pinned
     independently for each capture/input scope.
     """
-    from utils.maa_input import calibrated_live_client_size
+    from agent.utils.maa_input import calibrated_live_client_size
 
     if not isinstance(previous, dict) or not isinstance(current, dict):
         return False

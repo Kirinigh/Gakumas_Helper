@@ -28,9 +28,9 @@ class PendingRestartPreparation:
 
 
 def prepare_pending_restart(runtime, source, module, *, new_run, new_pid, new_round_context):
-    from live_decision.hif_session import resolve_hif_round_context
-    from live_decision.high_score.restart import _epoch, _frame_sets
-    from live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.hif_session import resolve_hif_round_context
+    from agent.live_decision.high_score.restart import _epoch, _frame_sets
+    from agent.live_decision.high_score.contracts import ActionKind
 
     from .native_opening_root import load_native_round_context
 
@@ -69,7 +69,7 @@ def prepare_pending_restart(runtime, source, module, *, new_run, new_pid, new_ro
 
 def _complete_turn_tail(history, turn):
     """Require the existing reader's complete turn tail, not a turn label alone."""
-    from live_decision.history import _complete_history_draw, normalize_history_text
+    from agent.live_decision.history import _complete_history_draw, normalize_history_text
 
     lines = history.get('observation', {}).get('lines', ())
     if (not isinstance(lines, (list, tuple)) or len(lines) < 3
@@ -98,7 +98,7 @@ def _complete_turn_tail(history, turn):
 
 
 def _no_business_submission(value):
-    from live_decision.high_score.settled_restart import _no_business_input
+    from agent.live_decision.high_score.settled_restart import _no_business_input
 
     _no_business_input(value)
     if (value.get('choice_journal') or type(value.get('choice_submit_count', 0)) is not int
@@ -133,9 +133,9 @@ def _verified_definition_rows(prepared, component, *, enabled):
     """
     from collections import Counter
 
-    from live_decision.high_score.opening import expected_permanent_inventory_keys
-    from live_decision.high_score.restart import _same, _epoch
-    from live_decision.inventory_customization import retained_ambiguous_card_ids, retained_permanent_card_rows
+    from agent.live_decision.high_score.opening import expected_permanent_inventory_keys
+    from agent.live_decision.high_score.restart import _same, _epoch
+    from agent.live_decision.inventory_customization import retained_ambiguous_card_ids, retained_permanent_card_rows
 
     retained = [row for row in component.get('cards', ()) if row.get('source') == 'retained_verified_card']
     if not retained:
@@ -188,15 +188,15 @@ def _verified_definition_rows(prepared, component, *, enabled):
 
 
 def finalize_pending_restart(prepared, *, settlement, history, resumed=None, continuity_history=None):
-    from live_decision.high_score.opening import (
+    from agent.live_decision.high_score.opening import (
         verified_expired_start_drinks,
         verified_expired_start_scores,
         expected_permanent_inventory_keys,
         resolve_hif_committed_observation,
     )
-    from live_decision.high_score.restart import _same, _epoch, _frame_sets, _reject_retained
-    from live_decision.high_score.maintenance import _preinput_history_matches_core
-    from live_decision.high_score.settled_restart import _core
+    from agent.live_decision.high_score.restart import _same, _epoch, _frame_sets, _reject_retained
+    from agent.live_decision.high_score.maintenance import _preinput_history_matches_core
+    from agent.live_decision.high_score.settled_restart import _core
 
     from .native_preinput_history import bind_settlement_history
     from .native_settlement_resume import _verified_endpoints
@@ -338,8 +338,8 @@ def _component_navigation(row, reports):
 
 def load_pending_restart_components_source(runtime, name, module, *, pending_source):
     """Retain original same-process readers; this does not accept the failed scan."""
-    from live_decision.opening_observer import opening_component
-    from live_decision.high_score.restart import _frame_sets, _reject_retained
+    from agent.live_decision.opening_observer import opening_component
+    from agent.live_decision.high_score.restart import _frame_sets, _reject_retained
 
     from .native_opening_root import PARENT_FIELDS, verify_native_round_context
     from .native_pending_components import _same, _frames, _core_frames
@@ -423,8 +423,8 @@ def load_pending_restart_components_source(runtime, name, module, *, pending_sou
 
 def verify_pending_restart_components_continuity(prepared, resumed, history):
     """A new complete current-turn tail proves no intervening card or drink action."""
-    from live_decision.high_score.restart import _epoch, _frame_sets
-    from live_decision.high_score.maintenance import _preinput_history_matches_core
+    from agent.live_decision.high_score.restart import _epoch, _frame_sets
+    from agent.live_decision.high_score.maintenance import _preinput_history_matches_core
 
     from .native_settlement_resume import _verified_endpoints
 
@@ -447,7 +447,7 @@ def verify_pending_restart_components_continuity(prepared, resumed, history):
 
 
 def _verify_resumed_completion(settlement, resumed):
-    from live_decision.high_score.restart import _frame_sets
+    from agent.live_decision.high_score.restart import _frame_sets
 
     from .native_pending_components import verify_pending_component_completion
 
@@ -463,7 +463,7 @@ def _verify_resumed_completion(settlement, resumed):
 
 
 def verify_pending_restart_component_completion(row, settlement, resumed):
-    from live_decision.high_score.restart import _same
+    from agent.live_decision.high_score.restart import _same
 
     audit = resumed['audit']
     if (row.get('native_pending_restart_components_source') != audit['source']
@@ -477,7 +477,7 @@ def verify_pending_restart_component_completion(row, settlement, resumed):
 
 
 def load_verified_pending_restart_source(runtime, name, module, trail=()):
-    from live_decision.high_score.restart import _same
+    from agent.live_decision.high_score.restart import _same
 
     from .native_opening_root import verify_native_round_context
     from .native_inprocess_resume import _same_input_host

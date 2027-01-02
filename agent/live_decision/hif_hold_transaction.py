@@ -255,7 +255,7 @@ def execute_hif_hold(context, bundle, action, branches, *, capture, frame_id, re
 
 def drink_hold_awaits_settlement(row):
     """Only route a finished drink menu to the existing verifier, never to another click."""
-    from route.battle_policy import NETWORK_PROFILES
+    from agent.route.battle_policy import NETWORK_PROFILES
 
     hold = row.get('hold_journal') or {}
     steps = hold.get('inputs') or ()

@@ -7,21 +7,26 @@ from types import SimpleNamespace as Obj
 from dataclasses import asdict, replace
 
 import pytest
-from live_decision import drink_panel, hif_upstream_ui, hif_live_recovery, hif_choice_execution
-from route.ownership import HifInputSession
-from route.battle_policy import FAST_PROFILE, STRONG_PROFILE, UINET21_PROFILE
 from gkms_release_fixtures import ROOT, CONTEXT, Network, continuous_initial, load_action_module
-from live_decision.hif_handoff import HifBattleHandoff
-from live_decision.hif_live_host import HifLiveHost, _AuditedContext
-from live_decision.high_score.hif import HifSenseKernel
-from live_decision.high_score.choice import build_hif_choice_request, project_hif_drink_choice
-from live_decision.hif_hold_transaction import replay_confirmed_hif_hold, drink_hold_awaits_settlement
-from live_decision.high_score.contracts import PlanType, ActionKind, GameAction, DecisionKind, DecisionRequest, CapabilityReport
-from live_decision.high_score.catalog_v2 import compile_drink_catalog, compile_skill_card_catalog
-from live_decision.high_score.hif_fast_native import HifFastNativePolicy, business_copy
-from live_decision.high_score.hif_rule_progress import rule_drink_slots
-from live_decision.hif_native.native_choice_resume import _verify_selected_job, is_confirmed_retrieval_stop, require_current_choice_evidence
-from live_decision.hif_native.native_settlement_resume import decoded_dispatched_action
+
+from agent.live_decision import drink_panel, hif_upstream_ui, hif_live_recovery, hif_choice_execution
+from agent.route.ownership import HifInputSession
+from agent.route.battle_policy import FAST_PROFILE, STRONG_PROFILE, UINET21_PROFILE
+from agent.live_decision.hif_handoff import HifBattleHandoff
+from agent.live_decision.hif_live_host import HifLiveHost, _AuditedContext
+from agent.live_decision.high_score.hif import HifSenseKernel
+from agent.live_decision.high_score.choice import build_hif_choice_request, project_hif_drink_choice
+from agent.live_decision.hif_hold_transaction import replay_confirmed_hif_hold, drink_hold_awaits_settlement
+from agent.live_decision.high_score.contracts import PlanType, ActionKind, GameAction, DecisionKind, DecisionRequest, CapabilityReport
+from agent.live_decision.high_score.catalog_v2 import compile_drink_catalog, compile_skill_card_catalog
+from agent.live_decision.high_score.hif_fast_native import HifFastNativePolicy, business_copy
+from agent.live_decision.high_score.hif_rule_progress import rule_drink_slots
+from agent.live_decision.hif_native.native_choice_resume import (
+    _verify_selected_job,
+    is_confirmed_retrieval_stop,
+    require_current_choice_evidence,
+)
+from agent.live_decision.hif_native.native_settlement_resume import decoded_dispatched_action
 
 NAME = '初星黒酢'
 PROFILES = (FAST_PROFILE, UINET21_PROFILE, STRONG_PROFILE)
@@ -76,7 +81,7 @@ class Controller:
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
-    from utils import maa_input
+    from agent.utils import maa_input
 
     endpoints = {k: dict(pid=i, integrity_rid=12288) for i, k in enumerate(('game', 'agent', 'maa'), 100)}
     endpoints['game'].update(client_size=[720, 1280], observed_client_size=[720, 1280])
@@ -144,7 +149,7 @@ def test_no_unverified_bottle_job_reaches_the_next_business_step(host, fault, co
     'use-only', 'loading', 'slot-late', 'wrong', 'closing', 'sticky-cancel', 'lost', 'duplicate',
 ])
 def test_bound_legacy_drink_rechecks_a_missed_open_but_never_reuses_use(host, monkeypatch, scenario):
-    from live_decision import exam_loop
+    from agent.live_decision import exam_loop
 
     now = [0.]
     clock = Obj(monotonic=lambda: now[0], perf_counter=time.perf_counter,
@@ -272,7 +277,7 @@ def test_choice_job_matches_the_same_stage_record_and_position(host):
 
 
 def test_vinegar_selection_and_confirmation_keep_two_distinct_jobs(host, native_kernel, monkeypatch):
-    from live_decision.hif_native.native_choice_resume import _confirmed_outcomes
+    from agent.live_decision.hif_native.native_choice_resume import _confirmed_outcomes
 
     state = business_copy(continuous_initial(), offline=False)
     bundle = Obj(state=state, kernel=native_kernel, drink_slots=((0, '22'), (2, '22')))
@@ -311,9 +316,9 @@ def test_vinegar_selection_and_confirmation_keep_two_distinct_jobs(host, native_
 
 
 def test_green_tea_hold_replay_checks_every_job_without_another_input(host):
-    from live_decision.high_score.opening import HifOpeningState
-    from live_decision.high_score.contracts import CardRef, DeckBelief, DeckKnowledge, StrategyState
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.opening import HifOpeningState
+    from agent.live_decision.high_score.contracts import CardRef, DeckBelief, DeckKnowledge, StrategyState
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
     data = ROOT / 'assets/data'
     plan = PlanType.ANOMALY

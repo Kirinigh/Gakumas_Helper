@@ -5,7 +5,8 @@ from dataclasses import asdict
 
 import pytest
 
-from agent.live_decision import idol_road_maa, idol_road_choice
+from agent.live_decision import idol_road_choice
+from agent.live_decision.live_core import maa_host
 from agent.live_decision.live_core.rules import NativeChoice, NativeRuleSession
 from agent.live_decision.cultivation_maa_exam import CultivationMaaExam
 from agent.live_decision.high_score.contracts import CardRef, ActionKind
@@ -54,7 +55,7 @@ def chain(monkeypatch):
     action = SimpleNamespace(kind=ActionKind.USE_DRINK, source_slot=1)
 
     def bind():
-        control.feedback = host.action_feedback(before, action, hiro_ui=True)
+        control.feedback = host.action_feedback(before, action, shared_ui=True)
 
     def read(frame):
         host.sequence += 1
@@ -104,7 +105,7 @@ def chain(monkeypatch):
     host.capture = lambda: control.current
     host.ocr, host.click, host.poll = ocr, click, poll
     control.bind, control.read = bind, read
-    monkeypatch.setattr(idol_road_maa, 'battle_choice_buttons', buttons)
+    monkeypatch.setattr(maa_host, 'battle_choice_buttons', buttons)
     monkeypatch.setattr(idol_road_choice, 'hif_choice_grid', grid)
     def marker(frame, boxes):
         if frame.checked:

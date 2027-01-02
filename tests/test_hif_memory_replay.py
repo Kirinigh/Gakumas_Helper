@@ -15,9 +15,9 @@ import numpy as np
 from agent.route import hif_rental
 from agent.route import chinai77_formation as formation
 from agent.route import hif_preselect_memory as memory
+from agent.production.paths import root as rule_root
 from agent.route.chinai77_state import ChinaiState
 from agent.route.chinai77_roster import MemorySkills, preflight_formation
-from agent.live_decision.hiro_runtime import hiro_module, hiro_runtime_root, hiro_ui_templates
 from agent.route.chinai77_state_master import PANEL
 
 TEAM = tuple(f's_card-3-{n:04}' for n in (30, 44, 46, 64, 69, 70))
@@ -44,19 +44,23 @@ class Replay:
     """A closed set of legal inputs. Every unexpected tap fails the replay."""
 
     def __init__(self, ui, bank, icons):
+        from agent.production.vision import support_screens
+        from agent.production.produce import memory_picker, formation_writer
+        from agent.production.runtime import frame, guard
+
         self.ui, self.bank, self.icons = ui, bank, icons
         self.team = TEAM
         self.sequence, self.time, self.number = 0, 0., 10
         self.step, self.slot, self.page, self.entered = 2, None, None, 0
         self.inputs, self.events = [], []
         self.log = self.events.append
-        self.picker = hiro_module('produce.memory_picker')
-        self.slots = hiro_module('produce.formation_writer').STEP3_SLOTS
-        self.screens = hiro_module('vision.support_screens')
+        self.picker = memory_picker
+        self.slots = formation_writer.STEP3_SLOTS
+        self.screens = support_screens
         self.art = np.random.default_rng(91).integers(0, 255, size=(4, 118, 210, 3), dtype=np.uint8)
-        self.screen = hiro_module('runtime.frame').Screen(self, self.clock)
+        self.screen = frame.Screen(self, self.clock)
         self.name, self.raw_device = 'recording-double', self
-        self.device = hiro_module('runtime.guard').GuardedDevice(self, self.screen)
+        self.device = guard.GuardedDevice(self, self.screen)
 
     def clock(self):
         return self.time
@@ -105,6 +109,8 @@ class Replay:
         image[y:y+h, x+dx:x+dx+w] = pixels
 
     def screenshot(self):
+        from agent.production.vision import memory_icons
+
         self.time += .09
         self.sequence += 1
         image = np.full((1280, 720, 3), 250, np.uint8)
@@ -138,7 +144,7 @@ class Replay:
                 self.stamp(image, 'TextStepIndicator3', 76)
             elif self.entered != 5:
                 self.stamp(image, 'TextStepIndicator3')
-            for i, (x, y, right, bottom) in enumerate(hiro_module('vision.memory_icons').STEP3_ICONS):
+            for i, (x, y, right, bottom) in enumerate(memory_icons.STEP3_ICONS):
                 left, top = x - 216 + i % 3, y - 16 - i % 2
                 image[top:top+118, left:left+210] = self.art[i]
                 image[y:bottom, x:right] = cv2.resize(self.icons[i], (87, 87))
@@ -183,18 +189,22 @@ class Replay:
 class TestHifMemoryReplay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        assets = hiro_runtime_root() / 'assets/pack'
+        from agent.production.vision import deck as names
+        from agent.production.vision import support as service_vision_support
+        from agent.production.vision import memory_icons as icon
+        from agent.production.vision import prebuilt_card_art as stock
+        from agent.production.produce import memory_picker
+
+        assets = rule_root() / 'assets/pack'
         if not (assets / 'card-index-v1/rendered-memory.npz').is_file():
             raise unittest.SkipTest('requires the optional pinned Hiro runtime with memory indexes')
-        hiro_module('sim')
+        from agent.production import paths as rule_paths
+        rule_paths.prepare_rules()
         from gakumas_exam.master import Master
 
         cls.master = Master()
         cls.addClassCleanup(cls.master.catalog.db.close)
-        cls.picker = hiro_module('produce.memory_picker')
-        names = hiro_module('vision.deck')
-        icon = hiro_module('vision.memory_icons')
-        stock = hiro_module('vision.prebuilt_card_art')
+        cls.picker = memory_picker
         cls.archive = assets / 'card-index-v1/rendered-memory.npz'
         assert stock.bound_archive(stock._manifest(), stock.RENDER) == cls.archive
         index = json.loads((assets / 'support/index.json').read_bytes())
@@ -205,7 +215,7 @@ class TestHifMemoryReplay(unittest.TestCase):
             if str(data['opencv']) != cv2.__version__:
                 # Development venv only. The bundled interpreter runs the
                 # unmodified library loader, including its version check.
-                normalize = hiro_module('vision.support')._normalize
+                normalize = service_vision_support._normalize
                 cls.support_features = keys, np.stack([normalize(row) for row in rows]), index
             else:
                 assert stock.render_archive() == cls.archive
@@ -239,6 +249,11 @@ class TestHifMemoryReplay(unittest.TestCase):
         self._check_saved_roster('manual', (*TEAM[:5], 's_card-3-0055'))
 
     def _check_saved_roster(self, mode, expected_team):
+        from agent.production.vision import ocr as service_vision_ocr
+        from agent.production.vision import digits, support, memory_icons, prebuilt_card_art
+        from agent.production.produce import formation_steps
+        from agent.production.runtime import guard, opening
+
         confirmed = []
 
         def confirm(form):
@@ -249,16 +264,15 @@ class TestHifMemoryReplay(unittest.TestCase):
 
         options = dict(mode=mode, support_id=TEAM[-1], min_level='60')
         context = NS(get_node_data=lambda key: dict(attach=options) if key == 'ProduceHifRentalSettings' else {})
-        request = hif_rental.rental_request(context, self.tracker.db, self.tracker.idol_id, NS(menu_model=hif_rental._HIF11))
-        advisor = NS(formation=dict(preselect_set=14), package_mode=True,
-                     idol=self.tracker.idol_id, tracker=self.tracker, policy=NS(confirm_formation=confirm),
+        request = hif_rental.rental_request(context, self.tracker.db, self.tracker.idol_id)
+        advisor = NS(formation=dict(preselect_set=14, record_roster=confirm),
+                     idol=self.tracker.idol_id, tracker=self.tracker,
                      save=lambda **_: None, issue=fail, blocked=fail)
         if request is not None:
             advisor.formation['rental_request'] = (request, 9)
-        opening = hiro_module('runtime.opening')
         prior = opening._handlers.get()
         with ExitStack() as scope:
-            ui = scope.enter_context(hiro_ui_templates())
+            from agent.production.vision import ui_templates as ui
             rt = Replay(ui, self.bank, self.icons)
             if mode == 'manual':
                 def player_choice(event):
@@ -271,18 +285,18 @@ class TestHifMemoryReplay(unittest.TestCase):
                 # The optional development environment uses a different OpenCV.
                 # Supply the two fixture indexes, keeping recognition and the
                 # production runtime's version checks separate.
-                scope.enter_context(patch.object(hiro_module('vision.support'), '_library', lambda: self.support_features))
-                cache = hiro_module('vision.memory_icons')._render_index
+                scope.enter_context(patch.object(support, '_library', lambda: self.support_features))
+                cache = memory_icons._render_index
                 cache.cache_clear()
                 scope.callback(cache.cache_clear)
-                scope.enter_context(patch.object(hiro_module('vision.prebuilt_card_art'), 'render_archive', lambda: self.archive))
-            ocr = hiro_module('vision.ocr')
+                scope.enter_context(patch.object(prebuilt_card_art, 'render_archive', lambda: self.archive))
+            ocr = service_vision_ocr
             scope.enter_context(patch.object(ocr, 'ocr_boxes', rt.ocr))
             scope.enter_context(patch.object(ocr, 'ocr', lambda *_a, **_kw: [('60', .99)]))
             scope.enter_context(patch.object(ocr, 'ocr_digits', lambda *_a, **_kw: 60))
-            scope.enter_context(patch.object(hiro_module('vision.digits'), 'read_dddd', lambda *_: 60))
-            scope.enter_context(patch.object(hiro_module('runtime.guard'), 'FRESH_S', -1))
-            scope.enter_context(patch.object(hiro_module('produce.formation_steps'), 'rental_pick',
+            scope.enter_context(patch.object(digits, 'read_dddd', lambda *_: 60))
+            scope.enter_context(patch.object(guard, 'FRESH_S', -1))
+            scope.enter_context(patch.object(formation_steps, 'rental_pick',
                                              side_effect=AssertionError('unexpected rental fallback')))
             scope.enter_context(memory.guard_saved_sets(rt))
             scope.enter_context(formation.watch_formation(advisor, None, rt=rt))
@@ -311,9 +325,10 @@ class TestHifMemoryReplay(unittest.TestCase):
                          ['set_heading_outside', 'set_heading_overlap', 'set_heading_missing', 'set_ready'])
 
     def test_custom_badge_overlaps_original_mask_without_overriding_other_art(self):
-        icons = hiro_module('vision.memory_icons')
-        parser = hiro_module('vision.memory')
-        stock = hiro_module('vision.prebuilt_card_art')
+        from agent.production.vision import memory as parser
+        from agent.production.vision import memory_icons as icons
+        from agent.production.vision import prebuilt_card_art as stock
+
         with np.load(self.archive, allow_pickle=False) as data:
             originals = [img for img, key in zip(data['imgs'], data['names'], strict=True)
                          if icons.card_key(str(key)) == 'men-2_011']
@@ -338,20 +353,21 @@ class TestHifMemoryReplay(unittest.TestCase):
             self.assertFalse(memory._custom_icon_matches(icons, parser, np.zeros_like(crop), hit, 'men-2_011'))
 
     def test_real_disabled_button_and_mismatched_picker_illustration_cannot_advance(self):
-        with hiro_ui_templates() as ui:
-            rt = Replay(ui, self.bank, self.icons)
-            rt.step, rt.entered, rt.number = 3, 10, 14
-            frame = rt.screen.shot()
-            self.assertIsNotNone(memory._overview(frame))
-            rt.stamp(frame.img, 'Step2.ButtonNext')
-            self.assertIsNotNone(hiro_module('runtime.nav').find(frame, memory.NEXT))
-            self.assertIsNone(memory._overview(frame))
-            rt.slot, rt.page = 0, 1
-            detail = rt.screen.shot()
-            self.assertEqual(memory._check_illustration(frame.img, 0, detail.img, self.picker), (0, 0))
-            with self.assertRaises(memory.MemoryReadError):
-                memory._check_illustration(frame.img, 1, detail.img, self.picker)
-            self.assertFalse(rt.inputs)
+        from agent.production.vision import ui_templates as ui
+        from agent.production.runtime import nav
+        rt = Replay(ui, self.bank, self.icons)
+        rt.step, rt.entered, rt.number = 3, 10, 14
+        frame = rt.screen.shot()
+        self.assertIsNotNone(memory._overview(frame))
+        rt.stamp(frame.img, 'Step2.ButtonNext')
+        self.assertIsNotNone(nav.find(frame, memory.NEXT))
+        self.assertIsNone(memory._overview(frame))
+        rt.slot, rt.page = 0, 1
+        detail = rt.screen.shot()
+        self.assertEqual(memory._check_illustration(frame.img, 0, detail.img, self.picker), (0, 0))
+        with self.assertRaises(memory.MemoryReadError):
+            memory._check_illustration(frame.img, 1, detail.img, self.picker)
+        self.assertFalse(rt.inputs)
 
     def test_full_width_banner_is_not_two_passive_tiles(self):
         skills = MemorySkills(self.tracker)

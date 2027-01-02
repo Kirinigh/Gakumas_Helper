@@ -4,7 +4,8 @@ from pathlib import Path
 from functools import lru_cache
 
 import cv2
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 from .calendar import read_calendar, read_route_resources
 
@@ -26,7 +27,7 @@ def _sp_header_rows(rows):
 
 
 def complete_training_sp_field(context, image, rows, *, expected_special):
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
     if type(expected_special) is not bool:
         raise ValueError('public-course original submitted SP type is incomplete')
     candidates = _sp_header_rows(rows)
@@ -92,7 +93,7 @@ def read_special_course(image, index, *, selected=False):
 
 
 def read_training_cost(context, image, rows, index):
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
 
     from .production import _row
     left = (86, 272, 459)[index]
@@ -207,7 +208,7 @@ def read_training_page(context, image, rows, request=None, *, expected_selection
         try:
             quote = _row(rows, r'-\d{1,2}', region)
         except ValueError:
-            from live_decision.hif_recovery import _field
+            from agent.live_decision.hif_recovery import _field
             quote = dict(_field(context, image, 'TrainingSelectedCost', region, r'-\d{1,2}'),
                 source='independent_complete_selected_quote', source_rows=[row for row in rows
                     if 190 <= row['box'][0] < 280 and 30 <= row['box'][1] < 105])

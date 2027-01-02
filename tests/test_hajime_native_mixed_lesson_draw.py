@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from agent.live_decision.hiro_runtime import hiro_runtime_root
+from agent.production.paths import root as rule_root
 from agent.live_decision.idol_road_maa import read_exam_card_catalog
 from agent.live_decision.idol_road_native import NativeTowerRules
 from agent.live_decision.idol_road_runtime import TowerFrame, tower_opening
@@ -20,7 +20,7 @@ IMAGE = ('p_card-03-men-0_015', 0)
 
 @pytest.fixture(scope='module')
 def rules():
-    if not hiro_runtime_root().is_dir():
+    if not rule_root().is_dir():
         pytest.skip('requires the pinned Hiro runtime')
     kernel = SimpleNamespace(cards=read_exam_card_catalog(PlanType.ANOMALY, native=True), drinks={},
                              ruleset_id='hajime-mixed-draw')
@@ -37,7 +37,9 @@ def test_confirmed_mixed_lesson_draw_commits_only_proven_cards_and_effects(rules
     loadout = SimpleNamespace(idol=SimpleNamespace(plan=plan, idol_card_id=idol), exam_type=0,
         overview=SimpleNamespace(turns=6, max_stamina=40, multiplier_permils=(1000,) * 3))
     other = '745' if case in ('unproved-tracked-copy', 'proved-tracked-copy') else '13'
-    hand = ('p_card-03-ido-3_222+', '376', other)
+    # The same upgraded form has a numeric screen ID in the expanded card table.
+    opening_card, = rules.cards['p_card-03-ido-3_222', 1]
+    hand = (opening_card, '376', other)
     known_draw = ('745' if case == 'already-base' else '746', '1', '368')
     if case == 'two-tracked-candidates':
         known_draw += ('745',)

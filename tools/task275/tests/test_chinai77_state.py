@@ -3,7 +3,6 @@ import json
 import pytest
 
 from agent.route.chinai77_state import ChinaiState
-from agent.live_decision.hiro_runtime import hiro_module
 
 IDOL = "i_card-kcna-3-014"
 SUPPORTS = {"s_card-3-0030": 60, "s_card-3-0069": 55, "s_card-2-0007": 50, "s_card-3-0070": 55, "s_card-3-0099": 40, "s_card-3-0064": 60}
@@ -11,7 +10,8 @@ SUPPORTS = {"s_card-3-0030": 60, "s_card-3-0069": 55, "s_card-2-0007": 50, "s_ca
 
 @pytest.fixture(scope="module")
 def catalogue():
-    hiro_module("sim")
+    from agent.production import paths as rule_paths
+    rule_paths.prepare_rules()
     from gakumas_exam.master import Master
 
     master = Master()
@@ -27,6 +27,8 @@ def tracker(catalogue):
 
 
 def _opening(tracker):
+    from agent.production import contracts
+
     tracker.bind_formation({
         "idol": {"idol_card_id": IDOL, "level_limit_rank": 6, "potential_rank": 1},
         "account": {"growth_panel": {"produce_growth_panel_sheet-hif-04": 5}},
@@ -38,7 +40,7 @@ def _opening(tracker):
             {"id": "m3", "card_id": "p_card-01-act-2_001", "upgrade": 1, "timing": "mid", "abilities": []},
         ]},
     })
-    return hiro_module("contracts").GameState(mode="produce", produce={
+    return contracts.GameState(mode="produce", produce={
         "mode": "produce-007", "step": 1, "stamina": 40, "max_stamina": 40, "produce_point": 230, "star": 30,
         "params": {"Vo": 275, "Da": 355, "Vi": 255}, "growth_permil": {"Vo": 1230, "Da": 1603, "Vi": 1484},
         "drink_capacity": 4, "drinks": [],

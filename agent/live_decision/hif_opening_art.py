@@ -21,8 +21,9 @@ class _CurrentIdentity:
 
 def restore_reference(source, bundle, opening):
     import cv2
-    from route.engine import has_single_frame_id
-    from card_selection.model import frame_identifier
+
+    from agent.route.engine import has_single_frame_id
+    from agent.card_selection.model import frame_identifier
 
     core = opening.get('core', {})
     ids = tuple(core.get('frame_ids', ()))
@@ -55,7 +56,7 @@ def restore_reference(source, bundle, opening):
 
 
 def corroborate(context, image, candidates, predictions, *, selected_slot, evidence):
-    from card_selection.model import frame_identifier
+    from agent.card_selection.model import frame_identifier
 
     from .hif_visual import hif_unselected_row_candidates
     from .hif_inspected_art import LEFT_HALF_PROFILE, visible_art

@@ -8,8 +8,6 @@ from contextlib import ExitStack, contextmanager
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 
 def observe_picker(picker, advisor):
     """Use the two images already read by Picker.read_selected, without extra swipes or OCR."""
@@ -84,12 +82,14 @@ def unbadged_effect(crop, icon, boxes):
     """Collect same-frame evidence for a possible false positive green badge."""
     import numpy as np
 
+    from agent.production.vision import prebuilt_card_art as vision_prebuilt_card_art
+
     from .chinai77_state_master import text_key
 
     if (icon.get('method') != 'render' or not icon.get('known') or not icon.get('asset')
             or not icon.get('card') or crop.shape != (148, 148, 3)):
         return None
-    path = hiro_module('vision.prebuilt_card_art').render_archive()
+    path = vision_prebuilt_card_art.render_archive()
     if path is None:
         return None
     with np.load(path, allow_pickle=False) as data:
@@ -239,12 +239,14 @@ class MemoryBranches:
 
     def verified_unbadged(self, card, effect, proof):
         """Check for one legal, unmodified body on the same fully observed form."""
+        from agent.production.vision import memory_icons as vision_memory_icons
+
         from .chinai77_state_master import text_key
 
         cid, up = card['card_id'], card['upgrade']
         if (not isinstance(proof, _UnbadgedEffect) or up != 1 or cid not in self.mapping
                 or not effect or proof.lines != tuple(effect)
-                or hiro_module('vision.memory_icons').card_key(cid) != proof.key):
+                or vision_memory_icons.card_key(cid) != proof.key):
             return False
         cap, branches = self.tracker.cards[cid, up]
         number, mapping = self.mapping[cid]
@@ -330,7 +332,7 @@ def selected_memories(plan, inventory, advisor=None):
             if item.get('card') and isinstance(item.get('stats'), dict):
                 by_key.setdefault(key_for(item), []).append(item)
     result, resolver, skills = [], None, None
-    if getattr(advisor, 'hif8', False) is True or getattr(advisor, 'package_mode', False) is True:
+    if advisor is not None and advisor.formation.get('record_roster') is not None:
         from .chinai77_roster import MemorySkills
 
         skills = MemorySkills(advisor.tracker)
@@ -473,7 +475,7 @@ def _inspect_saved_set(rt, advisor, icons, set_no):
 
 @contextmanager
 def watch_formation(advisor, plan, *, rt=None):
-    """Observe the active formation and verify the saved set before leaving Step 3."""
+    """Collect observed slots. Only a detailed roster export requests the four memory details."""
     from agent.production.vision import ocr
     from agent.production.vision import memory_icons as icons
     from agent.production.vision import support_screens as screens
@@ -483,24 +485,11 @@ def watch_formation(advisor, plan, *, rt=None):
 
     data = {}
     plan = plan or {}
-    package = getattr(advisor, 'package_mode', False) is True
-    full = getattr(advisor, 'hif8', False) is True or package
-    preselect = package and not plan.get('memory') and 'preselect_set' in advisor.formation
-    requested = advisor.formation.get('rental_request') if package else None
+    record = advisor.formation.get('record_roster')
+    preselect = record is not None and not plan.get('memory') and 'preselect_set' in advisor.formation
+    requested = advisor.formation.get('rental_request') if record is not None else None
     handlers = {}
     gate = None
-    if requested is not None:
-        from .hif_rental import RentalSession
-
-        if not preselect or rt is None:
-            raise ValueError('HIF 借卡：未能绑定此次支援编成，未启用自动替代。')
-
-        def read_support(image, *, boxes):
-            return screens.read_support_formation(image, boxes=boxes, notify=False)
-
-        request, support_set = requested
-        gate = RentalSession(request, rt, support_set, read_support, getattr(rt.raw_device, 'log', None))
-        handlers['rental_pick'] = gate.forbid_fallback
 
     if preselect:
         from .hif_preselect_memory import MemoryReadError, memory_guard, guard_step3_next
@@ -526,8 +515,8 @@ def watch_formation(advisor, plan, *, rt=None):
         try:
             if data.get('account_error'):
                 raise ValueError(data['account_error'])
-            if package and (advisor.idol != advisor.tracker.idol_id or not data.get('final_support')):
-                raise ValueError('策略包偶像或最终支援编成未确认')
+            if advisor.idol != advisor.tracker.idol_id or not data.get('final_support'):
+                raise ValueError('本局偶像或最终支援编成未确认')
             if data.get('rental_empty'):
                 raise ValueError('最终支援编成的租借格为空')
             if gate is not None:
@@ -544,7 +533,7 @@ def watch_formation(advisor, plan, *, rt=None):
                 entries = saved.get('entries', []) if isinstance(saved, dict) else saved
                 inventory = _manual_inventory(advisor, entries, seen, icons)
             roster = issued(advisor.tracker, team, inventory, seen, advisor.formation.get('written', ()), icons)
-            advisor.policy.confirm_formation(roster)
+            record(roster)
             advisor.save(flush=True)
         except (LookupError, TypeError, ValueError, OSError) as error:
             advisor.blocked('编成核对', error)
@@ -559,45 +548,40 @@ def watch_formation(advisor, plan, *, rt=None):
                 screens.read_support_formation(image)
             texts = ocr.screen_texts(image)
             observed = advisor.tracker.visible_account(texts)
-            if full:
+            if record is not None:
                 account = advisor.tracker.export_state()['account']
                 if any(k in account and account[k] != v for k, v in observed.items()):
                     raise ValueError('偶像设置与编成读数冲突')
             advisor.tracker.update(**observed)
         except Exception as error:
-            if full:
+            if record is not None:
                 data['account_error'] = str(error)
             advisor.issue('formation', error)
-        if gate is not None:
-            # An enabled Next bypasses the ordinary rental picker.
-            data['rental'] = gate.choose()
         return outcome
 
     def selected(row):
         data['rental'] = row.get('card')
 
     def next_once(rt, frame, indicator, match, step):
-        def advance():
-            return opening._tap_next_once(rt, frame, indicator, match, step)
-
-        if gate is not None and step == 2:
-            sent = gate.advance(rt, frame, match, advance)
-        elif preselect and step == 3:
+        if preselect and step == 3:
             with memory_guard(advisor):
                 if data.get('confirmed_step3') or opening.nav.find(frame, indicator) is None:
                     return False
                 if 'reference' not in data:
                     raise MemoryReadError('未读取第 3 步回忆详情')
                 with guard_step3_next(rt, frame, set_no, data['reference']) as receipt:
-                    sent = advance()
+                    sent = opening._tap_next_once(rt, frame, indicator, match, step)
                 if bool(sent) != bool(receipt):
                     raise MemoryReadError('回忆页提交回执不一致，已停止。')
                 if sent:
                     data['memories'] = receipt
                     data['confirmed_step3'] = True
                 return sent
+        if gate is not None and step == 2:
+            sent = gate.advance_next(rt, frame, indicator, match, step)
+            data['rental'] = gate.accepted
         else:
-            sent = advance()
+            sent = opening._tap_next_once(rt, frame, indicator, match, step)
         if sent and step == 2:
             # check_support runs *before* the rental. The existing next-button
             # frame shows the selected team, even when the list row was partial.
@@ -605,15 +589,16 @@ def watch_formation(advisor, plan, *, rt=None):
             try:
                 final = gate.final if gate is not None else screens.read_support_formation(frame.img, notify=False)
                 if final and final.get('view') == 'step2':
-                    if full:
-                        if package and gate is None:
+                    if record is not None:
+                        if gate is None:
                             from .hif_rental import refine_automatic_support
 
-                            final = refine_automatic_support(frame.img, final, advisor, kept='rental' not in data)
+                            final = refine_automatic_support(frame.img, final, advisor.tracker.db, advisor.idol,
+                                                             kept='rental' not in data)
                         data['support'] = final
                         data['final_support'] = True
                         data['rental_empty'] = (final.get('rental') or {}).get('empty') is True
-                        if package and gate is None and callable(log := getattr(getattr(rt, 'raw_device', None), 'log', None)):
+                        if gate is None and callable(log := getattr(getattr(rt, 'raw_device', None), 'log', None)):
                             from .hif_rental import note_automatic
 
                             note_automatic(final, log)
@@ -621,7 +606,7 @@ def watch_formation(advisor, plan, *, rt=None):
                         data['final_team'] = _team(plan.get('support') or {}, final, None)
             except (LookupError, TypeError, ValueError, OSError):
                 pass  # The observed own slots and rental remain available.
-        if full and not preselect and sent and step == 3:
+        if record is not None and not preselect and sent and step == 3:
             # Reuse the very frame on which the host verified the final Next button.
             icons.read_step3_icons(frame.img, expect=(plan.get('memory') or {}).get('cards') or None)
         return sent
@@ -631,11 +616,11 @@ def watch_formation(advisor, plan, *, rt=None):
             data['memories'] = result
 
     with ExitStack() as scope:
-        if full:
+        if record is not None:
             advisor.formation['verify'] = verify
             scope.callback(advisor.formation.pop, 'verify', None)
         reference_scorer = None
-        if not package and (plan.get('support') or {}).get('method') == 'chinai77':
+        if record is None and (plan.get('support') or {}).get('method') == 'chinai77':
             from agent.production.brain import support_select
 
             from .chinai77_lineup import prefer_rental
@@ -644,14 +629,19 @@ def watch_formation(advisor, plan, *, rt=None):
                 return prefer_rental(support_select.rental_scorer(own, main, plan, any_attr=True))
 
         scope.enter_context(screens.observe_formation(formation))
-        scope.enter_context(steps.bind(check_support=checked, rental_scorer=reference_scorer))
+        if requested is not None:
+            from .hif_rental import bind_rental
+
+            gate = scope.enter_context(bind_rental(rt, *requested, getattr(rt.raw_device, 'log', None), check=checked))
+        else:
+            scope.enter_context(steps.bind(check_support=checked, rental_scorer=reference_scorer))
         scope.enter_context(icons.observe_step3(memories))
         scope.enter_context(rental.observe_selection(selected))
         scope.enter_context(opening.bind(next_once=next_once, **handlers))
         yield
 
-    if full:
-        return  # This path commits the confirmed team once, before the charged start.
+    if record is not None:
+        return  # The caller already received the verified physical team.
 
     try:
         rows = data.get('final_team') or _team(plan.get('support') or {}, data.get('support') or {}, data.get('rental'))

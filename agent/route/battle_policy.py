@@ -14,39 +14,36 @@ BATTLE_PROFILES = {'fast': FAST_PROFILE, 'uinet-2.1': UINET21_PROFILE, 'strong-r
                    **{name: name for name in HIF_EXPERIMENTS}}
 
 
-def cultivation_algorithm(algorithm):
-    """An omitted standalone setting uses game advice. An explicit policy must be supported."""
+def _supports(key, mode):
+    from agent.live_decision.high_score.policy_factory import supports_mode
+    return supports_mode(key, mode)
+
+
+def cultivation_algorithm(algorithm, *, produce=None):
+    """A missing setting uses game advice. An explicit policy must support this route."""
     if algorithm in (None, '', 'recommended'):
         return 'recommended'
-    if __package__.startswith('agent.'):
-        from ..live_decision.high_score.policy_factory import supports_native_policy
-    else:
-        from live_decision.high_score.policy_factory import supports_native_policy
-    if algorithm in HIF_EXPERIMENTS or not supports_native_policy(algorithm, cultivation=True):
+    from agent.live_decision.high_score.policy_factory import mode_for_exam
+
+    mode = mode_for_exam(produce)
+    if mode in ('qualify', 'main', 'tower') or not any(
+            _supports(algorithm, name) for name in ((mode,) if mode else ('hajime', 'nia', 'legend'))):
         raise ValueError('cultivation_exam_policy_unknown')
     return algorithm
-
-
-def _shared_policy(profile):
-    if __package__.startswith('agent.'):
-        from ..live_decision.high_score.policy_factory import shared_policy_builder
-    else:
-        from live_decision.high_score.policy_factory import shared_policy_builder
-
-    return shared_policy_builder(profile) is not None
 
 
 def selected_profile(selection):
     if selection is None:
         return None
-    if selection == CHINAI_PROFILE:
-        return CHINAI_PROFILE
     if isinstance(selection, str):
-        if selection in BATTLE_PROFILES:
-            return BATTLE_PROFILES[selection]
-        if _shared_policy(selection):
-            return selection
+        profile = BATTLE_PROFILES.get(selection, selection)
+        if _supports(profile, 'main'):
+            return profile
     raise ValueError('unknown explicit HIF battle policy')
+
+
+def retained_finals(profile):
+    return isinstance(profile, str) and _supports(profile, 'main')
 
 
 def retained_profile(handoff, *, selection=None):
@@ -64,8 +61,7 @@ def retained_profile(handoff, *, selection=None):
         handoff = handoff.get('nonbattle_context')
     else:
         raise ValueError('HIF battle policy history nesting is invalid')
-    if any(not isinstance(value, str) or (value not in BATTLE_PROFILES.values() and not _shared_policy(value))
-           for value in profiles):
+    if any(not retained_finals(value) for value in profiles):
         raise ValueError('HIF cultivation has contradictory or unknown battle policies')
     profiles = set(profiles)
     if len(profiles) > 1:
@@ -84,15 +80,14 @@ def preflight_strong_provider():
     """
     import time
     from pathlib import Path
-    from importlib import import_module
 
-    prefix = 'agent.' if __package__.startswith('agent.') else ''
-    modules = prefix + 'live_decision.high_score.'
-    paths = import_module(prefix + 'utils.runtime_paths')
-    catalogs = import_module(modules + 'catalog_v2')
-    contracts = import_module(modules + 'contracts')
-    reference = import_module(modules + 'hif_strong_reference')
-    native = import_module(modules + 'hif_mcts_native')
+    from agent.utils import runtime_paths as paths
+    from agent.live_decision.high_score import contracts
+    from agent.live_decision.high_score import catalog_v2 as catalogs
+    from agent.live_decision.high_score import hif_mcts_native as native
+    from agent.live_decision.high_score import hif_strong_reference as reference
+    from agent.live_decision.high_score.hif import HifSenseKernel
+
     model_path = reference.verified_model_path()
     version, config = native.profile_configuration(STRONG_PROFILE)
     def data(name):
@@ -101,7 +96,7 @@ def preflight_strong_provider():
     cards = catalogs.compile_skill_card_catalog(data('skill_cards.csv'), plan_type=plan)
     drinks = catalogs.compile_drink_catalog(data('p_drinks.csv'), plan_type=plan)
     items = catalogs.compile_item_catalog(data('p_items.csv'), plan_type=plan)
-    kernel = import_module(modules + 'hif').HifSenseKernel(cards.cards, drinks.drinks, items.items)
+    kernel = HifSenseKernel(cards.cards, drinks.drinks, items.items)
     policy = native.HifMctsNativePolicy(kernel, run_id='strong-provider-preflight', revision=0,
         planning_seed=config['planning_seed_base'], deadline=time.perf_counter() + 420.,
         secondary_ready=False, retrieval_ready=True, profile=STRONG_PROFILE,

@@ -7,7 +7,7 @@ from contextlib import nullcontext
 
 import pytest
 
-from agent.route import hiro_hif, hiro_hif_exam, hiro_cultivation
+from agent.route import hif_exam, hif_campaign, cultivation_run
 from agent.production.state import finals_context
 from agent.production.vision import hif as vision
 from agent.production.vision import ocr, pages, scene
@@ -29,8 +29,8 @@ def _runtime(tmp_path, mode='main', *, paid=False, resumed=False, play_exam=None
 
     rt = Runtime()
     rt.gkh_resume_exam = resumed
-    trace = hiro_cultivation._Trace(tmp_path, mode, lambda _: None, None)
-    battle, core = hiro_cultivation._new_runtime(
+    trace = cultivation_run._Trace(tmp_path, mode, lambda _: None, None)
+    battle, core = cultivation_run._new_runtime(
         rt, trace, mode=mode, difficulty=None, skin='i_card-skin-hski-3-017', main_attr='Vi', play_exam=play_exam,
         fallback=None, log=lambda _: None, retry=True, reward_policy='hiro', opening_submitted=lambda: paid)
     return rt, core, battle
@@ -57,10 +57,30 @@ def test_paid_opening_resolves_rival_only_on_same_fresh_frame(
     monkeypatch.setattr(vision, 'read_hif_exam',
                         lambda _: dict(remaining_turns=9, finals_round=npc, my_score=12976 if resumed else None))
     monkeypatch.setattr(vision, 'is_final_exam', lambda frame: frame is image)
-    monkeypatch.setattr(hiro_hif_exam, 'finals_opening_round', lambda frame: checked.append(frame) or own)
+    monkeypatch.setattr(hif_exam, 'finals_opening_round', lambda frame: checked.append(frame) or own)
     assert core._battle_label(None) == expected
     assert core.exam_count == 1
     assert checked == ([image] if paid and not resumed and not recorded else [])
+
+
+def test_two_sessions_can_admit_an_exam_and_a_lesson_without_sharing_counts(monkeypatch):
+    class Segment:
+        scenario = 'main'
+        exam_count = lesson_count = 0
+
+        def _r1_done_in_trace(self):
+            return self.previous
+
+        def _settle_exam_scene(self, scene):
+            return scene
+
+    first, other = Segment(), Segment()
+    first.previous, other.previous = True, False
+    monkeypatch.setattr(scene, 'classify_current', lambda: Obj(scene='LESSON'))
+    assert hif_exam.hif_battle_label(first, Obj(), opening_submitted=None) == 'r2'
+    assert hif_exam.hif_battle_label(other, Obj(), opening_submitted=None) == 'lesson-1'
+    assert (first.exam_count, first.lesson_count, other.exam_count, other.lesson_count) == (1, 0, 0, 1)
+    assert vars(Segment).keys().isdisjoint({'exams_done', 'lessons_done'})
 
 
 @pytest.mark.parametrize('cli,transition', [(False, False), (True, False), (False, True)])
@@ -72,7 +92,7 @@ def test_historical_start_and_zero_at_nine_do_not_relabel_round_two(monkeypatch,
     monkeypatch.setattr(hif, 'device', Obj(screenshot=object))
     monkeypatch.setattr(vision, 'read_hif_exam',
                         lambda _: dict(remaining_turns=9, finals_round=2, my_score=0))
-    monkeypatch.setattr(hiro_hif_exam, 'finals_opening_round', lambda _: pytest.fail('used prior charge as new'))
+    monkeypatch.setattr(hif_exam, 'finals_opening_round', lambda _: pytest.fail('used prior charge as new'))
     assert core._battle_label(None) == 'r2'
 
 
@@ -133,7 +153,7 @@ def test_qualifier_numbers_retry_and_result_reentry(tmp_path, monkeypatch):
 def test_qualifier_preserves_score_and_actual_exam(monkeypatch, passed, score, valid):
     monkeypatch.setattr(vision, 'is_hif_result', lambda _: True)
     monkeypatch.setattr(vision, 'read_hif_result', lambda _: dict(exam_no=3, passed=passed, rank=2, score=score))
-    host = object.__new__(hiro_hif_exam.HifMaaExam)
+    host = object.__new__(hif_exam.HifMaaExam)
     host.label, host.ocr, host.result_exam = 'qualify-2', lambda _: (), None
     assert host.read_result_page(None) == (dict(rank=2, score=score, failed=not passed) if valid else None)
     assert host.result_exam == ('qualify-3' if valid else None)
@@ -144,7 +164,7 @@ def test_qualifier_preserves_score_and_actual_exam(monkeypatch, passed, score, v
     ('qualify-3', 12, 'AUDITION_FINAL'), ('r1', 9, 'AUDITION_MID1'), ('r2', 12, 'AUDITION_MID2'),
 ])
 def test_five_stages_reach_actual_master_and_model(label, turns, model_step):
-    host = object.__new__(hiro_hif_exam.HifMaaExam)
+    host = object.__new__(hif_exam.HifMaaExam)
     host.label = label
     produce, stage = finals.HIF_STAGES[label]
     host.entry = CultivationEntry(produce, 'i_card-shro-3-018', 42, (700, 800, 900), round_key=stage)
@@ -155,8 +175,60 @@ def test_five_stages_reach_actual_master_and_model(label, turns, model_step):
     assert all(x > 0 for x in bonus) and host.multiplier_sources == ('base',) * 3
 
 
+@pytest.mark.parametrize('stage,profile,version', [
+    ('qualify-1', 'uinet-1.1', 1), ('qualify-2', 'uinet-2.1', 2),
+    ('r1', 'hif-gkms-uinet21-trial-v1', 2), ('r2', 'uinet-2.1', 2),
+])
+def test_native_hif_strategy_receives_the_confirmed_customization(monkeypatch, stage, profile, version):
+    from agent.live_decision import hif_gkms_runtime
+    from agent.live_decision.live_core import maa_exam
+    from agent.live_decision.idol_road_maa import TowerScreen
+    from agent.live_decision.idol_road_runtime import TowerFrame
+    from agent.live_decision.high_score.contracts import PlanType
+
+    host = object.__new__(hif_exam.HifMaaExam)
+    produce, phase = finals.HIF_STAGES[stage]
+    host.label, host.algorithm = stage, profile
+    host.entry = CultivationEntry(produce, 'i_card-kcna-3-014', 46, round_key=phase)
+    host._art, host.opening_item_uses, host.observed_item_uses = lambda: None, dict, dict
+    host.capture = host.click = pytest.fail
+    host.lesson, host.item_uses, host.timeline, host.observed_types = None, {}, {}, []
+    host.unplayable_drinks, host.rust_stage = set(), None
+    host.configure_resources(None, PlanType.SENSE, 10, (3470, 5920, 4190), None)
+    forms = {cid: form for form, ids in host.native_rules.cards.items() for cid in ids}
+    form = ('p_card-01-men-3_006', 1)
+    card, = host.native_rules.cards[form]
+    marks = {'p_card_custom-070-g_effect-block_add-9': 1}
+    host.deck_ids = (card, '1', '3', '5')
+    rows = [dict(card_id=forms[cid][0], upgrade=forms[cid][1], customize=marks if cid == card else {})
+            for cid in host.deck_ids]
+    host.session = Obj(state=Obj(produce=dict(deck=rows, deck_size=len(rows)), pending_review=set()))
+    frame = TowerFrame('opening', 10, 'vocal', 0, 46, 0, ('1', card, '3'), (), (0, 1, 2))
+    host.live_screen = TowerScreen(frame, (), None, {})
+    views = []
+
+    def decide(view):
+        views.append(view)
+        return dict(action=view['legal'][0], probs=[1.] + [0.] * (len(view['legal']) - 1))
+
+    def run(battle, box, legal, **_):
+        options = legal(box.request)
+        assert len(options) > 1 and box.choose(box.request, options) in options
+
+    monkeypatch.setattr(maa_exam, 'run_maa_exam', run)
+    monkeypatch.setattr(hif_gkms_runtime, 'load_model' if version == 1 else 'load_uinet21',
+                        lambda **kw: Obj(decide=decide, version=version))
+    host.run_live_exam(exam_label=stage, exam=dict(produce=produce, step='AUDITION_MID1', plan=2,
+                                                  idol=host.entry.idol, crit=[250, 300, 200]))
+    view, = views
+    assert view['v'] == f'uiobs.v{version}'
+    assert view['hand'][1]['id'] == form[0] and view['hand'][1].get('c') == [list(item) for item in marks.items()]
+    assert all('c' not in row for row in (view['hand'][0], view['hand'][2], *view['deck']))
+    assert host.native_session.unread_formation_cards == 0
+
+
 def test_schedule_rebinds_qualifier_without_reusing_previous_briefing():
-    host = object.__new__(hiro_hif_exam.HifMaaExam)
+    host = object.__new__(hif_exam.HifMaaExam)
     host.entry = CultivationEntry('produce-007', 'i_card-shro-3-018', 42, (700, 800, 900), round_key='mid2')
     host.label, host.log = 'qualify-2', lambda _: None
     exam_session = Obj(label=host.label, brief_exam_no=2, brief_permil={'Vi': 99999})
@@ -181,12 +253,76 @@ def test_hif_visible_attribute_and_percent_share_one_read(monkeypatch, text, exp
 
     from agent.live_decision.live_core import hud
 
-    host = object.__new__(hiro_hif_exam.HifMaaExam)
+    host = object.__new__(hif_exam.HifMaaExam)
     calls, readings = [], []
     monkeypatch.setattr(vision, 'ocr', lambda crop: calls.append(crop.shape) or [(text, 1.0)])
     monkeypatch.setattr(hud, 'note_multiplier', lambda host, img, reading: readings.append(reading))
     assert host._audition_attribute(np.zeros((1280, 720, 3), dtype=np.uint8)) == expected
     assert readings == [percent] and len(calls) == 1
+
+
+@pytest.mark.parametrize('stage', finals.HIF_STAGES)
+@pytest.mark.parametrize('attr,name,pct', [
+    ('vocal', 'ボーカル', 1575), ('dance', 'ダンス', 891), ('visual', 'ビジュアル', 1125),
+])
+def test_native_hif_first_deal_uses_the_displayed_attribute_not_the_base(monkeypatch, stage, attr, name, pct):
+    import numpy as np
+
+    from agent.live_decision.live_core import hud, cultivation
+    from agent.live_decision.idol_road_maa import TowerScreen
+    from agent.live_decision.idol_road_runtime import TowerFrame
+
+    base = (3080, 1770, 2390)
+    i = ('vocal', 'dance', 'visual').index(attr)
+    image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    battle = object.__new__(hif_exam.HifMaaExam)
+    battle.label, battle.sequence, battle.lesson = stage, 7, None
+    battle.entry, battle.timeline, battle.algorithm = Obj(), {}, 'uinet-2.1'
+    battle.log = lambda _: None
+    battle.session = Obj(state=Obj(produce={'star': 180}))
+    battle.loadout = Obj(overview=Obj(multiplier_permils=base))
+    battle._base_multipliers = battle.multipliers = base
+    battle.multiplier_sources = ('base',) * 3
+    indications = []
+    monkeypatch.setattr(vision, 'ocr', lambda _: [(name, .99), (f'{pct}％', .99)])
+    monkeypatch.setattr(vision.digits, 'read_dddd', lambda *_: None)
+
+    def read(img, _):
+        assert img is image
+        frame = TowerFrame(battle.frame_id, 6, battle._audition_attribute(img), 0, 32, 6, ('1',), (), (0,))
+        return TowerScreen(frame, (), None, {})
+
+    def recognize_line(pixels, params):
+        indications.append(params)
+        return [Obj(text=str(pct), box=(0, 0, 70, 20), score=.999)]
+
+    battle._read_live = read
+    with ocr.bind_ocr(pytest.fail, read_line=recognize_line):
+        screen = hud.observe_hud(battle, image, None)
+    assert indications == [{'only_rec': True}]
+    memory = Obj(attr_permil={})
+    cultivation.sync_audition_rates(battle, screen, memory=memory)
+    assert battle.multipliers == battle.loadout.overview.multiplier_permils
+    assert battle.multipliers[i] == 10 * pct and battle.multiplier_sources[i] == 'hud'
+    assert set(battle.multiplier_sources) == {'hud', 'estimate'}
+    assert memory.attr_permil == {finals.ATTRS[i]: 10 * pct}
+    assert battle.session.state.produce == {'star': 180}
+
+
+@pytest.mark.parametrize('printed,digits,expected', [
+    ('1575%', '1575', 1575), ('575%', '1575', None), ('1575%', '575', None),
+    ('1575%', '', None), ('1575', '1575', 1575),
+])
+def test_same_frame_numeric_vote_does_not_reuse_another_exam(monkeypatch, printed, digits, expected):
+    import numpy as np
+
+    image = np.zeros((1280, 720, 3), dtype=np.uint8)
+    monkeypatch.setattr(vision.digits, 'read_dddd', lambda *_: None)
+    line = lambda p, kw: [Obj(text=digits, box=(0, 0, 60, 32), score=.99)] if digits else ()
+    with ocr.bind_ocr(lambda _: (), read_line=line):
+        pct = vision._parse_attr('ボーカル' + printed)['multiplier_pct']
+        got, votes = vision._vote_multiplier(image, pct, None, 'vocal')
+        assert got == expected and votes == [pct, int(digits) if digits else None]
 
 
 @pytest.mark.parametrize('star,carry', [(600, False), (1200, True)])
@@ -202,6 +338,49 @@ def test_observed_values_and_exact_account_correction(star, carry):
     assert produce['audition_bonus_permil'] == (420 if carry else 500)
 
 
+@pytest.mark.parametrize('label', ['r1', 'r2'])
+def test_hif_reopen_preserves_own_briefing_before_first_native_position(tmp_path, label):
+    active = Obj(label=label, brief_permil={'Da': 20200}, brief_exam_no=None)
+    session = Obj(trace=Obj(dir=tmp_path, mode='main'), state=Obj(exam_session=active))
+    saved = dict(label=label, turn=0, last_remaining=None, brief_exam_no=None,
+                 brief_permil=dict(Vo=27130, Da=20480, Vi=45200))
+    row = dict(observation=dict(page=dict(name='EXAM')), state=dict(exam_session=saved))
+    path = tmp_path / 'steps.jsonl'
+    path.write_text(json.dumps(row), encoding='utf8')
+    host = object.__new__(hif_exam.HifMaaExam)
+    host.session, host.label = session, label
+    host._visible_opening, host.capture = lambda image: True, object
+    assert host.can_resume_opening()
+    rates, sources = finals.observed_multipliers(label, session.state, {'permil': {'Vi': 45300}})
+    assert rates == dict(Vo=27130, Da=20200, Vi=45300)
+    assert sources == dict(Vo='briefing', Da='briefing', Vi='schedule')
+    active.brief_permil = None
+    for update in (dict(label='r2' if label == 'r1' else 'r1'), dict(turn=1), dict(brief_exam_no=1)):
+        path.write_text(json.dumps(dict(row, state=dict(exam_session=saved | update))), encoding='utf8')
+        assert host.can_resume_opening()
+        assert active.brief_permil is None
+    path.write_text(json.dumps(row) + '\n' + json.dumps(dict(row, observation=dict(page=dict(name='HIF_EXAM')))),
+                    encoding='utf8')
+    assert host.can_resume_opening()
+    assert active.brief_permil is None
+
+
+def test_qualifier_observation_estimates_are_not_a_second_account_reading():
+    from agent.live_decision.live_core import cultivation
+
+    base = (3080, 1770, 2390)
+    produce = {'star': 180}
+    host = Obj(label='qualify-1', session=Obj(state=Obj(produce=produce)))
+    observed = {'Vo': 15750}
+    estimated, origins = cultivation._project_rates(host, base, observed, {'Vo': 'hud'})
+    assert estimated == (15750, 7970, 10760)
+    assert origins == ('hud', 'estimate', 'estimate') and produce == {'star': 180}
+    observed['Da'] = rule.effective(1770, 704, rule.S_MAX)
+    verified, sources = cultivation._project_rates(host, base, observed, dict.fromkeys(observed, 'hud'))
+    assert verified == tuple(rule.effective(rate, 704, rule.S_MAX) for rate in base)
+    assert sources == ('hud', 'hud', 'derived') and produce['audition_bonus_permil'] == 704
+
+
 @pytest.mark.parametrize('produce,observed', [({}, {}), ({'star': 1200}, {'Vo': 31990}),
                                                ({'star': 1200}, {'Vo': 31990, 'Da': 7000})])
 def test_unknown_or_conflicting_factors_never_guess_an_account(produce, observed):
@@ -214,7 +393,7 @@ def test_unknown_or_conflicting_factors_never_guess_an_account(produce, observed
 
 
 def test_recovered_position_keeps_limit_and_multipliers(monkeypatch):
-    host = object.__new__(hiro_hif_exam.HifMaaExam)
+    host = object.__new__(hif_exam.HifMaaExam)
     host.label, host.algorithm = 'r1', 'uinet-2.1'
     host.entry = CultivationEntry('produce-008', 'i_card-hski-3-017', 56, round_key='mid1')
     host.opening_bonus = (30020, 18630, 32990)
@@ -223,7 +402,7 @@ def test_recovered_position_keeps_limit_and_multipliers(monkeypatch):
                                                 audition_row)
     assert exam['step'] == 'AUDITION_MID1' and bonus == host.opening_bonus
     bound = []
-    monkeypatch.setattr(hiro_hif_exam.CultivationMaaExam, 'configure_resources',
+    monkeypatch.setattr(hif_exam.CultivationMaaExam, 'configure_resources',
                         lambda self, image, plan, turns, bonus, stage: bound.append(turns))
     host.configure_resources(object(), None, 8, bonus, None)
     assert bound == [9] and host.multiplier_sources == ('checkpoint',) * 3
@@ -246,8 +425,8 @@ def test_campaign_chains_only_from_the_finals_page(monkeypatch, end, expected):
         return page if end != 'home' and waits else None
 
     runtime = Obj(screen=Obj(shot=shot), clock=lambda: sum(waits), sleep=waits.append)
-    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(runtime))
-    monkeypatch.setattr(hiro_hif, '_read_hiro_memory', lambda *_: pytest.fail('multi-frame probe'))
+    monkeypatch.setattr(hif_campaign, 'maa_route', lambda *_: nullcontext(runtime))
+    monkeypatch.setattr(hif_campaign, '_read_qualifier_memory', lambda *_: pytest.fail('multi-frame probe'))
     monkeypatch.setattr(opening, 'on_finals_page', lambda frame: frame is page)
     monkeypatch.setattr(opening, 'on_finals_step1', lambda _: False)
 
@@ -266,11 +445,11 @@ def test_campaign_chains_only_from_the_finals_page(monkeypatch, end, expected):
             if label == 'r1':
                 calls.append('interval')
 
-    monkeypatch.setattr(hiro_hif, 'run_hiro_cultivation', run)
-    monkeypatch.setattr(hiro_hif_exam, 'play_cultivation_exam',
+    monkeypatch.setattr(hif_campaign, 'run_cultivation_segment', run)
+    monkeypatch.setattr(hif_exam, 'ExamHandoff',
                         lambda context, entry, policy, **kw: lambda rt, label, *args: calls.append((label, policy)))
-    play = hiro_hif_exam.play_hif_exam(None, 'idol', log=events.append, qualifier_policy='recommended')
-    result = hiro_hif.run_hiro_hif_campaign(None, None, skin='skin', log=events.append, play_exam=play,
+    play = hif_exam.play_hif_exam(None, 'idol', log=events.append, qualifier_policy='recommended')
+    result = hif_campaign.run_hif_campaign(None, None, skin='skin', log=events.append, play_exam=play,
                                              enter=lambda rt, mode, memory: calls.append((mode, memory)))
     assert result == expected
     stages = [('qualify', ()), *((f'qualify-{i}', 'recommended') for i in range(1, 4))]
@@ -288,15 +467,43 @@ def test_campaign_chains_only_from_the_finals_page(monkeypatch, end, expected):
     assert calls == stages
 
 
+@pytest.mark.parametrize('paid,expected', [(False, 'qualify'), (True, 'main')])
+def test_hif_live_qualifier_replaces_only_an_unpaid_route_guess(tmp_path, monkeypatch, paid, expected):
+    import numpy as np
+
+    image = np.full((1280, 720, 3), 90, np.uint8)
+    image[10:30, 222:249] = (0, 135, 220)
+    image[20:130, 675:695] = 10
+    monkeypatch.setattr(vision, '_match_white', lambda *_: (.942, (353, 58)))
+    assert not vision.six_strip_right(image) and not vision.is_finals_strip(image)
+    rt = Obj(screen=Obj(shot=lambda: Obj(img=image)), classify=lambda _: Obj(name='HIF_EXAM'))
+    (tmp_path / 'qualify').mkdir()
+    (tmp_path / 'qualify/native-exam.json').write_text(json.dumps({'label': 'qualify-1'}), encoding='utf-8')
+    calls = []
+    monkeypatch.setattr(hif_campaign, 'maa_route', lambda *_: nullcontext(rt))
+    monkeypatch.setattr(opening, 'on_finals_page', lambda _: False)
+    monkeypatch.setattr(hif_campaign, '_resume_entry', lambda *_: None)
+    monkeypatch.setattr(hif_campaign, '_chained_finals_page', lambda _: None)
+    monkeypatch.setattr(hif_campaign, 'run_cultivation_segment', lambda *_, **kwargs: calls.append(kwargs))
+    events = []
+    hif_campaign.run_hif_campaign(None, None, skin='skin', log=events.append, play_exam=None,
+                                    enter=lambda *_: pytest.fail('second charge'), trace_root=tmp_path,
+                                    opening_submitted=lambda mode: mode == 'qualify' or paid,
+                                    resume_qualifier=True, resume_segment='main')
+    assert [entry['mode'] for entry in calls] == [expected]
+    assert calls[0]['resume_saved'] and calls[0]['enter'] is None
+    assert [e['segment'] for e in events if e['event'] == 'hiro_hif_resume_segment'] == [expected]
+
+
 def test_resume_interval_never_reenters_opening_or_probes_old_memory(monkeypatch):
     frame = Obj(img=object())
     rt = Obj(screen=Obj(shot=lambda: frame), classify=lambda _: Obj(name='HIF_ROUND_INTERVAL'))
     calls = []
-    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(rt))
+    monkeypatch.setattr(hif_campaign, 'maa_route', lambda *_: nullcontext(rt))
     monkeypatch.setattr(opening, 'on_finals_page', lambda _: False)
-    monkeypatch.setattr(hiro_hif, '_read_hiro_memory', lambda *_: pytest.fail('unexpected old memory read'))
-    monkeypatch.setattr(hiro_hif, 'run_hiro_cultivation', lambda *_, **kwargs: calls.append(kwargs))
-    status = hiro_hif.run_hiro_hif_campaign(None, None, skin='skin', log=lambda _: None, play_exam=None,
+    monkeypatch.setattr(hif_campaign, '_read_qualifier_memory', lambda *_: pytest.fail('unexpected old memory read'))
+    monkeypatch.setattr(hif_campaign, 'run_cultivation_segment', lambda *_, **kwargs: calls.append(kwargs))
+    status = hif_campaign.run_hif_campaign(None, None, skin='skin', log=lambda _: None, play_exam=None,
                                              enter=None, opening_submitted=lambda mode: mode == 'main',
                                              resume_qualifier=True, standalone_memory=(111, 222, 333))
     assert status == 0 and len(calls) == 1
@@ -319,9 +526,9 @@ def test_qualifier_only_resume_cannot_play_visible_finals(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize('mode,label', [('qualify', 'r1'), ('qualify', 'r2'), ('main', 'qualify-2')])
 def test_saved_label_cannot_bypass_segment_ownership(monkeypatch, mode, label):
-    monkeypatch.setattr(hiro_hif_exam, 'play_cultivation_exam',
+    monkeypatch.setattr(hif_exam, 'ExamHandoff',
                         lambda *args, **kwargs: lambda *_: pytest.fail('wrong segment dispatched'))
-    dispatch = hiro_hif_exam.play_hif_exam(None, 'idol', log=lambda _: pytest.fail('wrong exam admitted'))
+    dispatch = hif_exam.play_hif_exam(None, 'idol', log=lambda _: pytest.fail('wrong exam admitted'))
     with pytest.raises(loop.ResumeBlocked, match='场次不符') as blocked:
         dispatch(None, label, Obj(trace=Obj(mode=mode)), None)
     assert not hasattr(blocked.value, 'hif_finals_scene')
@@ -334,20 +541,20 @@ def test_full_resume_late_finals_strip_rebinds_only_a_clear_save(tmp_path, monke
     if pending == 'native':
         (tmp_path / 'qualify').mkdir()
         (tmp_path / 'qualify/native-exam.json').write_text('{"pending":{"job":3}}')
-    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(rt))
-    monkeypatch.setattr(hiro_hif, '_resume_entry', lambda *_: None)
+    monkeypatch.setattr(hif_campaign, 'maa_route', lambda *_: nullcontext(rt))
+    monkeypatch.setattr(hif_campaign, '_resume_entry', lambda *_: None)
     monkeypatch.setattr(opening, 'on_finals_page', lambda _: False)
-    monkeypatch.setattr(hiro_hif, '_read_hiro_memory', lambda *_: pytest.fail('memory probe on existing save'))
+    monkeypatch.setattr(hif_campaign, '_read_qualifier_memory', lambda *_: pytest.fail('memory probe on existing save'))
     segments, events = [], []
 
     def run(*args, mode, enter, entered_save, resume_saved, **kwargs):
         assert enter is None and resume_saved
         segments.append((mode, entered_save))
         if mode == 'qualify':
-            hiro_hif_exam.require_hif_segment(mode, 'main', scene='HIF_EXAM')
+            hif_exam.require_hif_segment(mode, 'main', scene='HIF_EXAM')
 
-    monkeypatch.setattr(hiro_hif, 'run_hiro_cultivation', run)
-    result = hiro_hif.run_hiro_hif_campaign(device, None, skin='skin', log=events.append,
+    monkeypatch.setattr(hif_campaign, 'run_cultivation_segment', run)
+    result = hif_campaign.run_hif_campaign(device, None, skin='skin', log=events.append,
         enter=lambda *_: pytest.fail('second AP start'), play_exam=None, resume_qualifier=True, trace_root=tmp_path)
     assert result == (3 if pending else 0)
     assert segments == ([('qualify', False)] if pending else [('qualify', False), ('main', True)])
@@ -361,8 +568,8 @@ def test_full_resume_late_finals_strip_rebinds_only_a_clear_save(tmp_path, monke
 def test_product_selection_preserves_starts_and_budget(monkeypatch, tmp_path, segment, segments, with_advice):
     from concurrent.futures import ThreadPoolExecutor
 
-    from agent.route import bootstrap, hiro_product
-    from agent.live_decision.hiro_runtime import _RUNTIME_OWNER
+    from agent.route import bootstrap, campaign_entry
+    from agent.production.devices.active import MAA_SESSION_OWNER
     from agent.production.brain.external_produce import ProducePolicy
 
     advice = ProducePolicy(Obj(call=pytest.fail), {'STUDY'}) if with_advice else None
@@ -391,10 +598,10 @@ def test_product_selection_preserves_starts_and_budget(monkeypatch, tmp_path, se
     monkeypatch.setattr(finish, 'finish_produce_end', lambda *args, **kw: homes.append('home'))
     monkeypatch.setattr(opening, 'enter_produce', lambda *a, **kw: pytest.fail('second opening from home'))
     rt = Obj(screen=Obj(shot=lambda: landing), clock=lambda: 0.)
-    monkeypatch.setattr(hiro_hif, 'hiro_maa_route', lambda *_: nullcontext(rt))
+    monkeypatch.setattr(hif_campaign, 'maa_route', lambda *_: nullcontext(rt))
     monkeypatch.setattr(opening, 'on_finals_step1', lambda _: False)
-    monkeypatch.setattr(hiro_hif, '_memory_columns', lambda *_: (2222, 837, 1591))
-    monkeypatch.setattr(hiro_hif_exam, 'play_cultivation_exam', lambda *args, **kw: None)
+    monkeypatch.setattr(hif_campaign, '_memory_columns', lambda *_: (2222, 837, 1591))
+    monkeypatch.setattr(hif_exam, 'ExamHandoff', lambda *args, **kw: None)
     calls = []
 
     def start(self, rt, mode, *, memory, **kwargs):
@@ -406,9 +613,9 @@ def test_product_selection_preserves_starts_and_budget(monkeypatch, tmp_path, se
         self.persist(self.starts)
 
     def can_claim():
-        if not _RUNTIME_OWNER.acquire(blocking=False):
+        if not MAA_SESSION_OWNER.acquire(blocking=False):
             return False
-        _RUNTIME_OWNER.release()
+        MAA_SESSION_OWNER.release()
         return True
 
     has, reader, cache = pages._has, pages.read_finals_ranking_page, pages._last
@@ -420,11 +627,11 @@ def test_product_selection_preserves_starts_and_budget(monkeypatch, tmp_path, se
         device.authorise()
         enter(Obj(screen=Obj(shot=lambda: None)))
 
-    monkeypatch.setattr(hiro_product.HiroOpening, 'enter', start)
-    monkeypatch.setattr(hiro_product, 'run_hiro_cultivation', run)
-    monkeypatch.setattr(hiro_hif, 'run_hiro_cultivation', run)
+    monkeypatch.setattr(campaign_entry.CultivationOpening, 'enter', start)
+    monkeypatch.setattr(campaign_entry, 'run_cultivation_segment', run)
+    monkeypatch.setattr(hif_campaign, 'run_cultivation_segment', run)
     with ThreadPoolExecutor(1) as pool:
-        report = hiro_product.run_hiro_product(context, argv, campaign=True, hif_segment=segment, log=lambda _: None,
+        report = campaign_entry.run_campaign(context, argv, campaign=True, hif_segment=segment, log=lambda _: None,
                                                **({'produce_policy': advice} if with_advice else {}))
         assert pool.submit(can_claim).result()
     assert report['status'] == 'settled'
@@ -468,7 +675,7 @@ def test_interval_uses_only_verified_deck_and_actual_remaining_inventory(monkeyp
 
 
 def test_formal_attempt_resumes_same_policy_and_hands_interval_back_once(monkeypatch, tmp_path):
-    from live_decision import hif_battle_entry, hif_current_battle_session
+    from agent.live_decision import hif_battle_entry, hif_current_battle_session
 
     context = finals_context
     monkeypatch.setattr(context, 'CONTEXT', {})
@@ -476,7 +683,7 @@ def test_formal_attempt_resumes_same_policy_and_hands_interval_back_once(monkeyp
     attempts, logs = [], []
     monkeypatch.setattr(hif_current_battle_session, 'latest_formal_attempt', lambda *args: 4)
     monkeypatch.setattr(hif_current_battle_session, 'formal_attempt_state', lambda *args: ('saved', False, True))
-    monkeypatch.setattr(hiro_hif_exam, 'recover_exam_interrupt', lambda rt, frame: True)
+    monkeypatch.setattr(hif_exam, 'recover_exam_interrupt', lambda rt, frame: True)
     rt = Obj(screen=Obj(shot=lambda: 'date'), session=Obj(state=Obj(produce={}, pending_review=[]),
                                                          trace=Obj(dir=tmp_path)))
 
@@ -492,7 +699,7 @@ def test_formal_attempt_resumes_same_policy_and_hands_interval_back_once(monkeyp
     monkeypatch.setattr(hif_battle_entry, 'run_current_page_battle', run)
 
     def bound(profile):
-        return hiro_hif_exam.play_formal_hif_finals(None, runtime=tmp_path, trace_run='run',
+        return hif_exam.play_formal_hif_finals(None, runtime=tmp_path, trace_run='run',
             game=dict(pid=10, observed_client_size=[720, 1280]), profile=profile,
             authorize=lambda: None, log=logs.append)
 
@@ -512,6 +719,9 @@ def test_ranking_records_actual_round_once_and_keeps_retries_separate(monkeypatc
     monkeypatch.setattr(core.s, 'record', records.append)
     monkeypatch.setattr(core.rec, 'log', lambda event, **kw: events.append(kw))
     monkeypatch.setattr(pages, 'classify_page', lambda page: ('HIF_FINALS_RANKING', page))
+    # Exercise the current heading and actual per-attempt fields, not a cached decision.
+    monkeypatch.setattr(pages, '_texts', lambda _: [('現在順位', (10, 170, 120, 214))])
+    monkeypatch.setattr(pages, 'read_finals_ranking_page', lambda page, boxes: page)
     first = dict(kind='round_result', round_result=1, score=336933, round_score=336933, rank=3)
     final = dict(kind='final', finals_round=2, score=905396, round_score=429707, outcome='敗退', rank=2)
     seen = set()
@@ -530,15 +740,15 @@ def test_ranking_records_actual_round_once_and_keeps_retries_separate(monkeypatc
 def test_formal_exam_hosts_return_r2_increment_without_input(monkeypatch, screen):
     import numpy as np
 
-    from agent.live_decision import hiro_maa_exam
+    from agent.live_decision.live_core import maa_exam
     from agent.live_decision.live_core.cultivation import run_screen
 
     page = dict(kind='final', finals_round=2, rank=2, score=905396, round_score=429707, outcome='敗退')
-    monkeypatch.setattr(hiro_hif_exam, 'read_finals_result', lambda *_: page)
+    monkeypatch.setattr(hif_exam, 'read_finals_result', lambda *_: page)
     context = Obj(tasker=Obj(controller=Obj(), stopping=False))
     images = iter([np.zeros((1280, 720, 3), dtype=np.uint8)])
-    host = object.__new__(hiro_hif_exam.HifMaaExam)
-    host.context, host.label, host.hiro_classify = context, 'r2', None
+    host = object.__new__(hif_exam.HifMaaExam)
+    host.context, host.label, host.exam_classifier = context, 'r2', None
     host.capture, host.click = lambda: next(images), pytest.fail
     host._authorized, host.check_tower_date = lambda: True, lambda _: None
     host.log, host.ocr, host.result_page_ready = lambda _: None, lambda *args, **kw: (), lambda _: True
@@ -549,7 +759,7 @@ def test_formal_exam_hosts_return_r2_increment_without_input(monkeypatch, screen
         recorded = []
         box = Obj(request=Obj(state=Obj(score=333333)), pending_action=None,
                   record_final_score=lambda score, **kw: recorded.append((score, kw)))
-        result = hiro_maa_exam.run_maa_exam(host, box, pytest.fail, label='r2')
+        result = maa_exam.run_maa_exam(host, box, pytest.fail, label='r2')
         assert result == ExamSettlement(2, 429707, 333333, failed=True)
         assert recorded == [(429707, dict(observed_result=True))]
 
@@ -562,7 +772,7 @@ def test_split_final_gain_is_not_a_second_rank(monkeypatch):
     monkeypatch.setattr(pages, '_merged_total', lambda image, value, *_: int(value))
     monkeypatch.setattr(pages, '_merged_gain', lambda image, value, *_: int(value))
     monkeypatch.setattr(vision, 'read_retry', lambda _: None)
-    page = hiro_hif_exam.read_ranking_page(np.zeros((1280, 720, 3), dtype=np.uint8), boxes)
+    page = hif_exam.read_ranking_page(np.zeros((1280, 720, 3), dtype=np.uint8), boxes)
     assert len(page['entries']) == 1
     assert finals.observed_finals_round_score(page, 2) == dict(rank=2, score=299412,
                                                                cumulative_score=807585, outcome='runner_up')
@@ -592,7 +802,7 @@ def test_maa_clipped_player_gain_needs_same_row_revote(monkeypatch, reread, orph
     monkeypatch.setattr(vision, 'read_retry', lambda _: None)
     monkeypatch.setattr(ocr, 'ocr',
                         lambda crop, scale: reads.append((crop.shape, scale)) or [(reread, 1.)])
-    page = hiro_hif_exam.read_ranking_page(np.zeros((1280, 720, 3), dtype=np.uint8), boxes)
+    page = hif_exam.read_ranking_page(np.zeros((1280, 720, 3), dtype=np.uint8), boxes)
     assert reads == ([((52, 303, 3), 3)] if orphan_y == 664 else [])
     assert page['score'] == 744625 and page['rank'] == 3
     assert page['round_score'] == page['my_gain'] == page['entries'][0]['gain'] == expected
@@ -613,6 +823,6 @@ def test_covered_final_confirms_only_the_original_player_gain(monkeypatch, rerea
     monkeypatch.setattr(pages, '_merged_gain', lambda *_: None)
     monkeypatch.setattr(vision, 'read_retry', lambda _: None)
     monkeypatch.setattr(ocr, 'ocr', lambda crop, scale: [(reread, 1.)])
-    page = hiro_hif_exam.read_ranking_page(np.zeros((1280, 720, 3), dtype=np.uint8), boxes)
+    page = hif_exam.read_ranking_page(np.zeros((1280, 720, 3), dtype=np.uint8), boxes)
     assert page['score'] == 905396 and page['rank'] == 2
     assert page['round_score'] == page['my_gain'] == page['entries'][0]['gain'] == expected

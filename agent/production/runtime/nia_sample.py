@@ -4,7 +4,6 @@
 共享开局、Maa 记录器和考试宿主分别拥有消费、截图和重试回执。
 """
 
-import os
 import re
 import json
 import time
@@ -15,10 +14,12 @@ from dataclasses import replace, dataclass
 import cv2
 import numpy as np
 
+from agent.production import preferences
 from agent.production.state import modes
 from agent.production.devices import active
 from agent.production.loop.errors import ResumeBlocked
 from agent.production.loop.ledger import steps_of
+from agent.production.produce.hif import HifCore
 from agent.production.runtime.loop import DONE, STAY, stop
 from agent.production.runtime.prepare_start import choose_difficulty as choose_difficulty
 
@@ -257,7 +258,7 @@ def _exam_name(stage, number):
     return f'{stage}#audition-{number}' if number is not None else stage
 
 
-class _Nia:
+class NiaCore(HifCore):
     """每场保存选档，重试只在重开得到确认后记次数。"""
 
     nia_stage = nia_audition_number = next_exam_file = None
@@ -300,7 +301,7 @@ class _Nia:
         action = (last.get('decision') or {}).get('action') or {}
         produce = (last.get('state') or {}).get('produce') or {}
         if ((observed.get('page') or {}).get('name') != 'NIA_AUDITION_SELECT' or action.get('kind') != 'EventSelect'
-                or produce.get('mode') != self._nia_mode or produce.get('step') != pending.get('step')):
+                or produce.get('mode') != self.produce_id or produce.get('step') != pending.get('step')):
             return
         fields, args = observed.get('fields') or {}, action.get('args') or {}
         stage, tiers = fields.get('stage'), fields.get('tiers') or []
@@ -321,7 +322,7 @@ class _Nia:
         return None, None
 
     def _count(self, value):
-        self.exam_count = type(self).exams_done = value
+        self.exam_count = value
 
     def _battle_label(self, ctx):
         index = self.exam_count
@@ -388,7 +389,7 @@ class _Nia:
             return
         result = res or {}
         try:
-            nia_tiers.record(self._nia_mode, trial[1], int(trial[2]), passed, score=result.get('score'),
+            nia_tiers.record(self.produce_id, trial[1], int(trial[2]), passed, score=result.get('score'),
                              rank=result.get('rank'), attempt=self._exam_attempt_from_trace())
         except Exception as error:  # 近期成绩只作反馈，不能因写入失败而重新派发这一页。
             log.warning('NIA 试镜 %s 的档位反馈未写入，%s', label, error)
@@ -411,7 +412,7 @@ class _Nia:
         return passed
 
     def retry_allowed(self):
-        return os.environ.get('HIRO_NIA_RETRY', '1').strip().lower() not in ('0', 'off', 'false')
+        return preferences.get('GKH_NIA_RETRY', '1').strip().lower() not in ('0', 'off', 'false')
 
     def _retry_if_failed(self, label, *, timeout=10.0):
         """回到结果页时用新图判断费用入口。日切盖住确认框不算重开，也不点旧的下一步。"""
@@ -440,6 +441,12 @@ class _Nia:
         button = next((t for t in texts if t.rect.center.y > 900 and button_text(t.text, '再挑戦')), None)
         if button is None:
             return False
+        if self._offer_retry(label, image, button, texts):
+            return self._handoff_in_exam
+        if fresh := self._handoff_page:
+            result, button, texts = fresh.fields, fresh.button, fresh.texts
+            if button is None or (result.get('retry') or {}).get('left') == 0:
+                return False
         kind = self._click_retry(label, button, texts, require_cost=True)
         if kind is None:
             return False
@@ -466,12 +473,19 @@ class _Nia:
             self._record_rank_result(label, frame.img, fields)
             return self._tap_result_next(rt, fields)
         self._retry_interrupted = self._retry_comm_error = False
+        self._handoff_page = None
         if self._retry_if_failed(label, timeout=3.0):
             self._result_tries = None
             return DONE
         if self._retry_interrupted or self._retry_comm_error:
             return STAY
-        reason = self._end_produce_blocked(label, frame.img)
+        image = frame.img
+        if fresh := self._handoff_page:
+            self._handoff_page = None
+            fields, image = fresh.fields, fresh.image
+            if not fields.get('next'):
+                return STAY
+        reason = self._end_produce_blocked(label, image)
         if reason is None:
             self.s.note(f'{label} 不合格，不再挑戦（关了 / 到上限 / 次数用完），点「次へ」')
             return self._tap_result_next(rt, fields)
@@ -481,12 +495,3 @@ class _Nia:
         attempts = count + 1 if key == prior_key else 1
         self._result_tries = key, attempts
         return stop(reason) if attempts >= self.RESULT_RETRY_TRIES else STAY
-
-
-def nia_core(scenario_mode):
-    from agent.production.produce.hif import HifCore
-
-    class NiaSampleCore(_Nia, HifCore):
-        _nia_mode = scenario_mode
-
-    return NiaSampleCore

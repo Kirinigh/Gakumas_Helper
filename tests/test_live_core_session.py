@@ -3,17 +3,15 @@ from unittest.mock import Mock
 
 import pytest
 
-from agent.live_decision import hiro_maa_exam
 from agent.live_decision.exam_loop import ExamSettlement
-from agent.live_decision.live_core import loop, timing, session
+from agent.live_decision.live_core import loop, timing, session, maa_exam, maa_host
 from agent.live_decision.idol_road_maa import IdolRoadMaaBattle
 
 
 def test_transaction_and_frame_ports_use_one_dispatcher_and_the_same_receipt_types():
-    from live_decision import exam_loop, hif_live_host
-    from live_decision.live_core import visible_moves
-
+    from agent.live_decision import exam_loop, hif_live_host
     from agent.live_decision import exam_loop as package
+    from agent.live_decision.live_core import visible_moves
 
     assert loop.run_exam_session is hif_live_host.run_exam_session is exam_loop.run_exam_session
     assert exam_loop.ExamOutcome is package.ExamOutcome is session.ExamOutcome
@@ -57,7 +55,6 @@ def test_explicit_transaction_limits_stay_with_the_transaction(reason):
 @pytest.mark.parametrize('label', ['tower-7', None])
 @pytest.mark.parametrize('resume', [True, False])
 def test_unlabelled_floor_uses_the_same_native_controller(monkeypatch, label, resume):
-    from agent.live_decision import idol_road_maa as maa
 
     host = object.__new__(IdolRoadMaaBattle)
     host.algorithm = 'uinet-2.1'
@@ -73,10 +70,10 @@ def test_unlabelled_floor_uses_the_same_native_controller(monkeypatch, label, re
     host._restored_exam_box = 'old' if resume else None
     opened = Mock(return_value=('new', Obj()))
     run = Mock(return_value=ExamSettlement(2, 3461, 48))
-    monkeypatch.setattr(maa, 'tower_opening', Mock())
-    monkeypatch.setattr(maa, 'open_native_decision_box', opened)
-    monkeypatch.setattr(hiro_maa_exam, 'run_maa_exam', run)
-    assert host.run_live_exam(hiro_label=label, hiro_session='same').score == 3461
+    monkeypatch.setattr(maa_host, 'tower_opening', Mock())
+    monkeypatch.setattr(maa_host, 'open_native_decision_box', opened)
+    monkeypatch.setattr(maa_exam, 'run_maa_exam', run)
+    assert host.run_live_exam(exam_label=label, exam_session='same').score == 3461
     assert opened.call_count == int(not resume)
     run.assert_called_once_with(host, 'old' if resume else 'new', 'legal',
                                 label='tower-7', session='same', formation_max_stamina=57)
@@ -104,7 +101,7 @@ def test_simulated_ordinary_run_has_no_extra_capture_or_action_limit(length):
 
 
 def test_recovered_card_advances_only_once_after_a_recovery_read():
-    bridge = hiro_maa_exam.MaaExam(None, Obj(), Obj(pending_action=None), None)
+    bridge = maa_exam.MaaExam(None, Obj(), Obj(pending_action=None), None)
     bridge.stalled_recovery = ('old', 'frame-1')
     def settled(*args, **kwargs):
         bridge.stalled_recovery = None

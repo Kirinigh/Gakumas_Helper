@@ -7,7 +7,7 @@ from dataclasses import asdict
 import cv2
 
 try:
-    from card_selection.model import frame_identifier
+    from agent.card_selection.model import frame_identifier
 except ModuleNotFoundError:
     from agent.card_selection.model import frame_identifier
 

@@ -86,6 +86,59 @@ def test_port_confirmed_skip_is_observed_after_restart_and_not_resubmitted(sessi
     assert _journal(session)[0].screen_pending is None
 
 
+@pytest.mark.parametrize('token', ['play:0', 'drink:1'])
+def test_restored_draw_tracks_the_original_slot_until_the_cards_arrive(session, token):
+    from agent.live_decision.live_core.hand import draw_hint
+
+    device = NS(sequence=1, last_dispatch=None, now=0.)
+    port = _port(session, device, [])
+    attempt = port.attempt = _attempt(token)
+    attempt.frame.remaining = attempt.frame.turn_dial = 2
+    attempt.frame.cards = [NS(available=True, card=NS(name=name)) for name in 'ABC']
+    source = NS(slot=0 if token.startswith('play') else 1, text='スキルカードを2枚引く')
+    attempt.draws, attempt.exchange = draw_hint(NS(hand=[source], drinks=[source]), token)
+    assert (attempt.draws, attempt.exchange) == (2, False)
+    if token.startswith('play'):
+        _tap(attempt, 'card-open', 9, point=attempt.card_point)
+        _tap(attempt, 'card-confirm', 10, point=attempt.card_point)
+        retained = 'BC'
+    else:
+        _tap(attempt, 'drink-open', 9)
+        _tap(attempt, 'drink-use', 10)
+        retained = 'ABC'
+    port.save_screen_pending()
+    port.finish()
+    resumed = _port(session, device, [])
+    assert resumed.attempt.confirmed and resumed.attempt.draws == 2
+    for tail in ('', 'D', 'DE'):
+        frame = _attempt().frame
+        frame.remaining = frame.turn_dial = 2
+        frame.cards = [NS(available=True, card=NS(name=name)) for name in retained + tail]
+        if token.startswith('drink'):
+            frame.drink_slots = ((0, None), (3, '17'))
+        assert resumed.reconcile(frame) is (Effect.APPLIED if tail == 'DE' else Effect.WAIT)
+    assert not resumed.pending
+
+
+def test_restart_keeps_the_observed_dial_when_the_badge_offsets_a_turn(session):
+    device = NS(sequence=1, last_dispatch=None, now=0.)
+    first = _port(session, device, [])
+    first.memory.observe_turn(2)
+    first.attempt = _attempt()
+    first.attempt.frame.remaining = first.attempt.frame.turn_dial = 2
+    _tap(first.attempt, 'primary', 9)
+    first.save_screen_pending()
+    first.finish()
+    resumed = _port(session, device, [])
+    assert resumed.attempt.receipts[-1]['job'] == 9
+    frame = _attempt().frame
+    frame.remaining, frame.turn_dial = 2, 1
+    frame.cards[0].card.name = 'B'
+    assert resumed.reconcile(frame) is Effect.APPLIED
+    assert not resumed.pending and not resumed.journal.screen_pending
+    assert resumed.memory.turn == 2
+
+
 def test_port_does_not_replace_an_inflight_skip_with_an_older_device_receipt(session):
     calls = []
     device = NS(sequence=3, last_dispatch=NS(status='succeeded', receipt_id=12), now=0.,

@@ -5,6 +5,8 @@ from contextvars import ContextVar
 
 # Correspond to the 7451f1c7 exam cadence. No total battle time or action cap.
 STABLE_GAP = 0.4
+# Hiro df0d2ae9 exec/exam._settle_fast returns to ordinary observation at this point.
+SETTLE_FAST_MAX = 4.
 POLL = 0.2
 EFFECT_WAIT = 8.
 DRINK_CALM = 3.

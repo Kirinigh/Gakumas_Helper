@@ -164,7 +164,7 @@ def test_service_failure_and_remove_failure_have_different_reentry_scope(core, o
 
     def execute(action, fields, **kwargs):
         if action.kind is K.SHOP_BUY:
-            type(core).last_dialog_pick = ('remove', 'x')
+            core.last_dialog_pick = ('remove', 'x')
             return ExecutionResult(action, False, error='无变化' if opened else '没打开选卡页')
         return ExecutionResult(action, False, error='尚未离开')
 
@@ -279,7 +279,7 @@ def test_interval_bindings_and_cleanup_receipts(core, monkeypatch):
         return ExecutionResult(action, False, error='尚未成交', seconds=0.25)
 
     monkeypatch.setattr(interval, 'interval_loop', run)
-    monkeypatch.setattr(interval, 'screen_status', lambda fallback: fallback())
+    monkeypatch.setattr(interval, 'screen_status', lambda fallback, **_: fallback())
     monkeypatch.setattr(interval, 'execute_interval', execute)
     core.on_hif_round_interval()
     core.rec.log.assert_called_once_with('round_interval', image='frame')
@@ -312,13 +312,68 @@ def test_interval_loop_suppresses_stale_slot_and_reports_recovery_once(core, mon
         return ExecutionResult(action, True)
 
     core.deciders.decide = decide
-    monkeypatch.setattr(interval, 'screen_status', lambda fallback: fallback())
+    monkeypatch.setattr(interval, 'screen_status', lambda fallback, **_: fallback())
     monkeypatch.setattr(interval, 'execute_interval', execute)
     core.on_hif_round_interval()
     assert visible == [False, True, True]
     steps = core.s.record.call_args_list
     assert [c.kwargs['execution'].action for c in steps] == [buy, Action(K.INTERVAL_BUY, {'service': 'recover', 'target_hp': 18}), end]
     assert [c.kwargs['decision'] for c in steps] == [Decision(buy), None, None]
+
+
+@pytest.mark.parametrize('post', ['full', 'partial', 'unknown', 'stale', 'split'])
+def test_resumed_interval_records_each_cleanup_read_once(core, monkeypatch, post):
+    # 麻央 397–400 的转场和首次货架。回体后的数字只用于合成对照，原回执未留后读数。
+    from agent.production.produce.hif_shop import _Interval
+
+    seq = iter(range(397, 420))
+    receipts = []
+    trace = NS(next_seq=seq.__next__, write=receipts.append)
+    session = core.s = Session(trace, shoot=lambda: pytest.fail('不增加状态截图'))
+    session.state.produce = dict(stamina=10, max_stamina=45, produce_point=326)
+    session.state.page.name = INTERVAL
+    for _ in range(2):
+        session.observe(scene='UPGRADE_RESULT', fields={}, save_frame=False)
+        assert session.state.page.name == 'UPGRADE_RESULT'
+    session.observe(scene=INTERVAL, fields=False, save_frame=False)
+    shelf = dict(interval=dict(upgrade=dict(left=0)), stamina=10, produce_point=226)
+    session.observe(scene=INTERVAL, fields=shelf, ready=True, save_frame=False)
+    assert session.state.page.name == INTERVAL and session.state.page_fields['interval'] == shelf['interval']
+    assert session.state.produce['produce_point'] == 226
+
+    before = ((10, 45), 226)
+    readings = {'full': [((45, 45), 46)], 'partial': [((20, 45), 176), ((45, 45), 46)],
+                'unknown': [(None, None)] * 3, 'stale': [before], 'split': [((45, 45), None), (None, 0)]}
+    frames = iter([before, *readings[post]])
+    monkeypatch.setattr(interval, 'read_hp', lambda image, _: image[0])
+    monkeypatch.setattr(shop, 'read_p', lambda image, _: image[1])
+    monkeypatch.setattr(interval, 'screen_status', partial(interval.screen_status, shoot=frames.__next__, ocr=pytest.fail))
+    visit = _Interval(core)
+    actions = []
+
+    def perform(action, _):
+        actions.append(action.kind)
+        return ExecutionResult(action, True, page_before=INTERVAL)
+
+    assert interval.finish_interval(perform, visit.status, visit.record)
+    assert actions == [K.INTERVAL_BUY] * (2 if post == 'partial' else 1) + [K.INTERVAL_END]
+    assert len(receipts) == len(actions) and all(step.decision is None for step in receipts)
+    assert all(step.seq == step.state.seq == step.observation.seq for step in receipts)
+    assert receipts[0].seq > 400 and all(b.seq > a.seq for a, b in zip(receipts, receipts[1:], strict=False))
+    assert receipts[0].state.produce['produce_point'] == 226
+    last = receipts[-1]
+    if post == 'unknown':
+        assert not last.observation.known()
+        assert last.state.sources['produce.produce_point'].seq == receipts[0].seq
+    elif post == 'split':
+        assert last.observations_before[-1].fields == dict(stamina=45, max_stamina=45)
+        assert last.observation.fields == dict(produce_point=0)
+        assert last.state.produce['stamina'] == 45 and last.state.produce['produce_point'] == 0
+    else:
+        assert last.observation.fields['produce_point'] == readings[post][-1][1]
+        assert last.state.produce['produce_point'] == readings[post][-1][1]
+        assert last.state.produce['stamina'] == readings[post][-1][0][0]
+    assert not any(step.events for step in receipts)
 
 
 @pytest.mark.parametrize(('gone', 'fallback', 'stop'), [('HIF_EXAM', False, False), (None, True, False), (None, False, True)])

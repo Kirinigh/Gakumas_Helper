@@ -15,9 +15,12 @@ from typing import Any, NoReturn
 from pathlib import Path
 from dataclasses import replace
 
-from utils import logger
 from maa.context import Context
-from live_decision import (
+from maa.custom_action import CustomAction
+from maa.agent.agent_server import AgentServer
+
+from agent.utils import logger
+from agent.live_decision import (
     UNKNOWN,
     PROTOCOL_VERSION,
     DmmTurnTracker,
@@ -38,20 +41,18 @@ from live_decision import (
     resolve_live_title_consensus,
     resolve_live_selected_slot_consensus,
 )
-from card_selection import EmbeddingCardRecognizer
-from maa.custom_action import CustomAction
-from route.battle_policy import FORMAL_PROFILES
-from card_selection.model import frame_identifier, isolate_card_candidates
-from live_decision.layout import calibrated_live_client_size
-from live_decision.exam_hud import EXAM_GENKI_ROI, EXAM_STAMINA_ROI, valid_stamina, outlined_number_roi
-from maa.agent.agent_server import AgentServer
-from live_decision.selection import (
+from agent.card_selection import EmbeddingCardRecognizer
+from agent.route.battle_policy import FORMAL_PROFILES
+from agent.card_selection.model import frame_identifier, isolate_card_candidates
+from agent.live_decision.layout import calibrated_live_client_size
+from agent.live_decision.exam_hud import EXAM_GENKI_ROI, EXAM_STAMINA_ROI, valid_stamina, outlined_number_roi
+from agent.live_decision.selection import (
     same_live_candidate_geometry as _same_live_candidate_geometry,
 )
-from live_decision.selection import (
+from agent.live_decision.selection import (
     live_selection_geometry_evidence as _live_selection_geometry_evidence,
 )
-from live_decision.hif_visual import (
+from agent.live_decision.hif_visual import (
     HifLiveRunContext,
     HifFrameTitleCache,
     hif_select_label_rois,
@@ -62,8 +63,8 @@ from live_decision.hif_visual import (
     hif_selected_fragment_proposal,
     locate_hif_selected_detail_title,
 )
-from live_decision.masked_art import FrozenMaskedArt
-from live_decision.hif_capture_adapter import captured_at as hif_captured_at
+from agent.live_decision.masked_art import FrozenMaskedArt
+from agent.live_decision.hif_capture_adapter import captured_at as hif_captured_at
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -821,7 +822,7 @@ def _debug_foreground_window_preparation() -> tuple[bool, list[dict[str, Any]]]:
 
 def _adapt_hif_capture_context(context):
     """Bind the observed client, then share one normalized HIF coordinate space."""
-    from live_decision.hif_capture_adapter import adapt_hif_context
+    from agent.live_decision.hif_capture_adapter import adapt_hif_context
 
     size = getattr(context, 'gkh_hif_client_size', None)
     if size is None:
@@ -2529,7 +2530,7 @@ def _ocr_selected_effective_cost(
         if (len(rows) == 1 and _valid_ocr_result(rows[0]) and rows[0].text.strip() == '0'
                 and isinstance(getattr(context, 'gkh_hif_live_context', None), HifLiveRunContext)
                 and calibrated_live_client_size(getattr(context, 'gkh_hif_client_size', None)) == (480, 853)):
-            from live_decision.hif_skill_support import read_complete_zero_cost
+            from agent.live_decision.hif_skill_support import read_complete_zero_cost
 
             # Both original crops read zero. Reuse the existing whole-glyph
             # reader before generic transforms; it rejects a sign or cut edge
@@ -2540,7 +2541,7 @@ def _ocr_selected_effective_cost(
                     reason='selected_effective_cost_card_face', text='0', box=list(results[0].box),
                     roi=roi, observed_result_count=1, corroboration=zero)
     if (not results or weak_single) and isinstance(getattr(context, 'gkh_hif_live_context', None), HifLiveRunContext):
-        from live_decision.inventory import _inventory_ocr, inventory_white_text
+        from agent.live_decision.inventory import _inventory_ocr, inventory_white_text
         x,y,w,h=roi
         white_rows=_inventory_ocr(context,inventory_white_text(image[y:y+h,x:x+w].copy()),
                                   'HifSelectedCostWhite',only_rec=True)
@@ -2607,7 +2608,7 @@ def _ocr_selected_effective_cost(
                         and re.fullmatch(r'[-−]?\d{1,3}',row.text.strip())
                         and int(row.text.strip().replace('−','-')) != 0
                         for row in (getattr(detail,'all_results',()) or ()))):
-                from live_decision.hif_skill_support import read_complete_zero_cost
+                from agent.live_decision.hif_skill_support import read_complete_zero_cost
 
                 # Two existing full-cost crops agree on zero but are weak.
                 # The complete enclosed glyph can supply an independent .95
@@ -2618,12 +2619,13 @@ def _ocr_selected_effective_cost(
                     white_cost_observation=zero
             if (white_cost_observation is None and (not results or weak_single) and bundle is not None
                     and 0<=candidate.slot<len(bundle.state.deck.hand)):
-                from live_decision.high_score.kernel import CardCostKind
+                from agent.live_decision.high_score.kernel import CardCostKind
                 definition=bundle.kernel.cards[bundle.state.deck.hand[candidate.slot].card_id]
                 if definition.cost_kind in (CardCostKind.CONCENTRATION, CardCostKind.GOOD_CONDITION):
                     import cv2
                     import numpy as np
-                    from live_decision.hif_skill_support import _read_printed_cost
+
+                    from agent.live_decision.hif_skill_support import _read_printed_cost
 
                     # 1382's blue icon crosses the complete signed-fee ROI's
                     # upper edge. Reuse enclosed lettering only when every
@@ -2663,7 +2665,7 @@ def _ocr_selected_effective_cost(
                                 raw_results=raw,boundary_components=boundary,enclosed_components=enclosed)
     bundle=getattr(context,'gkh_hif_opening_state',None)
     if bundle is not None and 0<=candidate.slot<len(bundle.state.deck.hand):
-        from live_decision.high_score.kernel import CardCostKind
+        from agent.live_decision.high_score.kernel import CardCostKind
         definition=bundle.kernel.cards[bundle.state.deck.hand[candidate.slot].card_id]
         if definition.cost_kind in (CardCostKind.CONCENTRATION, CardCostKind.GOOD_CONDITION):
             numeric={abs(int(row.text.strip().replace('−','-'))) for row in (*card_face_readings,*results)
@@ -2691,13 +2693,13 @@ def _ocr_selected_effective_cost(
             semantic_results.append((result, text, value, raw_box))
     distinct_values = {item[2] for item in semantic_results}
     if not semantic_results and bundle is not None and 0<=candidate.slot<len(bundle.state.deck.hand):
-        from live_decision.hif_skill_support import (
+        from agent.live_decision.hif_skill_support import (
             _qualified,
             _panel_bounds,
             _read_detail_title,
             _read_printed_cost,
         )
-        from live_decision.high_score.kernel import CardCostKind
+        from agent.live_decision.high_score.kernel import CardCostKind
 
         definition=bundle.kernel.cards[bundle.state.deck.hand[candidate.slot].card_id]
         title_roi=locate_hif_selected_detail_title(image)
@@ -2760,7 +2762,7 @@ def _ocr_selected_effective_cost(
             best=rows[0]
     if (float(best.score)<.95 and bundle is not None
             and 0<=candidate.slot<len(bundle.state.deck.hand)):
-        from live_decision.high_score.kernel import CardCostKind
+        from agent.live_decision.high_score.kernel import CardCostKind
         definition=bundle.kernel.cards[bundle.state.deck.hand[candidate.slot].card_id]
         if definition.cost_kind in (CardCostKind.CONCENTRATION, CardCostKind.GOOD_CONDITION):
             # The selected information bubble is already visible. Read its
@@ -3137,7 +3139,7 @@ def _parse_resource_delta_ocr_results(
 
 def _live_signed_delta_image(context,image,name,roi):
     if name in ('stamina','shield') and isinstance(getattr(context,'gkh_hif_live_context',None),HifLiveRunContext):
-        from live_decision.hif_visual import hif_blue_resource_delta
+        from agent.live_decision.hif_visual import hif_blue_resource_delta
         # Positive stamina uses the same white bubble as genki, centered below
         # the heart. Its complete plus sign lies left of the red-cost ROI.
         blue_roi=[544,240,88,45] if name=='stamina' else [648,200,72,44]
@@ -3730,8 +3732,8 @@ def _observe_live_fields(
     hif_run = getattr(context, "gkh_hif_live_context", None)
     round_context = getattr(context, "gkh_hif_round_context", None)
     if isinstance(hif_run, HifLiveRunContext) and round_context is not None:
-        from live_decision.layout import infer_dmm_turn
-        from live_decision.hif_session import resolve_hif_round_context
+        from agent.live_decision.layout import infer_dmm_turn
+        from agent.live_decision.hif_session import resolve_hif_round_context
 
         _, total_turns = resolve_hif_round_context(round_context,
             run_id=hif_run.run_id, revision=hif_run.revision)
@@ -4112,7 +4114,7 @@ def _observe_live_resource_baseline(
 def _observe_recovered_selected_baseline(context, frames, *, complete_event, catalog, plan,
                                          selection_observation=None, cost_context=None):
     """Rebuild resources from a separately verified pending selection."""
-    from live_decision.hif_gray_selection import (
+    from agent.live_decision.hif_gray_selection import (
         selected_zero_cost_baseline,
         ordinary_selected_resource_preview,
         recovered_selected_support_journal,
@@ -4145,7 +4147,7 @@ def _observe_recovered_selected_baseline(context, frames, *, complete_event, cat
         resource_journal = journal
         visible_card_id = card_id
         if ordinary:
-            from live_decision.hif_skill_support import observe_selected_skill_support
+            from agent.live_decision.hif_skill_support import observe_selected_skill_support
 
             try:
                 support_visible_id = recovered_selected_support_visible_id(bundle,
@@ -4166,7 +4168,7 @@ def _observe_recovered_selected_baseline(context, frames, *, complete_event, cat
                     raise LiveSelectionError(str(error), events=(evidence,)) from error
                 visible_card_id = support_visible_id
             else:
-                from live_decision.hif_single_plus import observe_selected_single_plus
+                from agent.live_decision.hif_single_plus import observe_selected_single_plus
 
                 projected_id = recovered_selected_ordinary_plus_visible_id(bundle,
                     complete_event=complete_event, journal=journal)
@@ -4199,7 +4201,7 @@ def _observe_recovered_selected_baseline(context, frames, *, complete_event, cat
                             validation_journal = resource_journal
         rank_preview = (ordinary_selected_resource_preview(bundle,
             complete_event=complete_event, journal=resource_journal) if ordinary else None)
-        from live_decision.hif_rank_preview import bind_rank_preview
+        from agent.live_decision.hif_rank_preview import bind_rank_preview
 
         context.gkh_hif_rank_preview_binding = bind_rank_preview(
             bundle, rank_preview, complete_event['core']['fields'][5])
@@ -4266,7 +4268,7 @@ def _resolve_resource_delta_consensus(
             for observation in observations
         )
     )
-    from live_decision.resource_delta_evidence import corroborated_speck_zero
+    from agent.live_decision.resource_delta_evidence import corroborated_speck_zero
 
     speck_zero = (not clean_zero and baseline_value == preview_value
         and corroborated_speck_zero(observations))
@@ -4734,7 +4736,7 @@ def _build_live_identity_certificate(
 ) -> tuple[dict[str, Any], ...]:
     if not card_predictions:
         raise LiveSelectionError("Live identity certificate is empty")
-    from live_decision.hif_bound_title import family as identity_family
+    from agent.live_decision.hif_bound_title import family as identity_family
 
     certificate = []
     for slot, entry in enumerate(card_predictions):
@@ -5009,7 +5011,7 @@ def _selected_mosaic_low_confidence_reobserve_allowed(event, kwargs):
 
 def _selected_stale_refresh_reobserve_allowed(event, kwargs):
     """Only replace an otherwise complete expired selected A, never retime it."""
-    from live_decision.hif_native.native_card_evidence import input_window_limit
+    from agent.live_decision.hif_native.native_card_evidence import input_window_limit
 
     slot = kwargs.get('expected_selected_slot')
     frames = event.get('frame_ids', ())
@@ -5114,7 +5116,7 @@ def _capture_selected_live_refresh(context, identity_certificate, **kwargs):
                                          else 'recovered_selected_select_full_batch'),
                     prior_attempts=[*evidence, *result['event'].get('prior_attempts', [])])
                 return result
-            from live_decision.opening_observer import (
+            from agent.live_decision.opening_observer import (
                 selected_resource_reobserve_allowed,
                 selected_refresh_noise_reobserve_allowed,
             )
@@ -5265,7 +5267,7 @@ def _capture_verified_live_refresh(
     """Rebuild one complete input-authorizing state from three fresh frames."""
 
     bound_hif = getattr(context, 'gkh_hif_opening_state', None)
-    from live_decision.hif_rank_preview import bind_rank_preview
+    from agent.live_decision.hif_rank_preview import bind_rank_preview
 
     context.gkh_hif_rank_preview_binding = None
     if (expected_selected_slot is not None and bound_hif is not None
@@ -5356,7 +5358,7 @@ def _capture_verified_live_refresh(
             timing_value_type=type(raw_max_snapshot_age_ms).__name__,
         )
     max_snapshot_age_ms = float(raw_max_snapshot_age_ms)
-    from live_decision.hif_native.native_card_evidence import selected_observation_window_ms
+    from agent.live_decision.hif_native.native_card_evidence import selected_observation_window_ms
 
     observation_window_ms = (selected_observation_window_ms(max_snapshot_age_ms, expected_selected_slot,
         strong_unselected=phase == 'authoritative_refresh_a')
@@ -5374,7 +5376,7 @@ def _capture_verified_live_refresh(
 
     scene_batch = None
     if bound_continuation:
-        from live_decision.hif_authoritative_scene import prepare_scene_batch
+        from agent.live_decision.hif_authoritative_scene import prepare_scene_batch
         scene_batch = prepare_scene_batch(context, _recognition_hit)
     split_middle_popup = (expected_selected_slot is not None and expected_hand_count in (4,5)
         and getattr(scene_batch, 'popup_parts_supported', False) is True)
@@ -6124,8 +6126,8 @@ def _capture_verified_live_refresh(
     event["identity_revalidation"] = []
     revalidation_by_slot: dict[int, dict[str, Any]] = {}
     failed_slots: list[int] = []
-    from live_decision.hif_bound_title import family as identity_family
-    from live_decision.hif_bound_title import event_proof
+    from agent.live_decision.hif_bound_title import family as identity_family
+    from agent.live_decision.hif_bound_title import event_proof
 
     for candidate in authoritative_candidates:
         certificate = certificate_by_slot.get(candidate.slot)
@@ -6207,7 +6209,7 @@ def _capture_verified_live_refresh(
                 "not_expected_selected_slot"
             ]
     if any(slot != expected_selected_slot for slot in failed_slots):
-        from live_decision.hif_bound_title import in_candidate_band, retryable_low_confidence_family
+        from agent.live_decision.hif_bound_title import in_candidate_band, retryable_low_confidence_family
 
         identity_ambiguity_retry = (bound_continuation and phase == 'authoritative_refresh_a'
             and expected_selected_slot is None and expected_generation is None
@@ -6280,7 +6282,7 @@ def _capture_verified_live_refresh(
                     and marker_upgrade.accepted and marker_upgrade.upgraded is True
                     and len(marker_upgrade.observations) == marker_upgrade.plus_votes == 1
                     and getattr(policy, 'selected_skill_support', None) is not None):
-                from live_decision.hif_skill_support import selected_support_visible_upgrade
+                from agent.live_decision.hif_skill_support import selected_support_visible_upgrade
 
                 support_upgrade = selected_support_visible_upgrade(
                     getattr(context, 'gkh_hif_opening_state', None), policy, selected_certificate,
@@ -6292,7 +6294,7 @@ def _capture_verified_live_refresh(
             if (support_upgrade is None and selected_upgrade.accepted
                     and selected_upgrade.upgraded is True and selected_certificate['upgraded'] is False
                     and getattr(policy, 'selected_single_plus_estimate', None) is not None):
-                from live_decision.hif_single_plus import selected_ordinary_plus_visible_upgrade
+                from agent.live_decision.hif_single_plus import selected_ordinary_plus_visible_upgrade
 
                 support_upgrade = selected_ordinary_plus_visible_upgrade(
                     getattr(context, 'gkh_hif_opening_state', None), policy, selected_certificate,
@@ -6526,7 +6528,7 @@ def _capture_verified_live_refresh(
                 selected_identity = certificate_by_slot.get(expected_selected_slot, {})
                 preview_identity_matches = preview_contract.get('card_id') == selected_identity.get('card_id')
                 if not preview_identity_matches:
-                    from live_decision.hif_gray_selection import selected_preview_matches_temporary_identity
+                    from agent.live_decision.hif_gray_selection import selected_preview_matches_temporary_identity
 
                     preview_identity_matches = selected_preview_matches_temporary_identity(
                         opening, policy, preview_contract, selected_identity, expected_selected_slot)
@@ -6584,7 +6586,7 @@ def _capture_verified_live_refresh(
             stop("authoritative_live_selected_resource_effect_unsupported")
     if resource_transaction.get("accepted") is not True:
         event["resource_transaction"] = resource_transaction
-        from live_decision.opening_observer import (
+        from agent.live_decision.opening_observer import (
             isolated_preview_pixel_retry,
             selected_refresh_noise_reobserve_allowed,
         )
@@ -6721,7 +6723,7 @@ def _capture_verified_live_refresh(
                     and all(resource_transaction.get('conservation', {}).values())
                     and all(resource_transaction.get('normalized_'+name)==resource_baseline.get(name)
                             for name in ('stamina','shield'))):
-                from live_decision.opening_observer import resource_baseline_reobserve_allowed
+                from agent.live_decision.opening_observer import resource_baseline_reobserve_allowed
                 candidate = dict(geometry_stable=event.get('unselected_geometry_authorized'),
                     select_consensus=event.get('select_consensus',{}),
                     resource_observations=resource_transaction.get('observations',{}).get('absolutes',{}).get('observations',()))
@@ -6884,7 +6886,7 @@ def _capture_verified_live_refresh(
         current_title_confidence = None
         fresh_title_proof = event_proof(event, fresh_prediction)
         if fresh_title_proof is not None and fresh_title_proof.get('source_identity_kind') == 'inspected_art':
-            from live_decision.hif_bound_title import valid_proof
+            from agent.live_decision.hif_bound_title import valid_proof
 
             if valid_proof(context, fresh_prediction, fresh_title_proof):
                 # Composite identity confidence comes from this group's title;
@@ -6905,7 +6907,7 @@ def _capture_verified_live_refresh(
                 == 'same_transaction_neighbor_exact_art'):
             inspected_margin = revalidation_by_slot[candidate.slot]['neighbor_continuity']
         if margin < float(params['debug_identity_min_margin']):
-            from live_decision.hif_inspected_art import margin_evidence
+            from agent.live_decision.hif_inspected_art import margin_evidence
 
             inspected_margin = inspected_margin or margin_evidence(
                 context, certificate, fresh_prediction, event,
@@ -6913,14 +6915,14 @@ def _capture_verified_live_refresh(
             if inspected_margin is not None:
                 event.setdefault('inspected_title_margin_proofs', []).append(inspected_margin)
             else:
-                from live_decision.hif_bound_title import margin_evidence as bound_margin_evidence
+                from agent.live_decision.hif_bound_title import margin_evidence as bound_margin_evidence
 
                 inspected_margin = bound_margin_evidence(context, certificate, fresh_prediction,
                     event, float(params['debug_identity_min_margin']))
                 if inspected_margin is not None:
                     event.setdefault('bound_title_margin_proofs', []).append(inspected_margin)
             if inspected_margin is None:
-                from live_decision.hif_bound_title import selected_neighbor_margin_evidence
+                from agent.live_decision.hif_bound_title import selected_neighbor_margin_evidence
 
                 inspected_margin = selected_neighbor_margin_evidence(
                     certificate, fresh_prediction, revalidation_by_slot[candidate.slot])
@@ -6980,7 +6982,7 @@ def _capture_verified_live_refresh(
         if (candidate.detector_label == 'hif_gray_observation'
                 and candidate.slot == expected_selected_slot
                 and getattr(context, 'gkh_hif_gray_selected_source', None) is not None):
-            from live_decision.hif_gray_selection import selected_gray_playability
+            from agent.live_decision.hif_gray_selection import selected_gray_playability
             try:
                 selected_gray_proof = selected_gray_playability(
                     context.gkh_hif_opening_state,
@@ -7542,7 +7544,7 @@ def _locate_live_self_rank(context: Context, image: Any, *, candidates=None) -> 
         binding = getattr(context, 'gkh_hif_rank_preview_binding', None)
         if original['accepted'] or binding is None:
             return original
-        from live_decision.hif_rank_preview import read_rank_preview
+        from agent.live_decision.hif_rank_preview import read_rank_preview
 
         if candidates is None:
             candidates = _detect_live_candidates(context, image)
@@ -7875,7 +7877,7 @@ def _hif_select_complete_white_glyphs(context, crop, original_rows, node):
 
 def _locate_upstream_hif_selected_slots(context, image, candidates):
     """Use the same pinned SELECT/panel/raised-card reader as upstream input."""
-    from live_decision.upstream_hif_card_ui import BattleRecognitionMixin
+    from agent.live_decision.upstream_hif_card_ui import BattleRecognitionMixin
 
     ui = BattleRecognitionMixin()
     ui._reset_hif_recognition()
@@ -8132,18 +8134,18 @@ def _normalise_observed_live_candidates(context, image, results):
     upstream_geometry = getattr(context, 'gkh_hif_upstream_card_ui', False) is True
     is_hif = isinstance(getattr(context, "gkh_hif_live_context", None), HifLiveRunContext)
     if is_hif:
-        from live_decision.exam_hand import anchor_exam_hand
-        from live_decision.upstream_hif_card_ui import BattleRecognitionMixin
+        from agent.live_decision.exam_hand import anchor_exam_hand
+        from agent.live_decision.live_core.card_geometry import CardGeometry
 
-        anchored = anchor_exam_hand(image, results, BattleRecognitionMixin())
+        anchored = anchor_exam_hand(image, results, CardGeometry())
         if anchored is not None:
             return isolate_card_candidates(anchored, include_unplayable=True)
     if upstream_geometry:
-        from live_decision.upstream_hif_card_ui import BattleRecognitionMixin
+        from agent.live_decision.live_core.card_geometry import CardGeometry
 
         # Apply the exact upstream normal-card geometry filter. Non-playable
         # slots remain business observations, never extra upstream click targets.
-        rows = BattleRecognitionMixin()._hif_card_boxes(results)
+        rows = CardGeometry()._hif_card_boxes(results)
         allowed = {tuple(box) for box, _ in rows}
         results = [row for row in results if row.label == 'useless' or tuple(row.box) in allowed]
     # HIF's selected preview can dim neighbouring cards. They still occupy
@@ -8156,7 +8158,7 @@ def _normalise_observed_live_candidates(context, image, results):
         # identity, three-frame stability and business-state checks follow.
         normalized = normalise_live_candidates(raw, frame_shape=getattr(image, 'shape', None))
         if any(c.detector_label == 'suggestions' and c.box[3] >= 270 for c in normalized):
-            from live_decision.hif_visual import _hif_complete_halo_title_matches
+            from agent.live_decision.hif_visual import _hif_complete_halo_title_matches
 
             # Reuse the existing, independent title-owned halo proof without
             # requiring every gray neighbour to also expose a title plate.
@@ -8299,7 +8301,7 @@ def _observe_live_selected_slot_consensus(
     )
     if (not geometry_stable and expected_selected_slot is None
             and getattr(context, 'gkh_hif_upstream_card_ui', False) is True):
-        from live_decision.hif_upstream_policy import unselected_row_anchors
+        from agent.live_decision.hif_upstream_policy import unselected_row_anchors
 
         anchors = [unselected_row_anchors(row, frame.shape)
             for frame, row in zip(frames, frame_candidates, strict=True)]
@@ -8840,13 +8842,13 @@ def _live_card_art_profile(context, candidates, selected_slot) -> dict[str, Any]
 
 def _retained_hif_hand_ids(context, families):
     """Reuse a complete verified hand only while its fresh families still match."""
-    from live_decision.inventory import match_inventory_hand
+    from agent.live_decision.inventory import match_inventory_hand
 
     bundle = getattr(context, 'gkh_hif_opening_state', None)
     event = getattr(context, 'gkh_hif_committed_event', None)
     run = getattr(context, 'gkh_hif_live_context', None)
     if event is None and getattr(context, 'gkh_hif_extended_opening_identity', None) is not None:
-        from live_decision.extended_opening import initial_bound_hand_ids
+        from agent.live_decision.extended_opening import initial_bound_hand_ids
         try:
             return initial_bound_hand_ids(context, families, SkillCardFeatureCatalog.load(CATALOG_PATH))
         except (ValueError, KeyError, AttributeError) as error:
@@ -8855,8 +8857,8 @@ def _retained_hif_hand_ids(context, families):
     opening_maintained = False
     if (bundle is not None and isinstance(event, dict) and event.get('event') == 'live_opening_state'
             and event.get('extended_hand_identity') is not None and run is not None):
-        from live_decision.extended_opening import verify_extended_opening_identity
-        from live_decision.high_score.maintenance import complete_action_baseline
+        from agent.live_decision.extended_opening import verify_extended_opening_identity
+        from agent.live_decision.high_score.maintenance import complete_action_baseline
 
         if complete_action_baseline(bundle, event):
             ids = tuple(bundle.kernel.cards[ref.card_id].canonical_card_id or ref.card_id
@@ -8880,7 +8882,7 @@ def _retained_hif_hand_ids(context, families):
         # Validate the exact rule-bound order, then compare each fresh family
         # to its known slot. Normal/+ copies need not be reassigned as an
         # unordered inventory; target/title/input guards remain fresh.
-        from live_decision.high_score.hif_rule_progress import _baseline
+        from agent.live_decision.high_score.hif_rule_progress import _baseline
         try:
             _baseline(bundle,event.get('rule_progress',{}))
         except ValueError as error:
@@ -8898,9 +8900,10 @@ def _hif_selected_detail_identity(context, images, family_ids, catalog, plan):
     from copy import deepcopy
 
     import numpy as np
-    from live_decision.upgrade import normalize_upgrade_title
-    from live_decision.hif_single_plus import normalize_hif_title, retained_title_row_valid
-    from live_decision.hif_skill_support import _text
+
+    from agent.live_decision.upgrade import normalize_upgrade_title
+    from agent.live_decision.hif_single_plus import normalize_hif_title, retained_title_row_valid
+    from agent.live_decision.hif_skill_support import _text
 
     evidence = []
     resolved = []
@@ -8928,7 +8931,7 @@ def _hif_selected_detail_identity(context, images, family_ids, catalog, plan):
                 raw = hit.raw_detail if hit else {}
                 texts = deepcopy(raw.get("all", [])) if isinstance(raw, dict) else []
                 if isinstance(texts, list) and len(texts) == 1 and .85 <= texts[0].get('score', 0) < .95:
-                    from live_decision.hif_single_plus import read_selected_title_frame
+                    from agent.live_decision.hif_single_plus import read_selected_title_frame
                     try:
                         title = read_selected_title_frame(context,image,frame_id=item['frame_id'])
                     except ValueError:
@@ -8991,7 +8994,7 @@ def _hif_selected_upgrade_consensus(context, images, family_ids, catalog, plan):
 
 def _bound_selected_reset_scope(context):
     """An audited, unsubmitted selection may be cleared before resolving its overlap."""
-    from live_decision.hif_bound_title import binding
+    from agent.live_decision.hif_bound_title import binding
 
     journal = getattr(context, 'gkh_hif_gray_selected_source', None)
     complete = getattr(context, 'gkh_hif_committed_event', None)
@@ -9027,7 +9030,7 @@ def _bound_selected_reset_scope(context):
 def _cancel_hif_live_selection(context, params, *, inspect_slot=None, bound_selected_reset=False,
                                pending_selected_slot=None):
     """Cancel one verified HIF selection, without selecting or playing a card."""
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     events = []
     try:
@@ -9147,8 +9150,8 @@ def _cancel_hif_live_selection(context, params, *, inspect_slot=None, bound_sele
                 title_families, title_proofs, neighbor_proofs = {}, [], []
                 if inspect_slot is not None:
                     if consensus.selected_slot == inspect_slot:
-                        from live_decision.hif_inspected_art import SELECTED_TITLE_SCOPE
-                        from live_decision.hif_inspection_neighbor import corroborate
+                        from agent.live_decision.hif_inspected_art import SELECTED_TITLE_SCOPE
+                        from agent.live_decision.hif_inspection_neighbor import corroborate
 
                         proof = corroborate(context, frame, row, predictions,
                             selected_slot=inspect_slot, evidence=neighbor_proofs)
@@ -9187,7 +9190,7 @@ def _cancel_hif_live_selection(context, params, *, inspect_slot=None, bound_sele
                         else p for p in predictions)
                 deferred_slots = set()
                 if bound_reset is not None:
-                    from live_decision.hif_inspected_art import accepted_inspection_full_view
+                    from agent.live_decision.hif_inspected_art import accepted_inspection_full_view
 
                     selected = bound_reset['selected_slot']
                     if (len(predictions) != len(bound_reset['families'])
@@ -9292,7 +9295,7 @@ def _cancel_hif_live_selection(context, params, *, inspect_slot=None, bound_sele
                 raise LiveSelectionError("selection reset state changed across frames")
             selected_title = None
             if selected_title_pending:
-                from live_decision.hif_inspected_art import selected_title_proof
+                from agent.live_decision.hif_inspected_art import selected_title_proof
 
                 inspection_catalog = SkillCardFeatureCatalog.load(CATALOG_PATH)
                 detail = _hif_selected_detail_identity(context, frames, families[0][inspect_slot],
@@ -9312,7 +9315,7 @@ def _cancel_hif_live_selection(context, params, *, inspect_slot=None, bound_sele
                     **({'resource_baseline': resource} if bound_reset is not None else {})}
 
         def fixed_left_half_arts(observed):
-            from live_decision.hif_inspected_art import LEFT_HALF_PROFILE, visible_art
+            from agent.live_decision.hif_inspected_art import LEFT_HALF_PROFILE, visible_art
 
             try:
                 return [visible_art(frame, tuple(replace(c, box=tuple(p['box']))
@@ -9415,7 +9418,7 @@ def _cancel_hif_live_selection(context, params, *, inspect_slot=None, bound_sele
         if inspected is not None:
             # Only an originally accepted full view plus the independently
             # read title can establish a lower-scoring returned-art reference.
-            from live_decision.hif_inspected_art import SELECTED_TITLE_SCOPE, accepted_inspection_full_view
+            from agent.live_decision.hif_inspected_art import SELECTED_TITLE_SCOPE, accepted_inspection_full_view
 
             strong_full_view = all(
                 accepted_inspection_full_view(p,
@@ -9481,7 +9484,7 @@ def _cancel_hif_live_selection(context, params, *, inspect_slot=None, bound_sele
             raise LiveSelectionError("selection reset did not preserve hand and turn")
         event.update(accepted=True, reason="selection_cleared_without_business_submission")
         if inspected is not None:
-            from live_decision.hif_inspected_art import (
+            from agent.live_decision.hif_inspected_art import (
                 SELECTED_TITLE_SCOPE,
                 INDEPENDENT_DETAIL_SCOPE,
                 visible_art,
@@ -9551,7 +9554,7 @@ def _hif_slot_title_plate(candidate, plates):
 
 
 def _hif_base_title(text):
-    from live_decision.upgrade import normalize_upgrade_title
+    from agent.live_decision.upgrade import normalize_upgrade_title
 
     return normalize_upgrade_title(''.join(text.split())).rstrip('+')
 
@@ -9594,7 +9597,7 @@ def _hif_title_visual_match(prediction, family, minimum_margin):
 
 def _hif_current_title_family(context, frame, row, prediction, *, plan, minimum_margin, plates, catalog):
     """Read a current slot and identify the exact crop on a match or OCR miss."""
-    from live_decision.inventory import _inventory_ocr
+    from agent.live_decision.inventory import _inventory_ocr
 
     slot = prediction.slot
     plate = _hif_slot_title_plate(row[slot], plates)
@@ -9651,7 +9654,7 @@ def _inventory_full_title_family(context, frame, candidate, prediction, *, minim
     an independently verified current hand before opting in, then consumes
     the title as separate family/margin evidence without rewriting the art.
     """
-    from live_decision.hif_bound_title import binding, inventory_families
+    from agent.live_decision.hif_bound_title import binding, inventory_families
 
     known = binding(context, candidate.slot) if allow_accepted_family_title else None
     accepted_family_title = bool(known is not None and prediction.accepted
@@ -9697,9 +9700,9 @@ def _inventory_full_title_family(context, frame, candidate, prediction, *, minim
                     or inventory_title is not None)
             or not math.isfinite(prediction.confidence) or not 0 <= prediction.confidence <= 1):
         return None
-    from live_decision.inventory import _inventory_ocr
-    from live_decision.hif_visual import _hif_unselected_title_plates, hif_unselected_row_candidates
-    from live_decision.opening_observer import normalize_upgrade_title
+    from agent.live_decision.inventory import _inventory_ocr
+    from agent.live_decision.hif_visual import _hif_unselected_title_plates, hif_unselected_row_candidates
+    from agent.live_decision.opening_observer import normalize_upgrade_title
 
     plates = _hif_unselected_title_plates(frame)
     selected_neighbor_geometry = None
@@ -9772,7 +9775,7 @@ def _inventory_full_title_family(context, frame, candidate, prediction, *, minim
     rank, score_gap = 0, 0.
     complete_full_art = None
     if complete_three_card_art:
-        from live_decision.hif_bound_title import in_candidate_band
+        from agent.live_decision.hif_bound_title import in_candidate_band
 
         if inventory_title is not None and (bound_short_title is None
                 or bound_short_title['canonical_card_id'] not in matching_ids):
@@ -9810,7 +9813,7 @@ def _inventory_full_title_family(context, frame, candidate, prediction, *, minim
             if matching_ids and matching_ids <= set(ids)
             and 0 <= scores[0] - scores[i] <= max(.05, minimum_margin)]
         if len(matches_by_rank) != 1:
-            from live_decision.hif_bound_title import full_view_art_evidence
+            from agent.live_decision.hif_bound_title import full_view_art_evidence
 
             complete_full_art = full_view_art_evidence(context, frame, unselected_candidates,
                 prediction, matching_ids, minimum_margin=minimum_margin)
@@ -9857,7 +9860,7 @@ def _retain_hif_selected_neighbor_art(context, *, frames, rows, predictions, dec
         return
     target = getattr(getattr(decision, 'action', None), 'card_slot', None)
     if type(target) is int and 0 <= target < len(bundle.state.deck.hand):
-        from live_decision.hif_selected_neighbor_art import build_strong_hand_reference
+        from agent.live_decision.hif_selected_neighbor_art import build_strong_hand_reference
 
         try:
             strong = build_strong_hand_reference(run_id=run.run_id,revision=run.revision,
@@ -9879,7 +9882,7 @@ def _retain_hif_selected_neighbor_art(context, *, frames, rows, predictions, dec
     title = titles[0] if not inspected_source and len(titles) == 1 else None
     if not inspected_source and title is None:
         return
-    from live_decision.hif_selected_neighbor_art import build_reference
+    from agent.live_decision.hif_selected_neighbor_art import build_reference
 
     try:
         reference = build_reference(run_id=run.run_id, revision=run.revision,
@@ -9925,7 +9928,7 @@ def _hif_selected_neighbor_continuity(context, *, frames, rows, predictions, cer
             or not isinstance(reference, dict)
             or tuple(certificate.get('family', ())) != tuple(reference.get('family', ()))):
         return None
-    from live_decision.hif_selected_neighbor_art import corroborate
+    from agent.live_decision.hif_selected_neighbor_art import corroborate
 
     return corroborate(reference, frames=frames, candidates=rows, prediction=predictions[slot],
         run_id=run.run_id, revision=run.revision, selected_slot=selected_slot,
@@ -10027,8 +10030,8 @@ def _corroborate_bound_hif_families(context, frame, candidates, predictions, *,
             or len(candidates) != len(predictions)
             or len(candidates) != len(bundle.state.deck.hand)):
         return predictions
-    from live_decision.hif_bound_title import SCOPE, binding
-    from live_decision.hif_inspected_art import corroborate
+    from agent.live_decision.hif_bound_title import SCOPE, binding
+    from agent.live_decision.hif_inspected_art import corroborate
 
     retained_evidence = []
     predictions = _corroborate_retained_hif_families(context, frame, candidates, predictions,
@@ -10052,7 +10055,7 @@ def _corroborate_bound_hif_families(context, frame, candidates, predictions, *,
         result = list(corroborate(context, frame, candidates, predictions,
             selected_slot=selected_slot, evidence=inspected_evidence))
     else:
-        from live_decision.hif_opening_art import corroborate as opening_corroboration
+        from agent.live_decision.hif_opening_art import corroborate as opening_corroboration
 
         result = list(opening_corroboration(context, frame, candidates, predictions,
             selected_slot=selected_slot, evidence=inspected_evidence))
@@ -10062,7 +10065,7 @@ def _corroborate_bound_hif_families(context, frame, candidates, predictions, *,
             and isinstance(complete, dict) and complete.get('accepted') is True
             and complete.get('checks') and all(v is True for v in complete['checks'].values())
             and any(not p.accepted and p.slot != selected_slot for p in predictions)):
-        from live_decision.hif_selected_neighbor_art import corroborate_strong_hand
+        from agent.live_decision.hif_selected_neighbor_art import corroborate_strong_hand
 
         frames = tuple(selected_neighbor_frames)
         # The caller has just detected and reconciled these exact three frames.
@@ -10175,7 +10178,7 @@ def _corroborate_bound_hif_families(context, frame, candidates, predictions, *,
         result[index] = replace(prediction,accepted=True,
             confidence=proof['confidence'],reason='bound_complete_title_and_visual_family')
         if bound is not None and proof.get('scope') is None:
-            from live_decision.hif_bound_title import bind_complete_base_title
+            from agent.live_decision.hif_bound_title import bind_complete_base_title
 
             proof = bind_complete_base_title(context,result[index],proof) or proof
         evidence.setdefault('bound_complete_title_families',[]).append(proof)
@@ -10191,7 +10194,7 @@ def _corroborate_bound_hif_selected_family(context, frames, predictions, certifi
 This does not carry the unselected pixels across selection. The selected frame's
 own candidate band and all three complete detail titles must independently agree.
 """
-    from live_decision.hif_bound_title import SCOPE, binding, valid_proof, in_candidate_band
+    from agent.live_decision.hif_bound_title import SCOPE, binding, valid_proof, in_candidate_band
 
     if selected_slot is None or len(frames) != 3:
         return predictions
@@ -10222,7 +10225,7 @@ own candidate band and all three complete detail titles must independently agree
     prediction = predictions[selected_slot]
     bound = binding(context, selected_slot)
     family = tuple(certificate['family'])
-    from live_decision.hif_inspected_art import source_title_evidence_valid
+    from agent.live_decision.hif_inspected_art import source_title_evidence_valid
 
     inspected_source = selected_detail is not None and source_title_evidence_valid(context, certificate)
     accepted_family_title = bool(minimum_confidence is not None and prediction.accepted
@@ -10246,7 +10249,7 @@ own candidate band and all three complete detail titles must independently agree
         visible_id = bundle.kernel.cards[ref.card_id].upgrade_card_id
     complete_full_art = singleton_titles = None
     if not accepted_family_title and not in_candidate_band(prediction, family, minimum_margin):
-        from live_decision.hif_bound_title import full_view_art_evidence, selected_singleton_title_evidence
+        from agent.live_decision.hif_bound_title import full_view_art_evidence, selected_singleton_title_evidence
 
         image = frames[frame_ids.index(identity_frame_id)]
         complete_full_art = full_view_art_evidence(context, image, candidates, prediction,
@@ -10267,7 +10270,7 @@ own candidate band and all three complete detail titles must independently agree
             or certificate['card_id'] not in (bound['canonical_card_id'], visible_id)):
         return predictions
     if inspected_source or accepted_family_title:
-        from live_decision.hif_bound_title import selected_detail_family_valid
+        from agent.live_decision.hif_bound_title import selected_detail_family_valid
 
         if not selected_detail_family_valid(detail, frame_ids=frame_ids, family_ids=family,
                 card_id=visible_id if accepted_family_title else certificate['card_id'], catalog=catalog, plan=plan):
@@ -10293,8 +10296,8 @@ own candidate band and all three complete detail titles must independently agree
 def _corroborate_recovered_support_family(context, frames, predictions, *, baseline,
                                          selected_slot, minimum_margin, evidence):
     """Use this same observation's reverified receipt, never the saved selection."""
-    from live_decision.hif_bound_title import SCOPE, binding, in_candidate_band
-    from live_decision.hif_gray_selection import recovered_selected_support_hand_identity
+    from agent.live_decision.hif_bound_title import SCOPE, binding, in_candidate_band
+    from agent.live_decision.hif_gray_selection import recovered_selected_support_hand_identity
 
     if (selected_slot is None or not isinstance(baseline, dict)
             or baseline.get('selected_skill_support') is None
@@ -10340,7 +10343,7 @@ def _inventory_live_checkpoint(context, frames, recognizer, *, identity_threshol
     if len(frames) != 1:
         raise ValueError('inventory checkpoint requires the current frame')
     if expected_empty:
-        from live_decision.inventory import _inventory_ocr
+        from agent.live_decision.inventory import _inventory_ocr
         candidates=[]
         for frame in frames:
             detail=context.run_recognition('ProduceRecognitionCards',frame)
@@ -10389,7 +10392,7 @@ def _inventory_live_checkpoint(context, frames, recognizer, *, identity_threshol
         title_families = {}
         art_row = row
         if getattr(context, 'gkh_hif_upstream_card_ui', False) is True:
-            from live_decision.hif_upstream_policy import unselected_art_candidates
+            from agent.live_decision.hif_upstream_policy import unselected_art_candidates
 
             try:
                 art_row = unselected_art_candidates(row, tuple(frame.shape), image=frame)
@@ -10420,7 +10423,7 @@ def _inventory_live_checkpoint(context, frames, recognizer, *, identity_threshol
                     if _hif_weak_title_candidate(c, p, frame_id=frame_id,
                         minimum_margin=identity_min_margin, hand_count=len(art_row))]
             if weak:
-                from live_decision.hif_visual import _hif_unselected_title_plates
+                from agent.live_decision.hif_visual import _hif_unselected_title_plates
 
                 plates = _hif_unselected_title_plates(frame)
                 if current_title_catalog is None:
@@ -10446,7 +10449,7 @@ def _inventory_live_checkpoint(context, frames, recognizer, *, identity_threshol
                 and p.source_frames == (frame_id,)
                 and p.slot == c.slot and p.box == c.box else None))
                 for c, p in zip(art_row, raw_predictions, strict=True)})
-        from live_decision.hif_hand_inspection import corroborate_upstream_inspection
+        from agent.live_decision.hif_hand_inspection import corroborate_upstream_inspection
 
         predictions = corroborate_upstream_inspection(context, predictions, title_corroboration)
         # Only opening, browsing and closing this inventory have occurred.
@@ -10474,11 +10477,11 @@ def _inventory_live_checkpoint(context, frames, recognizer, *, identity_threshol
                 raise LiveSelectionError('inventory return visual family changed', events=[dict(
                     phase='inventory_inspected_return_contradiction', click_dispatched=False)])
             return_predictions.append(raw_predictions)
-        from live_decision.hif_inspected_art import corroborate
+        from agent.live_decision.hif_inspected_art import corroborate
 
         predictions = corroborate(context, frame, row, predictions,
             selected_slot=None, evidence=title_corroboration)
-        from live_decision.hif_inspected_art import inspected_family
+        from agent.live_decision.hif_inspected_art import inspected_family
 
         for prediction in predictions:
             for proof in title_corroboration:
@@ -10639,7 +10642,7 @@ def _inventory_live_checkpoint(context, frames, recognizer, *, identity_threshol
 
 def _inventory_inspected_return_scope(context, before):
     """Check the independent reference once, outside the return capture loop."""
-    from live_decision.hif_inspected_art import independent_detail_reference_valid
+    from agent.live_decision.hif_inspected_art import independent_detail_reference_valid
 
     run = getattr(context, 'gkh_hif_live_context', None)
     receipt = getattr(context, 'gkh_hif_inspected_art', None)
@@ -10716,7 +10719,7 @@ def _observe_inventory_return(context, recognizer, before, event, events, identi
 
 def _bind_inspected_complete_observer(context, checkpoint, scope, *, identity_threshold=.85, identity_min_margin=.05):
     """Scope an observation callback to this accepted core, never to inputs."""
-    from live_decision.inventory import initial_checkpoint_retry_evidence
+    from agent.live_decision.inventory import initial_checkpoint_retry_evidence
 
     run = getattr(context, 'gkh_hif_live_context', None)
     if (not isinstance(scope, dict) or not isinstance(run, HifLiveRunContext)
@@ -10771,8 +10774,8 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
     """Recognized overview navigation; optional inline details never play cards."""
     from dataclasses import asdict
 
-    from utils.maa_input import verify_maa_input_endpoints
-    from live_decision.inventory import (
+    from agent.utils.maa_input import verify_maa_input_endpoints
+    from agent.live_decision.inventory import (
         InventoryZoneCollector,
         InventoryThumbnailRecognizer,
         _inventory_ocr,
@@ -10788,7 +10791,7 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
         inventory_identity_reobserve_allowed,
         inventory_known_count_reobserve_allowed,
     )
-    from arena_winrate.badge_reference import BadgeReferenceGallery
+    from agent.arena_winrate.badge_reference import BadgeReferenceGallery
 
     events = []
     limit_batch = getattr(context, 'gkh_hif_upstream_card_ui', False) is not True
@@ -10813,7 +10816,7 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
     confirmed_deck = (getattr(context, 'gkh_hif_confirmed_deck_baseline', None)
         if getattr(context, 'gkh_hif_permanent_inventory', None) is None else None)
     if first_page_customizations or inspect_customizations:
-        from live_decision.inventory_customization import (
+        from agent.live_decision.inventory_customization import (
             PermanentCustomizationEvidenceRequired,
             load_customization_catalog,
             read_inventory_detail_text_rows,
@@ -10824,7 +10827,7 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
             Path("assets/data/customizations.json"), Path("data/customizations.json")))
         retained = getattr(context, 'gkh_hif_permanent_inventory', None)
         if full_zones and retained is not None:
-            from live_decision.inventory_customization import retained_ambiguous_card_ids
+            from agent.live_decision.inventory_customization import retained_ambiguous_card_ids
             if (retained[0].run_id, retained[0].revision) != (run.run_id, run.revision):
                 raise LiveSelectionError('retained inventory observation epoch changed')
             retained_ambiguous = retained_ambiguous_card_ids(*retained)
@@ -10905,7 +10908,7 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
         time.sleep(SELECTION_SETTLE_SECONDS)
 
     def inspect_customization_page(frames, presence, collector):
-        from live_decision.inventory_customization import unread_opening_candidates
+        from agent.live_decision.inventory_customization import unread_opening_candidates
 
         details = event.setdefault('detail_observations', [])
         resolved = {(row['zone'], row['index']) for row in details}
@@ -10961,8 +10964,8 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
                 detail_frames = capture_inventory_frames()
                 observations = [read_inventory_detail_text_rows(context, frame) for frame in detail_frames]
                 try:
-                    from live_decision.inventory_support import resolve_inventory_detail
-                    from live_decision.inventory_detail_badge import read_inventory_detail_badge_count
+                    from agent.live_decision.inventory_support import resolve_inventory_detail
+                    from agent.live_decision.inventory_detail_badge import read_inventory_detail_badge_count
 
                     detail_frame_ids = [frame_identifier(frame) for frame in detail_frames]
                     detail_observation = resolve_inventory_detail(customization_catalog,
@@ -11067,8 +11070,8 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
             _unique_inventory_text(rows,"閉じる",(210,1120,290,85))
             tab = _unique_inventory_text(rows,"Pアイテム",(450,1010,170,70))
             click(tuple(tab.box),captured_at,"items_tab")
-            from live_decision.item_panel import read_item_panel, item_panel_consensus, item_panel_stable_geometry
-            from live_decision.status_panel import join_status_panel_pages, _join_status_panel_prefix
+            from agent.live_decision.item_panel import read_item_panel, item_panel_consensus, item_panel_stable_geometry
+            from agent.live_decision.status_panel import join_status_panel_pages, _join_status_panel_prefix
             item_pages=[]
             event['item_pages']=[]
             while True:
@@ -11187,7 +11190,7 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
                             raise
                         time.sleep(.2)
                 if inspect_customizations:
-                    from live_decision.inventory_customization import inspect_thumbnail_customizations
+                    from agent.live_decision.inventory_customization import inspect_thumbnail_customizations
                     badge_slots = page['slots'] if retained_ambiguous is None else [
                         slot for slot in page['slots'] if slot[2] in retained_ambiguous]
                     observed_badges = inspect_thumbnail_customizations(inventory_frames, badge_slots)
@@ -11347,7 +11350,7 @@ def _observe_hif_inventory_transaction(context, recognizer, *, maximum_age_ms,
 
 def _carry_hif_selected_neighbor(context, prediction, *, evidence,
         identity_threshold, identity_min_margin, journal=None):
-    from live_decision.hif_gray_selection import carry_selected_right_neighbor_identity
+    from agent.live_decision.hif_gray_selection import carry_selected_right_neighbor_identity
 
     proof = carry_selected_right_neighbor_identity(
         context.gkh_hif_opening_state,
@@ -11397,7 +11400,7 @@ def _existing_unselected_identity_source(context, frames, rows, raw, resolved, *
     if ([p.slot for p in resolved if not p.accepted] != [slot]
             or not compatible(raw, frames[0], rows[0])):
         return None
-    from live_decision.hif_inspected_art import corroborate
+    from agent.live_decision.hif_inspected_art import corroborate
 
     attempts = [dict(frame_id=frame_identifier(frames[0]), accepted=False,
         predictions=[p.to_dict() for p in raw], reason='inspected_target_transient')]
@@ -11771,7 +11774,7 @@ def _observe_cards(
                 predictions = list(_corroborate_bound_hif_families(context, image, candidates, predictions,
                     selected_slot=None, minimum_margin=identity_min_margin, evidence=identity_source_event,
                     minimum_confidence=params.get('minimum_identity_confidence')))
-                from live_decision.hif_bound_title import family, event_proof
+                from agent.live_decision.hif_bound_title import family, event_proof
 
                 if any(not p.accepted or family(p, event_proof(identity_source_event, p)) != core['families'][i]
                        for i, p in enumerate(predictions)):
@@ -11864,7 +11867,7 @@ def _observe_cards(
     upgrades: dict[int, LiveUpgradeConsensus] = {}
     requires_upgrade: dict[int, bool] = {}
     family_ids_by_slot: dict[int, tuple[str, ...]] = {}
-    from live_decision.hif_bound_title import family as identity_family
+    from agent.live_decision.hif_bound_title import family as identity_family
 
     for candidate, prediction in zip(candidates, predictions, strict=True):
         family_ids = identity_family(prediction,
@@ -11931,7 +11934,7 @@ def _observe_cards(
             and isinstance(getattr(context, "gkh_hif_live_context", None), HifLiveRunContext)
             and getattr(context, 'gkh_hif_opening_state', None) is not None
             and all(p.accepted for p in predictions)):
-        from live_decision.opening_observer import (
+        from agent.live_decision.opening_observer import (
             read_opening_identity_titles,
             selected_short_hand_title_card_ids,
             verify_recovered_short_hand_titles,
@@ -11982,7 +11985,7 @@ def _observe_cards(
             **({'retained_title_evidence':retained_titles} if retained_titles is not None else {})))
     if (initial_selected_slot is None and len(candidates) in (1, 2, 3)
             and getattr(context, 'gkh_hif_opening_state', None) is not None):
-        from live_decision.opening_observer import (
+        from agent.live_decision.opening_observer import (
             opening_title_card_ids,
             retained_short_hand_titles,
             read_opening_identity_titles,
@@ -12032,7 +12035,7 @@ def _observe_cards(
     if (initial_selected_slot is not None and len(candidates) in (4, 5)
             and isinstance(selected_recovery, dict)
             and selected_recovery.get('ordinary_safe_preview') is not True):
-        from live_decision.hif_gray_selection import selected_zero_cost_baseline
+        from agent.live_decision.hif_gray_selection import selected_zero_cost_baseline
 
         if (not isinstance(selected_resource_baseline, dict)
                 or selected_resource_baseline.get('accepted') is not True
@@ -12064,7 +12067,7 @@ def _observe_cards(
             if old_upgrade.accepted and old_upgrade.upgraded is not None and old_upgrade.upgraded is not upgraded:
                 if (not upgraded and old_upgrade.upgraded is True
                         and retained_selected_hand and candidate.slot == initial_selected_slot):
-                    from live_decision.hif_gray_selection import recovered_selected_support_hand_identity
+                    from agent.live_decision.hif_gray_selection import recovered_selected_support_hand_identity
 
                     try:
                         proof = recovered_selected_support_hand_identity(
@@ -12081,7 +12084,7 @@ def _observe_cards(
                              or len(candidates) == 5 and candidate.slot == initial_selected_slot+1)):
                     raise LiveSelectionError('visible HIF upgrade contradicts complete hand')
                 else:
-                    from live_decision.opening_support import observe_bound_rightmost_support
+                    from agent.live_decision.opening_support import observe_bound_rightmost_support
 
                     try:
                         proof = observe_bound_rightmost_support(context, upgrade_images,
@@ -12111,7 +12114,7 @@ def _observe_cards(
             and all(p.accepted for p in predictions)):
         # A blue suffix names the temporary visible form. Only the current
         # three-frame support proof can map it back to its permanent entity.
-        from live_decision.opening_observer import verify_recovered_short_hand_titles
+        from agent.live_decision.opening_observer import verify_recovered_short_hand_titles
 
         normalized_ids = tuple(temporary_hand_support.get(candidate.slot, {}).get('card_id', card_id)
                                for candidate, card_id in zip(candidates, full_ids, strict=True))
@@ -12130,7 +12133,7 @@ def _observe_cards(
     if (unresolved and live_mode == "selection_observe" and current_selected_slot is None
             and isinstance(getattr(context, "gkh_hif_live_context", None), HifLiveRunContext)
             and all(prediction.accepted for prediction in predictions)):
-        from live_decision.inventory import match_inventory_hand
+        from agent.live_decision.inventory import match_inventory_hand
 
         try:
             inventory_ids, returned_frames, returned, inventory_events = _observe_hif_inventory_transaction(
@@ -12629,7 +12632,7 @@ def _execute_selected_live_card(
 def _recognition_hit(context: Context, node_name: str, image: Any) -> bool:
     if (node_name == 'ProduceButton'
             and isinstance(getattr(context, 'gkh_hif_live_context', None), HifLiveRunContext)):
-        from live_decision.popup_guard import parallel_hif_popup_hit
+        from agent.live_decision.popup_guard import parallel_hif_popup_hit
         return parallel_hif_popup_hit(context, image)
     detail = context.run_recognition(node_name, image)
     return bool(detail and detail.hit)
@@ -12715,7 +12718,7 @@ def _confirm_live_selection_transition(
     events: list[dict[str, Any]] = []
     scene_batch = None
     if isinstance(getattr(context, 'gkh_hif_live_context', None), HifLiveRunContext):
-        from live_decision.hif_authoritative_scene import prepare_scene_batch
+        from agent.live_decision.hif_authoritative_scene import prepare_scene_batch
 
         scene_batch = prepare_scene_batch(context, _recognition_hit)
     for attempt in range(1, EXECUTION_POST_CONFIRM_ATTEMPTS + 1):
@@ -12930,15 +12933,15 @@ def _publish_hif_component(context, payload):
 
 
 def _bind_hif_opening_policy(context, event, profile='joint-search'):
-    from live_decision.high_score.policy_factory import build_battle_policy
+    from agent.live_decision.high_score.policy_factory import build_battle_policy
 
     return build_battle_policy(profile, backend='hif', context=context, event=event, catalog_path=CATALOG_PATH)
 
 
 def _persist_hif_mcts_computation(context, policy):
     """Called before fresh input capture or after settlement, never inside A/B."""
-    from live_decision.high_score.hif_fast_native import HifFastNativePolicy
-    from live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
+    from agent.live_decision.high_score.hif_fast_native import HifFastNativePolicy
+    from agent.live_decision.high_score.hif_mcts_native import HifMctsNativePolicy
 
     candidate = getattr(policy, 'decision_policy', None)
     sink = getattr(context, 'gkh_hif_mcts_cache_sink', None)
@@ -12952,7 +12955,7 @@ def _persist_hif_mcts_computation(context, policy):
 
 
 def _persist_hif_fast_projection(context, policy):
-    from live_decision.high_score.hif_fast_native import HifFastNativePolicy
+    from agent.live_decision.high_score.hif_fast_native import HifFastNativePolicy
     candidate = getattr(policy,'decision_policy',None)
     if isinstance(candidate,HifFastNativePolicy):
         candidate.retain_projected_events(policy)
@@ -12961,8 +12964,8 @@ def _persist_hif_fast_projection(context, policy):
 
 def _confirm_hif_mcts_observed_commit(context, policy, event, *, submitted):
     """Called after actual input, never from prediction or preinput refresh."""
-    from live_decision.high_score.hif_fast_native import HifFastNativePolicy
-    from live_decision.high_score.hif_mcts_native import HifMctsNativePolicy, HifMctsSelectedIntentPolicy
+    from agent.live_decision.high_score.hif_fast_native import HifFastNativePolicy
+    from agent.live_decision.high_score.hif_mcts_native import HifMctsNativePolicy, HifMctsSelectedIntentPolicy
 
     candidate = getattr(policy, 'decision_policy', None)
     if isinstance(candidate,HifFastNativePolicy):
@@ -13033,7 +13036,7 @@ def _confirm_hif_mcts_observed_commit(context, policy, event, *, submitted):
 
 def _hif_selected_refresh_model_frames(refresh, selected_slot):
     """Reuse this selected A's complete observations, never an input permission."""
-    from live_decision.hif_skill_support import _verify_selection
+    from agent.live_decision.hif_skill_support import _verify_selection
 
     try:
         event, frames = refresh['event'], refresh['frames']
@@ -13060,7 +13063,7 @@ def _hif_selected_refresh_model_frames(refresh, selected_slot):
 
 def _hif_selected_schedule_support_required(bundle, receipt):
     """A known changed reservation needs its existing complete effect reader."""
-    from live_decision.high_score.skill_support import supported_definition
+    from agent.live_decision.high_score.skill_support import supported_definition
 
     if receipt.get('accepted') is not True or receipt.get('single_plus_estimate') is not True:
         return False
@@ -13086,11 +13089,11 @@ def _prepare_hif_selected_model_evidence(context, policy, selected_slot, events,
     An already-selected, input-free A can supply its original frames and SELECT
     votes; the title is still read independently and B is still captured fresh.
     """
-    from live_decision.hif_single_plus import (
+    from agent.live_decision.hif_single_plus import (
         observe_selected_single_plus,
         observe_selected_printed_cost_conflict,
     )
-    from live_decision.hif_skill_support import observe_selected_skill_support
+    from agent.live_decision.hif_skill_support import observe_selected_skill_support
 
     if selected_refresh is not None:
         frames, evidence = _hif_selected_refresh_model_frames(selected_refresh, selected_slot)
@@ -13167,7 +13170,7 @@ def _submitted_hif_single_plus_estimate(receipt, *, policy, submit_count, submit
     """Distinguish one confirmed dispatch from the existing maybe-input count."""
     if receipt is None:
         return None
-    from live_decision.hif_single_plus import verify_selected_single_plus_estimate
+    from agent.live_decision.hif_single_plus import verify_selected_single_plus_estimate
 
     action = policy.response.action
     dispatched = [row for row in submit_events if row.get('phase') == 'execution_submit'
@@ -13184,16 +13187,16 @@ def _observe_hif_rule_progress(context, event, *, core, expected, baseline, acti
                                action_confirmation=None, inventory_hand=None, hand_slot_identity=None,
                                pending_initial_core=None, single_plus_estimate=None):
     """Bind only fresh public core to the already verified rule trajectory."""
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.hif_mcts_cache import json_value
-    from live_decision.high_score.hif_rule_progress import with_hand_projection, resolve_rule_preinput, resolve_rule_progress
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.hif_mcts_cache import json_value
+    from agent.live_decision.high_score.hif_rule_progress import with_hand_projection, resolve_rule_preinput, resolve_rule_progress
 
     bundle = context.gkh_hif_opening_state
     source = baseline.get('rule_preinput', baseline.get('rule_progress', baseline))
     source = json_value(source)
     source = with_hand_projection(bundle, source, getattr(context, 'gkh_hif_current_hand_projection', None))
     if pending_initial_core is not None:
-        from live_decision.high_score.hif_rule_progress import resolve_rule_pending
+        from agent.live_decision.high_score.hif_rule_progress import resolve_rule_pending
 
         after, classified = resolve_rule_pending(bundle, expected, baseline_event=source,
             action=action, initial_core=pending_initial_core, core=core,
@@ -13225,7 +13228,7 @@ def _observe_hif_rule_progress(context, event, *, core, expected, baseline, acti
         observed_hand_instance_ids=[ref.instance_id for ref in after.deck.hand])
     slots = bundle.drink_slots
     if not preinput and action.kind is ActionKind.USE_DRINK:
-        from live_decision.high_score.hif_rule_progress import rule_drink_slots
+        from agent.live_decision.high_score.hif_rule_progress import rule_drink_slots
 
         slots = rule_drink_slots(bundle, action, action_confirmation)
     event['drink_slots'] = slots
@@ -13238,12 +13241,12 @@ def _observe_hif_rule_progress(context, event, *, core, expected, baseline, acti
 
 def _hif_deterministic_completion(context, action, expected, *, observations=None):
     """Confirm card removal using layout only; no card identities or HUD OCR."""
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.hif_information_boundary import classify_information_boundary
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.hif_information_boundary import classify_information_boundary
 
     bundle = context.gkh_hif_opening_state
     boundary = classify_information_boundary(bundle.kernel, bundle.state, action, plan_type=bundle.kernel.plan_type)
-    from live_decision.hif_upstream_support import supported_boundary
+    from agent.live_decision.hif_upstream_support import supported_boundary
     boundary = supported_boundary(bundle, action, boundary,
         getattr(context, 'gkh_hif_upstream_confirmation', None))
     states = expected if isinstance(expected, tuple) else (expected,)
@@ -13290,7 +13293,8 @@ def _hif_deterministic_completion(context, action, expected, *, observations=Non
 
 def _hif_drink_completion(context, frames, core, action):
     import cv2
-    from live_decision.drink_panel import drink_slot_targets, empty_drink_slot_targets
+
+    from agent.live_decision.drink_panel import drink_slot_targets, empty_drink_slot_targets
 
     template = cv2.imread(str(_resolve_runtime_path(
         Path('assets/resource/base/image/produce/hif_empty_drink_glyph.png'),
@@ -13341,7 +13345,7 @@ def _hif_drink_completion(context, frames, core, action):
         frame_ids=list(core['frame_ids']),stable=True,observations=observations,
         before_drink_slots=old,after_drink_slots=after,
         identity_source='original_order_after_confirmed_consumption')
-    from live_decision.high_score.hif_rule_progress import rule_drink_slots
+    from agent.live_decision.high_score.hif_rule_progress import rule_drink_slots
 
     rule_drink_slots(bundle,action,proof)
     return proof
@@ -13387,8 +13391,8 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                                pending_observation=False, confirmed_choice=None, observed_battle_exit=False):
     from dataclasses import asdict
 
-    from live_decision.inventory import capture_initial_live_checkpoint, initial_checkpoint_retry_evidence
-    from live_decision.opening_observer import (
+    from agent.live_decision.inventory import capture_initial_live_checkpoint, initial_checkpoint_retry_evidence
+    from agent.live_decision.opening_observer import (
         OPENING_MODES,
         opening_component,
         partial_hud_drinks,
@@ -13398,8 +13402,8 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
         opening_component_retryable,
         read_opening_identity_titles,
     )
-    from live_decision.high_score.kernel import KernelError
-    from live_decision.high_score.opening import HifOpeningState, assemble_hif_opening, resolve_hif_committed_observation
+    from agent.live_decision.high_score.kernel import KernelError
+    from agent.live_decision.high_score.opening import HifOpeningState, assemble_hif_opening, resolve_hif_committed_observation
 
     started = time.perf_counter()
     payloads, components = [], {}
@@ -13449,8 +13453,8 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 or committed_action is None or preinput_revalidation or preinput_continuity is not None):
             raise ValueError('HIF pending observation requires a complete independent post-dispatch read')
         if keep_verified_card_definitions:
-            from live_decision.high_score.contracts import ActionKind
-            from live_decision.inventory_customization import retained_ambiguous_card_ids
+            from agent.live_decision.high_score.contracts import ActionKind
+            from agent.live_decision.inventory_customization import retained_ambiguous_card_ids
 
             if (keep_verified_card_definitions is not True or not is_post or force_fresh_components is not True
                     or committed_action is None or committed_action.kind is not ActionKind.END_TURN):
@@ -13460,7 +13464,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 retained_ambiguous_card_ids(context.gkh_hif_opening_state, candidate)
             event['keep_verified_card_definitions'] = True
         if single_plus_estimate is not None:
-            from live_decision.hif_single_plus import verify_selected_single_plus_estimate
+            from agent.live_decision.hif_single_plus import verify_selected_single_plus_estimate
             if not is_post or preinput_revalidation or preinput_continuity is not None:
                 raise ValueError('HIF single-plus estimate requires post-submission settlement')
             single_plus_estimate = verify_selected_single_plus_estimate(single_plus_estimate,
@@ -13469,7 +13473,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
         if is_post:
             possible = committed_expected if isinstance(committed_expected,tuple) else (committed_expected,)
             if any(state.terminal for state in possible):
-                from live_decision.hif_result import observe_hif_terminal_result
+                from agent.live_decision.hif_result import observe_hif_terminal_result
                 event.update(observe_hif_terminal_result(context,possible,
                     capture_frame=lambda: context.tasker.controller.post_screencap().wait().get(),
                     frame_identifier=frame_identifier,
@@ -13478,7 +13482,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                     context.gkh_hif_terminal_event = event
                 return event
             if observed_battle_exit:
-                from live_decision.hif_result import try_displayed_terminal_frame
+                from agent.live_decision.hif_result import try_displayed_terminal_frame
 
                 frame = context.tasker.controller.post_screencap().wait().get()
                 result = try_displayed_terminal_frame(context, frame, possible,
@@ -13511,7 +13515,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
         initial_hand_arrival = True
         survivor_families = None
         if is_post and not preinput_revalidation and committed_action is not None:
-            from live_decision.high_score.hif_rule_progress import settlement_survivor_families
+            from agent.live_decision.high_score.hif_rule_progress import settlement_survivor_families
 
             survivor_families = settlement_survivor_families(context.gkh_hif_opening_state,
                 committed_expected, action=committed_action,
@@ -13587,7 +13591,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
             if is_post:
                 if settlement_poll is not None:
                     if unreadable_live_frames is not None and getattr(context, 'gkh_hif_battle_handoff', None) is not None:
-                        from live_decision.hif_result import try_displayed_terminal_frame
+                        from agent.live_decision.hif_result import try_displayed_terminal_frame
 
                         displayed_result = try_displayed_terminal_frame(context, unreadable_live_frames[-1],
                             possible, frame_identifier=frame_identifier)
@@ -13615,7 +13619,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                             and getattr(context, 'gkh_hif_item_tail_resume', None) is None):
                         import sys
 
-                        from live_decision.hif_hand_inspection import inspect_unresolved_hand
+                        from agent.live_decision.hif_hand_inspection import inspect_unresolved_hand
 
                         if inspect_unresolved_hand(context, params, error, event, sys.modules[__name__]):
                             # The cancel owns another recognizer. Restore this
@@ -13641,7 +13645,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
         preinput_scope = None
         restart_scope = None
         if restart_observation is not None:
-            from live_decision.high_score.settled_restart import _core, _frames, _no_business_input
+            from agent.live_decision.high_score.settled_restart import _core, _frames, _no_business_input
 
             bundle = context.gkh_hif_opening_state
             if (not is_post or force_fresh_components is not True or committed_action is not None
@@ -13669,7 +13673,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 and is_post and baseline_event.get('strategy_state_bound') is True
                 and baseline_event.get('checks')
                 and all(value is True for value in baseline_event['checks'].values())):
-            from live_decision.high_score.maintenance import preinput_maintained_components
+            from agent.live_decision.high_score.maintenance import preinput_maintained_components
 
             bundle = context.gkh_hif_opening_state
             if (bundle.run_id, bundle.revision) != (run.run_id, run.revision):
@@ -13678,13 +13682,13 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 baseline=baseline_event, proof=preinput_continuity)
             preinput_scope = _inventory_inspected_return_scope(context, baseline_event['core'])
         if restart_scope is not None:
-            from live_decision.inventory import initial_checkpoint_retry_evidence
+            from agent.live_decision.inventory import initial_checkpoint_retry_evidence
 
             _, before = _observe_inventory_return(context, recognizer, restart_after, event, None, {},
                 validated_scope=restart_scope, capture_frames=capture_initial_frames, checkpoint=checkpoint,
                 observation_key='restart_initial_observations', retry_evidence=initial_checkpoint_retry_evidence)
         elif preinput_scope is not None:
-            from live_decision.inventory import initial_checkpoint_retry_evidence
+            from agent.live_decision.inventory import initial_checkpoint_retry_evidence
 
             _, before = _observe_inventory_return(context, recognizer, baseline_event['core'], event, None, {},
                 validated_scope=preinput_scope, capture_frames=capture_initial_frames, checkpoint=checkpoint,
@@ -13718,7 +13722,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 baseline=baseline_event, action=committed_action, preinput=False,
                 pending_initial_core=event['initial_core'], single_plus_estimate=single_plus_estimate)
             if event.get('pending_core_fallback') == 'inventory hand has no unique Live slot assignment':
-                from live_decision.inventory_customization import live_slot_badge_absence
+                from agent.live_decision.inventory_customization import live_slot_badge_absence
 
                 slot_proof = live_slot_badge_absence(confirmed_frames, confirmed, run)
                 event['hand_slot_identity_observation'] = slot_proof
@@ -13735,7 +13739,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
         unstarted = getattr(context, 'gkh_hif_unstarted_core', None)
         unstarted_components = {}
         if not is_post and unstarted is not None:
-            from live_decision.hif_navigation_recovery import verify_unstarted_core
+            from agent.live_decision.hif_navigation_recovery import verify_unstarted_core
 
             event['unstarted_opening_continuity'] = verify_unstarted_core(unstarted, before)
             unstarted_components = getattr(context, 'gkh_hif_unstarted_components', {})
@@ -13780,7 +13784,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
 
         initial_hand_arrival = False
         if is_post and not pending_observation and getattr(context, 'gkh_hif_information_boundary_execution', False) is True:
-            from live_decision.high_score.contracts import ActionKind
+            from agent.live_decision.high_score.contracts import ActionKind
             completion_core, confirmation = event['initial_core'], None
             if committed_action is not None and committed_action.kind is ActionKind.PLAY_CARD:
                 confirmation = getattr(context, 'gkh_hif_upstream_confirmation', None)
@@ -13800,7 +13804,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 preinput=preinput_revalidation, action_confirmation=confirmation)
             if (not preinput_revalidation and event.get('accepted') is False
                     and event.get('reason') == 'inventory hand has no unique Live slot assignment'):
-                from live_decision.inventory_customization import live_slot_badge_absence
+                from agent.live_decision.inventory_customization import live_slot_badge_absence
 
                 slot_proof = live_slot_badge_absence(initial_frames,before,run)
                 event['hand_slot_identity_observation'] = slot_proof
@@ -13808,7 +13812,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                     _observe_hif_rule_progress(context,event,core=completion_core,expected=committed_expected,
                         baseline=baseline_event,action=committed_action,preinput=False,
                         action_confirmation=confirmation,hand_slot_identity=slot_proof)
-            from live_decision.high_score.hif_rule_progress import needs_hand_inventory
+            from agent.live_decision.high_score.hif_rule_progress import needs_hand_inventory
             if (not preinput_revalidation and event.get('accepted') is False
                     and needs_hand_inventory(context.gkh_hif_opening_state,committed_expected,event['rule_progress'])):
                 event['hand_identity_disambiguation'] = dict(event['rule_progress'])
@@ -13851,12 +13855,12 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
             if (not is_post or not preinput_revalidation or force_fresh_components
                     or committed_action is not None):
                 raise ValueError('HIF preinput retention cannot represent a submitted action')
-            from live_decision.high_score.maintenance import preinput_maintained_components
+            from agent.live_decision.high_score.maintenance import preinput_maintained_components
             maintained = preinput_maintained_components(context.gkh_hif_opening_state,
                 committed_expected, core=before, baseline=baseline_event, proof=preinput_continuity)
             if preinput_continuity.source_history is not None:
-                from live_decision.history import observe_latest_history
-                from live_decision.high_score.maintenance import bind_preinput_history
+                from agent.live_decision.history import observe_latest_history
+                from agent.live_decision.high_score.maintenance import bind_preinput_history
 
                 _bind_inspected_complete_observer(context, checkpoint, preinput_scope,
                     identity_threshold=params['debug_identity_threshold'],
@@ -13873,7 +13877,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                     committed_expected, core=before, baseline=baseline_event, proof=preinput_continuity)
             event['preinput_retained_components'] = sorted(maintained)
         elif is_post and not preinput_revalidation and not force_fresh_components:
-            from live_decision.high_score.maintenance import maintained_components
+            from agent.live_decision.high_score.maintenance import maintained_components
             maintained = maintained_components(context.gkh_hif_opening_state, committed_expected,
                 core=before, baseline=baseline_event, action=committed_action)
             if single_plus_estimate is not None:
@@ -13897,7 +13901,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
             child.gkh_hif_opening_drink_prefix = getattr(context, 'gkh_hif_opening_drink_prefix', None)
             context.gkh_hif_opening_drink_prefix = None
         if not is_post and getattr(context, 'gkh_hif_upstream_card_ui', False) is True:
-            from live_decision.hif_handoff import HifBattleHandoff
+            from agent.live_decision.hif_handoff import HifBattleHandoff
 
             handoff = getattr(context, 'gkh_hif_battle_handoff', None)
             if isinstance(handoff, HifBattleHandoff) and handoff.ledger is not None:
@@ -13905,7 +13909,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 child.gkh_hif_opening_drink_handoff = handoff
 
         def capture_opening_cards(capture_frames, read_checkpoint, inventory_event):
-            from live_decision.hif_hand_inspection import unresolved_hand, inspect_unresolved_hand
+            from agent.live_decision.hif_hand_inspection import unresolved_hand, inspect_unresolved_hand
 
             try:
                 return capture_initial_live_checkpoint(capture_frames, read_checkpoint, inventory_event)
@@ -13966,7 +13970,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 raise ValueError('HIF outcome permanent inventories differ')
             child.gkh_hif_permanent_inventory = None
             if not force_fresh_components or keep_verified_card_definitions or pending_observation:
-                from live_decision.inventory_customization import retained_ambiguous_card_ids
+                from agent.live_decision.inventory_customization import retained_ambiguous_card_ids
 
                 try:
                     # Only unchanged old instances may be retained. Every copy
@@ -14046,7 +14050,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
             resolve = resolve_hif_committed_observation
             resolution_options = dict(preinput_continuity=preinput_continuity)
             if pending_observation:
-                from live_decision.high_score.opening import resolve_hif_pending_observation
+                from agent.live_decision.high_score.opening import resolve_hif_pending_observation
                 resolve, resolution_options = resolve_hif_pending_observation, {}
             baseline_components = baseline_event.get('components')
             if (baseline_components is None and pending_observation
@@ -14074,7 +14078,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
                 context.gkh_hif_opening_state = replace(context.gkh_hif_opening_state,
                     drink_slots=comparison.get('drink_slots'))
         else:
-            from live_decision.opening_support import observe_opening_skill_support
+            from agent.live_decision.opening_support import observe_opening_skill_support
             extended_identity = None
             if len(core['families']) in (4, 5):
                 observer = getattr(context, 'gkh_hif_extended_opening_observer', None)
@@ -14145,7 +14149,7 @@ def _observe_hif_opening_state(context, params, *, committed_expected=None, base
     except (ValueError, KeyError, TypeError, LiveSelectionError, KernelError) as error:
         event.update(accepted=False, reason=str(error), failure_events=getattr(error, 'events', ()))
         if unreadable_live_frames is not None and getattr(context, 'gkh_hif_battle_handoff', None) is not None:
-            from live_decision.hif_result import try_displayed_terminal_frame
+            from agent.live_decision.hif_result import try_displayed_terminal_frame
 
             result = displayed_result or try_displayed_terminal_frame(context, unreadable_live_frames[-1], possible,
                 frame_identifier=frame_identifier)
@@ -14222,7 +14226,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                 return False
             runtime_phase = "runtime_prechecks"
             live_mode = params["live_decision_mode"]
-            from live_decision.hif_handoff import require_hif_handoff, verify_hif_handoff_opening
+            from agent.live_decision.hif_handoff import require_hif_handoff, verify_hif_handoff_opening
             battle_handoff = require_hif_handoff(context, params)
             if live_mode in {
                 "selection_observe",
@@ -14255,14 +14259,14 @@ class ProduceLiveDecisionObserve(CustomAction):
                 needs_recovery = not isinstance(getattr(context,'gkh_hif_live_context',None),HifLiveRunContext)
                 bound_pid = getattr(context,'gkh_hif_context_game_pid',None)
                 if bound_pid is not None or battle_handoff is not None:
-                    from utils.maa_input import verify_maa_input_endpoints
+                    from agent.utils.maa_input import verify_maa_input_endpoints
                     current = verify_maa_input_endpoints(context.tasker.controller.info,
                         expected_client_size=getattr(context,'gkh_hif_client_size',(720,1280)))
                     if battle_handoff is not None and current['game']['pid'] != battle_handoff.game_pid:
                         raise ValueError('HIF handoff game process changed before recovery')
                     needs_recovery = needs_recovery or current['game']['pid'] != bound_pid
                 if needs_recovery:
-                    from live_decision.hif_recovery import HifRecoveryError, recover_hif_live_context
+                    from agent.live_decision.hif_recovery import HifRecoveryError, recover_hif_live_context
                     try:
                         recovery_kwargs = ({'round_number': battle_handoff.round_number}
                             if battle_handoff is not None else {})
@@ -14325,7 +14329,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                         raise ValueError('HIF committed continuation belongs to another runtime')
                     # Reuse only this native context's fully verified settlement.
                     # The existing fresh A/B transaction must still prove input.
-                    from live_decision.high_score.opening import (
+                    from agent.live_decision.high_score.opening import (
                         verified_expired_start_drinks,
                         verified_expired_start_scores,
                         expected_permanent_inventory_keys,
@@ -14346,8 +14350,8 @@ class ProduceLiveDecisionObserve(CustomAction):
                     if restored is None:
                         opening_event = _observe_hif_opening_state(context, params)
                     else:
-                        from live_decision.inventory import capture_initial_live_checkpoint
-                        from live_decision.extended_opening import verify_unsubmitted_opening
+                        from agent.live_decision.inventory import capture_initial_live_checkpoint
+                        from agent.live_decision.extended_opening import verify_unsubmitted_opening
 
                         recognizer = EmbeddingCardRecognizer.load(MODEL_ROOT)
                         context.gkh_hif_card_art = FrozenMaskedArt.load(recognizer, MODEL_ROOT / 'hif')
@@ -14379,7 +14383,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                     and getattr(context, 'gkh_hif_upstream_card_ui', False) is True)
                 preinput_continuity = None
                 if empty_execute:
-                    from live_decision.high_score.maintenance import capture_preinput_continuity
+                    from agent.live_decision.high_score.maintenance import capture_preinput_continuity
                     preinput_continuity = (capture_preinput_continuity(opening_policy.bundle, opening_event)
                         if (params.get('hif_policy_profile') in ('hif-mcts-v22-trial', 'hif-strong-reference-trial-v1')
                         and getattr(context, 'gkh_hif_information_boundary_execution', False) is not True) else None)
@@ -14389,7 +14393,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                         click_dispatched=False, proposal=empty_response.to_dict()))
                     _persist_hif_mcts_computation(context, opening_policy)
                 if upstream_execute:
-                    from live_decision.hif_upstream_policy import run_strong_card_step
+                    from agent.live_decision.hif_upstream_policy import run_strong_card_step
 
                     event = run_strong_card_step(sys.modules[__name__], context, params,
                         opening_policy, opening_event)
@@ -14398,11 +14402,11 @@ class ProduceLiveDecisionObserve(CustomAction):
                 if empty_execute or (upstream_execute and opening_policy.response is not None
                         and opening_policy.response.action is not None
                         and opening_policy.response.action.kind.value == 'USE_DRINK'):
-                    from live_decision.hif_joint_execution import execute_hif_joint_action
+                    from agent.live_decision.hif_joint_execution import execute_hif_joint_action
 
                     recognizer=EmbeddingCardRecognizer.load(MODEL_ROOT)
                     context.gkh_hif_card_art = FrozenMaskedArt.load(recognizer, MODEL_ROOT / 'hif')
-                    from live_decision.hif_joint_execution import revalidate_slow_hif_decision
+                    from agent.live_decision.hif_joint_execution import revalidate_slow_hif_decision
                     opening_event = revalidate_slow_hif_decision(context, opening_event, opening_policy,
                         observe_complete=lambda expected, baseline: _observe_hif_opening_state(context, params,
                             committed_expected=expected, baseline_event=baseline, preinput_revalidation=True,
@@ -14443,13 +14447,13 @@ class ProduceLiveDecisionObserve(CustomAction):
                         zone_event = inventory_events[-1]
                         presence = zone_event.get('customization_presence',[])
                         details = zone_event.get('detail_observations', [])
-                        from live_decision.inventory_customization import bind_inventory_customizations
+                        from agent.live_decision.inventory_customization import bind_inventory_customizations
                         if retained is not None:
-                            from live_decision.inventory_customization import retained_permanent_card_rows
+                            from agent.live_decision.inventory_customization import retained_permanent_card_rows
                             permanent_cards=retained_permanent_card_rows(*retained,zone_event['composition'],
                                 presence=presence, details=details)
                         elif getattr(context, 'gkh_hif_confirmed_deck_baseline', None) is not None:
-                            from live_decision.inventory_customization import confirmed_deck_card_rows
+                            from agent.live_decision.inventory_customization import confirmed_deck_card_rows
                             permanent_cards = confirmed_deck_card_rows(
                                 context.gkh_hif_confirmed_deck_baseline, zone_event['composition'],
                                 presence=presence)
@@ -14489,7 +14493,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                 })
                 return False
             if live_mode in {"status_observe", "status_reset", "item_status_observe", "item_status_full", "drink_observe", "drink_slots_observe", "drink_reset", "drink_slot_occupancy", "drink_inventory_observe", "turn_information_observe"}:
-                from live_decision.status_panel import StatusInspectionError, observe_status_transaction
+                from agent.live_decision.status_panel import StatusInspectionError, observe_status_transaction
 
                 runtime_phase = "status_observe"
                 if not isinstance(getattr(context, "gkh_hif_live_context", None), HifLiveRunContext):
@@ -14513,7 +14517,7 @@ class ProduceLiveDecisionObserve(CustomAction):
 
                 try:
                     if live_mode == "turn_information_observe":
-                        from live_decision.turn_panel import observe_turn_information_transaction
+                        from agent.live_decision.turn_panel import observe_turn_information_transaction
                         run = context.gkh_hif_live_context
                         status_events = observe_turn_information_transaction(context,
                             capture_frames=capture_panel_frames, checkpoint=checkpoint,
@@ -14523,7 +14527,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                     elif live_mode in {"drink_observe", "drink_slots_observe", "drink_reset", "drink_slot_occupancy", "drink_inventory_observe"}:
                         import csv
 
-                        from live_decision.drink_panel import (
+                        from agent.live_decision.drink_panel import (
                             observe_drink_slot_occupancy,
                             observe_occupied_drink_slots,
                             observe_complete_drink_inventory,
@@ -14568,13 +14572,13 @@ class ProduceLiveDecisionObserve(CustomAction):
                         import csv
                         from functools import partial
 
-                        from live_decision.item_hud import observe_default_item_slots, observe_hud_first_item_inventory
-                        from live_decision.item_panel import (
+                        from agent.live_decision.item_hud import observe_default_item_slots, observe_hud_first_item_inventory
+                        from agent.live_decision.item_panel import (
                             resolve_item_descriptions,
                             observe_item_description_transaction,
                         )
-                        from live_decision.high_score.contracts import PlanType
-                        from live_decision.high_score.catalog_v2 import compile_item_catalog
+                        from agent.live_decision.high_score.contracts import PlanType
+                        from agent.live_decision.high_score.catalog_v2 import compile_item_catalog
 
                         item_path = _resolve_runtime_path(Path("assets/data/p_items.csv"), Path("data/p_items.csv"))
                         plan = context.gkh_hif_live_context.plan
@@ -14652,7 +14656,7 @@ class ProduceLiveDecisionObserve(CustomAction):
 
                 context.gkh_hif_card_art = FrozenMaskedArt.load(recognizer, MODEL_ROOT / "hif")
                 recognizer.embedder.embed_tensor(np.zeros((1,3,64,64), dtype=np.float32))
-            from live_decision.hif_opening_art import safety_identity_verified
+            from agent.live_decision.hif_opening_art import safety_identity_verified
 
             safety = DeterministicLiveSafetyFilter(
                 LiveSafetyConfig(
@@ -14700,7 +14704,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                                 catalog=catalog, plan=actual_plan)
                             break
                         except LiveSelectionError as error:
-                            from live_decision.opening_observer import selected_baseline_noise_reobserve_allowed
+                            from agent.live_decision.opening_observer import selected_baseline_noise_reobserve_allowed
 
                             observations = tuple(getattr(error, 'events', ()))
                             noise_retry = (len(observations) == 1
@@ -14739,7 +14743,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                             "debug_expected_initial_hand_count"
                         ],
                     )
-                from live_decision.opening_observer import resource_baseline_reobserve_allowed
+                from agent.live_decision.opening_observer import resource_baseline_reobserve_allowed
 
                 selected_baseline = getattr(context, 'gkh_hif_gray_selected_source', None) is not None
                 if (opening_policy is not None and not selected_noise_reobserved and selected_baseline
@@ -14765,7 +14769,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                     # every attempt replaces the entire three-frame baseline.
                     retried_baseline_kinds = set()
                     upstream_baseline = getattr(context, 'gkh_hif_upstream_card_ui', False) is True
-                    from live_decision.hif_upstream_policy import unselected_resource_reobserve_allowed
+                    from agent.live_decision.hif_upstream_policy import unselected_resource_reobserve_allowed
 
                     # Match the existing eight-batch upstream hand observation
                     # bound. A bad batch is discarded, never merged into a pass.
@@ -14887,7 +14891,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                             and preview.get('selected_slot') == current_selected_slot
                             and fields['score']['value'] == preview.get('preview_score'))
                         if not exact_preview:
-                            from live_decision.hif_gray_selection import ordinary_selected_observed_score_preview
+                            from agent.live_decision.hif_gray_selection import ordinary_selected_observed_score_preview
 
                             try:
                                 selected_live = DmmLiveVisualStateProvider().build_state(dict(
@@ -14919,7 +14923,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                     if opening_policy.ordinary_plus_projection is not None:
                         context.gkh_hif_current_hand_projection = opening_policy.ordinary_plus_projection
                         _publish_hif_component(context, opening_policy.ordinary_plus_projection)
-                from live_decision.high_score.maintenance import capture_preinput_continuity
+                from agent.live_decision.high_score.maintenance import capture_preinput_continuity
                 preinput_continuity = (capture_preinput_continuity(opening_policy.bundle, opening_event)
                     if (params.get('hif_policy_profile') in ('hif-mcts-v22-trial', 'hif-strong-reference-trial-v1')
                         and getattr(context, 'gkh_hif_information_boundary_execution', False) is not True) else None)
@@ -14949,7 +14953,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                         accepted=True, source='original_unsubmitted_selection_receipt',
                         submission_authorized=False))
                 if live_mode == 'debug_execute':
-                    from live_decision.hif_joint_execution import revalidate_slow_hif_decision
+                    from agent.live_decision.hif_joint_execution import revalidate_slow_hif_decision
                     opening_event = revalidate_slow_hif_decision(context, opening_event, opening_policy,
                         observe_complete=lambda expected, baseline: _observe_hif_opening_state(context, params,
                             committed_expected=expected, baseline_event=baseline, preinput_revalidation=True,
@@ -14960,7 +14964,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                         _publish_hif_component(context, dict(event='live_joint_shadow', accepted=True,
                             executed=False, execution_submit_count=0, proposal=opening_policy.response.to_dict()))
                         return False
-                    from live_decision.hif_joint_execution import execute_hif_joint_action
+                    from agent.live_decision.hif_joint_execution import execute_hif_joint_action
                     runtime_phase='hif_joint_action'
                     event = execute_hif_joint_action(context, opening_event, opening_policy,
                         capture_frames=lambda: _capture_hif_panel_frames(context),
@@ -15210,7 +15214,7 @@ class ProduceLiveDecisionObserve(CustomAction):
                 if (not decision.has_action_intent and opening_policy is not None
                         and opening_policy.response.action is not None
                         and getattr(context, 'gkh_hif_gray_preview_only', False) is True):
-                    from live_decision.hif_gray_selection import authorize_gray_singleton_preview
+                    from agent.live_decision.hif_gray_selection import authorize_gray_singleton_preview
                     journal = getattr(context, 'gkh_hif_gray_selection_journal', None)
                     if not callable(journal):
                         raise LiveSelectionError('gray preview requires a durable selection journal')

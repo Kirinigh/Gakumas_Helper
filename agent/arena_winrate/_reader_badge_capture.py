@@ -8,7 +8,7 @@ from pathlib import Path
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 
-from arena_winrate import (
+from agent.arena_winrate import (
     ArenaReaderError,
     ClickedSkillCard,
     BadgeReferenceError,
@@ -20,8 +20,8 @@ from arena_winrate import (
     measure_customization_badge,
     stable_customization_badge_presence,
 )
-from arena_winrate.badge_glyph_pool import BadgeGlyphDomain
-from arena_winrate._reader_card_layout import frozen_card_candidate_boxes
+from agent.arena_winrate.badge_glyph_pool import BadgeGlyphDomain
+from agent.arena_winrate._reader_card_layout import frozen_card_candidate_boxes
 
 
 class BadgeShortlist(Protocol):

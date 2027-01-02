@@ -197,7 +197,7 @@ class RouteReceipts:
         if (row.get('item') or {}).get('drink_id'):
             return
         from .chinai77 import current_campaign
-        from .hiro_cultivation import _mark_deck_pending
+        from .cultivation_run import _mark_deck_pending
 
         _mark_deck_pending(session.state)
         advisor = current_campaign()
@@ -363,7 +363,7 @@ def page_actions(core, *, resume=None):
     from agent.production.produce import handlers as ongoing
     from agent.production.runtime import loop, finish
 
-    from .hiro_card_rewards import REWARD_PAGES
+    from .card_reward_reader import REWARD_PAGES
 
     def act(method, runtime, frame, hit):
         result = method(None)
@@ -411,7 +411,7 @@ def route_handlers(rt, core, trace, resume_panel):
     from agent.production.runtime import loop
     from agent.production.runtime import interrupts as runtime_interrupts
 
-    from .hiro_card_rewards import REWARD_PAGES
+    from .card_reward_reader import REWARD_PAGES
     device = getattr(rt, 'raw_device', None)
     receipts = getattr(device, 'route_receipts', None)
     guard_pages = set(rt.handlers) - _EXAM - {'home'}
@@ -446,11 +446,11 @@ def route_handlers(rt, core, trace, resume_panel):
     def dispatch(page, handler, runtime, frame, hit):
         nonlocal returned
         if page in ('HIF_FINALS_RANKING', 'HIF_ROUND_INTERVAL'):
-            from .hiro_hif_exam import require_hif_segment
+            from .hif_exam import require_hif_segment
 
             require_hif_segment(trace.mode, 'main', scene=page)
         if page == 'HIF_EXAM_RESULT' and trace.mode == 'main':
-            from .hiro_hif_exam import require_hif_segment, read_qualifier_result
+            from .hif_exam import require_hif_segment, read_qualifier_result
 
             if (hit.fields or {}).get('exam_no') in (1, 2, 3) or read_qualifier_result(frame.img):
                 require_hif_segment(trace.mode, 'qualify', scene=page)
@@ -461,6 +461,12 @@ def route_handlers(rt, core, trace, resume_panel):
             if position is not None and position.is_file():
                 saved = json.loads(position.read_bytes())
                 if saved.get('pending') is not None:
+                    if (page == hit.name == 'HIF_FINALS_RANKING' and saved.get('label') in ('r1', 'r2')
+                            and (hit.fields or {}).get('kind') == 'standings' and not hit.fields.get('next')):
+                        # 現在順位 and the scores fade in before the badges, outcome
+                        # and ログ. Like Hiro, revisit this page on the next tick.
+                        # Advancing it now would lose the pending play's result.
+                        return loop.STAY
                     if resume_panel(runtime, trace, device, observed=(frame, hit, saved)):
                         return loop.DONE
                     raise loop.ResumeBlocked('cultivation_exam_pending_receipt_unresolved')
@@ -475,15 +481,15 @@ def route_handlers(rt, core, trace, resume_panel):
                 if not label:
                     raise loop.ResumeBlocked('cultivation_exam_pending_receipt_unresolved')
                 if label in ('r1', 'r2', 'qualify-1', 'qualify-2', 'qualify-3'):
-                    from .hiro_hif_exam import require_hif_segment
+                    from .hif_exam import require_hif_segment
 
                     require_hif_segment(trace.mode, 'main' if label in ('r1', 'r2') else 'qualify')
-                    core.exam_count = type(core).exams_done = int(label[-1])
+                    core.exam_count = int(label[-1])
                 elif trace.mode in ('main', 'qualify'):
                     kind, _, number = label.partition('-')
                     if kind != 'lesson' or not number.isdecimal():
                         raise loop.ResumeBlocked('cultivation_exam_segment_mismatch')
-                    core.lesson_count = type(core).lessons_done = int(number)
+                    core.lesson_count = int(number)
                 # The visible move grid still covers the round strip. Forward
                 # the resolved identity without classifying a hidden page.
                 core.exam_resume_label = label
@@ -513,7 +519,7 @@ def route_handlers(rt, core, trace, resume_panel):
                 return loop.STAY
             core.exam_resume_label = label
             core.exam_restarted = True
-            core.exam_count = type(core).exams_done = int(label[-1])
+            core.exam_count = int(label[-1])
             kind = row.get('retry_kind')
             if _acknowledged(row) and kind in ('free', 'ticket'):
                 core._retry_pending = (label, kind, '免费' if kind == 'free' else '再挑戦チケット')
@@ -621,7 +627,6 @@ def play_lesson(core, rt, play, produce_id):
     counts = core.__dict__.setdefault('_lesson_counts', {})
     if not same:
         core.lesson_count += 1
-        type(core).lessons_done = core.lesson_count
         counts[label] = counts.get(label, 0) + 1
     state = core.s.state
     produce = state.produce or {}

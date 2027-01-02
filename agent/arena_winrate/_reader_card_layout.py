@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 
-from arena_winrate import (
+from agent.arena_winrate import (
     TeamTarget,
     ArenaReaderError,
     BadgeReferenceGallery,
@@ -16,16 +16,15 @@ from arena_winrate import (
     expected_scrolled_secondary_skill_card_row,
     canonical_scrolled_secondary_skill_card_row,
 )
-from card_selection.model import isolate_card_candidates
-from arena_winrate._reader_io import read_screen_ocr
-from arena_winrate._source_ocr import prepare_source_ocr
-from arena_winrate._reader_visual import _box, _text, _value
-from arena_winrate.badge_reference import CardIdentityCache
-from arena_winrate._card_detector_input import prepare_card_detector_input
-from arena_winrate._reader_communication import confirm_reader_page, possible_retry_panel, card_communication_pending
-from arena_winrate._detail_capture_evidence import frame_evidence_state
-
+from agent.card_selection.model import isolate_card_candidates
 from agent.live_decision.simd_ocr import warm_vulkan_ocr, prefetch_vulkan_sequence, without_vulkan_cold_wait
+from agent.arena_winrate._reader_io import read_screen_ocr
+from agent.arena_winrate._source_ocr import prepare_source_ocr
+from agent.arena_winrate._reader_visual import _box, _text, _value
+from agent.arena_winrate.badge_reference import CardIdentityCache
+from agent.arena_winrate._card_detector_input import prepare_card_detector_input
+from agent.arena_winrate._reader_communication import confirm_reader_page, possible_retry_panel, card_communication_pending
+from agent.arena_winrate._detail_capture_evidence import frame_evidence_state
 
 
 def _has_duplicate_marker(text: str) -> bool:

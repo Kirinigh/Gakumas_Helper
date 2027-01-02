@@ -2,19 +2,19 @@
 
 import json
 
-from arena_winrate.task_log import arena_task_log
 from maa.agent.agent_server import AgentServer
 from maa.custom_recognition import CustomRecognition
-from arena_winrate.cancellation import ArenaTaskCancelled
-from arena_winrate.challenge_flow import ArenaChallengeFlowError, ArenaChallengeRecordStore
-from arena_winrate.maa_challenge_actions import (
+
+from agent.arena_winrate.task_log import arena_task_log
+from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.live_decision.ocr_nodes import read_ocr_node
+from agent.arena_winrate.cancellation import ArenaTaskCancelled
+from agent.arena_winrate.challenge_flow import ArenaChallengeFlowError, ArenaChallengeRecordStore
+from agent.arena_winrate.maa_challenge_actions import (
     observe_finish_rating,
     recognize_pending_outcome,
     recognize_result_communication,
 )
-
-from agent.live_decision.simd_ocr import without_vulkan_cold_wait
-from agent.live_decision.ocr_nodes import read_ocr_node
 
 
 @AgentServer.custom_recognition("ArenaChallengeFinishRating")

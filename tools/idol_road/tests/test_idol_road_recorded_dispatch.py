@@ -109,12 +109,12 @@ def test_skip_and_drink_use_the_same_controller_and_verified_prestate(driver, ac
     battle.submit = IdolRoadMaaBattle.submit.__get__(battle)
     battle.click = Mock(side_effect=[20, 21])
     if action == "drink":
-        from agent.live_decision import idol_road_maa
+        from agent.live_decision.live_core import maa_host
         battle.current_drink_target = Mock(return_value=(20, 75))
         battle.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
         token = ("drink", 0)
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(idol_road_maa, "upstream_drink_actions", lambda *_: {"use": (12, 23, 42, 50)})
+            patch.setattr(maa_host, "upstream_drink_actions", lambda *_: {"use": (12, 23, 42, 50)})
             player.dispatch(before, Move(token), (), screen)
         assert player.pending_action.drink_id == "x" and player.pending_action.source_slot == 0
         assert [call.kwargs["purpose"] for call in battle.click.call_args_list] == ["open-drink", "use-drink"]
@@ -239,7 +239,8 @@ def test_resume_copy_only_from_an_untouched_matching_grid(driver, monkeypatch, s
 def test_actual_host_rebinds_the_click_and_preserves_the_maa_guard(monkeypatch, allowed, word, expected):
     import numpy as np
 
-    from agent.live_decision.hiro_runtime import hiro_module
+    from agent.production.runtime import guard
+
 
     image = np.zeros((1280, 720, 3), dtype=np.uint8)
     sent = []
@@ -252,7 +253,6 @@ def test_actual_host_rebinds_the_click_and_preserves_the_maa_guard(monkeypatch, 
         job.wait = lambda: job
         return job
 
-    guard = hiro_module("runtime.guard")
     monkeypatch.setattr(guard, "word_at", lambda *_: word)
     ctrl = SimpleNamespace(post_click=tap, post_screencap=lambda: shot)
     context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=ctrl))

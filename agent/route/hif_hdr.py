@@ -15,7 +15,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from agent.production.devices.base import DeviceError, DeviceUnavailable
-from agent.live_decision.hiro_maa_device import HiroMaaDevice
+from agent.live_decision.live_core.device import MaaDevice
 from agent.live_decision.hif_capture_adapter import MAA_CAPTURE_ERROR_PREFIX
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -343,7 +343,7 @@ def bind_display(context, hwnd, authorize, measure, log, *, preview=False):
         proxy.close()
 
 
-class PackageDevice(HiroMaaDevice):
+class HifDisplayDevice(MaaDevice):
     """Keep the native Maa dispatch and receipt path for either capture source."""
 
     def __init__(self, *args, display, preview, **kwargs):

@@ -7,7 +7,8 @@ from typing import Any, Protocol
 from collections.abc import Mapping, Sequence
 
 import numpy as np
-from arena_winrate import (
+
+from agent.arena_winrate import (
     TeamTarget,
     ArenaReaderError,
     ClickedSkillCard,
@@ -16,22 +17,21 @@ from arena_winrate import (
     BadgeReferenceError,
     stable_reference_business_candidates,
 )
-from p_item_recognition import PItemReferenceError
-from arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
-from arena_winrate._reader_errors import ArenaSessionInvalid
-from arena_winrate._detail_identity import (
+from agent.p_item_recognition import PItemReferenceError
+from agent.live_decision.simd_ocr import limit_ocr_deadline, without_vulkan_cold_wait
+from agent.arena_winrate.cancellation import ArenaTaskCancelled, ArenaReadSuperseded
+from agent.arena_winrate._reader_errors import ArenaSessionInvalid
+from agent.arena_winrate._detail_identity import (
     DetailIdentityTransaction,
     build_detail_identity_proof,
     detail_identity_proof_matches,
     matches_detail_identity_transaction,
 )
-from arena_winrate._reader_evidence import _DetailIdentityProof, _DetailIdentityObservation
-from arena_winrate.recognition_probe import RecognitionProbe
-from arena_winrate._card_detail_state import CardBox, CardKey, CardDetailState, ClosedCardDetail, card_detail_state
-from arena_winrate._reader_communication import possible_retry_panel, card_communication_pending
-from arena_winrate._detail_capture_evidence import frame_evidence_state, _FullFrameOcrEvidence
-
-from agent.live_decision.simd_ocr import limit_ocr_deadline, without_vulkan_cold_wait
+from agent.arena_winrate._reader_evidence import _DetailIdentityProof, _DetailIdentityObservation
+from agent.arena_winrate.recognition_probe import RecognitionProbe
+from agent.arena_winrate._card_detail_state import CardBox, CardKey, CardDetailState, ClosedCardDetail, card_detail_state
+from agent.arena_winrate._reader_communication import possible_retry_panel, card_communication_pending
+from agent.arena_winrate._detail_capture_evidence import frame_evidence_state, _FullFrameOcrEvidence
 
 _WARM_DETAIL_FIRST_CAPTURE_SECONDS = 0.080
 

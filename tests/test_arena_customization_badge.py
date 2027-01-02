@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from arena_winrate import BadgeReferenceError, BadgeReferenceGallery, CustomizationBadgeState
+
+from agent.arena_winrate import BadgeReferenceError, BadgeReferenceGallery, CustomizationBadgeState
 
 BADGE_MODEL_ROOT = Path(__file__).parents[1] / "assets/resource/base/model/embedding/arena_badge_reference"
 

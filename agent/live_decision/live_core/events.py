@@ -195,8 +195,15 @@ class ExamEvents:
         elif name == "accepted":
             self.accepted = True
         slot = self.target[1] if self.target is not None and self.target[0] == action else getattr(action, "source_slot", None)
+        details = {}
+        if name == "decision":
+            if (origin := _key(getattr(self.box, 'origin', None))) is not None:
+                details['origin'] = origin
+            estimate = getattr(getattr(self.box, 'pending_intent', None), 'estimated_score', None)
+            if type(estimate) in (int, float):
+                details['estimated_score'] = estimate
         return dict(
-            before=self.before, snapshot=_key(request.snapshot_id), job=self.job,
+            **details, before=self.before, snapshot=_key(request.snapshot_id), job=self.job,
             kind=_key(getattr(getattr(action, "kind", None), "value", None)),
             slot=_key(slot), algorithm=_key(getattr(self.host, "algorithm", None)),
         )

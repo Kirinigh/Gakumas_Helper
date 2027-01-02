@@ -17,16 +17,31 @@ def _memory_path(session):
 class ExamJournal:
     """The route selects the run and segment. Native dispatch receipts stay with their owner."""
 
-    def __init__(self, session, label, log):
+    def __init__(self, session, label, log, *, host=None):
         self.session, self.label, self.log = session, label, log
         trace = getattr(session, 'trace', None)
         self.path = _memory_path(session)
         self.run = getattr(trace, 'produce_run_id', None)
+        self.store = None
+        if session is None and label.startswith('tower-'):
+            cache = getattr(host, '_screen_attempt_cache', None)
+            self.screen = cache is not None
+            if not self.screen:
+                cache = getattr(host, '_tower_result_cache', None)
+            if hasattr(type(cache), 'read_exam_journal'):
+                from uuid import uuid4
+
+                self.store, self.run = cache, uuid4().hex
+                self.algorithm = getattr(host, 'screen_resume_policy', None)
         self.retry = getattr(trace, 'exam_retries', {}).get(label, 0)
         self.restored = False
         self._stall = [label, 0]
         self._panel = None
         self._screen_pending = None
+
+    @property
+    def persistent(self):
+        return self.path is not None or self.store is not None
 
     @property
     def screen_pending(self):
@@ -78,7 +93,8 @@ class ExamJournal:
             return restore(pending)
 
     def _load(self, initial):
-        saved = self._read(self.session, self.path)
+        saved = (self.store.read_exam_journal(screen=self.screen) if self.store is not None
+                 else self._read(self.session, self.path))
         if not self._unfinished(saved):
             return None
         data = saved['memory']
@@ -88,7 +104,8 @@ class ExamJournal:
             from .screen_receipt import restore
 
             self._screen_pending = restore(saved['screen_pending'])
-        self.log(dict(event='exam_memory_restored', exam=self.label, source=self.path.parent.name,
+        source = self.path.parent.name if self.path is not None else 'tower'
+        self.log(dict(event='exam_memory_restored', exam=self.label, source=source,
                       turn=memory.turn, last_remaining=memory.last_remaining,
                       previous_run=saved.get('run'), run=self.run))
         return memory
@@ -102,10 +119,18 @@ class ExamJournal:
 
     def restart(self, initial):
         """The caller has established a new attempt before reducing its first frame."""
+        from agent.production.exec.schedule_probe import forget_panel
+
+        from .timing import schedule_probed
+
         if initial.exam != self.label:
             raise ValueError('重新开场的记忆与当前考试不符。')
         if self._screen_pending is not None:
             raise ValueError('screen_exam_resume_pending')
+        # The reducer copies exam_session.panel on the next HIF_EXAM.
+        # Reset that source together with the per-attempt memory.
+        forget_panel(self.session)
+        schedule_probed().discard(self.label)
         self._panel = None
         return self._activate(initial, None)
 
@@ -192,6 +217,13 @@ class ExamJournal:
             state.sources[f'exam.{key}'] = source('screen', self._panel['seq'])
         state.exam = exam
 
+    def align_turn(self, turn, remaining):
+        """Apply the host's observed deal to the new decision, never the preceding action."""
+        current = getattr(getattr(self.session, 'state', None), 'exam_session', None)
+        if (current is not None and current.label == self.label and type(turn) is int and remaining is not None
+                and getattr(current, 'last_remaining', None) == remaining and current.turn < turn):
+            current.turn = turn
+
     def record(self, observation, token, *, taps, success, elapsed, reason=None, source='gkh'):
         """Attach only to the actual decision observation, never Session.last by default."""
         from agent.production.contracts import decision as contracts_decision
@@ -229,7 +261,7 @@ class ExamJournal:
             pending = restore(screen_pending)
         if finished and pending is not None:
             raise ValueError('screen_exam_resume_pending')
-        if self.path is None:
+        if not self.persistent:
             self._screen_pending = pending
             return
         data = dict(label=self.label, finished=finished, saved_at=time.time(), memory=memory.to_dict())
@@ -239,7 +271,12 @@ class ExamJournal:
             data.update(run=self.run, retry=self.retry)
         if self._panel is not None:
             data['opening_panel'] = self._panel
-        temporary = self.path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-        publish_flushed_record(temporary, self.path)
+        if self.store is not None:
+            if pending is not None:
+                data['algorithm'] = self.algorithm
+            self.store.record_exam_journal(data, screen=self.screen)
+        else:
+            temporary = self.path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+            publish_flushed_record(temporary, self.path)
         self._screen_pending = pending

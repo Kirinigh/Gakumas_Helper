@@ -14,10 +14,7 @@ from dataclasses import asdict
 import cv2
 import numpy as np
 
-if __package__.startswith('agent.'):
-    from agent.utils.effect_text import normalize_score_effect_text
-else:
-    from utils.effect_text import normalize_score_effect_text
+from agent.utils.effect_text import normalize_score_effect_text
 
 from .layout import calibrated_live_client_size
 from .upgrade import compact_ocr_text, normalize_upgrade_title

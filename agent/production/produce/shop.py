@@ -323,22 +323,23 @@ END_CONFIRM_TEXTS = ('決定', '本戦へ', 'はい', 'OK')
 SHOP_MARKS = ('選んでください', '交換するもの', '強化や削除', '交換する')
 
 
-def dismiss_done_bubble(r):
-    point = find_text(r.ocr(r.shoot()), ('しました',), region=DONE_BUBBLE_REGION)
+def dismiss_done_bubble(r, *, words=('しました',)):
+    point = find_text(r.ocr(r.shoot()), words, region=DONE_BUBBLE_REGION)
     if point is None:
         return False
     r.tap(point)
     return True
 
 
-def settle_after_op(r):
+def settle_after_op(r, *, idle=None):
+    idle = idle or consult_idle
     for _ in range(DONE_BUBBLE_TAPS):
-        ok, image = r.until(consult_idle, SETTLE_TIMEOUT / 3)
+        ok, image = r.until(idle, SETTLE_TIMEOUT / 3)
         if ok:
             return True, image
         if not dismiss_done_bubble(r):
             break
-    return r.until(consult_idle, SETTLE_TIMEOUT / 3)
+    return r.until(idle, SETTLE_TIMEOUT / 3)
 
 
 def _service(r, name, services, card_id=None, choose_card=None, deck_size=None):

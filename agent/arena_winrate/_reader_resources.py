@@ -18,8 +18,8 @@ try:  # Repository imports and the installed agent entrypoint.
     from ..card_selection.model import sha256_file
     from ..card_selection.embedding import SHARED_UPGRADE_MARKER_FILE, SHARED_UPGRADE_MARKER_SCHEMA
 except ImportError:
-    from card_selection.model import sha256_file
-    from card_selection.embedding import SHARED_UPGRADE_MARKER_FILE, SHARED_UPGRADE_MARKER_SCHEMA
+    from agent.card_selection.model import sha256_file
+    from agent.card_selection.embedding import SHARED_UPGRADE_MARKER_FILE, SHARED_UPGRADE_MARKER_SCHEMA
 
 RESOURCE_NAMES = frozenset({
     "catalog", "card_reference", "card_cost_reference", "p_item_reference",

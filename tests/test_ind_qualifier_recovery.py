@@ -6,7 +6,7 @@ from types import SimpleNamespace as Obj
 import pytest
 from test_live_core_routes import _page, _outcome, _runtime
 
-from agent.route import hiro_hif_exam, hiro_card_rewards
+from agent.route import hif_exam, card_reward_reader
 from agent.production.vision import hif as results
 from agent.production.vision import ocr, deck, extract, card_select
 from agent.production.produce import hif
@@ -62,7 +62,7 @@ def test_same_day_receipt_distinguishes_a_new_offer_from_partial_or_residual_car
                                        Obj(_id=k, name=k, upgrade_count=0, effect_display_text=''))
                 for x, k in zip((80, 270, 460), cards, strict=True)]
 
-    monkeypatch.setattr(hiro_card_rewards, 'hif_reward_options', lambda _: options)
+    monkeypatch.setattr(card_reward_reader, 'hif_reward_options', lambda _: options)
     monkeypatch.setattr(card_select, 'select_card_options', options)
     monkeypatch.setattr(card_select, 'recommended_index', lambda *_: None)
     monkeypatch.setattr(extract, 'extract', lambda _, image: (_offer(image), 0.))
@@ -151,7 +151,7 @@ def _retry(tmp_path, monkeypatch, mode, screens):
     monkeypatch.setattr(hif, 'retry_button_greyed', lambda *_: False)
     monkeypatch.setattr(results, 'is_hif_result', lambda image: image is initial)
     monkeypatch.setattr(results, 'read_hif_result', lambda _: fields)
-    monkeypatch.setattr(hiro_hif_exam, 'read_qualifier_result', lambda *_a, **_kw: dict(fields, exam=2))
+    monkeypatch.setattr(hif_exam, 'read_qualifier_result', lambda *_a, **_kw: dict(fields, exam=2))
     return rt, core, trace, hit, label
 
 

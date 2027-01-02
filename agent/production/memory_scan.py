@@ -4,18 +4,18 @@
 memory_scan.py（AGPL-3.0-or-later）。设备、账号核对和回首页由 GKH 路由持有。
 """
 
-import os
 import json
 import time
 import logging
-from pathlib import Path
 from datetime import datetime
+
+from agent.production import preferences
 
 from .state import memory_slices
 from .runtime.loop import _pass_through
 
 logger = logging.getLogger(__name__)
-RESUME_SWITCH = "HIRO_MEMORY_SCAN_RESUME"
+RESUME_SWITCH = "GKH_MEMORY_SCAN_RESUME"
 FORCED_TITLE_RETRIES = 2
 DATE_CHANGE_FAILED = "游戏弹了「日付変更 / データ更新」，回标题后没能重新打开同一个空编成的回忆选择页"
 
@@ -99,14 +99,14 @@ def make_reopen(dev, where, *, ready):
 
 
 def resume_enabled():
-    switch = os.getenv(RESUME_SWITCH, "").strip().lower()
+    switch = preferences.get(RESUME_SWITCH, "").strip().lower()
     if switch:
         return switch in {"1", "true", "yes", "on"}
-    home = os.getenv("HIRO_HOME")
-    if not home:
-        return True
+    from agent.production.paths import formation_root
+
+    home = formation_root()
     try:
-        settings = json.loads((Path(home) / "settings.json").read_text(encoding="utf-8"))
+        settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return True
     return not isinstance(settings, dict) or not (settings.get("memory_scan_resume_off") or settings.get("memory_scan_resume") is False)

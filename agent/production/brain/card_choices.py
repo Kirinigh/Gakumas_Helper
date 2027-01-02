@@ -6,8 +6,9 @@ brain/deciders.py L1061–1570、L4631–4652 (AGPL-3.0-or-later)。
 
 from __future__ import annotations
 
-import os
 from collections import Counter
+
+from agent.production import preferences
 
 from . import deck_value as values
 from .pick import IdolRanking
@@ -16,7 +17,7 @@ from ..state.produce import FINALS, SELECTION, ProduceState
 from ..state.knowledge import YARUKI_CARDS, LOW_PICK_NO_DELETE, is_once
 
 SENOBI = 'p_card-02-act-3_186'
-HAJIME_NIA_CARD_PICK = os.environ.get('HIRO_HAJIME_NIA_CARD_PICK', '1') != '0'
+HAJIME_NIA_CARD_PICK = True
 SELECT_NONE_LEAN = True
 SELECTION_LEAN_PICK = False
 _COUNTERS = {'reroll': 'rerolls_left', 'exclude': 'excludes_left'}
@@ -165,9 +166,10 @@ class CardChoices:
         from .decision_common import _empty_state, _is_hajime_nia
 
         ps = self.produce_state(state)
-        if ps is None and HAJIME_NIA_CARD_PICK:
+        specialised = preferences.enabled('GKH_HAJIME_NIA_CARD_PICK', HAJIME_NIA_CARD_PICK)
+        if ps is None and specialised:
             ps = self._loose_hajime_nia_state(state)
-        ps = ps or _empty_state(self.profile)
+        ps = ps or _empty_state(self._idol(state), (state.produce or {}).get('mode'))
         unknown = self.unknown_fields(state, ps)
         cands = _candidates(ps, raw, known, change, unknown)
         if warning := self._sudden_zero(state, ps, unknown):
@@ -179,7 +181,18 @@ class CardChoices:
         deck = Counter(c.card_id for c in ps.deck)
         counted = bool(deck) and 'deck' not in unknown
         copies = deck or dict(seen)
-        if (HAJIME_NIA_CARD_PICK and not change and _is_hajime_nia(ps.mode)) or self._hif_other(state, ps):
+        from .cultivation_policy import current
+
+        policy = current()
+        preferred = None
+        if policy and policy.preferred:
+            preferred = max((i for i in known if raw[i].get('available') is not False and not raw[i].get('disabled')
+                             and policy.preference(raw[i]['card_id'])),
+                            key=lambda i: (policy.preference(raw[i]['card_id']), raw[i].get('upgrade') or 0), default=None)
+        if preferred is not None:
+            result = _choice(cands, Action.activate_effect(preferred),
+                             f'按自选顺序拿 {values._card_label(raw[preferred])}', 0.9)
+        elif (specialised and not change and _is_hajime_nia(ps.mode)) or self._hif_other(state, ps):
             result = self._select_card_hajime_nia(ps, raw, known, copies if counted or seen else None, budget, cands)
         else:
             result = self._select_hif_offer(ps, raw, known, budget, cands, recommended, copies, counted, seen)

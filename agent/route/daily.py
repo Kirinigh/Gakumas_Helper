@@ -13,9 +13,10 @@ from functools import lru_cache
 from dataclasses import replace
 
 import cv2
-from utils.runtime_paths import resolve_runtime_path
 
-from .hif import active_hif_role, HifConfig, decide_hif, training_main_attribute
+from agent.utils.runtime_paths import resolve_runtime_path
+
+from .hif import HifConfig, decide_hif, active_hif_role, training_main_attribute
 from .host import HifRoutePage
 from .engine import Observation, source_frames_match
 from .ledger import LedgerEffect
@@ -128,7 +129,7 @@ def lesson_selection_effect(state):
 
 def _daily_stamina_segments(context, image, unresolved):
     """Read two actual numeral fields and the complete intervening slash."""
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
     if not re.fullmatch(r'\d{3,5}', unresolved.get('text', '')):
         raise ValueError('ordinary stamina is not a segmented fraction candidate')
     # The ordinary HUD uses grey digits; the notebook's analogous existing
@@ -163,7 +164,7 @@ def _daily_stamina_segments(context, image, unresolved):
 
 
 def complete_daily_resources(context, image, rows, *, submitted_stamina=None):
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
     accepted, evidence = list(rows), []
     for name, pattern, region, crop in (
             ('DailyStamina', r'\d{1,3}/\d{1,3}', (285, 35, 165, 85), (300, 40, 145, 75)),
@@ -292,7 +293,7 @@ def read_lesson_options(image, rows, *, day=1):
 
 
 def complete_lesson_option_captions(context, image, rows, day):
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
 
     accepted, evidence = list(rows), []
     if day not in (1, 4):
@@ -344,7 +345,7 @@ def read_day_two_schedule(rows):
 
 
 def complete_training_captions(context, image, rows, *, attributes=('Vo', 'Da', 'Vi')):
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
 
     from .training import _course_caption_fragment
     from .production import _row
@@ -379,7 +380,7 @@ def complete_training_selection(context, image, rows, attribute):
     """A located SELEC prefix never stands in for the complete SELECT word."""
     if attribute not in ('Vo', 'Da', 'Vi'):
         return rows, None
-    from live_decision.hif_recovery import _field
+    from agent.live_decision.hif_recovery import _field
     center = {'Vo': 168, 'Da': 354, 'Vi': 541}[attribute]
     candidates = [row for row in rows if row['text'] in ('SELEC', 'SELECT')
         and 1080 <= row['box'][1] and row['box'][1] + row['box'][3] <= 1150
@@ -840,7 +841,7 @@ class HifDailyProducer:
         if scene == 'card_choice' and maintained.phase in ('card_choice', 'card_choice_preview'):
             try:
                 from .exchange import read_exchange_offers, selected_exchange_offer
-                from .candidate_pool import candidate_policy, maybe_edit_pool, preferred_index
+                from .candidate_pool import maybe_edit_pool, preferred_index, candidate_policy
                 if self.offer_reader is None:
                     from .nonbattle_inventory import load_flat_inventory_readers
                     self.offer_reader = load_flat_inventory_readers()[0]

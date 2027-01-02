@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def shop(monkeypatch):
     for name, value in {
-        "utils": SimpleNamespace(logger=Mock()),
+        "agent.utils": SimpleNamespace(logger=Mock()),
         "maa.context": SimpleNamespace(Context=object),
         "maa.custom_action": SimpleNamespace(CustomAction=type("Action", (), {"RunArg": object})),
         "maa.agent.agent_server": SimpleNamespace(AgentServer=SimpleNamespace(custom_action=lambda _: lambda cls: cls)),

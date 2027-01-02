@@ -16,7 +16,7 @@ SCOPE = ('handoff_id', 'to_owner', 'round_number', 'policy_profile', 'idol', 'pl
 
 
 def verify_bound_terminal_return(*, run_id, ownership, handoff, report):
-    from live_decision.hif_battle_entry import verify_prepared_terminal_return
+    from agent.live_decision.hif_battle_entry import verify_prepared_terminal_return
     binding = (handoff or {}).get('terminal_return_origin')
     if not isinstance(binding, dict) or binding.get('schema_version') != 1:
         raise ValueError('prepared terminal return has no verified original handback binding')
@@ -39,7 +39,7 @@ def verify_bound_terminal_return(*, run_id, ownership, handoff, report):
 
 def bind_terminal_return(record, runtime):
     """Validate a published source, then return one atomic checkpoint candidate."""
-    from live_decision.hif_battle_entry import load_prepared_terminal_return
+    from agent.live_decision.hif_battle_entry import load_prepared_terminal_return
     handoff = record.get('handoff') or {}
     source = handoff.get('terminal_source')
     if source is None:

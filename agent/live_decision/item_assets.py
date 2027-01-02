@@ -9,8 +9,8 @@ try:
     from agent.p_item_recognition.icons import icon_templates
     from agent.p_item_recognition.identity import item_crosswalk
 except ModuleNotFoundError:
-    from p_item_recognition.icons import icon_templates
-    from p_item_recognition.identity import item_crosswalk
+    from agent.p_item_recognition.icons import icon_templates
+    from agent.p_item_recognition.identity import item_crosswalk
 
 
 class ItemHudCatalogCoverageError(ValueError):

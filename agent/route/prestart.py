@@ -2,11 +2,15 @@
 import re
 from copy import deepcopy
 
-from .engine import Outcome, Decision, propose_unique, has_single_frame_id, source_frames_match
 from .hif import requested_qualifier_memory
+from .engine import Outcome, Decision, propose_unique, has_single_frame_id, source_frames_match
 from .prestart_refill import (
-    AP_REFILL_CANCELLED, AP_REFILL_CONTRACTS, AP_REFILL_INSUFFICIENT, AP_REFILL_SCENES,
-    allows_ap_refill, ap_refill_prompt,
+    AP_REFILL_SCENES,
+    AP_REFILL_CANCELLED,
+    AP_REFILL_CONTRACTS,
+    AP_REFILL_INSUFFICIENT,
+    allows_ap_refill,
+    ap_refill_prompt,
 )
 from .prestart_search import MEMORY_SEARCH_SCENES, MEMORY_SEARCH_CONTRACTS
 
@@ -69,7 +73,7 @@ def read_hif_scenario(image, rows, *, context=None):
 
 def read_selected_start_idol(image, rows):
     """Read the selected idol and P-idol card on the character page."""
-    from live_decision.hif_profiles import notebook_hif_identity
+    from agent.live_decision.hif_profiles import notebook_hif_identity
 
     from .production import _row, _text
     if getattr(image, 'shape', ()) != (1280, 720, 3):
@@ -86,8 +90,8 @@ def read_selected_start_idol(image, rows):
 def read_prestart_page(context, image, rows, *, host=None):
     """None means no preparation header; a weak known header must fail closed."""
     from .new_run import start_memory_target
-    from .prestart_refill import read_ap_refill_page
     from .prestart_memory import read_idol, role_page, memory_list_page, read_memory_list
+    from .prestart_refill import read_ap_refill_page
     from .prestart_search import search_position
     from .nonbattle_observation import _within
 
@@ -142,7 +146,7 @@ def read_prestart_page(context, image, rows, *, host=None):
 
 def _selected_confirmation(host, context, image, rows, confirmation):
     from .new_run import start_record, start_memory_target
-    from .prestart_memory import read_confirm_memory, memory_change_target, confirm_memory_matches, memory_stats_match
+    from .prestart_memory import memory_stats_match, read_confirm_memory, memory_change_target, confirm_memory_matches
     from .prestart_search import search_closed
 
     start = start_record(host.handoff) if host is not None else None

@@ -120,7 +120,7 @@ def inspect_unresolved_hand(context, params, error, event, module):
     if preflight.get('accepted') is not True:
         raise module.LiveSelectionError('hand inspection preflight failed')
     if not callable(getattr(context, 'gkh_hif_post_live_click', None)):
-        from utils.maa_input import verify_maa_input_endpoints
+        from agent.utils.maa_input import verify_maa_input_endpoints
 
         audit['endpoints'] = verify_maa_input_endpoints(context.tasker.controller.info,
             expected_client_size=context.gkh_hif_client_size)

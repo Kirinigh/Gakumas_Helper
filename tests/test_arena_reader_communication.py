@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from arena_winrate.recovery import error_retry_box
-from arena_winrate._reader_communication import confirm_reader_page, card_communication_pending
+
+from agent.arena_winrate.recovery import error_retry_box
+from agent.arena_winrate._reader_communication import confirm_reader_page, card_communication_pending
 
 
 def retry_rows():

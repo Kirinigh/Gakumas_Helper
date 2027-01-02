@@ -4,11 +4,10 @@ from copy import deepcopy
 from types import SimpleNamespace as Obj
 
 import pytest
-from test_hif_package_ui import load, active_settings
+from test_hif_formation_ui import load, active_settings
 
 from agent.route import battle_policy as names
 from agent.live_decision.high_score import exam_models, policy_factory
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.live_decision.high_score.decision_box import open_native_decision_box
 from agent.live_decision.high_score.shuki_search import _canonical
 
@@ -42,6 +41,10 @@ def test_hif_trial_settings_keep_other_selections_inactive(variant, key):
 
 @pytest.mark.parametrize('key', names.HIF_EXPERIMENTS)
 def test_hif_only_local_explicit_and_no_download(key, tmp_path, monkeypatch):
+    from agent.production import paths as rule_paths
+    rule_paths.prepare_rules()
+    from agent.production.bench_bridge import hif_model
+
     assert names.selected_profile(key) == key and policy_factory.network_observation_version(key) == 2
     assert policy_factory.supports_native_policy(key, cultivation=True)
     assert not policy_factory.supports_native_policy(key) and not policy_factory.uses_hif_transaction(key)
@@ -56,7 +59,7 @@ def test_hif_only_local_explicit_and_no_download(key, tmp_path, monkeypatch):
         with pytest.raises(ValueError, match='shuki_requires_hif_audition'):
             policy_factory.build_battle_policy(key, backend='native', exam=exam)
     monkeypatch.setattr(exam_models, '_bundle', lambda rev: tmp_path)
-    monkeypatch.setattr(hiro_module('bench_bridge.hif_model'), 'ensure_model', lambda **kw: pytest.fail('must not fetch'))
+    monkeypatch.setattr(hif_model, 'ensure_model', lambda **kw: pytest.fail('must not fetch'))
     for error in ('missing', 'changed'):
         with pytest.raises(ValueError, match=f'frozen_resource_{error}'):
             policy_factory.build_battle_policy(key, backend='native', exam={'produce': 'produce-007'})

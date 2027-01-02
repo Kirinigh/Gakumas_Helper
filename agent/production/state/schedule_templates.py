@@ -13,13 +13,14 @@ from pathlib import Path
 from functools import lru_cache
 from dataclasses import field, dataclass
 
+from agent.production import preferences
 from agent.production.paths import resource
 
 from . import modes, idol_locks
 from .produce import ATTRS, FINALS, SELECTION
 
 logger = logging.getLogger(__name__)
-ENV = 'HIRO_SCHEDULE_TEMPLATES'
+ENV = 'GKH_SCHEDULE_TEMPLATES'
 USER_FILE = 'schedule-templates.json'
 BUILTIN_PATH = resource('defaults/schedule_templates.json')
 VERSION = 1
@@ -368,7 +369,7 @@ class Templates:
 
 
 def user_paths() -> list[Path]:
-    value = os.getenv(ENV, '').strip()
+    value = preferences.get(ENV, '').strip()
     if value.lower() in ('off', 'none', '0', 'builtin'):
         return []
     if value:

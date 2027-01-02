@@ -5,16 +5,18 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from agent.live_decision.hiro_runtime import hiro_module
-from agent.live_decision.hiro_maa_device import hiro_maa_route
+from agent.live_decision.live_core.device import maa_route
 
 
 @pytest.fixture
 def runtime(monkeypatch):
+    from agent.production.vision import pages
+    from agent.production.runtime import play, scenes
+
     state = SimpleNamespace(time=0., page='unknown', fields=None, words=(), interruption=None)
     image = np.zeros((128, 72, 3), np.uint8)
     clicks = []
-    with hiro_maa_route(SimpleNamespace(name='test'), lambda _: (), clock=lambda: state.time,
+    with maa_route(SimpleNamespace(name='test'), lambda _: (), clock=lambda: state.time,
                         sleep=lambda _: None) as rt:
         def shot():
             return SimpleNamespace(img=image, t=state.time, texts=[SimpleNamespace(text=w) for w in state.words])
@@ -23,10 +25,10 @@ def runtime(monkeypatch):
         rt.tick = lambda: (shot(), state.interruption)
         rt.screen.shot = shot
         rt.device.tap = lambda x, y: clicks.append((x, y))
-        rt.advance = hiro_module('runtime.play').advance
+        rt.advance = play.advance
         for name in ('live_start', 'tap_next', 'next_goal_talk', 'commu_skip', 'first_run_settings'):
-            monkeypatch.setattr(hiro_module('runtime.scenes'), name, lambda *_: False)
-        monkeypatch.setattr(hiro_module('vision.pages'), 'dialog_header', lambda _: None)
+            monkeypatch.setattr(scenes, name, lambda *_: False)
+        monkeypatch.setattr(pages, 'dialog_header', lambda _: None)
         yield rt, state, clicks
 
 
@@ -67,8 +69,9 @@ def test_normal_loading_fallback_still_works_and_download_blocks_its_timed_tap(r
 
 
 def test_stuck_download_still_stops_and_communications_take_priority(runtime):
+    from agent.production.runtime import loop
+
     rt, state, clicks = runtime
-    loop = hiro_module('runtime.loop')
     state.words = ('データダウンロード中', '39.02%')
     state.interruption = '通信エラー：retry'
     assert rt.step().kind == 'stay' and rt._download_pct is None

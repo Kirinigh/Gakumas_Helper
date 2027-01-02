@@ -2,13 +2,13 @@
 search/turn_align.py (AGPL-3.0-or-later). Never fill gaps with a forecast.
 """
 
-import os
+from agent.production import preferences
 
-KNOWN_TURNS_ENV = 'HIRO_SEARCH_KNOWN_TURNS'
+KNOWN_TURNS_ENV = 'GKH_SEARCH_KNOWN_TURNS'
 
 
 def known_turns_on() -> bool:
-    setting = os.getenv(KNOWN_TURNS_ENV, '').strip().lower()
+    setting = preferences.get(KNOWN_TURNS_ENV, '').strip().lower()
     return setting not in {'0', 'off', 'no', 'false'}
 
 

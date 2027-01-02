@@ -6,9 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.route.hif_history import project, selection_gain, tracked_history
+from agent.route.hif_history import project, final_scores, selection_gain, tracked_history
 from agent.route.chinai77_state import ChinaiState
-from agent.route.chinai77_bundle import public_menu
 from agent.route.chinai77_state_master import IDOL, MAIN, SELECTION
 
 
@@ -138,7 +137,7 @@ def test_legacy_record_stays_separate():
         old.restore_state(tracker().export_state())
 
 
-def test_package_idol_is_instance_local():
+def test_formation_idol_is_instance_local():
     catalog = SimpleNamespace(by_id=lambda table, key: [dict(id=key)])
     master = SimpleNamespace(catalog=catalog)
     t = ChinaiState(master, idol="i_card-alternate", history=True)
@@ -161,16 +160,13 @@ def test_public_cross_segment_rows_are_detached_and_filtered():
                  auditions=dict(mid1=dict(score=1000, rank=2, threshold=3, seed=9)),
                  selection_auditions=results, log=[dict(kind="gain", step=4, src="a", text="b", seed=22),
                                                 dict(kind="card", step=9, card="c")])
-    game = SimpleNamespace(s=state, options=lambda: [dict(leave=True)], _deck=lambda: [])
-    public = public_menu("interval", game, [0], history=True)["state"]
+    public = project("interval", state)
     assert public["auditions"] == dict(mid1=dict(score=1000, rank=2, threshold=3))
     assert public["selection_auditions"] == {k: passed[f"qualify-{i}"] for i, k in enumerate(results, 1)}
-    assert public["queue"] == [dict(t="interval")]
-    assert public["log"] == [dict(kind="gain", step=4, src="a", text="b")]
+    assert set(public) == {"auditions", "selection_auditions"}
     assert "seed" not in json.dumps(public) and "formation" not in public
     public["selection_auditions"]["mid1"]["score"] = 0
     assert state["selection_auditions"]["mid1"]["score"] == 3000
-    assert "selection_auditions" not in public_menu("interval", game, [0])["state"]
     with pytest.raises(ValueError, match="final"):
         bad = deepcopy(state)
         del bad["selection_auditions"]["final"]
@@ -215,3 +211,15 @@ def test_discard_receipt_does_not_grant_a_drink_or_a_card():
     t._events([dict(kind="DRINK_DISCARD", seq=1, origin="action", confirmed=True,
                     args=dict(discard=[0], index=0, drink_id="a"))])
     assert t.export_state()["facts"] == dict(wappen=5, drinks=["a", "b", "c"])
+
+
+def test_ranking_is_weighted_once_and_estimate_is_optional():
+    assert final_scores('r1', 275955) == dict(raw_score=229963, raw_source='inverted_exact',
+        ranking_points=275955, model_estimate=None, raw_minus_estimate=None)
+    assert final_scores('r2', 324316, 324310)['raw_minus_estimate'] == 6
+    assert final_scores('r1', 5)['raw_score'] is None
+    for raw in range(500):
+        assert final_scores('r1', raw * 6 // 5)['raw_score'] == raw
+    for invalid in (None, False, -1):
+        with pytest.raises(ValueError):
+            final_scores('r2', invalid)

@@ -288,17 +288,7 @@ class _Page:
         # Hiro _consult_drinks: at capacity 交換する is disabled. The
         # PDRINK_MAX reward dialog cannot make a shelf purchase executable.
         masked = set(range(4, 8)) if full else set()
-        if self.kw.get('chinai_strict') is True and getattr(self.policy, 'allow_consult_discard', False) is True:
-            from .consult_discard import can_discard, discard_args
-
-            # Append after the twelve original slots. Never repurpose a store
-            # purchase or a reward overflow as a voluntary inventory operation.
-            if self.kw.get('chinai_discard_pending') or not can_discard(s):
-                masked.update(range(len(opts), len(opts) + len(s['drinks'])))
-            opts.extend(dict(drop_drink=True, i=i, id=key) for i, key in enumerate(s['drinks']))
         op = self.choose(task, opts, masked=masked)
-        if op.get('drop_drink'):
-            return self.action('DISCARD_DRINK', **discard_args(s, op['i']))
         if 'buy' in op:
             return self.action('SHOP_BUY', index=op['buy'])
         if op.get('refresh'):
@@ -785,7 +775,7 @@ class _Page:
             slot = op['pick']
             return self.discard_choice(rows[slot]['drink_id'], pick_index=slot)
         if 'pick' in op:
-            _require(card or not self.full(), '满栏换瓶需要 Hiro 确认换入及换出目标')
+            _require(card or not self.full(), '饮料栏已满，需先核对换入及换出目标')
             return self.contracts.Action.activate_effect(op['pick'])
         if op.get('decline'):
             return self.contracts.Action.exclude_card(0)
@@ -1115,7 +1105,7 @@ def decide(page, state, *, n_options, kw, tracker, policy, on_decline=None):
             if ctx.preview:
                 decision.candidates = [contracts.Candidate(action, preview={'chinai77': ctx.preview})]
             return decision
-        why = '当前选择没有可执行的 Hiro 动作'
+        why = '当前选择没有可执行的培育操作'
     except _MenuReread as exc:
         why = str(exc)
         if kw.get('chinai_strict'):

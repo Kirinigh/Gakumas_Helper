@@ -30,7 +30,7 @@ def _bank(folder):
 def shelf(monkeypatch, tmp_path):
     metadata, bank = _bank(tmp_path)
     monkeypatch.setattr(support.assets, 'support_dir', lambda: tmp_path)
-    monkeypatch.setattr(rental, 'hiro_route_file', lambda *_: tmp_path / 'index.json')
+    monkeypatch.setattr(rental, 'require_resource', lambda *_: tmp_path / 'index.json')
     support._library.cache_clear()
     yield tmp_path, metadata, bank
     support._library.cache_clear()
@@ -180,5 +180,5 @@ def test_loose_pinned_rental_does_not_issue_an_index_entry_without_art(tmp_path,
     (tmp_path / 'index.json').write_text(json.dumps(metadata), encoding='utf8')
     art = np.random.default_rng(42).integers(0, 255, (128, 256, 3), np.uint8)
     assert cv2.imwrite(str(tmp_path / f'{A}.png'), art)
-    monkeypatch.setattr(rental, 'hiro_route_file', lambda *_: tmp_path / 'index.json')
+    monkeypatch.setattr(rental, 'require_resource', lambda *_: tmp_path / 'index.json')
     assert rental._artwork() == {'s_card-2-0042': metadata[A]}

@@ -14,9 +14,8 @@ from types import SimpleNamespace
 from pathlib import Path
 from dataclasses import asdict
 
-from route.ownership import publish_flushed_record
-from route.battle_policy import FORMAL_PROFILES, UINET21_PROFILE, NETWORK_PROFILES
-
+from agent.route.ownership import publish_flushed_record
+from agent.route.battle_policy import FORMAL_PROFILES, UINET21_PROFILE, NETWORK_PROFILES
 from agent.live_decision.live_core.session import ExamCycle, ExamOutcome, run_exam_session
 
 from .hif_handoff import require_hif_handoff, bind_hif_battle_handoff, return_hif_battle_handoff
@@ -151,7 +150,7 @@ class HifLiveHost:
         require_hif_handoff(self.context, self.params)
         self.controller = self.context.tasker.controller
         self.context = _AuditedContext(self.context, self)
-        from utils.local_data import get_runtime_store
+        from agent.utils.local_data import get_runtime_store
 
         self.capture_store = get_runtime_store()
         self.runtime, self.attempt_id = Path(runtime), attempt_id
@@ -173,7 +172,7 @@ class HifLiveHost:
         self._battle_progress = None
 
     def _endpoints(self, info, **kwargs):
-        from utils.maa_input import verify_maa_input_endpoints
+        from agent.utils.maa_input import verify_maa_input_endpoints
 
         endpoints = verify_maa_input_endpoints(info, expected_client_size=self.context.gkh_hif_client_size)
         if endpoints['game']['pid'] != self.context.gkh_hif_battle_handoff.game_pid:
@@ -863,7 +862,7 @@ class HifLiveHost:
             preparation_key=preparation_key)
 
     def _choice_reader(self):
-        from arena_winrate.badge_reference import BadgeReferenceGallery
+        from agent.arena_winrate.badge_reference import BadgeReferenceGallery
 
         from .inventory import InventoryThumbnailRecognizer
         from .inventory_customization import load_customization_catalog
@@ -958,7 +957,7 @@ class HifLiveHost:
         profile = self.params['hif_policy_profile']
         if profile not in NETWORK_PROFILES:
             return
-        from live_decision.high_score.policy_factory import build_battle_policy
+        from agent.live_decision.high_score.policy_factory import build_battle_policy
 
         if checkpoint['policy'] is None or getattr(self.context, 'gkh_hif_mcts_policy', None) is not checkpoint['policy']:
             raise ValueError('restored drink belongs to another fast policy')
@@ -969,7 +968,7 @@ class HifLiveHost:
             raise ValueError('restored drink belongs to another fast policy')
         journal = checkpoint['row']['choice_journal']
         if journal['stage'] in ('choice_selected', 'choice_submitted'):
-            if candidate._pending is None or asdict(candidate._pending[1]) != journal['choice']['action']:
+            if candidate.pending_action is None or asdict(candidate.pending_action) != journal['choice']['action']:
                 raise ValueError('restored selected card lacks its retained fast decision')
 
     def _commit_restored_retrieval(self, checkpoint, event):
@@ -988,8 +987,7 @@ class HifLiveHost:
         if self.params['hif_policy_profile'] in NETWORK_PROFILES:
             # Fast has already advanced the original drink into its secondary
             # decision. Commit the selected move, not the same drink again.
-            if (policy._retrieval is None or policy._retrieval[1] != action
-                    or not policy._same(policy._retrieval[0], projected.pending_state)):
+            if not policy.matches_retrieval(projected.pending_state, action):
                 raise ValueError('restored retrieval differs from its fast secondary action')
             policy.confirm_observed(None, after, settlement, submitted=True)
         else:
@@ -1510,7 +1508,7 @@ class HifLiveHost:
 
                 if (not isinstance(settlement, dict) or settlement is previous or settlement.get('accepted') is not True
                         or getattr(self.context, 'gkh_hif_committed_state', None) is None
-                        or policy is None or phase(policy) != 'observed_successor' or policy._pending is not None):
+                        or policy is None or phase(policy) != 'observed_successor'):
                     raise ValueError('HIF continuation lacks a newly settled, committed policy state')
                 automatic_failure = None
                 if self._battle_progress is not None:

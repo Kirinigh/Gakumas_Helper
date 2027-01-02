@@ -114,7 +114,7 @@ def scan_move_viewports(context, initial, count, *, capture, identify_frame, jou
             raise ValueError('HIF move-list navigation stopped')
         start, end = (1000, 860) if direction == 1 else (860, 1000)
         controller = context.tasker.controller
-        from utils.maa_input import verify_maa_input_endpoints
+        from agent.utils.maa_input import verify_maa_input_endpoints
 
         endpoints = verify_maa_input_endpoints(controller.info,
             expected_client_size=client_size or getattr(context, 'gkh_hif_client_size', (720, 1280)))

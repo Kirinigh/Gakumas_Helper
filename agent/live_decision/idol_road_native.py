@@ -3,7 +3,7 @@
 import json
 from copy import copy
 from pathlib import Path
-from functools import lru_cache
+from functools import lru_cache, cached_property
 from itertools import product
 from collections import Counter, defaultdict
 from dataclasses import replace, dataclass
@@ -24,10 +24,12 @@ from .live_core.rules import (
 from .live_core.rules import ChoiceReceipt as ChoiceReceipt
 from .live_core.zones import rebind_hand, equivalent_copies, apply_known_prefix, matches_saved_zones, align_visible_grades
 from .idol_road_battle import _wire_card
+from .live_core.finals import HIF_MODES
 from .live_core.master import read_master_tables
 from .idol_road_runtime import _READY, ATTRIBUTES, _turn_fields, _observed_fields, bind_tower_slots
 from .live_core.receipts import drink_consumed
 from .high_score.contracts import PlanType, ActionKind, BattleStep, DecisionKind, DeckKnowledge
+from .live_core.hif_memory import active_memory, consumed_draw
 from .high_score.tower_gnrpa import _deck_entry, load_native_tower
 from .high_score.gkms_master_forms import PLAN_CODES, drink_id
 from .high_score.gkms_continuous_policy import verify_model_output
@@ -290,6 +292,7 @@ class NativeTowerRules(TowerCardCatalog):
     def restore(self, raw, frame, loadout, model, observed_types):
         from gakumas_exam.native import master_path
 
+        from .live_core.schedule import note_observed_turn
         from .high_score.hif_mcts_cache import request_from_public
 
         require_position_rules(raw)
@@ -326,10 +329,16 @@ class NativeTowerRules(TowerCardCatalog):
         request = replace(request, snapshot_id=frame.frame_id, card_slots=slots, capabilities=_READY)
         request.validate()
         observed_types.extend(attrs)
+        note_observed_turn(observed_types, state.turn, current)
+        # Search models also consume the spent opening phase. Restore that
+        # feature only. Active counters are already in the saved Rust state.
+        if raw.get('start_enchants'):
+            self.start_enchants = tuple(raw['start_enchants'])
         session = NativeTowerSession(self, native, model, loadout, observed_types)
         session.unread_formation_cards = unread
         session.from_checkpoint = True
         session.played_grades = list(raw.get('played_grades') or ())
+        session.followup_play = raw.get('followup_play')
         return request, session
 
 
@@ -387,8 +396,8 @@ def _read_status_slots(rx, slots, effects):
         duration = row.turns
         if duration is None and how in ('flag', 'turns') and row.unit in ('ターン', 'turns'):
             duration = value
-        if duration is not None and active.get('limited') and uiobs._turns(active) != duration:
-            native_turn = duration - (0 if active.get('passing') else 1)
+        if duration is not None and active.get('limited') and (shown := uiobs.status_turns(active)) != duration:
+            native_turn = active['turn'] + duration - shown
             if native_turn > 0 or duration == 0:
                 rx.override_status(active['cls'], True, native_turn if duration else 0)
 
@@ -451,6 +460,32 @@ def _visible_status_readouts(slots, kinds):
     return readouts
 
 
+def _with_visible_statuses(view, slots):
+    """Project visible UIObs rows as in Hiro screen._status_rows without creating Rust effects."""
+    mapping = _hiro_effect_kinds()
+    reads = _visible_status_readouts(slots, mapping)
+    status = list(view['status'])
+    present = Counter(row[0] for row in status)
+    for row in slots:
+        if row.kind != 'status' or row.effect_type not in mapping:
+            continue
+        kind, how = mapping[row.effect_type]
+        turns = reads.get((kind, 'turns'))
+        value = reads.get((kind, 'value'))
+        if present[kind]:
+            # A just-applied flag can show one turn when setting the raw
+            # counter to zero would delete it. Never flatten several layers.
+            if how == 'flag' and present[kind] == 1 and turns and turns > 0:
+                i = next(i for i, record in enumerate(status) if record[0] == kind)
+                status[i] = [kind, 1., turns]
+            continue
+        if how == 'flag' and turns:
+            value = 1
+        if value and value > 0 and (turns is None or turns > 0):
+            status.append([kind, float(value), -1 if turns is None else turns])
+    return dict(view, status=status) if status != view['status'] else view
+
+
 def _native_status_readouts(uiobs, snapshot):
     rows = uiobs.statuses(snapshot)
     counts = Counter(kind for kind, _, _ in rows)
@@ -491,10 +526,42 @@ class NativeTowerSession(NativeRuleSession):
         self.observation_version = 2
         self.multipliers = loadout.overview.multiplier_permils
         self.played_grades = []
+        self.followup_play = None
+        self._followup_trial = None
+
+    def sync_audition_multipliers(self, request, values):
+        """Keep the actual engine, public score factors and all native policy views identical."""
+        from gakumas_exam.native import master_path
+
+        if (self.exam.get('produce') == 'tower' or self.exam.get('lesson')
+                or (position := self.committed_position(request)) is None):
+            return None
+        # Rust's bonus getter is read-only. The normal committed snapshot is
+        # lossless here, unlike a partially answered choice or a dispatched play.
+        data = json.loads(position['native'])
+        data['bonus_permil'] = list(enumerate(values, 1))
+        state = replace(request.state, **_turn_fields(request.state.turn_attributes, values))
+        updated = replace(request, state=state)
+        updated.validate()
+        self.native = type(self.native)(master_path(self.rules.master), json.dumps(data))
+        self.multipliers = values
+        return updated
 
     def observe_transition(self, before, action, step):
         source = self.native
         super().observe_transition(before, action, step)
+        trial, self._followup_trial = self._followup_trial, None
+        self.followup_play = None
+        if (trial is not None and trial[0] is step and action.kind is ActionKind.PLAY_CARD
+                and self.native.current_turn == source.current_turn
+                and self.native.turn_card_play_count == source.turn_card_play_count + 1
+                and step.request.state.actions_remaining == 1):
+            # Only the exact survivors of this committed play can explain
+            # the next opening tap. A refill or a different copy supersedes it.
+            retained = tuple(c for c in before.deck.hand if c.instance_id != action.card_instance_id)
+            if retained and retained == step.request.state.deck.hand:
+                self.followup_play = dict(source=trial[1], previous=action.card_instance_id,
+                                          **self._followup_position(step.request))
         if source.current_turn != self.native.current_turn:
             self.played_grades.clear()
         elif (action.kind is ActionKind.PLAY_CARD and self.exam.get('produce') != 'tower'
@@ -512,10 +579,43 @@ class NativeTowerSession(NativeRuleSession):
             if current[1] < grade:
                 self.played_grades.append((source.current_turn, source.turn_card_play_count, guid, wire, grade))
 
+    def _followup_position(self, request):
+        return dict(turn=request.state.turn, plays=self.native.exam_card_play_count,
+                    hand=[[c.instance_id, c.card_id] for c in request.state.deck.hand])
+
+    def reobserve(self, observed):
+        super().reobserve(observed)
+        if self.observed_delta.get('late_turn_attribute') and len(self.observed_types) == observed.state.turn:
+            self.observed_types[-1] = ATTRIBUTES.index(observed.state.turn_attributes[0]) + 1
+        self._followup_trial = None
+        if self.followup_play and not self._same_followup(observed):
+            self.followup_play = None
+
+    def _same_followup(self, request):
+        return (isinstance(self.followup_play, dict) and request.state.actions_remaining == 1
+                and all(self.followup_play.get(k) == v for k, v in self._followup_position(request).items()))
+
+    def followup_source(self, before, action, previous, frame):
+        """Resolve only an otherwise identical deal after an unconfirmed first tap."""
+        if (not self._same_followup(before) or not frame.hand or frame.hand == previous.hand
+                or previous.hand != tuple(c.card_id for c in before.state.deck.hand)
+                or (action.card_instance_id, action.source_slot) not in before.card_slots):
+            return None
+        snapshot = json.loads(self.native.export_json())
+        log = snapshot['play_log']
+        if (not log or not self.native.turn_card_play_count
+                or snapshot['cards'][log[-1]]['guid'] != self.followup_play.get('previous')):
+            return None
+        return self.followup_play.get('source')
+
     def committed_position(self, request):
         position = super().committed_position(request)
+        if position is not None and self._same_followup(request):
+            position['followup_play'] = self.followup_play
         if position is not None and self.played_grades:
             position['played_grades'] = list(self.played_grades)
+        if position is not None and self.exam.get('produce') in HIF_MODES and self.rules.start_enchants:
+            position['start_enchants'] = list(self.rules.start_enchants)
         return position
 
     def _played_view(self, snapshot, played):
@@ -668,7 +768,7 @@ class NativeTowerSession(NativeRuleSession):
         if (confirmed_play and action is not None and action.kind is ActionKind.PLAY_CARD
                 and not isinstance(trial, NativeChoice) and frame.turns == before.state.turns_remaining
                 and (trial.ended or trial.current_turn > self.native.current_turn)
-                and self.exam.get('produce') == 'produce-008'):
+                and self.exam.get('produce') in HIF_MODES):
             # Read covered titles against the same held-turn simulation as
             # observe_frame, not the different hand it projects for next turn.
             trial = self._fork(before, action, frame, observed_draws=True, extra_action=True)
@@ -683,7 +783,7 @@ class NativeTowerSession(NativeRuleSession):
         hand = trial.zone('hand')
         if len(hand) != len(frame.hand) and not (
                 confirmed_play and action is not None and action.kind is ActionKind.PLAY_CARD
-                and self.exam.get('produce') == 'produce-008' and trial.current_turn == self.native.current_turn
+                and self.exam.get('produce') in HIF_MODES and trial.current_turn == self.native.current_turn
                 and action.card_instance_id not in hand and len(hand) < len(frame.hand)):
             return Counter(), ()
         refs = self._cards(trial, before.state, frame.hand)
@@ -712,24 +812,33 @@ class NativeTowerSession(NativeRuleSession):
             return forms
         return ()
 
-    def _observation(self, legal):
+    def customize_ids(self, identifier, grade):
+        return self.rules.master.card(identifier, grade).get('produceCardCustomizeIds') or ()
+
+    def project_view(self, legal, *, version):
+        """Use one snapshot and the model's existing card, cost and timer projection."""
         from .high_score.gkms_v2_observation import project_native_uiobs
 
-        uiobs = self.rules.uiobs
-
-        def customize_ids(identifier, grade):
-            return self.rules.master.card(identifier, grade).get('produceCardCustomizeIds') or ()
-
         snapshot = json.loads(self.native.export_json())
-        view = project_native_uiobs(uiobs, snapshot, self.exam, legal, version=self.observation_version,
-                                    customize_ids=customize_ids, observed_types=self.observed_types)
+        view = project_native_uiobs(self.rules.uiobs, snapshot, self.exam, legal, version=version,
+                                    customize_ids=self.customize_ids, observed_types=self.observed_types)
         if self.played_grades:
             self._played_view(snapshot, view['played'])
+        if self.visible_status_slots:
+            from .high_score.exam_models import PublicModel
+
+            # Raw engine searches must retain their own snapshot contract.
+            if (getattr(self, 'raw_engine', None) is False
+                    or self.search is None or isinstance(self.search, PublicModel)):
+                view = _with_visible_statuses(view, self.visible_status_slots)
         if self.visible_stance is not None:
             from .live_core.stance import overlay_stance
 
             view = overlay_stance(view, self.visible_stance)
-        return view
+        return snapshot, view
+
+    def _observation(self, legal):
+        return self.project_view(legal, version=self.observation_version)[1]
 
     def choose(self, request, legal):
         from .live_core.policies import bind_native_token
@@ -741,6 +850,15 @@ class NativeTowerSession(NativeRuleSession):
         token = (self.search(self.native, observation) if self.search is not None
                  else verify_model_output(self.model.decide(observation), observation))
         return self.actions[bind_native_token(token, tokens)]
+
+    @cached_property
+    def counted_items(self):
+        """An unread opening badge is not evidence of an unlimited trigger."""
+        if not self.rules.items:
+            return frozenset()
+        status = json.loads(self.native.export_json())['status']
+        owners = Counter(t['source']['item'] for t in _native_item_triggers(status).values())
+        return frozenset(key for key, wire in self.rules.items if owners[wire] == 1)
 
     def sync_item_uses(self, uses, *, status_slots=()):
         """Reconcile bound charges for items and uniquely identified card effects."""
@@ -761,6 +879,11 @@ class NativeTowerSession(NativeRuleSession):
             changes[key] = observed - effects[0]['limit_count']
             effects[0]['limit_count'] = observed
         observed_cards = Counter(row.card_id for row in slots)
+        # Hiro uses the opening icon to establish ownership. Thereafter the
+        # receipt consumes charges. A played card can leave the same icon.
+        if slots and getattr(self, 'exam', {}).get('produce') in HIF_MODES:
+            observed_cards.update(memory.card for entry in state['status']['effects']
+                                  if (memory := active_memory(entry)) and entry['trig']['limit_count'] > 0)
         for row in slots:
             if observed_cards[row.card_id] != 1:
                 continue
@@ -776,10 +899,10 @@ class NativeTowerSession(NativeRuleSession):
                     trigger['limit_count'] = row.value
             duration = row.turns if row.turns is not None else row.value if row.unit == 'ターン' else None
             if duration is not None and active.get('limited'):
-                remaining = self.rules.uiobs._turns(active)
+                remaining = self.rules.uiobs.status_turns(active)
                 if duration != remaining:
                     changes[f'{row.card_id}:turns'] = duration - remaining
-                    active['turn'] = duration - (0 if active.get('passing') else 1)
+                    active['turn'] += duration - remaining
         if changes:
             self.native = type(self.native)(master_path(self.rules.master), json.dumps(state))
         return changes
@@ -790,6 +913,7 @@ class NativeTowerSession(NativeRuleSession):
                       confirmed_draw_cost_growth=None, confirmed_draw_status_slots=(), covered_play=None):
         """Prepare a successor on a clone, retaining original until DecisionBox commits."""
         self.candidate = None
+        self._followup_trial = None
         if not frame.frame_id or frame.frame_id == before.snapshot_id:
             return None
         if not _board_changed(before, frame, previous_frame):
@@ -812,6 +936,20 @@ class NativeTowerSession(NativeRuleSession):
         predicted = self._fork(before, action, frame, source=source)
         if isinstance(predicted, NativeChoice):
             return None
+        if (action is not None and action.kind is ActionKind.PLAY_CARD and self.exam.get('produce') in HIF_MODES
+                and predicted.current_turn == self.native.current_turn and predicted.remain_turn == frame.turns):
+            projected = len(predicted.zone('hand'))
+            # An unread pile with zero known cards is not an empty pile.
+            unseen = (self.unread_formation_cards != 0 and not self.native.zone('deck')
+                      and not self.native.zone('grave'))
+            if (len(frame.hand) < projected or unseen) and (
+                    count := consumed_draw(self.native, predicted, action.card_instance_id)):
+                # Do not undo an actual memory draw via the generic
+                # projected-but-unseen bonus correction. Keep the receipt.
+                if len(frame.hand) < projected or (unseen and len(frame.hand) < len(before.state.deck.hand) - 1 + count):
+                    return None
+                if unseen and len(frame.hand) > projected and confirmed_card:
+                    return self._match_unseen_memory_draw(before, action, frame)
         if confirmed_beginning_items:
             if (confirmed_draw_cost_growth is not None or not confirmed_card
                     or not self._hajime_unseen_turn_draw(before, action, frame, predicted)):
@@ -870,6 +1008,8 @@ class NativeTowerSession(NativeRuleSession):
             return self._match_pool_play(before, action, frame, predicted, pool,
                                          strict=self.exam['produce'] == 'tower' and hasattr(self.rules, 'tower_creation_pools'))
         step = self._match(before, action, frame, predicted)
+        if step is not None and predicted.current_turn == self.native.current_turn:
+            self._followup_trial = step, 'rules'
         if confirmed_support_draw:
             return step
         if (step is None and action is not None and action.kind is ActionKind.USE_DRINK
@@ -911,6 +1051,18 @@ class NativeTowerSession(NativeRuleSession):
             step = self._match(before, action, frame, predicted)
         if step is None:
             step = self._match_confirmed_turn_draw(before, action, frame, predicted, previous_frame, confirmed_card)
+        if (step is None and action.kind is ActionKind.USE_DRINK and self.exam['produce'] in HIF_MODES
+                and getattr(self, 'confirmed_drink', None) == (before.snapshot_id, action)
+                and predicted.current_turn == self.native.current_turn
+                and len(before.state.deck.hand) < len(frame.hand) == len(predicted.zone('hand'))
+                and self.draw_drink_cost(self.rules.drink_forms.get(action.drink_id))):
+            # The new slot may receive a support upgrade after the bottle
+            # disappears. Bind by wire as for a normal draw, without moving
+            # a surviving card or consuming another drink.
+            original = self.native.zone('hand')
+            if (predicted.zone('hand')[:len(original)] == original and
+                    tuple(c.card_id for c in before.state.deck.hand) == frame.hand[:len(original)]):
+                step = self._match_hif_turn_hand(before, action, frame, predicted, set(self.native.zone('grave')))
         if (step is None and confirmed_card and action.kind is ActionKind.PLAY_CARD
                 and frame.turns == before.state.turns_remaining - 1
                 and predicted.current_turn == self.native.current_turn
@@ -938,13 +1090,33 @@ class NativeTowerSession(NativeRuleSession):
                 step = self._match_played_upgrade(before, action, frame, predicted, previous_frame)
         confirmed_play = (confirmed_card and action.kind is ActionKind.PLAY_CARD
                           and action.card_instance_id not in predicted.zone('hand'))
+        if (step is None and confirmed_play and self.exam['produce'] in HIF_MODES
+                and previous_frame is not None and previous_frame.frame_id == before.snapshot_id
+                and not predicted.ended and predicted.current_turn == self.native.current_turn + 1
+                and frame.turns == before.state.turns_remaining and frame.end_available):
+            # A last-turn extension can preserve the total on the dial.
+            # The exact survivors are still THIS hand, even when they are
+            # playable. Do not register them as new cards in a partial deck.
+            retained = tuple(c.card_id for c in before.state.deck.hand if c.instance_id != action.card_instance_id)
+            if retained and frame.hand == retained and predicted.remain_turn == frame.turns:
+                held = self._fork(before, action, frame, observed_draws=True, extra_action=True)
+                if not isinstance(held, NativeChoice) and held.current_turn == self.native.current_turn:
+                    step = self._match(before, action, frame, held)
+                    if step is not None:
+                        self._followup_trial = step, 'survivors'
+                        return step
+            if (len(frame.hand) >= 3 and frame.hand != retained and not frame.estimated_upgrade_slots
+                    and predicted.remain_turn == frame.turns - 1 and self.native.extra_turn > 0
+                    and self.unread_formation_cards is None and frame.score > before.state.score
+                    and predicted.block == frame.genki):
+                step = self._confirmed_late_deal(before, action, frame)
         # SKIP has no SELECT confirmation. Its dispatched action and a fresh
         # playable board one turn later provide the draw receipt instead.
         observed_turn_start = (action is not None and action.kind is ActionKind.END_TURN
                                and previous_frame is not None and previous_frame.frame_id == before.snapshot_id
                                and frame.frame_id != previous_frame.frame_id and frame.end_available
-                               and frame.turns == previous_frame.turns - 1 == before.state.turns_remaining - 1
-                               and predicted.current_turn == self.native.current_turn + 1)
+                               and previous_frame.turns == before.state.turns_remaining
+                               and self._next_deal(before, frame, predicted))
         if step is None:
             step = self._match_visible_draw(before, action, frame, predicted,
                                             confirmed_draw=confirmed_play or observed_turn_start)
@@ -956,6 +1128,10 @@ class NativeTowerSession(NativeRuleSession):
             held = self._fork(before, action, frame, observed_draws=True, extra_action=True)
             if not isinstance(held, NativeChoice) and held.current_turn == self.native.current_turn:
                 step = self._match(before, action, frame, held)
+                if step is not None and before.state.actions_remaining == 1:
+                    # The unmodified rules ended the turn. Only the lingering
+                    # hand, not a card or item effect, allowed another action.
+                    self._followup_trial = step, 'survivors'
                 if step is None and confirmed_card:
                     step = self._match_confirmed_same_turn(before, action, frame, held, previous_frame)
                     if step is None:
@@ -965,6 +1141,23 @@ class NativeTowerSession(NativeRuleSession):
                 if step is not None:
                     self.observed_delta['actions_remaining'] = 1
         return step
+
+    def _match_unseen_memory_draw(self, before, action, frame):
+        """Replay on a clone with just the observed prefix, so draw triggers and counters also fire."""
+        kept = [c for c in before.state.deck.hand if c.instance_id != action.card_instance_id]
+        if (tuple(c.card_id for c in kept) != frame.hand[:len(kept)]
+                or any(i >= len(kept) for i in frame.estimated_upgrade_slots)):
+            return None
+        source = self.native.clone()
+        observed = self._bind_hajime_draw_prefix(source, frame.hand[len(kept):], unseen_turn_draw=True)
+        if observed is None:
+            return None
+        draws, learned = observed
+        trial = self._fork(before, action, frame, source=source)
+        if (isinstance(trial, NativeChoice) or trial.ended or trial.current_turn != self.native.current_turn
+                or trial.zone('hand') != [c.instance_id for c in kept] + draws):
+            return None
+        return self._match(before, action, frame, trial, learned=learned)
 
     def _match_visible_draw(self, before, action, frame, predicted, *, confirmed_draw):
         """Learn only from a visible draw, on the same trial as normal reconciliation."""
@@ -2079,7 +2272,7 @@ class NativeTowerSession(NativeRuleSession):
         if (frame.end_available and not predicted.ended
                 and predicted.current_turn == self.native.current_turn and predicted.remain_turn == frame.turns
                 and len(frame.hand) > len(predicted.zone('hand'))
-                and (self.exam.get('produce') == 'produce-008' or any(
+                and (self.exam.get('produce') in HIF_MODES or any(
                     c.instance_id == action.card_instance_id and frame.hand[-1] == c.card_id
                     for c in before.state.deck.hand))):
             # A bonus draw can also occur when the engine kept the turn.
@@ -2089,7 +2282,7 @@ class NativeTowerSession(NativeRuleSession):
                 return step
         step = self._match_same_turn_upgrades(before, action, frame, predicted, previous_frame)
         if step is None:
-            if (self.exam.get('produce') == 'produce-008' and frame.end_available and frame.hand
+            if (self.exam.get('produce') in HIF_MODES and frame.end_available and frame.hand
                     and not predicted.ended and predicted.current_turn == self.native.current_turn
                     and predicted.remain_turn == frame.turns == before.state.turns_remaining
                     and previous_frame is not None and previous_frame.frame_id == before.snapshot_id
@@ -2226,7 +2419,7 @@ class NativeTowerSession(NativeRuleSession):
             return None
         played = action.card_instance_id
         survivors = {card.instance_id for card in before.state.deck.hand} - {played}
-        uncovered = self.exam.get('produce') == 'produce-008' and len(frame.hand) == len(survivors)
+        uncovered = self.exam.get('produce') in HIF_MODES and len(frame.hand) == len(survivors)
         if set(predicted.zone('hand')) != survivors or (not uncovered and len(frame.hand) <= len(survivors)):
             return None
         status = _observed_fields(frame)
@@ -2292,7 +2485,7 @@ class NativeTowerSession(NativeRuleSession):
         stable_survivors = stable_prefix and kept == len(hand)
         # The same action may draw and upgrade a card. _observed_draw_prefix
         # has already selected the original instances, including base grades.
-        drawn = (stable_prefix and kept < len(hand) and self.exam.get('produce') in ('produce-007', 'produce-008')
+        drawn = (stable_prefix and kept < len(hand) and self.exam.get('produce') in HIF_MODES
                  and set(hand[kept:]) <= set(self.native.zone('deck')))
         if stable_survivors or drawn:
             # Use Hiro's _order_hand, never infer a covered sibling's grade.
@@ -2365,17 +2558,28 @@ class NativeTowerSession(NativeRuleSession):
                     for observed_before, observed_after, model_before, model_after in comparisons)
                 and any(observed_before != observed_after for observed_before, observed_after, _, _ in comparisons))
 
-    def _match_hif_turn_hand(self, before, action, frame, predicted, eligible_grave, *, allow_swaps=True):
+    def _match_hif_turn_hand(self, before, action, frame, predicted, eligible_grave, *, allow_swaps=True,
+                             empty_deal=False, covered=()):
         """Reconcile the actual deal and its observed support upgrades on a copy."""
         forms = {cid: form for form, ids in self.rules.cards.items() for cid in ids}
         if any(cid not in forms for cid in frame.hand):
             return None
-        visible = [(forms[cid][0], forms[cid][1] if slot not in frame.estimated_upgrade_slots
+        visible = [(forms[cid][0], forms[cid][1] if slot not in covered and slot not in frame.estimated_upgrade_slots
                     and (not forms[cid][1] or slot in frame.explicit_upgrade_slots) else None)
                    for slot, cid in enumerate(frame.hand)]
         trial = predicted.clone()
-        if not align_visible_grades(trial, visible, eligible_grave, allow_swaps=allow_swaps):
+        if not align_visible_grades(trial, visible, eligible_grave, allow_swaps=allow_swaps, empty_deal=empty_deal,
+                                    support=frame.support_bases(),
+                                    new_deal=trial.current_turn > self.native.current_turn and (
+                                        action is None or len(trial.zone('hand')) < len(visible))):
             return None
+        if covered:
+            # Hiro ScreenTracker._draw/from_screen: an occluded suffix uses the
+            # grade of the bound copy, not a competing form with the same art.
+            refs = self._cards(trial, before.state, frame.hand)
+            hand = tuple(refs[g].card_id if i in covered else frame.hand[i]
+                         for i, g in enumerate(trial.zone('hand')))
+            frame = replace(frame, hand=hand)
         step = self._match(before, action, frame, trial)
         if step is not None:
             self.observed_delta['hand_rebound'] = 1
@@ -2386,12 +2590,15 @@ class NativeTowerSession(NativeRuleSession):
                 or predicted.ended or not frame.end_available or not frame.hand
                 or previous_frame is None or previous_frame.frame_id != before.snapshot_id
                 or frame.frame_id == previous_frame.frame_id
-                or frame.turns != previous_frame.turns - 1 or frame.turns != before.state.turns_remaining - 1
-                or predicted.remain_turn != frame.turns or predicted.current_turn != self.native.current_turn + 1):
+                or previous_frame.turns != before.state.turns_remaining
+                or not self._next_deal(before, frame, predicted, played=action.card_instance_id)):
             return None
         hand = predicted.zone('hand')
         played = action.card_instance_id
-        if (len(hand) != len(frame.hand) or (action.kind is not ActionKind.END_TURN
+        # A confirmed next-turn draw can outnumber the projection. As in
+        # Hiro, exhaust tracked copies before registering an unseen card.
+        extended = self.exam['produce'] in HIF_MODES and len(hand) < len(frame.hand) <= before.state.hand_limit
+        if ((len(hand) != len(frame.hand) and not extended) or (action.kind is not ActionKind.END_TURN
                 and (action.kind is not ActionKind.PLAY_CARD or not confirmed_card or played in hand))):
             return None
 
@@ -2403,7 +2610,7 @@ class NativeTowerSession(NativeRuleSession):
         new_discards = sorted((guid for guid in grave if guid != played and (guid in old_hand or guid not in old_ids)),
                               key=lambda guid: guid not in old_ids)
         eligible_grave = (set(grave) & set(self.native.zone('grave'))).union(new_discards)
-        if self.exam['produce'] in ('produce-007', 'produce-008'):
+        if self.exam['produce'] in HIF_MODES:
             return self._match_hif_turn_hand(before, action, frame, predicted, eligible_grave)
         pool = hand + predicted.zone('deck') + sorted(eligible_grave)
         refs = self._cards(predicted, before.state, frame.hand)
@@ -2494,10 +2701,20 @@ class NativeTowerSession(NativeRuleSession):
         snapshot['current_turn'] = schedule_turn
         snapshot['remain_turn'] = frame.turns
         attrs = {'Vo': 1, 'Da': 2, 'Vi': 3}
-        if schedule_types and len(schedule_types) == frame.turns and all(attr in attrs for attr in schedule_types):
-            if attrs[schedule_types[0]] != ATTRIBUTES.index(frame.attribute) + 1:
+        if schedule_types and len(schedule_types) == frame.turns:
+            current = ATTRIBUTES.index(frame.attribute) + 1
+            if attrs.get(schedule_types[0], current) != current:
                 return None
-            snapshot['turn_types'][schedule_turn - 1:] = [attrs[attr] for attr in schedule_types]
+            # As in Hiro's _fix_obs, replace only the aligned cells we saw.
+            # An extra turn can extend the engine's table. Its filler remains
+            # internal and never joins the observed schedule.
+            types = snapshot['turn_types']
+            start = schedule_turn - 1
+            types.extend([types[-1]] * max(0, start + frame.turns - len(types)))
+            types[start] = current
+            for i, attr in enumerate(schedule_types, start):
+                if attr in attrs:
+                    types[i] = attrs[attr]
         trial = type(trial)(master_path(self.rules.master), json.dumps(snapshot))
         return self._match(before, action, frame, trial)
 
@@ -2528,7 +2745,7 @@ class NativeTowerSession(NativeRuleSession):
                     continue
                 learned = self.unread_formation_cards != 0 and card['guid'].startswith('gen-')
                 base_misread = (
-                    self.exam.get('produce') in ('produce-007', 'produce-008')
+                    self.exam.get('produce') in HIF_MODES
                     and card['guid'] in visible_bases
                     and card['guid'].startswith('formation:') and card['base_upgrade'] == 1 and difference == -1
                     and not (card['tmp_upgrade'] or card['support_upgrades'] or card['custom_override']
@@ -2542,6 +2759,359 @@ class NativeTowerSession(NativeRuleSession):
         step = self._match(before, None, frame, rx)
         return step.request if step is not None else None
 
+    def _exchanges_hand(self, guid):
+        wire, upgrade = self.native.card_info(guid)[:2]
+        row = self.rules.master.card(wire, upgrade)
+        return any(effect.get('produceExamEffectId') == 'e_effect-exam_hand_grave_count_card_draw'
+                   and not effect.get('produceExamTriggerId') for effect in row.get('playEffects', ()))
+
+    def _drink_draw_effect(self, wire, *, replacement):
+        if not wire:
+            return None
+        from gakumas_exam.master import E
+
+        master = self.rules.master
+        kinds = E('ProduceExamEffectType')
+        effects = [master.effect(key) for eid in master.drink(wire)['produceDrinkEffectIds']
+                   if (key := master.drink_effect(eid).get('produceExamEffectId'))]
+        draw = 'ExamHandGraveCountCardDraw' if replacement else 'ExamCardDraw'
+        if not any(e['effectType'] == kinds[draw] for e in effects):
+            return None
+        return (sum(e['effectValue1'] for e in effects if e['effectType'] == kinds['ExamStaminaRecoverFix'])
+                - sum(e['effectValue1'] for e in effects if e['effectType'] == kinds['ExamStaminaReduceFix']))
+
+    def _exchange_drink_heal(self, wire):
+        return self._drink_draw_effect(wire, replacement=True)
+
+    def draw_drink_cost(self, wire):
+        delta = self._drink_draw_effect(wire, replacement=False)
+        return -delta if delta is not None and delta < 0 else 0
+
+    def exchange_in_flight(self, before, action, frame):
+        """An exchange can show the previous survivors, even with a real SKIP button and extra plays."""
+        if not action or not frame.hand or frame.turns != before.state.turns_remaining:
+            return False
+        if action.kind is ActionKind.END_TURN:
+            # The dial can still read 2 when an item changes it to 1 + 1.
+            # The unchanged row immediately after SKIP is not a new deal.
+            return (self.exam.get('produce') in HIF_MODES
+                    and tuple(c.card_id for c in before.state.deck.hand) == frame.hand)
+        if action.kind is ActionKind.USE_DRINK:
+            wire = self.rules.drink_forms.get(action.drink_id)
+            if (self.exam.get('produce') in HIF_MODES and frame.stamina == before.state.stamina
+                    and len(frame.hand) >= len(before.state.deck.hand) and self.draw_drink_cost(wire)):
+                # Drawing into the fifth slot can precede both the support
+                # upgrade and the HP cost. Reuse the existing animation poll.
+                return True
+            return (tuple(c.card_id for c in before.state.deck.hand) == frame.hand
+                    and self._exchange_drink_heal(wire) is not None)
+        if action.kind is not ActionKind.PLAY_CARD or len(frame.hand) + 1 != len(before.state.deck.hand):
+            return False
+        retained = [c for c in before.state.deck.hand if c.instance_id != action.card_instance_id]
+        if (len(retained) != len(frame.hand)
+                or any(self._base_card_id(c.card_id) != self._base_card_id(seen)
+                       for c, seen in zip(retained, frame.hand, strict=True))):
+            return False
+        if self._exchanges_hand(action.card_instance_id):
+            return True
+        # A turn extension can leave the counter and SKIP visible through
+        # the last play's animation. The survivors are not the next deal.
+        if self.exam.get('produce') not in HIF_MODES:
+            return False
+        try:
+            trial = self._fork(before, action)
+        except ValueError:
+            return False
+        if isinstance(trial, NativeChoice) or trial.ended:
+            return False
+        if trial.current_turn == self.native.current_turn:
+            # A confirmed draw has not settled if only the untouched slots
+            # remain. Reuse the same bounded settle as a full hand exchange.
+            return len(trial.zone('hand')) > len(frame.hand)
+        return (trial.current_turn == self.native.current_turn + 1
+                and (trial.remain_turn == frame.turns or self.native.extra_turn > 0))
+
+    @staticmethod
+    def _generated_survivors(data):
+        cards, zones = data['cards'], data['zones']
+        hand = zones['hand']
+        return (hand and sorted(hand) == list(range(len(cards) - len(hand), len(cards)))
+                and all(cards[i]['guid'].startswith('gen-') and not cards[i]['play_count'] for i in hand)
+                and [cards[i]['card_id'] for i in hand] ==
+                [cards[i]['card_id'] for i in zones['grave'][-len(hand):]])
+
+    def provisional_exchange(self, before=None):
+        """Only an uncommitted row or the previous card's survivors can need a late redeal."""
+        if before is not None and self._same_followup(before) and self.followup_play.get('source') == 'survivors':
+            return True
+        hand = self.native.zone('hand')
+        return bool(hand and all(guid.startswith('gen-') for guid in hand)
+                    and self._generated_survivors(json.loads(self.native.export_json())))
+
+    def _confirmed_late_deal(self, before, action, frame):
+        """A confirmed play spent a survivor after an already credited turn change."""
+        data = json.loads(self.native.export_json())
+        if not self._generated_survivors(data):
+            return None
+        # Apply the confirmed card once, without firing the start-turn
+        # effects already in the saved state a second time.
+        trial = self._fork(before, action, frame, observed_draws=True, extra_action=True)
+        if (isinstance(trial, NativeChoice) or trial.current_turn != self.native.current_turn
+                or trial.zone('hand') != [g for g in self.native.zone('hand') if g != action.card_instance_id]
+                or trial.block != frame.genki or trial.exam_card_play_count != self.native.exam_card_play_count + 1):
+            return None
+        # The spent instance is already represented by its action GUID.
+        # Do not offer the provisional discard of that copy as another draw.
+        held = self.native.zone('hand')
+        spent = self.native.zone('grave')[-len(held):][held.index(action.card_instance_id)]
+        trial.set_zone('grave', [guid for guid in trial.zone('grave') if guid != spent])
+        rebind_hand(trial, [])
+        return self._match_hif_turn_hand(before, action, frame, trial, set(self.native.zone('grave')) - {spent},
+                                         empty_deal=True)
+
+    def observed_exchange(self, before, frame, *, drink=None, late_turn=False, covered=frozenset()):
+        """Reconcile a late HIF replacement without playing, discarding or charging again."""
+        state = before.state
+        covered = covered - frame.explicit_upgrade_slots if late_turn else frozenset()
+        if (self.exam['produce'] not in HIF_MODES or self.unread_formation_cards is not None
+                or not frame.hand or not frame.end_available or frame.estimated_upgrade_slots - covered
+                or frame.turns != state.turns_remaining
+                or not late_turn and (frame.attribute, frame.genki) != (state.turn_attributes[0], state.genki)
+                or ordered_drink_slots(frame.drinks) != ordered_drink_slots(before.drink_slots)):
+            return None
+        data = json.loads(self.native.export_json())
+        cards, zones = data['cards'], data['zones']
+        if late_turn:
+            # A partial HIF observation may already have committed the new
+            # turn before its cards arrived. Rebind the full deal on that
+            # turn only. Do not step SKIP or credit its heal a second time.
+            if (drink or frame.frame_id == before.snapshot_id
+                    or data['current_turn'] != state.turn or data['remain_turn'] != frame.turns
+                    or not zones['hand'] or len(frame.hand) < 3
+                    or (len(zones['hand']) >= len(frame.hand)
+                        and (frame.score == state.score or frame.hand == tuple(c.card_id for c in state.deck.hand)))
+                    or frame.score is None or frame.score < state.score):
+                return None
+        elif drink:
+            wire, hp = drink
+            heal = self._exchange_drink_heal(wire)
+            # The score may finish ticking while the bottle disappears. Keep
+            # the fresh reading with the proved exchange, never award it twice.
+            if (heal is None or hp is None or frame.stamina != min(state.max_stamina, hp + heal)
+                    or frame.score is None or frame.score < state.score):
+                return None
+        elif (frame.score != state.score or frame.stamina != state.stamina
+              or not data['turn_card_play_count'] or not data['play_log']
+              or not self._exchanges_hand(cards[data['play_log'][-1]]['guid'])):
+            return None
+        hand = zones['hand']
+        # On a partial deck, the transitional frame can register the discarded
+        # cards a second time. Only retire newly generated, never played copies
+        # of that exact discard row. Keep the actual spent card and all history.
+        generated = self._generated_survivors(data)
+        # Another way to save the same animation is the exact remaining
+        # instances of a play for which only the screen suggested an extra
+        # action. Preserve these real copies, and never cancel a rules grant.
+        survivors = (late_turn and self._same_followup(before) and self.followup_play.get('source') == 'survivors'
+                     and data['play_log'] and cards[data['play_log'][-1]]['guid'] == self.followup_play['previous']
+                     and frame.score > state.score and tuple(frame.hand[:len(hand)]) !=
+                     tuple(c.card_id for c in state.deck.hand))
+        if not hand or (not late_turn and len(frame.hand) < len(hand)) or not (generated or survivors):
+            return None
+        if survivors:
+            # The prior action was already recorded, but its automatic
+            # turn end may have been delayed. Advance only that boundary.
+            advanced = self._fork(before, None, frame, observed_draws=True)
+            if (not isinstance(advanced, NativeChoice) and not advanced.ended
+                    and advanced.current_turn == state.turn + 1 and advanced.remain_turn == frame.turns):
+                step = self._match_hif_turn_hand(before, None, frame, advanced, set(self.native.zone('grave')),
+                                                 covered=covered)
+                if step is not None:
+                    self.observed_delta['late_turn_attribute'] = 1
+                    return step.request
+        if late_turn and not data['extra_turn']:
+            return None
+        trial = self.native.clone()
+        if survivors:
+            trial.set_zone('grave', trial.zone('grave') + trial.zone('hand'))
+        rebind_hand(trial, [])
+        if late_turn:
+            # With an added turn, 2 -> 1+1 leaves the total unchanged. The
+            # colour visible on the departing hand belonged to the last turn.
+            # Correct only this cell, after the proved exchange above.
+            if frame.attribute not in ATTRIBUTES:
+                return None
+            types = trial.turn_types
+            types[trial.current_turn - 1] = ATTRIBUTES.index(frame.attribute) + 1
+            trial.turn_types = types
+            # The two unplayed survivors can already have been reshuffled
+            # into the new deal. They are now in the trial discard pile.
+            step = self._match_hif_turn_hand(before, None, frame, trial, set(trial.zone('grave')),
+                                             empty_deal=True, covered=covered)
+            if step is not None and frame.attribute != state.turn_attributes[0]:
+                self.observed_delta['late_turn_attribute'] = 1
+            return step.request if step is not None else None
+        learned = 0
+        if not self._align_observed_draw(before, frame, trial, held_draw=True):
+            learned = self._align_partial_formation(before, frame, trial)
+            if not learned:
+                return None
+        step = self._match(before, None, frame, trial, learned=learned)
+        return step.request if step is not None else None
+
+    def turn_end_in_flight(self, before, action, frame):
+        """Preview a confirmed play on a clone. A real extra action needs no further settling."""
+        if (not action or action.kind is not ActionKind.PLAY_CARD
+                or frame.turns != before.state.turns_remaining or before.state.actions_remaining > 1
+                or tuple(c.card_id for c in before.state.deck.hand
+                         if c.instance_id != action.card_instance_id) != frame.hand):
+            return False
+        try:
+            trial = self._fork(before, action)
+        except ValueError:
+            return False  # Leave unbound actions to the ordinary feedback path.
+        return not isinstance(trial, NativeChoice) and (trial.ended or trial.current_turn > self.native.current_turn)
+
+    def preview_deal(self, before, action, frame):
+        """A read-only projection for the existing observation loop, never a receipt."""
+        if frame.turns == before.state.turns_remaining:
+            if action is None or action.kind not in (ActionKind.END_TURN, ActionKind.PLAY_CARD, ActionKind.USE_DRINK):
+                return None
+            if action.kind is ActionKind.USE_DRINK:
+                # The rack can settle before any new card is visible.
+                if not drink_consumed(before.drink_slots, frame.drinks, action.source_slot):
+                    return None
+            elif frame.hand == tuple(c.card_id for c in before.state.deck.hand):
+                return None
+        elif frame.turns != before.state.turns_remaining - 1:
+            return None
+        try:
+            trial = self._fork(before, action, frame, observed_draws=True)
+        except ValueError:
+            # An unresolved draw belongs to the usual observer with its full evidence.
+            return None
+        if isinstance(trial, NativeChoice) or trial.ended:
+            return None
+        played = action.card_instance_id if action else None
+        if self._next_deal(before, frame, trial, played=played):
+            return trial
+        if (trial.current_turn == self.native.current_turn and trial.remain_turn == frame.turns
+                and action is not None and action.kind in (ActionKind.PLAY_CARD, ActionKind.USE_DRINK)):
+            # Part of a draw may already be visible. Don't mistake the first
+            # card for the complete draw, including a bottle paid before its
+            # second card lands. Only the existing marker poll uses the hint.
+            retained = [c for c in before.state.deck.hand if c.instance_id != played]
+            hand = trial.zone('hand')
+            if (len(retained) <= len(frame.hand) < len(hand)
+                    and hand[:len(retained)] == [c.instance_id for c in retained]
+                    and all(self._base_card_id(c.card_id) == self._base_card_id(frame.hand[i])
+                            for i, c in enumerate(retained))):
+                return trial
+        return None
+
+    def turn_item_in_flight(self, before, action, frame, *, trial=None):
+        """Check the StartPlay effect on the same deal preview, including a turn extension."""
+        if not self.rules.items:
+            return False
+        if trial is None:
+            trial = self.preview_deal(before, action, frame)
+        if trial is None or trial.current_turn != self.native.current_turn + 1:
+            return False
+        new = json.loads(trial.export_json())
+        old = dict(json.loads(self.native.export_json())['items'])
+        if not any(count > old.get(wire, 0) for wire, count in new['items']):
+            return False
+        gain = trial.block - frame.genki
+        if 0 < gain <= new['counters'].get('currentTurnTotalBlock', 0):
+            return True
+        focus = _observed_fields(frame).get('concentration')
+        return focus is not None and focus == self.native.lesson_buff < trial.lesson_buff
+
+    def late_turn_item(self, before, action, previous, frame):
+        """Explain a delayed HUD update, never apply the item to the live engine twice."""
+        if (action.kind is not ActionKind.PLAY_CARD or self.native.turn_card_play_count
+                or previous.frame_id != before.snapshot_id or frame.frame_id == before.snapshot_id
+                or frame.genki <= previous.genki or self.choice_receipts or self.move_deck is not None
+                or self.creation_receipt is not None or getattr(self, 'confirmed_drink', None) is not None
+                or (action.card_instance_id, action.source_slot) not in before.card_slots
+                or (frame.turns, frame.attribute, frame.score, frame.stamina, frame.hand, frame.drinks) !=
+                (previous.turns, previous.attribute, previous.score, previous.stamina, previous.hand, previous.drinks)):
+            return None
+
+        from .high_score.kernel import EffectKind, KernelError, TransitionBranch, _condition_matches
+        from .high_score.contracts import SchedulePhase, EffectSourceKind
+
+        old, new = _observed_fields(previous), _observed_fields(frame)
+        if any(new[k] != old[k] for k in (old.keys() & new.keys()) - {'concentration'}):
+            return None
+        snapshot = json.loads(self.native.export_json())
+        # _fireCount is cumulative. A previous turn's activation cannot explain
+        # this turn unless the engine also recorded the gain in this very deal.
+        if snapshot['counters'].get('currentTurnTotalBlock') != frame.genki - previous.genki:
+            return None
+        trial = self._fork(before, action, frame)
+        if isinstance(trial, NativeChoice) or trial.ended or trial.current_turn == self.native.current_turn:
+            return None
+        kernel = self.rules.kernel
+        # The simulated item may already have raised concentration while the
+        # first screen only showed the old genki. Compare the visible fields
+        # on a private branch and bind the real readout through observed_position.
+        state = replace(before.state, **old)
+        fired = dict(snapshot['items'])
+        matches = []
+        for key, wire in self.rules.items:
+            item = kernel.items.get(key)
+            if not item or not fired.get(wire) or len(item.persistent_effects) != 1:
+                continue
+            effect, = item.persistent_effects
+            if (effect.schedule_phase not in (SchedulePhase.START_OF_TURN, SchedulePhase.AFTER_START_OF_TURN)
+                    or any(e.kind not in (EffectKind.GENKI, EffectKind.FIXED_GENKI, EffectKind.CONCENTRATION)
+                           for e in effect.scheduled_effects)):
+                continue
+            try:
+                if not _condition_matches(state, effect.condition, kernel.cards):
+                    continue
+                branches = (TransitionBranch(1., state, ()),)
+                for child in effect.scheduled_effects:
+                    branches = kernel._apply_effect(branches, child, source_id=key, condition_state=state,
+                                                    source_kind=EffectSourceKind.ITEM)
+            except KernelError:
+                continue
+            if len(branches) != 1 or branches[0].state.genki != frame.genki:
+                continue
+            # A status missing on the first frame may already be in the engine.
+            # Only reconstruct its increase if the old value was actually read.
+            expected = branches[0].state.concentration if 'concentration' in old else state.concentration
+            if new.get('concentration', expected) == expected:
+                matches.append(key)
+        return matches[0] if len(matches) == 1 else None
+
+    def settling_draw_effects(self, prior, frame):
+        """Resource gains can finish while an extra turn deals its last cards."""
+        return (self.exam['produce'] in HIF_MODES and self.native.extra_turn > 0
+                and self.native.remain_turn == frame.turns and frame.end_available
+                and frame.stamina >= prior.stamina and frame.score > prior.score and frame.genki == prior.genki)
+
+    def late_card_draw(self, prior, frame):
+        """A delayed, guaranteed draw can correct a transient score on the survivor frame."""
+        if (self.exam['produce'] not in HIF_MODES or self.native.remain_turn != frame.turns
+                or frame.stamina != prior.stamina or frame.genki != prior.genki or not frame.end_available):
+            return False
+        data = json.loads(self.native.export_json())
+        if not data['turn_card_play_count'] or not data['play_log']:
+            return False
+        guid = data['cards'][data['play_log'][-1]]['guid']
+        return self.draws_on_play(guid)
+
+    def draws_on_play(self, guid):
+        """Only the card's own unconditional draw, independent of a simulated bonus trigger."""
+        from gakumas_exam.master import E
+
+        card = self.rules.master.card(*self.native.card_info(guid)[:2])
+        draw = E('ProduceExamEffectType')['ExamCardDraw']
+        return any(not effect.get('produceExamTriggerId') and self.rules.master.effect(key)['effectType'] == draw
+                   for effect in card.get('playEffects', ()) if (key := effect.get('produceExamEffectId')))
+
     def observed_position(self, before, frame, *, allow_new_draw=True):
         """Rebuild a visible position reached without committing the pending action."""
         if ordered_drink_slots(frame.drinks) != ordered_drink_slots(before.drink_slots):
@@ -2551,28 +3121,33 @@ class NativeTowerSession(NativeRuleSession):
             refs = self._cards(rx, before.state, frame.hand)
             pool = rx.zone('hand') + rx.zone('deck')
             retained = tuple(refs[g].card_id for g in rx.zone('hand'))
-            late_deal = (self.exam['produce'] == 'produce-008' and frame.end_available
+            late_deal = (self.exam['produce'] in HIF_MODES and frame.end_available
                          and 0 < len(retained) < len(frame.hand) and frame.hand[:len(retained)] == retained
-                         and (frame.score, frame.genki) == (before.state.score, before.state.genki))
-            grave = rx.zone('grave') if late_deal else []
+                         and frame.genki == before.state.genki and (frame.score == before.state.score
+                         or (allow_new_draw and (self.settling_draw_effects(before.state, frame)
+                                                 or self.late_card_draw(before.state, frame)))))
+            if late_deal:
+                # Finish the already accepted deal in place. Reuse an existing
+                # deck/discard instance first, then register only a visible
+                # untracked card. Never execute the previous card again.
+                learned = 0
+                if not self._align_observed_draw(before, frame, rx, held_draw=True):
+                    if not allow_new_draw or any(i >= len(retained) for i in frame.estimated_upgrade_slots):
+                        return None
+                    learned = self._align_partial_formation(before, frame, rx)
+                    if not learned:
+                        return None
+                step = self._match(before, None, frame, rx, learned=learned)
+                return step.request if step is not None else None
             hand = []
             for cid in frame.hand:
                 guid = next((guid for guid in pool if refs[guid].card_id == cid), None)
                 if guid is None:
-                    # Hiro prefers hand/deck before matching a revealed card
-                    # from the discard pile. Never copy it or replay the effect.
-                    matches = [g for g in grave if refs[g].card_id == cid]
-                    if not equivalent_copies(rx, matches, refs):
-                        return None
-                    guid = matches[0]
-                    grave.remove(guid)
-                else:
-                    pool.remove(guid)
+                    return self.observed_exchange(before, frame) if allow_new_draw else None
+                pool.remove(guid)
                 hand.append(guid)
             rebind_hand(rx, hand)
             rx.set_zone('deck', pool)
-            if late_deal:
-                rx.set_zone('grave', grave)
         elif frame.turns == before.state.turns_remaining - 1:
             rx = self._fork(before, None, frame, observed_draws=True)
             if isinstance(rx, NativeChoice):
@@ -2585,7 +3160,7 @@ class NativeTowerSession(NativeRuleSession):
         # Try the normal pools first. Only a new HIF turn can reveal an
         # untracked deal here. No replay of the already settled action.
         if (step is None and allow_new_draw and frame.turns == before.state.turns_remaining - 1
-                and self.exam['produce'] in ('produce-007', 'produce-008')
+                and self.exam['produce'] in HIF_MODES
                 and rx.current_turn == self.native.current_turn + 1):
             step = self._match_visible_draw(before, None, frame, rx, confirmed_draw=True)
         return step.request if step is not None else None

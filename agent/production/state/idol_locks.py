@@ -2,7 +2,6 @@
 df0d2ae9 state/idol_locks.py、cli/store.py (AGPL-3.0-or-later)。
 """
 
-import os
 import json
 import math
 import time
@@ -39,9 +38,9 @@ def remember_profile(account: str | None) -> None:
 
 
 def _home() -> Path:
-    from agent.production.paths import user_root
+    from agent.production.paths import formation_root
 
-    return Path(os.getenv('HIRO_HOME') or user_root() / 'hiro-formation')
+    return formation_root()
 
 
 def path(home: Path | None = None) -> Path:
@@ -58,7 +57,9 @@ def current_account_info(home: Path | None = None) -> tuple[str | None, float | 
             if store is None:
                 return _task_profile.get() or (None, None)
             return store.current_account() or None, store.account_switched_at()
-        database = Path(home) / 'hiro.db'
+        from agent.production.paths import inventory_database
+
+        database = inventory_database(home)
         if not database.is_file():
             return None, None
         with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as db:

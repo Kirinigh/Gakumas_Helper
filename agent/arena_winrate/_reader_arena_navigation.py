@@ -8,7 +8,7 @@ from pathlib import Path
 from datetime import datetime
 from collections.abc import Callable, Sequence
 
-from arena_winrate import (
+from agent.arena_winrate import (
     TeamTarget,
     ArenaPageState,
     ArenaReaderError,
@@ -16,17 +16,16 @@ from arena_winrate import (
     team_stage_total_anchors,
     arena_page_allows_team_entry,
 )
-from arena_winrate.grade import MemberSlotState, classify_member_slot, stage_member_slot_boxes
-from arena_winrate.stages import StageCatalogError, ContestStageCatalog, ContestSeasonDefinition
-from arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box, retry_question_visible
-from arena_winrate._reader_io import read_navigation_ocr, read_validated_ocr_detail
-from arena_winrate._reader_visual import _box, _text, check_game_session, _support_bonus_dialog_headings, _support_bonus_overlay_visible
-from arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, RecoveryPageObservation, recovery_ocr_visible
-from arena_winrate._preparation_page import JAPAN_TIME, preparation_start, preparation_visible
-from arena_winrate.upstream_component import ArenaComponentError
-from arena_winrate._reader_communication import confirm_reader_page
-
+from agent.arena_winrate.grade import MemberSlotState, classify_member_slot, stage_member_slot_boxes
+from agent.arena_winrate.stages import StageCatalogError, ContestStageCatalog, ContestSeasonDefinition
+from agent.arena_winrate.recovery import ARENA_LOADING_TEXT, error_retry_box, retry_question_visible
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
+from agent.arena_winrate._reader_io import read_navigation_ocr, read_validated_ocr_detail
+from agent.arena_winrate._reader_visual import _box, _text, check_game_session, _support_bonus_dialog_headings, _support_bonus_overlay_visible
+from agent.arena_winrate._arena_page_flow import PageRecoveryState, SupportBonusToggle, RecoveryPageObservation, recovery_ocr_visible
+from agent.arena_winrate._preparation_page import JAPAN_TIME, preparation_start, preparation_visible
+from agent.arena_winrate.upstream_component import ArenaComponentError
+from agent.arena_winrate._reader_communication import confirm_reader_page
 
 from .rating_points import read_arena_rating
 from .rating_strategy import RatingStrategy

@@ -7,12 +7,12 @@ import pytest
 
 from agent.route import chinai77_finals as finals
 from agent.route.chinai77_state import ChinaiState
-from agent.live_decision.hiro_runtime import hiro_module
 
 
 @pytest.fixture
 def tracker():
-    hiro_module('sim')
+    from agent.production import paths as rule_paths
+    rule_paths.prepare_rules()
     from gakumas_exam.master import Master
 
     master = Master()
@@ -23,7 +23,8 @@ def tracker():
 
 
 def test_read_cache_only_for_a_bound_account_at_home(monkeypatch, tmp_path):
-    from agent.route import hiro_formation as formation
+    from agent.route import cultivation_formation as formation
+    from agent.production.runtime import nav
 
     opened = []
 
@@ -36,7 +37,7 @@ def test_read_cache_only_for_a_bound_account_at_home(monkeypatch, tmp_path):
     monkeypatch.setattr(formation, '_memory_style', lambda skin: 'sense')
     monkeypatch.setattr(formation, '_inventory_store', store)
     monkeypatch.setattr(formation, 'formation_account', lambda rt: rt.account)
-    monkeypatch.setattr(hiro_module('runtime.nav'), 'at_home', lambda frame: frame == 'home')
+    monkeypatch.setattr(nav, 'at_home', lambda frame: frame == 'home')
     rt = NS(account=None, screen=NS(shot=lambda: 'home'))
     assert finals.account_memories(rt, 'skin') is None and not opened
     (tmp_path / 'hiro.db').touch()
@@ -49,12 +50,14 @@ def test_read_cache_only_for_a_bound_account_at_home(monkeypatch, tmp_path):
 
 
 def _frame(tab, *, bottom=True):
+    from agent.production.vision import card_select
+
     image = np.full((1280, 720, 3), 250, np.uint8)
     texts = []
     if tab is None:
         # The orange confirmation buttons reach into the tab strip.
         image[1110:1127, 238:274] = (10, 118, 255)
-        texts.append(NS(text='詳細', rect=NS(center=hiro_module('vision.card_select').Box(500, 570, 514, 584).center)))
+        texts.append(NS(text='詳細', rect=NS(center=card_select.Box(500, 570, 514, 584).center)))
     else:
         image[1115:1120, tab - 28:tab + 28] = (10, 118, 255)
         image[800:1010 if bottom else 960, 706] = 110
@@ -62,6 +65,8 @@ def _frame(tab, *, bottom=True):
 
 
 def test_standalone_reads_selected_tabs_and_returns_without_charging(monkeypatch, tracker):
+    from agent.production.runtime import opening
+
     state = [_frame(None)]
     assert finals._tab(state[0]) is None
     moves, saved, issues = [], [], []
@@ -79,7 +84,7 @@ def test_standalone_reads_selected_tabs_and_returns_without_charging(monkeypatch
 
     rt = NS(device=NS(tap=move, swipe=move), sleep=lambda *_: None, screen=NS(shot=lambda: state[0]),
             wait_until=lambda check, *a, **kw: (check(state[0]), state[0]))
-    monkeypatch.setattr(hiro_module('runtime.opening'), 'on_start_confirm', lambda frame: frame.confirm)
+    monkeypatch.setattr(opening, 'on_start_confirm', lambda frame: frame.confirm)
     monkeypatch.setattr(finals, 'selected_facts', read)
     advisor = NS(tracker=tracker, save=lambda *, flush: saved.append(flush), issue=lambda *args: issues.append(args))
     finals.collect_selected(rt, advisor, {'entries': ['current']})

@@ -6,16 +6,16 @@ from pathlib import Path
 from collections import deque
 
 import pytest
+from produce_action_stub import stub_services
 
 from agent.route import hif_rental as rental
 from agent.route import hif_preselect, hif_rental_scan, chinai77_formation
-from agent.live_decision.hiro_runtime import hiro_runtime_root
+from agent.production.paths import root as rule_root
 
 TARGET = 's_card-3-0085'
 OTHER = 's_card-3-0030'
 OWN = ('s_card-3-0044', 's_card-3-0046', 's_card-3-0064', 's_card-3-0070', 's_card-3-0099')
 IDOL = 'i_card-kcna-3-014'
-MODEL = 'sora.hif11.91.v1'
 ATTR = 'SupportCardType_Dance'
 SSR = (40, 45, 50, 55, 60)
 CARDS = {key: rental.Card('name-' + key, 'Da', SSR) for key in (TARGET, OTHER, *OWN)}
@@ -31,7 +31,7 @@ def forbid(*args, **kwargs):
     pytest.fail('Unexpected dispatch or automatic replacement')
 
 
-def config(data, monkeypatch, *, model=MODEL):
+def config(data, monkeypatch):
     art = {key: {'id': key, 'name': card.name, 'type': ATTR} for key, card in CARDS.items()}
     art['s_card-3-0123'] = dict(id='s_card-3-0123', name='other', type=ATTR)
     monkeypatch.setattr(rental, '_artwork', lambda: art)
@@ -44,10 +44,10 @@ def config(data, monkeypatch, *, model=MODEL):
                                   for i, n in enumerate(SSR)],
     }
     return rental.rental_request(NS(get_node_data=lambda _: {'attach': data}),
-                                 NS(rows=tables.__getitem__), IDOL, NS(menu_model=model))
+                                 NS(rows=tables.__getitem__), IDOL)
 
 
-def test_mode_isolation_and_independent_package_pool(monkeypatch):
+def test_mode_isolation_and_support_without_an_idol_specific_shortlist(monkeypatch):
     assert config({}, monkeypatch) is None
     assert config(dict(mode='auto', support_id=TARGET, min_level='999'), monkeypatch) is None
     request = config(dict(mode='manual', support_id='bad', min_level='-3'), monkeypatch)
@@ -56,12 +56,12 @@ def test_mode_isolation_and_independent_package_pool(monkeypatch):
     assert request.support_id == TARGET and request.min_level == 55
     assert not request.accepts(tile(TARGET, level=54)) and request.accepts(tile(TARGET, level=55))
     assert not request.accepts(tile(OTHER))
-    assert config(dict(mode='fixed', support_id='s_card-3-0123'), monkeypatch, model='fixture.v2').name == 'other'
+    assert config(dict(mode='fixed', support_id='s_card-3-0123'), monkeypatch).name == 'other'
 
 
 @pytest.mark.parametrize('options', [
     {'mode': 'fixed'}, {'mode': False}, {'mode': 'unexpected'}, {'mode': None},
-    *[dict(mode='fixed', support_id=bad) for bad in ('', TARGET+' ', '85', '0085', 's_card-3-0123', 1, [], None)],
+    *[dict(mode='fixed', support_id=bad) for bad in ('', TARGET+' ', '85', '0085', 's_card-3-0999', 1, [], None)],
     *[dict(mode='fixed', support_id=TARGET, min_level=bad) for bad in ('0', '61', '-5', '1\n', '02', '4.5', None, True)],
 ])
 def test_invalid_settings_are_rejected_before_opening(monkeypatch, options):
@@ -70,20 +70,26 @@ def test_invalid_settings_are_rejected_before_opening(monkeypatch, options):
 
 
 def test_dropdown_resolves_against_pinned_master_and_gallery():
-    if not (hiro_runtime_root() / 'assets/pack/support/support_features.npz').is_file():
+    if not (rule_root() / 'assets/pack/support/support_features.npz').is_file():
         pytest.skip('optional local support gallery absent')
     from agent.live_decision.high_score.tower_gnrpa import load_native_tower
 
     master = load_native_tower()[1].master()
-    pool = rental._catalog(master, IDOL, MODEL)
+    pool = rental._catalog(master, IDOL)
     options = json.loads((Path('assets/tasks/produce.json')).read_bytes())['option']
     rows = options['HIF 指定支援卡']['cases']
-    assert {r['name'] for r in rows if r['name'].startswith('s_card-')} == set(pool) == rental._HIF11_CARDS
-    assert len(pool) == 18 and pool[TARGET].limits == SSR
+    names = {r['name'] for r in rows if r['name'].startswith('s_card-')}
+    cards = {row['id']: row for row in master.rows('SupportCard')}
+    own = next(row['planType'] for row in master.rows('IdolCard') if row['id'] == IDOL)
+    assert set(pool) == {sid for sid in names & cards.keys() if cards[sid]['planType'] in (own, 'ProducePlanType_Common')}
+    assert names - pool.keys() and pool[TARGET].limits == SSR
+    other = next(sid for sid in names & cards.keys() if sid not in pool)
+    with pytest.raises(ValueError, match='HIF 借卡'):
+        rental.rental_request(NS(get_node_data=lambda _: dict(attach=dict(mode='fixed', support_id=other))), master, IDOL)
     assert pool['s_card-2-0062'].limits[-1] == 50 and pool['s_card-3-0100'].attr == 'HP'
     with pytest.raises(ValueError, match='50'):
         rental.rental_request(NS(get_node_data=lambda _: dict(attach=dict(mode='fixed',
-                              support_id='s_card-2-0062', min_level='51'))), master, IDOL, NS(menu_model=MODEL))
+                              support_id='s_card-2-0062', min_level='51'))), master, IDOL)
 
 
 def tile(key=TARGET, **changes):
@@ -122,8 +128,7 @@ class Rig:
         modules = {'runtime.loop': NS(ResumeBlocked=Blocked),
                    'runtime.opening': NS(_next_enabled=self.enabled)}
         self.modules = modules
-        monkeypatch.setattr(rental, 'hiro_module', modules.__getitem__)
-        monkeypatch.setattr(hif_preselect, 'hiro_module', modules.__getitem__)
+        stub_services(monkeypatch, modules)
         monkeypatch.setattr(rental, '_read_board', lambda frame, reader: deepcopy(frame.board))
         monkeypatch.setattr(hif_rental_scan, 'pick_exact', self.scan)
 
@@ -299,11 +304,11 @@ def test_automatic_reuse_only_repairs_missing_final_slot_evidence(monkeypatch, c
 
     monkeypatch.setattr(opening, '_tap_next_once', send)
     monkeypatch.setattr(support_screens, 'read_support_formation', read)
-    monkeypatch.setattr(rental, '_catalog', lambda db, idol, model: CARDS)
+    monkeypatch.setattr(rental, '_catalog', lambda db, idol: CARDS)
     monkeypatch.setattr(rental, 'refine_tile', refine)
     monkeypatch.setattr(chinai77_roster, 'issued', lambda tracker, team, *other: team)
-    advisor = NS(package_mode=True, package=NS(menu_model=MODEL), idol=IDOL, formation={},
-                 tracker=NS(db=object(), idol_id=IDOL), policy=NS(confirm_formation=confirmed.append),
+    advisor = NS(idol=IDOL, formation=dict(record_roster=confirmed.append),
+                 tracker=NS(db=object(), idol_id=IDOL),
                  save=lambda **kw: None, blocked=lambda area, error: errors.append(str(error)))
     plan = dict(memory=dict(cards=['gift']))
     if case == 'own_conflict':
@@ -362,9 +367,13 @@ def test_stop_signal_and_missing_input_proof_end_without_fallback(rt):
 
 
 def test_formation_wrapper_enforces_existing_rental_even_with_next_already_enabled(rt, monkeypatch):
+    from importlib import import_module
+
     from agent.production.vision import ocr, support_screens
     from agent.production.produce import formation_steps as steps
-    from agent.production.runtime import opening
+
+    opening = import_module('agent.production.runtime.opening')
+    stub_services(monkeypatch, {'runtime.opening': opening})
 
     monkeypatch.setattr(ocr, 'screen_texts', lambda _: [])
     monkeypatch.setattr(support_screens, 'read_support_formation', lambda *a, **kw: board(tile(OTHER)))
@@ -380,11 +389,8 @@ def test_formation_wrapper_enforces_existing_rental_even_with_next_already_enabl
         advance(rt.shot())
 
     rt.drive = drive
-    tracker = NS(visible_account=lambda _: {}, export_state=lambda: {'account': {}}, update=lambda **kw: None)
     rt.prepare(board(tile(OTHER)), board(tile(OTHER)), board(tile()), board(tile()))
-    advisor = NS(package_mode=True, formation=dict(preselect_set=14, rental_request=(rt.request, 9)),
-                 tracker=tracker, issue=forbid)
-    with chinai77_formation.watch_formation(advisor, None, rt=rt):
+    with rental.bind_rental(rt, rt.request, 9, None):
         opening.step2(rt, set_no=9)
         with pytest.raises(Blocked, match='不自动改借'):
             opening._handlers.get().rental_pick(None, 'Da', 'Da')
@@ -719,6 +725,7 @@ def test_only_a_verified_owned_label_legal_at_every_rank_can_leave_badges_unknow
 ])
 def test_preview_describes_missing_or_mismatching_sixth_slot_without_specific_names(rt, monkeypatch, loan, expected):
     rt.modules['vision.support_screens'] = NS(read_support_formation=forbid)
+    stub_services(monkeypatch, {'vision.support_screens': rt.modules['vision.support_screens']})
     monkeypatch.setattr(rental, '_refine_board', lambda f, observed, cards: observed)
     current = board(loan)
     current['name'] = 'PRIVATE'

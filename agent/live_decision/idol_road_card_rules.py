@@ -15,9 +15,10 @@ from dataclasses import replace, dataclass
 from numpy import float32
 
 from agent.master_data import shared_master_rows
+from agent.production.paths import NATIVE_MASTER
+from agent.production.paths import MASTER_REVISION as _MASTER
+from agent.production.paths import root as rule_root
 
-from .hiro_runtime import HIRO_NATIVE_MASTER, hiro_runtime_root
-from .hiro_runtime import HIRO_MASTER_REVISION as _MASTER
 from .high_score.kernel import (
     RuleEvent,
     EffectKind,
@@ -90,7 +91,7 @@ def _tower_catalog_rows(table, pattern):
     if shared is not None:
         return tuple(shared[table])
     from .packed_master import master_directory
-    path = master_directory(hiro_runtime_root(), _MASTER) / _MASTER / 'catalog.sqlite'
+    path = master_directory(rule_root(), _MASTER) / _MASTER / 'catalog.sqlite'
     if not path.is_file():
         return ()
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
@@ -202,7 +203,7 @@ def _links(row):
 
 @lru_cache(maxsize=1)
 def _native_master():
-    path = hiro_runtime_root() / 'native-master' / HIRO_NATIVE_MASTER
+    path = rule_root() / 'native-master' / NATIVE_MASTER
     data = path.read_bytes()
     # The offline upstream checkout predates the arena overlay. Installed
     # packages must always contain the projected master, never the bare input.

@@ -4,11 +4,11 @@
 produce/hif.py（AGPL-3.0-or-later，KAA 派生流程 GPL-3.0）。
 """
 
-import os
 import time
 import logging
 from dataclasses import replace
 
+from agent.production import preferences
 from agent.production.contracts import Event, Action, ActionKind
 from agent.production.loop.errors import HandBack, ResumeBlocked
 from agent.production.devices.base import DeviceError
@@ -83,7 +83,7 @@ class DeckPages:
         state = self.s.state
         produce = state.produce or {}
         visit = self.exam_count, produce.get('step')
-        flag = os.getenv('HIRO_DECK_REVIEW')
+        flag = preferences.get('GKH_DECK_REVIEW')
         pending = flag != '0' and 'produce.deck' in state.pending_review and visit != self._pending_reviewed_at
         first = self._reviewed_at_exam != self.exam_count
         empty = not produce.get('deck')
@@ -174,7 +174,7 @@ class DeckPages:
         card_ops.confirm_skip_after_cancel(shoot=hif.device.screenshot, click=hif.device.click)
 
     def _forget_remove_failures(self):
-        type(self).op_failed.pop('remove', None)
+        self.op_failed.pop('remove', None)
 
     def on_skill_card_removal(self, ctx):
         self._card_event(_REMOVE, ctx, 'remove_card')
@@ -221,7 +221,7 @@ class DeckPages:
         if page not in deciders.PAGES:
             return self._stop(page, '决策器不支持这张改牌页')
         kind = 'enhance' if page == _ENHANCE else 'remove'
-        failed = type(self).op_failed.setdefault(kind, set())
+        failed = self.op_failed.setdefault(kind, set())
         while True:
             start = time.monotonic()
             obs, decision, cancelable = self._read_card_op(page, card_ops.CARD_OP_REGION[kind], failed)
@@ -236,7 +236,12 @@ class DeckPages:
             execute = getattr(card_ops, executor_name, None)
             if execute is None:
                 return self._stop(page, f'缺少执行器 {executor_name}', obs=obs, decision=decision)
-            done = bool(execute(ctx, target))
+            options = {}
+            if kind == 'remove' and getattr(self, '_arena_training', None):
+                if type(args.get('upgrade')) is not int:
+                    raise ResumeBlocked('竞技场练卡：未确认要删除的强化等级，不按卡名替代。')
+                options['exact_grade'] = args['upgrade']
+            done = bool(execute(ctx, target, **options))
             _receipt(self.s, start, page, obs, decision, ok=done, error=None if done else f'{executor_name} 未完成')
             if done:
                 return
@@ -302,6 +307,12 @@ class DeckPages:
         pick = int(args.get('pick_index') or 0)
         if self._change_control(decision, pick):
             return None
+        if getattr(self, '_arena_training', None):
+            offers = self.s.state.page_fields.get('candidates') or ()
+            if (decision.action.kind != ActionKind.CHANGE_CARD or args.get('pick_index') != pick
+                    or not 0 <= pick < len(offers) or offers[pick].get('index') != pick
+                    or not offers[pick].get('card_id') or self._change1_key() != key):
+                raise ResumeBlocked('竞技场练卡：换入候选位置或卡名不稳定，不使用默认格。')
         entered = card_ops.change_stage1(None, pick, x=self._stage1_x(pick))
         error = dict(ok=False, error='阶段 1 超时没进入阶段 2') if entered is False else {}
         _receipt(self.s, start, _OFFER, obs, decision, **error)
@@ -351,6 +362,8 @@ class DeckPages:
         self._change_cancels = getattr(self, '_change_cancels', 0) + 1
         if self._change_cancels == 1:
             return {'cancel': True}
+        if getattr(self, '_arena_training', None):
+            raise ResumeBlocked('竞技场练卡：取消后仍在换出页，不强制替换保护牌。')
         if self._change_cancels > self.CHANGE_FORCED_MAX + 1:
             return self._stop(_TARGET, f'强制换出 {self.CHANGE_FORCED_MAX} 次后仍回到换卡页', obs=obs, decision=decision)
 
@@ -390,6 +403,10 @@ class DeckPages:
             self._change_missing_key, self._change_missing = step, {}
         missing = self._change_missing
         target = args.get('remove_card_id')
+        if getattr(self, '_arena_training', None) and not args.get('cancel'):
+            if not target or target in missing or type(args.get('remove_upgrade')) is not int:
+                raise ResumeBlocked('竞技场练卡：未核实换出卡和强化等级，不换出其他卡。')
+            return args
         if not allow_substitution or not target or target not in missing:
             return args
         if len(missing) > self.CHANGE_FORCED_MAX:
@@ -423,7 +440,8 @@ class DeckPages:
         # 多屏序号不代表当前屏位置，同名牌仍按强化程度查找。
         changed = card_ops.change_stage2(None, 0, card_id=target, cancel=cancel,
                                          remove_index=None if whole else args.get('remove_index'),
-                                         remove_upgrade=args.get('remove_upgrade'))
+                                         remove_upgrade=args.get('remove_upgrade'),
+                                         **({'exact_grade': True} if getattr(self, '_arena_training', None) else {}))
         if cancel:
             if not decision.action.args.get('cancel'):
                 decision = replace(decision, action=Action(ActionKind.CHANGE_CARD, args))

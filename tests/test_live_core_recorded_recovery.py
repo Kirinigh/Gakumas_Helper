@@ -14,12 +14,13 @@ from agent.live_decision import idol_road_maa, hif_card_retry
 from agent.idol_road_search import playback
 from agent.idol_road_search.engine import Move
 from agent.live_decision.exam_loop import ExamNoProgress, ExamSettlement, ExamCardConfirmation
+from agent.live_decision.live_core import maa_host
 
 
 def driver(host, monkeypatch):
     clock = NS(monotonic=lambda: host.now, sleep=Mock())
     monkeypatch.setattr(playback, "time", clock)
-    monkeypatch.setattr(idol_road_maa, "time", clock)
+    monkeypatch.setattr(maa_host, "time", clock)
     monkeypatch.setattr(hif_card_retry, "time", clock)
     player = playback.Playback(host, Engine(), Mock(), Mock())
     snapshots = []
@@ -104,7 +105,7 @@ def test_nonrecorded_host_keeps_its_existing_confirmation(monkeypatch):
     host.queue = [(0., "before"), (.2, "selected")]
     host.click = Mock(side_effect=[1, 2])
     clock = NS(monotonic=lambda: host.now, sleep=Mock())
-    monkeypatch.setattr(idol_road_maa, "time", clock)
+    monkeypatch.setattr(maa_host, "time", clock)
     monkeypatch.setattr(hif_card_retry, "time", clock)
     idol_road_maa.IdolRoadMaaBattle.play_card(host, 1)
     assert type(host.card_confirmation) is ExamCardConfirmation

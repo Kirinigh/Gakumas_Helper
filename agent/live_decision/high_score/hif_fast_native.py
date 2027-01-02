@@ -10,7 +10,7 @@ import time
 from enum import Enum
 from dataclasses import asdict, fields, replace, dataclass, is_dataclass
 
-from route.battle_policy import FAST_PROFILE, UINET21_PROFILE, NETWORK_PROFILES
+from agent.route.battle_policy import FAST_PROFILE, UINET21_PROFILE, NETWORK_PROFILES
 
 from . import kernel as native_types
 from . import contracts as native_contracts
@@ -121,8 +121,8 @@ def observed_exam_context(bundle, run, *, round_context=None):
 def business_copy(value, *, offline):
     """Copy declared immutable records, not executable objects or module names.
 
-    The offline tools intentionally import agent.live_decision; the native
-    application imports live_decision. Equal Enum names are not equal types.
+    Product and offline rules share one package. A separately loaded historical
+    reader may still own its own enum types. Only the declared records transfer.
     """
     from agent.live_decision.high_score import kernel as offline_types
     from agent.live_decision.high_score import contracts as offline_contracts
@@ -200,6 +200,34 @@ class HifFastNativePolicy:
         self._invalid = None
         self.before_secondary = None
         self.after_secondary = None
+
+    @property
+    def handoff_phase(self):
+        """A mismatched phase and pending tuple is not a reusable checkpoint."""
+        if (self._phase == 'pending_intent') != (self._pending is not None):
+            return None
+        return self._phase
+
+    @property
+    def pending_action(self):
+        return self._pending[1] if self.handoff_phase == 'pending_intent' else None
+
+    def pending_action_for(self, state):
+        # This branch historically requires the exact state, including physical
+        # slots. Do not substitute the search kernel's probability projection.
+        return self.pending_action if self._pending is not None and self._pending[0] == state else None
+
+    @property
+    def has_retrieval(self):
+        return self._retrieval is not None
+
+    def matches_retrieval(self, state, action):
+        return self.has_retrieval and self._retrieval[1] == action and self._same(self._retrieval[0], state)
+
+    def advance_recovered(self, before, action, after, *, corrected_branches=None):
+        branches = self._pending_branches if corrected_branches is None else corrected_branches
+        self._advance_history(before, action, after, branches)
+        self._pending_branches = ()
 
     def matches_context(self, kernel, *, run_id, revision, profile=None):
         return (self.run_id, self.revision, self.profile, self.definitions) == (
@@ -281,11 +309,7 @@ class HifFastNativePolicy:
             raise ValueError('fast_recovery_skip_not_legal')
         started = time.perf_counter()
         offline = business_copy(action, offline=True)
-        self.policy.decisions[-1]['status'] = 'observed_no_effect'
-        entry = dict(index=len(self.policy.decisions), source='hiro_forced_skip',
-                     turn=state.turn, status='selected', action=asdict(offline))
-        self.policy.decisions.append(entry)
-        self.policy._pending = request.state, offline, None
+        entry = self.policy.record_host_action(request, offline, source='hiro_forced_skip', superseded=True)
         self._box = DecisionBox(self.policy, request, pending_action=offline)
         self._pending = state, action
         self._pending_branches = ()
@@ -375,9 +399,8 @@ class HifFastNativePolicy:
         # The result page proves a final score, not a fully observed hand or
         # resource state. Keep the pre-terminal history as evidence and close
         # the action; no resumable successor cache or further decision exists.
-        self.policy.decisions[-1]['status'] = 'terminal_observed'
-        self.policy.decisions[-1]['registered_score'] = settlement['score']
-        self.policy._pending = self._pending = None
+        self.policy.release_intent(registered_score=settlement['score'])
+        self._pending = None
         self._box = None
         self._retrieval = None
         self._pending_branches = ()
@@ -437,7 +460,8 @@ class HifFastNativePolicy:
         if replace(after, hand_support=before.hand_support) != before:
             raise ValueError('fast_support_updated_non_support_state')
         self.policy.history = replace(self.policy.history, state=business_copy(after, offline=True))
-        self.policy._pending = self._pending = None
+        self.policy.release_intent()
+        self._pending = None
         self._box = None
         self._phase = 'observed_successor'
 
@@ -461,7 +485,7 @@ class HifFastNativePolicy:
                 played=encode_value(business_copy(history.played, offline=False)), source=history.source,
                 played_support=history.played_support,
                 expired_start_effects=encode_value(business_copy(history.expired_start_effects, offline=False))),
-            hand_order=self.policy.hand_order.ids, secondary_calls=self.policy._secondary_calls,
+            hand_order=self.policy.hand_order.ids, secondary_calls=self.policy.secondary_calls,
             decisions=json_value(self.policy.decisions), secondary_plans=json_value(self.policy.secondary_plans),
             timing=self.policy.timing, pending=None if self._pending is None else dict(
                 before=json_value(asdict(self._pending[0])), action=json_value(asdict(self._pending[1])),
@@ -551,13 +575,10 @@ class HifFastNativePolicy:
         policy = cls(bundle, exam_context=context, source=history.source,
             planning_seed=payload['planning_seed'], deadline=deadline, model=model, initial_history=history,
             profile=payload['profile'])
-        policy.policy._secondary_calls, policy.policy.decisions = secondary_calls, decisions
-        if v2_effects is not None:
-            policy.policy.v2_effects = v2_effects
-        policy.policy.secondary_plans, policy.policy.timing = secondary_plans, timing
+        policy.policy.restore_progress(pending=offline_pending, secondary_calls=secondary_calls,
+            decisions=decisions, secondary_plans=secondary_plans, timing=timing, effects=v2_effects)
         policy._phase, policy._invalid = phase, invalid
         policy._pending_branches, policy._pending = branches, pending_intent
-        policy.policy._pending = offline_pending
         if request is not None:
             from agent.live_decision.high_score.decision_box import DecisionBox
 

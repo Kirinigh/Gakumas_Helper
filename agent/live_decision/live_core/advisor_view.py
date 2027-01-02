@@ -60,7 +60,7 @@ def native_view(screen, rules, keys):
     return dict(hand=hand, drinks=drinks, hp=_value(seen('stamina')), genki=_value(seen('genki')),
                 remaining_turns=_value(remaining), turn_dial=_value(dial),
                 extra_turns=_value(extra), attr=_value(seen('attribute')),
-                multiplier_permil=_value(seen('visible_permil')),
+                multiplier_permil=_value(seen('verified_permil') or seen('visible_permil')),
                 score=_value(seen('score')) if frame.rejected_score is None else None,
                 buffs=None if statuses is None else {k: _value(v) for k, v in statuses},
                 stance=_stance(seen('stance')))

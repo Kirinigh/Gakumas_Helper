@@ -29,19 +29,13 @@ MASTER_SHA256 = {
 
 
 def _master_path():
-    if __package__.startswith('agent.'):
-        from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
-    else:
-        from utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
+    from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
 
     return resolve_runtime_path(Path('assets/data/hif_fast/master'), Path('data/hif_fast/master'))
 
 
 def _uinet21_root():
-    if __package__.startswith('agent.'):
-        from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
-    else:
-        from utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
+    from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
 
     return resolve_runtime_path(UINET21_ROOT, Path('data/hif_fast/uinet21') / UINET21_REV)
 
@@ -57,10 +51,7 @@ def _verify_resources(expected_files):
 
 
 def require_resources():
-    if __package__.startswith('agent.'):
-        from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
-    else:
-        from utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
+    from agent.utils.runtime_paths import resolve_packaged_runtime_path as resolve_runtime_path
 
     model = resolve_runtime_path(Path('assets/resource/base/model/hif_fast/gkms_uinet.onnx'),
         Path('resource/base/model/hif_fast/gkms_uinet.onnx'))
@@ -158,10 +149,7 @@ def load_uinet21(model_path=None, *, model_sha256=UINET21_SHA256, native_rules=F
 def uinet21_master():
     import json
 
-    if __package__.startswith('agent.'):
-        from agent.master_data import shared_master_rows
-    else:
-        from master_data import shared_master_rows
+    from agent.master_data import shared_master_rows
 
     names = ('ProduceExamEffect', 'ProduceDrink', 'ProduceDrinkEffect', 'ProduceCard', 'ProduceCardSearch',
              'ProduceExamStatusEnchant', 'ProduceExamTrigger')

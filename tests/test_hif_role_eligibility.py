@@ -19,9 +19,9 @@ def test_hif_notebook_reads_the_catalog_plan_without_a_focus_badge(song, plan):
 
 
 def test_shipped_master_covers_both_hif_rounds_for_each_catalog_role():
-    from live_decision.hif_profiles import _catalog_profiles
-    from live_decision.hif_gkms_runtime import battle_identity_master
-    from live_decision.high_score.hif_fast_native import _master_exam_fields
+    from agent.live_decision.hif_profiles import _catalog_profiles
+    from agent.live_decision.hif_gkms_runtime import battle_identity_master
+    from agent.live_decision.high_score.hif_fast_native import _master_exam_fields
 
     tables = battle_identity_master()
     roles = _catalog_profiles()
@@ -35,10 +35,10 @@ def test_shipped_master_covers_both_hif_rounds_for_each_catalog_role():
 
 
 def test_hif_excludes_only_the_ineligible_character_from_the_shared_catalog(tmp_path, monkeypatch):
-    from route.hif import known_hif_role
-    from live_decision import hif_profiles
-    from live_decision.hif_gkms_runtime import battle_identity_master
-    from live_decision.high_score.hif_fast_native import _master_exam_fields
+    from agent.route.hif import known_hif_role
+    from agent.live_decision import hif_profiles
+    from agent.live_decision.hif_gkms_runtime import battle_identity_master
+    from agent.live_decision.high_score.hif_fast_native import _master_exam_fields
 
     songs = ('メタモルフォーゼ', '憧れを抱いて一歩ずつ', '学園生活')
     rows = [{'偶像名称': '氷渡香名江', '歌曲名称': song, '推荐效果': '感性'} for song in songs]
@@ -72,7 +72,7 @@ def test_hif_excludes_only_the_ineligible_character_from_the_shared_catalog(tmp_
 
 @pytest.mark.parametrize('source', ['live_context', 'recovery_identity', 'cultivation_start'])
 def test_hif_excluded_save_never_resumes_as_the_default_idol(source):
-    from route.hif import active_hif_role
+    from agent.route.hif import active_hif_role
 
     role = '氷渡香名江(学園生活)', 'sense'
     state = dict(request=dict(identity=role)) if source == 'cultivation_start' else dict(idol=role[0], plan=role[1])
@@ -82,7 +82,7 @@ def test_hif_excluded_save_never_resumes_as_the_default_idol(source):
 
 
 def test_hif_preselection_default_does_not_mask_an_unknown_or_incomplete_saved_role():
-    from route.hif import SUPPORTED_IDOL, active_hif_role
+    from agent.route.hif import SUPPORTED_IDOL, active_hif_role
 
     assert active_hif_role(dict(run_id='before-selection', handoff={})) == (SUPPORTED_IDOL, 'sense')
     for handoff in (dict(live_context=dict(idol='氷渡香名江別人(学園生活)', plan='sense')),

@@ -39,7 +39,9 @@ class IdolRanking:
         from .guides import Ctx
         from .idol_know import card_know
         from .deck_value import _signature_buff
+        from .cultivation_policy import active_flow
 
+        self.policy = active_flow()
         self.idol = ps.idol_card_id
         self.copies = copies
         self.buff = _signature_buff(self.idol)
@@ -71,7 +73,8 @@ class IdolRanking:
         guide = self.guide
         if self.use_flow:
             row = flows.priority(self.idol, cid) or {}
-            value = max(int(row.get('weight') or 0), guide.weight(cid) if guide else 0)
+            override = self.policy.weight_override(cid) if self.policy else None
+            value = override if override is not None else max(int(row.get('weight') or 0), guide.weight(cid) if guide else 0)
             # 专项攻略可覆盖通用流派冲突，不能覆盖麻烦牌或显式回避。
             conflict = None if guide and cid in guide.prefer else flows.conflicts(cid, self.buff)
             if not conflict and _is_trouble_card(cid):
@@ -98,9 +101,11 @@ class IdolRanking:
             return Rating((1, -_makes_sleep(cid), value), reason)
 
         if self.use_flow:
-            strong = value >= flows.STRONG_WEIGHT or bool(guide and guide.strong(cid))
+            strong = value >= flows.STRONG_WEIGHT or bool(override is None and guide and guide.strong(cid))
             source = guide.source(cid) if guide else None
             label = f'攻略 {source}' if source else f"社区优先表 {value}（{'、'.join(row.get('sources') or [])}）"
+            if override is not None:
+                label = f'临时方案权重 {override}'
         else:
             strong = guide.strong(cid) if guide else _tier_rank(cid) >= TIER_RANK['A']
             tier = guide.tier(cid) if guide else YARUKI_CARDS.get(cid, {}).get('tier')

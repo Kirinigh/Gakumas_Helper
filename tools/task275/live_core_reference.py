@@ -6,6 +6,8 @@ from pathlib import Path
 from functools import cache
 from importlib import import_module
 
+ASSET_SOURCE = 'agent.production.defaults.assets:source'
+
 
 @cache
 def _reference():
@@ -17,7 +19,7 @@ def _reference():
         raise FileNotFoundError('This comparison requires the frozen Hiro source checkout')
     os.environ.update(
         HIRO_TOWER_BINDINGS=str(runtime / 'tower_bindings.json'),
-        HIRO_ASSET_SOURCE='agent.live_decision.hiro_master_assets:mounted_asset_source',
+        HIRO_ASSET_SOURCE=ASSET_SOURCE,
         HIRO_KAA_GAME_DATA=str(runtime / 'resources/game_data'),
         HIRO_BUNDLED_ASSETS=str(runtime / 'assets/pack'),
         HIRO_GAME_IMAGES_UPDATE='0',

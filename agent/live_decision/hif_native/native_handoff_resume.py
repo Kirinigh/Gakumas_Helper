@@ -6,7 +6,7 @@ again. Original replay/cache readers validate it before any navigation.
 import json
 from dataclasses import asdict
 
-from route.battle_policy import NETWORK_PROFILES
+from agent.route.battle_policy import NETWORK_PROFILES
 
 
 def _binding(row, live, handoff):
@@ -221,8 +221,7 @@ def load_handoff_checkpoint(runtime, name, session, module):
                 if preinput_proposal is not None else {}))
     deferred = pending and report.get('deferred_until_observed_settlement') is True and policy is None
     has_intent = selected or pending or reconciled_unconsumed or preinput_proposal is not None or drink_proposal is not None
-    if not deferred and (phase(policy) != ('pending_intent' if has_intent else 'observed_successor')
-            or (policy._pending is None) != (not has_intent)):
+    if not deferred and phase(policy) != ('pending_intent' if has_intent else 'observed_successor'):
         raise ValueError('HIF saved computation is not a completely committed successor')
     if preinput_proposal is not None:
         from .native_handoff_policy import pending_action
@@ -377,7 +376,7 @@ def complete_handoff_pending(context, checkpoint, result, module, runtime, param
     policy, report = restore_policy(runtime, source, rebound, before=bundle.state,
         action=checkpoint['action'], submitted=True, round_context=checkpoint['round_context'],
         source_drink_slots=bundle.drink_slots, verified_successors=checkpoint['expected'])
-    if phase(policy) != 'observed_successor' or policy._pending is not None:
+    if phase(policy) != 'observed_successor':
         raise ValueError('HIF pending completion did not advance the saved policy')
     context.gkh_hif_opening_state = rebound
     context.gkh_hif_mcts_policy = policy
@@ -592,7 +591,7 @@ def restore_handoff_source(runtime, row, module, trail=()):
         if copied:
             from types import SimpleNamespace
 
-            from live_decision.extended_opening import verify_unsubmitted_opening
+            from agent.live_decision.extended_opening import verify_unsubmitted_opening
 
             original = dict(copied[0])
             continuity = original.pop('unsubmitted_opening_resume', {})

@@ -58,6 +58,53 @@ EARLY_PROJECT_SOURCES = frozenset({
     "67ea81d5788773970f1bbeff0a245173db217fb8",
 })
 
+# Only this published parent and its ancestors may carry the former HIF
+# fixtures. The normal export and later commits use the current input list.
+LAST_HIF_PARENT = "05153c885aa63e58e5eccce3f7cd9f2cb13cd4c9"
+
+
+def hif_ancestors(parents: dict[str, tuple[str, ...]]) -> frozenset[str]:
+    seen = set()
+    todo = [LAST_HIF_PARENT] if LAST_HIF_PARENT in parents else []
+    while todo:
+        key = todo.pop()
+        if key not in seen:
+            seen.add(key)
+            todo.extend(parents[key])
+    return frozenset(seen)
+
+
+# The former standalone HIF providers and their integration guides were removed together.
+# Exact historical paths only. No provider code, executable inputs or discovery patterns.
+RETIRED_HIF_INPUTS = frozenset({
+    "guides/HIF_EXAM_PROVIDER.md",
+    "guides/HIF_PACKAGES.md",
+    "tests/test_consult_discard.py",
+    "tests/test_consult_discard_ocr.py",
+    "tests/test_hif_exam91.py",
+    "tests/test_hif_history_host.py",
+    "tests/test_hif_package.py",
+    "tests/test_hif_package_campaign.py",
+    "tests/test_hif_package_retry.py",
+    "tests/test_hif_package_swap.py",
+    "tests/test_hif_package_ui.py",
+    "tests/test_live_core_chinai_package.py",
+    "tests/test_public91_import.py",
+    "tests/test_search91_public.py",
+    "tools/task275/tests/test_chinai77_bundle.py",
+    "tools/task275/tests/test_chinai77_hif11.py",
+})
+HISTORICAL_HIF_FILES = RETIRED_HIF_INPUTS.difference({
+    "guides/HIF_EXAM_PROVIDER.md", "guides/HIF_PACKAGES.md", "tests/test_live_core_chinai_package.py",
+}) | {
+    "tools/task276/prepare_chinai_hif8.py",
+    "tools/task276/verify_chinai_hif11.py",
+}
+HIF_REPLACEMENTS = frozenset({
+    "guides/HIF_FORMATION.md", "tests/test_hif_formation_ui.py",
+    "tests/test_hif_qualifier_retry.py", "tests/test_chinai77_observed_state.py",
+})
+
 # Omitted by the original generic snapshot lists but already public. Keep the
 # exact paths, never open arbitrary test directories or data/model folders.
 PUBLISHED_TESTS = (
@@ -72,20 +119,18 @@ PUBLISHED_TESTS = (
         "test_arena_repeated_additions.py", "test_arena_season_supplement.py",
         "test_arena_simulator_session.py", "test_arena_stage_csv.py",
         "test_card_embedding_extension_dataset.py", "test_chinai77_handoff.py",
-        "test_consult_discard.py", "test_consult_discard_ocr.py",
         "test_hajime_combat_deck_customizations.py", "test_hajime_deck_upgrade_evidence.py",
         "test_hajime_legend_ui.py", "test_hajime_lesson_draw_copies.py",
         "test_hajime_lesson_forecast.py", "test_hajime_native_mixed_lesson_draw.py",
-        "test_hajime_pending_exam_resume.py", "test_hif_exam91.py", "test_hif_fast_native.py",
-        "test_hif_history.py", "test_hif_history_formation.py", "test_hif_history_host.py", "test_hif_initial_item.py",
+        "test_hajime_pending_exam_resume.py", "test_hif_fast_native.py",
+        "test_hif_history.py", "test_hif_history_formation.py", "test_hif_initial_item.py",
         "test_hif_charge_replay.py", "test_hif_display_host.py", "test_hif_exam_boundary.py",
         "test_hif_hdr.py", "test_hif_memory_banner.py", "test_hif_memory_customization.py",
         "test_hif_memory_icons.py", "test_hif_memory_replay.py", "test_hif_memory_selection.py",
         "test_hif_portrait.py", "test_hif_preselect.py", "test_hif_preselect_memory.py",
         "test_hif_rental.py", "test_hif_rental_art.py", "test_hif_rental_level.py",
         "test_hif_rental_scan.py",
-        "test_hif_package.py", "test_hif_package_campaign.py", "test_hif_package_retry.py",
-        "test_hif_package_swap.py", "test_hif_package_ui.py", "test_hif_product_bootstrap.py",
+        "test_hif_qualifier_retry.py", "test_hif_formation_ui.py", "test_hif_product_bootstrap.py",
         "test_hif_role_eligibility.py", "test_hif_ui_contract.py", "test_hiro_download_advance.py",
         "test_hiro_download_progress.py", "test_hiro_formation_cache_completeness.py",
         "test_hiro_formation_inventory.py", "test_hiro_reward_and_resume.py",
@@ -96,8 +141,8 @@ PUBLISHED_TESTS = (
         "test_idol_road_route_skip.py", "test_idol_road_search.py",
         "test_idol_road_search_formation.py", "test_idol_road_session.py", "test_live_maa_input.py",
         "test_missing_p_item_classification.py", "test_p_item_classification.py",
-        "test_portable_inputs.py", "test_portable_update.py", "test_public91_import.py",
-        "test_public_pr_adoptions.py", "test_search91_public.py", "test_shared_cpu_ocr_deadline.py",
+        "test_portable_inputs.py", "test_portable_update.py", "test_chinai77_observed_state.py",
+        "test_public_pr_adoptions.py", "test_shared_cpu_ocr_deadline.py",
         "test_shared_vulkan_ocr_deadline.py", "test_shop_coin_gacha.py", "test_simd_ocr_payload.py",
         "test_skill_card_classification.py", "test_task275_tracker_hif.py",
         "test_task275_tracker_host.py", "test_task275_tracker_tower.py",
@@ -105,9 +150,9 @@ PUBLISHED_TESTS = (
     )),
     *("tools/task275/tests/" + name for name in (
         "chinai77_native_fixture.py", "hiro_interval_stub.py", "test_chinai77_abilities.py",
-        "test_chinai77_battle.py", "test_chinai77_bundle.py", "test_chinai77_campaign.py",
+        "test_chinai77_battle.py", "test_chinai77_campaign.py",
         "test_chinai77_execution.py", "test_chinai77_finals.py", "test_chinai77_formation.py",
-        "test_chinai77_hif11.py", "test_chinai77_menu_review.py", "test_chinai77_opening_commit.py",
+        "test_chinai77_menu_review.py", "test_chinai77_opening_commit.py",
         "test_chinai77_state.py", "test_engine_tracker.py",
     )),
     *("tools/idol_road/tests/" + name for name in (
@@ -146,6 +191,6 @@ PUBLISHED_INPUTS = (
     "tools/task275/hiro-tower-deck-first.patch", "tools/task275/hiro-tower-previous-card.patch",
     "tools/task275/prepare_chinai77.py", "tools/task275/prepare_chinai77_opening.py",
     "tools/task275/simd_ocr/GkhSimdOcr.csproj", "tools/task275/simd_ocr/Program.cs",
-    "tools/task275/simd_ocr/Publish-SimdOcr.ps1", "tools/task276/prepare_chinai_hif8.py",
-    "tools/task276/verify_chinai_hif11.py", "tools/task600_export_deck_history.py",
+    "tools/task275/simd_ocr/Publish-SimdOcr.ps1",
+    "tools/task600_export_deck_history.py",
 )

@@ -73,9 +73,8 @@ def test_zero_size_during_endpoint_verification_has_a_geometry_specific_error():
 
 
 def test_failed_win32_client_rect_has_a_geometry_specific_error():
-    from utils.maa_input import MaaInputGeometryUnavailable
-
     from agent.route.bootstrap import _maa_client_size
+    from agent.utils.maa_input import MaaInputGeometryUnavailable
 
     user32 = Mock()
     user32.GetClientRect.return_value = 0

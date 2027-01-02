@@ -192,7 +192,7 @@ def _replace_cultivation_budget(record, budget):
 
 def _bind_completed_frontier(path, *, task, config, frontier, clock):
     """Consume the Native loader's verified result, never reconstruct its rules."""
-    from live_decision.hif_native.native_handoff_resume import _binding
+    from agent.live_decision.hif_native.native_handoff_resume import _binding
 
     from .ownership import write_hif_record, locked_hif_record, validate_ownership
     from .checkpoint import restore_transition
@@ -242,7 +242,7 @@ def _bind_completed_frontier(path, *, task, config, frontier, clock):
                 or observed_game.get('integrity_rid') != 0x3000):
             raise ValueError('cultivation process resume differs from the current native game instance')
         if any(key not in observed_game for key in current['game']):
-            from live_decision.hif_native.native_pending_frontier import bind_current_game_instance
+            from agent.live_decision.hif_native.native_pending_frontier import bind_current_game_instance
 
             verified = bind_current_game_instance(frontier, current)[3]['current_game_instance']
             if proof.get('current_game_instance') != verified:
@@ -312,10 +312,10 @@ def bind_cultivation_task(path, *, task, config, terminal_report, clock, additio
     try:
         raw = json.loads(path.read_bytes())
     except FileNotFoundError:
-        from .ownership import locked_hif_record, write_hif_record
+        from .new_run import _start_candidate
+        from .ownership import write_hif_record, locked_hif_record
         from .battle_policy import selected_profile
         from .customization_runtime import configured_selection
-        from .new_run import _start_candidate
         if task.entry != 'Produce' or additional_start is not None or terminal_report is not None:
             raise
         if config.battle_policy is None:
@@ -394,9 +394,9 @@ def bind_cultivation_task(path, *, task, config, terminal_report, clock, additio
                 return CultivationBindingPlan(raw['run_id'], False, 0, deepcopy(creation), current, False, False)
         if (changed and creation is not None and creation['game'] == current['game']
                 and raw.get('ownership', {}).get('owner') == 'task275'):
-            from live_decision.hif_battle_entry import HifBattleRequest
-            from live_decision.hif_live_recovery import load_automatic_chain
-            from live_decision.hif_recovery_reports import matching_recovery_reports
+            from agent.live_decision.hif_battle_entry import HifBattleRequest
+            from agent.live_decision.hif_live_recovery import load_automatic_chain
+            from agent.live_decision.hif_recovery_reports import matching_recovery_reports
 
             request = HifBattleRequest.from_record(raw, attempt_id=f'{current["task_id"]}-factory-battle',
                 client_size=tuple(task.endpoint()['game']['observed_client_size']))
@@ -534,7 +534,7 @@ def _same_private_json(left, right):
 
 
 def _private_control_interner():
-    from live_decision.hif_live_io import freeze_record_history
+    from agent.live_decision.hif_live_io import freeze_record_history
 
     controls = {}
 

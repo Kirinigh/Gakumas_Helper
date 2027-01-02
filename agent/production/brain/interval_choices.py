@@ -11,6 +11,8 @@ from dataclasses import MISSING, fields, replace
 from agent.production.contracts import Action, Decision, Candidate, GameState, ActionKind
 from agent.production.state.produce import FINALS, ProduceState
 
+from . import cultivation_policy
+
 _log = logging.getLogger(__name__)
 
 
@@ -173,7 +175,7 @@ class IntervalChoices:
         target = interval_hp_target(self.profile.idol_id if self.profile else None, maximum)
         if _sim_ready():
             target = iv.value_hp_target(maximum, target)
-        if iv.INTERVAL_RECOVER_FIRST and hp < iv.recover_target(maximum):
+        if cultivation_policy.recover_first(iv.INTERVAL_RECOVER_FIRST) and hp < iv.recover_target(maximum):
             target = max(target, iv.recover_target(maximum))
         missing = max(target - hp, 0)
         return target, rate * ((missing + 1) // 2) if rate else interval_recover_price(missing)
@@ -181,9 +183,9 @@ class IntervalChoices:
     def _interval_rule(self, state: GameState, ps: ProduceState, unknown: set, items: dict) -> Decision:
         from . import drinks
         from ..sim import interval as iv
-        from .deck_value import _card_label, _card_priority, _upgrade_target
+        from .deck_value import _card_label, _upgrade_target
+        from .consult_choices import missing_core
         from .decision_common import _items, _affordable, _shop_candidates
-        from ..state.knowledge import YARUKI_CARDS
         from ..state.finals_context import CONTEXT
 
         hp, maximum, p = ps.stamina, ps.max_stamina, ps.produce_point
@@ -199,6 +201,8 @@ class IntervalChoices:
 
         budget = p - need
         can_heal = hp < target and recover.get('available', True) and p >= (rate or 10)
+        if can_heal and cultivation_policy.recover_first(False):
+            return done(_recover(), f'优先回体力到 {target}（{hp}/{maximum}）')
         if can_heal and not any(_affordable(row, budget) for row in shelf):
             return done(_recover(), f'体力 {hp}/{maximum}，回到目标 {target} 要 {need}P、现有 {p}P：P 点不够兼顾时先回体力（R1 消耗只能在轮间回复）')
 
@@ -221,18 +225,18 @@ class IntervalChoices:
         deck = [(c.card_id, c.upgrade) for c in ps.deck] if observed else list(map(tuple, CONTEXT.get('deck') or []))
         if deck:
             owned = {card[0] for card in deck}
-            cards = sorted(_items(shelf, 'card'), key=lambda row: _card_priority(row.get('card_id')), reverse=True)
-            available = [row for row in cards if row.get('card_id') and _affordable(row, budget)]
-            for row in available:
-                info = YARUKI_CARDS.get(row['card_id'])
-                if info and info.get('must') and row['card_id'] not in owned:
-                    return done(_buy(row), f"买缺的核心卡 {info['name']}（{row['price']}P）")
-            if iv.INTERVAL_FILL_22 and len(deck) < iv.OUENBOU_SIZE:
+            available = [row for row in _items(shelf, 'card') if row.get('card_id') and _affordable(row, budget)]
+            if selected := missing_core(available, owned):
+                row, label = selected
+                return done(_buy(row), f"{label}（{row['price']}P）")
+            if cultivation_policy.fill_enabled(iv.INTERVAL_FILL_22) and len(deck) < iv.OUENBOU_SIZE:
                 if row := _first_fill(available, deck):
                     return done(_buy(row), f"补到 22 张：买 {_card_label(row)}（{row['price']}P；牌组 {len(deck)} 张，不拿冲突卡）")
         if observed and upgrade.get('available', True) and _affordable(upgrade, budget):
             if selected := _upgrade_target(ps):
-                return done(Action(ActionKind.INTERVAL_UPGRADE_CARD, {'card_index': selected[0]}),
+                # The ledger index is not a screen cell. Use the same scrollable
+                # identity lookup as the simulator's interval upgrade.
+                return done(Action(ActionKind.INTERVAL_UPGRADE_CARD, {'card_id': ps.deck[selected[0]].card_id}),
                             f"强化核心卡 {selected[1]}（{upgrade['price']}P）")
         if can_heal:
             return done(_recover(), f'回体力到目标 {target}（{hp}/{maximum}）')
@@ -348,11 +352,19 @@ class IntervalChoices:
 
         visible = {_shelf_key(row) for row in _stock(items) if not row.get('purchased') and (row.get('card_id') or row.get('drink_id'))}
         plan = getattr(self, '_interval_plan', None)
+        strategy = cultivation_policy.current()
+        preferences = strategy.describe() if strategy else None
+        receipts = {}
         if plan is not None and plan.get('visit') == ledger['key']:
             if plan.get('rerolling'):
                 plan['shelf'] = visible
             if visible <= plan['shelf']:
-                return plan
+                if plan.get('preferences') == preferences:
+                    return plan
+                # Switching strategy invalidates estimates, never the purchase or refresh history.
+                for key in ('tried', 'rerolls', 'reroll_pending', 'reroll_failed', 'rerolling'):
+                    if key in plan:
+                        receipts[key] = plan[key]
         self._interval_plan = None
         target = interval_hp_target(self.profile.idol_id if self.profile else None, ps.max_stamina)
         goal = iv.value_hp_target(ps.max_stamina, target)
@@ -366,8 +378,8 @@ class IntervalChoices:
             return None
         if result is None:
             return None
-        plan = self._interval_plan = dict(visit=ledger['key'], res=result, shelf=visible, tried={},
-                                          replanned=any(ledger[k] for k in ('cards', 'drinks', 'upgraded')))
+        plan = self._interval_plan = dict(visit=ledger['key'], res=result, shelf=visible, tried={}, preferences=preferences,
+                                          replanned=any(ledger[k] for k in ('cards', 'drinks', 'upgraded'))) | receipts
         self._interval_ask(state, plan)
         self._interval_prefetch_gains(state, ps, items, result)
         iv.save_interval_cache(dict(plan=plan, ledger=ledger))
@@ -458,11 +470,17 @@ class IntervalChoices:
             return None
         cards = [row for row in items.get('cards') or () if row.get('card_id') and not row.get('purchased')
                  and (row.get('price') or 0) <= spare and cache['tried'].get(('rc', nrr, row['index'])) is None]
-        if iv.INTERVAL_FILL_22:
+        if cultivation_policy.fill_enabled(iv.INTERVAL_FILL_22):
             chosen, label = _first_fill(cards, deck), '补到 22 张'
         else:
             copies = Counter(c[0] for c in deck)
-            eligible = (row for row in cards if not unwanted(cid := row['card_id']) and _is_core_card(cid) and wants_copy(cid, copies[cid]))
+            policy = cultivation_policy.active_deck()
+            def eligible_core(cid):
+                if policy and (policy.adaptive or policy.preference(cid)):
+                    return policy.core(cid, copies[cid])
+                return not unwanted(cid) and _is_core_card(cid) and wants_copy(cid, copies[cid])
+
+            eligible = (row for row in cards if eligible_core(row['card_id']))
             chosen = max(eligible, key=lambda row: iv._card_rule_key(row['card_id'], set(copies)), default=None)
             label = '核心卡'
         if chosen is None:
@@ -473,7 +491,7 @@ class IntervalChoices:
     def _interval_spare(self, ps, items):
         from ..sim import interval as iv
 
-        if not iv.INTERVAL_REFRESH_YIELD:
+        if not cultivation_policy.recover_first(iv.INTERVAL_REFRESH_YIELD):
             return ps.produce_point
         deck = _deck_with_purchases(self._interval_ledger)
         count = max(0, iv.OUENBOU_SIZE - len(deck))

@@ -7,7 +7,6 @@ import pytest
 from test_live_core_routes import _page, _runtime
 
 from agent.live_decision.exam_loop import ExamSettlement
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.live_decision.live_core.finals import note_exam
 from agent.live_decision.live_core.memory import ExamJournal
 
@@ -45,8 +44,13 @@ def _exam_frame(session, label, turns, bottles, slot=None):
 
 def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=False, overflow=False, arrived=True):
     """Exercise the actual mode adapters and 7451f1c7 loop with scripted screen effects."""
-    interval, shop, hif, context, contracts = (hiro_module(name) for name in (
-        'produce.interval', 'produce.shop', 'produce.hif', 'state.finals_context', 'contracts'))
+    from agent.production import contracts
+    from agent.production.brain import deciders as service_brain_deciders
+    from agent.production.state import finals_context as context
+    from agent.production.vision import hif as vision
+    from agent.production.vision import pages
+    from agent.production.vision import scene as service_vision_scene
+    from agent.production.produce import hif, shop, interval, drink_swap
     monkeypatch.setattr(context, 'CONTEXT', {})
     monkeypatch.setattr(context, '_notify_sim', lambda *_: None)
     calls, handoffs = [], []
@@ -86,9 +90,8 @@ def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=
     session.state.produce = dict(mode='produce-008', items=[ITEM], drinks=list(held),
                                  drink_capacity=4, deck=[], max_stamina=43)
     frame = rt.screen.frame
-    vision = hiro_module('vision.hif')
     monkeypatch.setattr(hif, 'device', Obj(screenshot=lambda: frame.img))
-    monkeypatch.setattr(hiro_module('vision.scene'), 'classify_current', lambda: Obj(scene='HIF_EXAM'))
+    monkeypatch.setattr(service_vision_scene, 'classify_current', lambda: Obj(scene='HIF_EXAM'))
     monkeypatch.setattr(vision, 'read_hif_exam', lambda _: dict(remaining_turns=9, finals_round=1))
 
     def finish(label):
@@ -119,7 +122,8 @@ def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=
     observe_page = session.observe
 
     def page(*, scene, **kwargs):
-        if scene == PAGE:
+        # Only supply a shelf for a capture. Cleanup already carries the current status read.
+        if scene == PAGE and kwargs.get('fields', True) is True:
             kwargs.update(img=frame.img, ready=True, save_frame=False, fields=deepcopy(frames[index][0]))
         elif scene == 'PDRINK_MAX':
             kwargs.update(img=frame.img, ready=True, save_frame=False, fields=dict(
@@ -140,8 +144,8 @@ def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=
 
         rt.classify = lambda _: _page('PDRINK_MAX')
         monkeypatch.setattr(hif, '_confirm_on_top', lambda _: False)
-        monkeypatch.setattr(hiro_module('vision.pages'), 'dialog_header', lambda _: (100, 130))
-        monkeypatch.setattr(hiro_module('produce.drink_swap'), 'resolve_overflow', swap)
+        monkeypatch.setattr(pages, 'dialog_header', lambda _: (100, 130))
+        monkeypatch.setattr(drink_swap, 'resolve_overflow', swap)
 
     def decide(page, state):
         nonlocal index
@@ -162,9 +166,10 @@ def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=
         # The real purchase runner reserves the transaction before the
         # confirmation. Only a positive result can generate a purchase.
         factory = kwargs.get('runner', interval.Run)
-        if action.kind is contracts.ActionKind.INTERVAL_BUY:
-            assert factory is not interval.Run and issubclass(factory, interval.Run)
         runner = factory(action, PAGE, lambda: frame.img, rt.device.tap, rt.clock, rt.sleep)
+        if action.kind is contracts.ActionKind.INTERVAL_BUY:
+            assert isinstance(runner.operation, interval.Run) and runner.operation.action is action
+            assert runner.receipts is rt.device.route_receipts and runner.taps is runner.operation.taps
         args = action.args
         if action.kind is contracts.ActionKind.INTERVAL_END:
             calls.append('end')
@@ -192,7 +197,7 @@ def _through_interval(tmp_path, monkeypatch, frames, *, restored=None, no_funds=
     screen_status = interval.screen_status
     monkeypatch.setattr(core.deciders, 'decide', decide)
     monkeypatch.setattr(core.deciders, 'INTERVAL_SIM', False)
-    monkeypatch.setattr(hiro_module('brain.deciders'), '_sim_ready', lambda: False)
+    monkeypatch.setattr(service_brain_deciders, '_sim_ready', lambda: False)
     monkeypatch.setattr(interval, 'execute_interval', execute)
     # In the historical nine observations max_stamina was missing throughout.
     # Exercise the real fallback to the carried max, without inventing a HUD value.
@@ -255,8 +260,8 @@ def test_resumed_exchange_continues_other_slots_without_a_second_debit(tmp_path,
 def test_repeated_shelf_cells_share_purchase_receipt_live_and_replayed_card(tmp_path, page):
     from agent.production import contracts
     from agent.production.produce import shop
+    from agent.route.cultivation_run import _purchase_runner
     from agent.production.loop.ledger import owned_cards
-    from agent.route.hiro_cultivation import _hiro_purchase_runner
 
     rt, core, _, _ = _runtime(tmp_path, 'main', pytest.fail)
     session = core.s
@@ -268,7 +273,7 @@ def test_repeated_shelf_cells_share_purchase_receipt_live_and_replayed_card(tmp_
     obs = session.observe(scene=page, img=rt.screen.frame.img, fields=fields, ready=True)
     kind = contracts.ActionKind.INTERVAL_BUY if page == PAGE else contracts.ActionKind.SHOP_BUY
     buy = contracts.Action(kind, dict(index=1))
-    runner = _hiro_purchase_runner(rt, shop.Run)(buy, page, rt.screen.shot, rt.device.tap, rt.clock, rt.sleep)
+    runner = _purchase_runner(rt, shop.Run)(buy, page, rt.screen.shot, rt.device.tap, rt.clock, rt.sleep)
     runner.tap(shop.EXCHANGE_TAP)
     runner.tap(shop.CONFIRM_TAP)
     pending = rt.device.route_receipts.pending
@@ -302,8 +307,9 @@ def test_strict_resumed_card_exchange_leaves_only_this_shop_for_deck_review(tmp_
     session.state.produce = dict(mode='produce-008', idol_card_id=idol, deck=[], step=8 if page == PAGE else 3,
                                  produce_point=120, stamina=20, max_stamina=43)
     policy = Obj(data={'calls': 0}, begin_page=lambda: None, note_execution=lambda *_: None)
-    tracker = Obj(build=pytest.fail, observe=lambda *a, **kw: None, export_state=dict)
-    advisor = chinai77.Campaign(policy, tracker, {}, package=Obj(idol=idol))
+    tracker = Obj(idol_id=idol, build=pytest.fail, observe=lambda *a, **kw: None, export_state=dict)
+    advisor = chinai77.Campaign(policy, tracker, {}, strict=True)
+    assert advisor.strict and advisor.idol == idol
     advisor.details = dict(menus={}, issues={})
     advisor.segment = 'main'
     actions, review_frames = [], []
@@ -377,7 +383,7 @@ def test_full_rack_uses_mode_overflow_before_the_shop_can_return(tmp_path, monke
 
 @pytest.mark.parametrize('case', ['unsubmitted', 'submitted', 'returned'])
 def test_interval_end_reentry_tracks_this_confirmation_across_other_interrupts(tmp_path, monkeypatch, case):
-    from agent.route import hiro_cultivation as route
+    from agent.route import cultivation_run as route
     from agent.production import contracts
     from agent.production.produce import shop
     from agent.production.runtime import interrupts
@@ -409,7 +415,7 @@ def test_interval_end_reentry_tracks_this_confirmation_across_other_interrupts(t
         return check(frame), frame
 
     rt.wait_until = wait
-    run = route._hiro_interval_execution(rt, execute)
+    run = route._interval_execution(rt, execute)
     result = run(action, {})
     assert result.ok
     if case == 'returned':
@@ -420,16 +426,18 @@ def test_interval_end_reentry_tracks_this_confirmation_across_other_interrupts(t
 
 @pytest.mark.parametrize('case', ['success', 'not-confirmed', 'wrong-slot', 'wrong-round', 'new-shelf'])
 def test_nested_swap_retains_real_successor_and_never_debits_twice(tmp_path, monkeypatch, case):
+    from agent.production import contracts
+    from agent.production.produce import shop
+
     rt, core, _, _ = _runtime(tmp_path, 'main', pytest.fail)
     session = core.s
-    contracts = hiro_module('contracts')
     fields = _shelf(75, 43)
     session.state.exam_session.label = 'r1'
     session.state.produce = dict(mode='produce-008', items=[ITEM], max_stamina=43, produce_point=75)
     monkeypatch.setattr(session, 'shoot', object)
     origin = session.observe_complete(PAGE, ('interval',), fields=fields)
     item = fields['interval']['drinks'][0]
-    location = hiro_module('produce.shop').CONFIRM_TAP
+    location = shop.CONFIRM_TAP
     rt.device.route_receipts.submit(session, PAGE, lambda: rt.device.tap(*location), item=item, point=location)
     assert rt.device.route_receipts.pending['job_id'] == 1
     if case == 'new-shelf':

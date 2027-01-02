@@ -10,10 +10,11 @@ import cv2
 import numpy as np
 import pytest
 
+from agent.production import paths as resource_paths
 from tools.deployment import privacy_gate
 from tools.deployment import hiro_master_build_input as master
 from tools.deployment import hiro_cultivation_build_input as cultivation
-from agent.live_decision import item_hud, drink_icons, hiro_runtime, packed_master
+from agent.live_decision import item_hud, drink_icons, packed_master
 from agent.route.qualifier_support import SupportGallery
 from tools.deployment.compact_runtime import icons, support_features
 
@@ -25,8 +26,8 @@ def art():
 
 
 def test_packaged_native_export_includes_the_same_random_pools_as_hiro(tmp_path):
-    revision = hiro_runtime.HIRO_MASTER_REVISION
-    name = f'native-master/{hiro_runtime.HIRO_NATIVE_MASTER}'
+    revision = resource_paths.MASTER_REVISION
+    name = f'native-master/{resource_paths.NATIVE_MASTER}'
     assert name in master.master_paths(revision)
     assert f'native-master/master-{revision}.json' not in master.master_paths(revision)
     # A cached export from a previous Hiro can have the same master revision.
@@ -40,17 +41,18 @@ def test_packaged_native_export_includes_the_same_random_pools_as_hiro(tmp_path)
 
 
 def test_fixed_native_export_matches_the_upstream_cache_name_and_rows():
-    runtime = hiro_runtime.hiro_runtime_root()
+    runtime = resource_paths.root()
     if not runtime.is_dir():
         pytest.skip('requires the pinned Hiro runtime')
-    hiro_runtime.hiro_module('sim')
+    resource_paths.prepare_rules()
     from gakumas_exam import native
 
-    filename = f'master-{hiro_runtime.HIRO_MASTER_REVISION}-{native.EXPORT}.json'
-    assert filename == hiro_runtime.HIRO_NATIVE_MASTER
+    filename = f'master-{resource_paths.MASTER_REVISION}-{native.EXPORT}.json'
+    assert filename == resource_paths.NATIVE_MASTER
     path = runtime / 'native-master' / filename
     assert path.is_file()
-    catalog = hiro_runtime.hiro_module('search.exam_env')._master()
+    from agent.production.search import exam_env
+    catalog = exam_env._master()
     assert Path(native.master_path(catalog)) == path
     tables = json.loads(path.read_bytes())['tables']
     assert tables['ProduceCardPool'] == list(catalog.table('ProduceCardPool'))
@@ -142,7 +144,7 @@ def test_hud_masks_match_after_compaction(tmp_path):
 
 def test_shared_drinks_only_in_the_stock_directory(tmp_path, monkeypatch):
     root = tmp_path / "data/idol_road/rust_gnrpa/revision"
-    monkeypatch.setattr(hiro_runtime, "hiro_runtime_root", lambda: root)
+    monkeypatch.setattr(resource_paths, "root", lambda: root)
     stock = root / "assets/pack/icons/drink"
     stock.mkdir(parents=True)
     folder = tmp_path / "data/hif_drink_icons"

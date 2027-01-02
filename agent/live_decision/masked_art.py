@@ -18,8 +18,8 @@ try:
     from agent.card_selection.model import ModelIntegrityError, sha256_file
     from agent.card_selection.embedding import EmbeddingGallery, EmbeddingCardRecognizer
 except ModuleNotFoundError:
-    from card_selection.model import ModelIntegrityError, sha256_file
-    from card_selection.embedding import EmbeddingGallery, EmbeddingCardRecognizer
+    from agent.card_selection.model import ModelIntegrityError, sha256_file
+    from agent.card_selection.embedding import EmbeddingGallery, EmbeddingCardRecognizer
 
 from .partial_card import LivePartialCardView, preprocess_live_card_view
 

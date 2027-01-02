@@ -12,7 +12,7 @@ from dataclasses import asdict, replace
 from agent.live_decision.high_score.contracts import ActionKind, DecisionKind
 
 from .gkms_v2_effects import V2EffectState, CatalogV2EffectState, CatalogV2RuleSources
-from .gkms_shadow_adapter import TurnPlayHistory, build_shadow_observation
+from .gkms_shadow_adapter import TurnPlayHistory, ShadowMappingError, build_shadow_observation
 
 VERSION = 'gkms-uinet-continuous-local-choice-v1'
 
@@ -96,9 +96,13 @@ def verify_model_output(output, observation):
             or not math.isclose(sum(probabilities), 1., rel_tol=0., abs_tol=1e-5)):
         raise ValueError('network_probabilities_invalid')
     chosen = max(range(len(probabilities)), key=probabilities.__getitem__)
-    if output.get('action') != legal[chosen]:
+    action = output.get('action')
+    if action != legal[chosen]:
         raise ValueError('network_action_differs_from_original_argmax')
-    return output['action']
+    # Equality alone accepts False and 0.0 as physical slot zero.
+    if len(action) == 2 and type(action[1]) is not int:
+        raise ShadowMappingError('model_action_kind_or_index_invalid')
+    return action
 
 
 def _tower_legal_projection(projection, request, legal):
@@ -119,6 +123,17 @@ def _tower_legal_projection(projection, request, legal):
 class GkmsContinuousPolicy:
     """One episode; ordinary decisions never use the strong-reference chooser."""
 
+    default_observation = staticmethod(build_shadow_observation)
+
+    def _initial_effects(self, state):
+        effects = CatalogV2EffectState if isinstance(self.v2_sources, CatalogV2RuleSources) else V2EffectState
+        return effects.initial(state)
+
+    def _advance_history(self, action, step):
+        if hasattr(self.history, 'advance_step'):
+            return self.history.advance_step(action, step)
+        return self.history.advance(action, step.request.state, step.events)
+
     def __init__(self, kernel, model, context, initial, *, source, planning_seed,
                  deadline, secondary_factory=strong_policy, opening_hand_order=None,
                  observation_builder=None, use_observed_hand_order=False, v2_sources=None):
@@ -126,8 +141,7 @@ class GkmsContinuousPolicy:
         self.observation_builder = observation_builder
         self.use_observed_hand_order = use_observed_hand_order
         self.v2_sources = v2_sources
-        effect_state = CatalogV2EffectState if isinstance(v2_sources, CatalogV2RuleSources) else V2EffectState
-        self.v2_effects = effect_state.initial(initial) if v2_sources is not None else None
+        self.v2_effects = self._initial_effects(initial) if v2_sources is not None else None
         self.history = TurnPlayHistory(initial, (), source)
         self.hand_order = ObservedHandOrder(opening_hand_order if opening_hand_order is not None
                                            else (c.instance_id for c in initial.deck.hand))
@@ -138,6 +152,40 @@ class GkmsContinuousPolicy:
         self._secondary_calls = 0
         self.timing = dict(mapping_ms=0., inference_ms=0., local_choice_ms=0.,
                            binding_ms=0., history_ms=0., complete_decision_ms=0.)
+
+    @property
+    def secondary_calls(self):
+        return self._secondary_calls
+
+    def record_host_action(self, request, action, *, source, superseded=False):
+        """Attach an already validated host decision without running a model or recording a play."""
+        if superseded:
+            self.decisions[-1]['status'] = 'observed_no_effect'
+        elif self._pending is not None:
+            raise ValueError('network_previous_action_not_committed')
+        entry = dict(index=len(self.decisions), source=source, turn=request.state.turn,
+                     status='selected', action=asdict(action))
+        self.decisions.append(entry)
+        self._pending = request.state, action, None
+        return entry
+
+    def release_intent(self, *, registered_score=None):
+        if registered_score is not None:
+            self.decisions[-1].update(status='terminal_observed', registered_score=registered_score)
+        self._pending = None
+
+    def discard_unsubmitted(self, request, action):
+        if self._pending is not None and self._pending[:2] == (request.state, action):
+            self.decisions[-1]['status'] = 'discarded'
+            self.release_intent()
+
+    def restore_progress(self, *, pending, secondary_calls, decisions, secondary_plans, timing, effects):
+        """Install the validated computation only after the host verified its original snapshot."""
+        self._secondary_calls, self.decisions = secondary_calls, decisions
+        self.secondary_plans, self.timing = secondary_plans, timing
+        if effects is not None:
+            self.v2_effects = effects
+        self._pending = pending
 
     def choose(self, request, legal):
         started = time.perf_counter()
@@ -180,7 +228,7 @@ class GkmsContinuousPolicy:
                 stage = time.perf_counter()
                 observed_request = self.hand_order.request(request)
                 entry['observed_card_slots'] = observed_request.card_slots
-                build_observation = self.observation_builder or build_shadow_observation
+                build_observation = self.observation_builder or self.default_observation
                 options = {} if self.v2_effects is None else {'effects': self.v2_effects}
                 projection = build_observation(observed_request, self.kernel, self.context, self.history, **options)
                 elapsed = (time.perf_counter() - stage) * 1000
@@ -235,10 +283,7 @@ class GkmsContinuousPolicy:
                 self.hand_order.ids = tuple(card.instance_id for card in after.state.deck.hand)
         else:
             self.hand_order.advance(before, step)
-        if hasattr(self.history, 'advance_step'):
-            self.history = self.history.advance_step(action, step)
-        else:
-            self.history = self.history.advance(action, step.request.state, step.events)
+        self.history = self._advance_history(action, step)
         if bridge is not None:
             bridge.committed(before, action, step.request.state)
         self.v2_effects = self.effect_state_after(before, action, step.request.state, step.events)

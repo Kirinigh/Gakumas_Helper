@@ -136,7 +136,10 @@ def load_action_module():
 
     maa_custom_action.CustomAction = CustomAction
     maa_agent_server.AgentServer = AgentServer
-    utils = ModuleType("utils")
+    from agent import utils as real_utils
+
+    utils = ModuleType("agent.utils")
+    utils.__dict__.update(vars(real_utils))
     utils.logger = SimpleNamespace(
         warning=lambda *_args, **_kwargs: None,
         error=lambda *_args, **_kwargs: None,
@@ -148,10 +151,10 @@ def load_action_module():
         "maa.context": maa_context,
         "maa.custom_action": maa_custom_action,
         "maa.agent.agent_server": maa_agent_server,
-        "utils": utils,
-        "live_decision": live_decision,
-        "card_selection": card_selection,
-        "card_selection.model": card_selection_model,
+        "agent.utils": utils,
+        "agent.live_decision": live_decision,
+        "agent.card_selection": card_selection,
+        "agent.card_selection.model": card_selection_model,
     }
     path = ROOT / "agent/custom/action/live_decision.py"
     spec = spec_from_file_location("cultivation_live_action_under_test", path)

@@ -9,7 +9,7 @@ import sqlite3
 from functools import lru_cache
 
 from agent.production.defaults.assets import source
-from agent.live_decision.hiro_master_assets import _identifier
+from agent.live_decision.live_core.master import _identifier
 
 
 class CatalogUnavailable(RuntimeError):

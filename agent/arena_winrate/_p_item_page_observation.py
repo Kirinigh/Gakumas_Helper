@@ -10,9 +10,8 @@ from __future__ import annotations
 from typing import Any, Protocol
 from collections.abc import Sequence
 
-from p_item_recognition import PItemReferenceError
-from card_selection.model import frame_identifier
-
+from agent.p_item_recognition import PItemReferenceError
+from agent.card_selection.model import frame_identifier
 from agent.live_decision.simd_ocr import without_vulkan_cold_wait
 from agent.live_decision.ocr_nodes import OcrRows, read_ocr_node
 

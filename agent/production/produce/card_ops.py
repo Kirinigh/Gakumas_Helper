@@ -431,6 +431,7 @@ class _Exchange:
     card_id: str | None
     level: int | None
     unread_detail: bool = False
+    exact_grade: bool = False
 
     @property
     def key(self):
@@ -553,6 +554,9 @@ class _Exchange:
     def execute(self, index, remove_index):
         global LAST_CHANGED
         cell = self.locate(index, remove_index)
+        if self.exact_grade and (type(self.level) is not int or not cell or cell.get('guessed')
+                                 or cell.get('card_id') != self.card_id or cell.get('upgrade') != self.level):
+            return self.cancel(missing=True)
         if cell is None:
             if self.unread_detail:
                 return self.cancel()
@@ -578,6 +582,8 @@ class _Exchange:
             return self.cancel(missing=True)
         if selected.get('card_id') and not matches(selected):
             return self.cancel(missing=selected.get('card_id') != cid, count=True)
+        if self.exact_grade and (selected.get('card_id'), selected.get('upgrade')) != (self.card_id, self.level):
+            return self.cancel(missing=True)
         if not self.commit():
             return False
         # 只有授业的选中详情可补强卡格等级。外出共用删除页的详情栏，
@@ -588,7 +594,7 @@ class _Exchange:
         return True
 
 
-def change_stage2(self, index=0, card_id=None, cancel=False, remove_index=None, remove_upgrade=None):
+def change_stage2(self, index=0, card_id=None, cancel=False, remove_index=None, remove_upgrade=None, *, exact_grade=False):
     from agent.production.vision.deck import read_card_dialog
     from agent.production.vision.ui_templates import tpl
 
@@ -609,7 +615,7 @@ def change_stage2(self, index=0, card_id=None, cancel=False, remove_index=None, 
             break
         _sleep(CHANGE_POLL)
     run.snap(frame, 'stage2-deck')
-    exchange = _Exchange(run, frame, layout, cards, card_id, remove_upgrade)
+    exchange = _Exchange(run, frame, layout, cards, card_id, remove_upgrade, exact_grade=exact_grade)
     if cancel:
         return exchange.cancel(snap=True)
     return exchange.execute(index, remove_index)
@@ -649,13 +655,13 @@ def _selected(dialog):
     return None
 
 
-def _edit_pick(run, grid, target, find):
+def _edit_pick(run, grid, target, find, *, exact=False):
     from agent.production.vision.deck import read_card_dialog
 
     def picked(image):
         selected = _selected(read_card_dialog(image, grid.area))
         return (selected is not None and selected.get('card_id') == target['card_id']
-                and _level_matches(selected, target.get('upgrade')))
+                and (selected.get('upgrade') == target['upgrade'] if exact else _level_matches(selected, target.get('upgrade'))))
 
     run.tap(target['center'])
     run.sleep(CARD_OP_PICK_SETTLE)
@@ -703,7 +709,7 @@ def _edit_commit(run, kind, area, image, cancelable):
 
 
 def _card_op(kind, card_id, *, shoot=None, click=None, clock=_clock, sleep=_sleep, ocr=None, calib=True,
-             choose=None, swipe=None, expected_size=None):
+             choose=None, swipe=None, expected_size=None, exact_grade=None):
     """强化、删除共用选中和确认步骤。预约的 card_id 优先，不重复做整副策略决策。"""
     from agent.production.vision import deck
     from agent.production.produce import shop
@@ -751,17 +757,19 @@ def _card_op(kind, card_id, *, shoot=None, click=None, clock=_clock, sleep=_slee
         action.args[f'card_{kind}'] = card_id
     if not card_id:
         return abort('策略未给出目标')
-    level = next((c.get('upgrade') for c in candidates if c.get('card_id') == card_id), None)
+    level = (next((c.get('upgrade') for c in candidates if c.get('card_id') == card_id), None)
+             if exact_grade is None else exact_grade)
 
     def find(current):
-        return next((c for c in current if c.get('card_id') == card_id and _level_matches(c, level)), None)
+        return next((c for c in current if c.get('card_id') == card_id and
+                     (c.get('upgrade') == level if exact_grade is not None else _level_matches(c, level))), None)
 
     if whole:
         cells = deck.read_card_dialog(run.shoot(), grid.area)['cards']
     target = grid.locate(image, cells, find, from_bottom=whole) if scrollable else find(cells)
     if target is None:
         return abort(f'未找到 {card_id}')
-    matched, image = _edit_pick(run, grid, target, find)
+    matched, image = _edit_pick(run, grid, target, find, exact=exact_grade is not None)
     if not matched:
         return abort(f'未选中 {card_id}')
     return _edit_commit(run, kind, grid.area, image, cancelable)

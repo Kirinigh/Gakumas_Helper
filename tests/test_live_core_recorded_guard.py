@@ -24,6 +24,7 @@ from agent.production.vision import pages
 from agent.production.runtime import guard
 from agent.idol_road_search.engine import Move
 from agent.live_decision.exam_loop import ExamNoProgress, ExamSettlement
+from agent.live_decision.live_core import maa_host
 from agent.live_decision.live_core.session import TargetChanged
 from agent.live_decision.high_score.contracts import ActionKind, GameAction
 
@@ -48,7 +49,7 @@ class SyntheticTower:
         self.delayed = False
         self.seen = 0
         self.ranking = ExamSettlement(1, 777, None)
-        for module in (playback, idol_road_maa, hif_card_retry):
+        for module in (playback, idol_road_maa, maa_host, hif_card_retry):
             monkeypatch.setattr(module, "time", self.clock)
         monkeypatch.setattr(guard, "word_at", self.word_at)
         # Keep the actual guard and its half-second refresh. A neutral
@@ -368,7 +369,7 @@ def test_drink_refreshed_slot_and_use_are_separate_receipts(monkeypatch, change)
         return {} if change == "footer" and scene.seen == 5 else {"use": (420, 1130, 124, 50)}
 
     host.current_drink_target, host.poll = target, read
-    monkeypatch.setattr(idol_road_maa, "upstream_drink_actions", footer)
+    monkeypatch.setattr(maa_host, "upstream_drink_actions", footer)
     if change == "covered":
         host.ocr = lambda *_a, **_k: [NS(text="未読ダイアログ", box=(65, 338, 180, 23), score=0.99)]
 
@@ -538,7 +539,8 @@ def test_real_guard_refresh_before_retry(monkeypatch):
     sent = []
     clock = NS(now=0.0)
     monkeypatch.setattr(playback, "time", NS(monotonic=lambda: clock.now))
-    monkeypatch.setattr(idol_road_maa, "time", NS(monotonic=lambda: clock.now))
+    for module in (idol_road_maa, maa_host):
+        monkeypatch.setattr(module, "time", NS(monotonic=lambda: clock.now))
     monkeypatch.setattr(guard, "word_at", lambda *_: "")
     images = iter(np.full((1280, 720, 3), i, np.uint8) for i in range(1, 10))
     shot = NS(succeeded=True, get=lambda: next(images))

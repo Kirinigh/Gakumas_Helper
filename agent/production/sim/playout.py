@@ -242,7 +242,7 @@ def play(setup: R2Setup, seed: int, policy: str = 'community', *, base: R2Setup 
 
 def sim_workers(asked: int) -> int:
     """Windows spawn reloads the application and its OCR stack in each process."""
-    setting = os.environ.get('HIRO_SIM_WORKERS', '')
+    setting = os.environ.get('GKH_SIM_WORKERS', '')
     cap = int(setting) if setting.isdecimal() else int(os.name == 'nt')
     return max(1, min(asked, cap)) if cap else asked
 

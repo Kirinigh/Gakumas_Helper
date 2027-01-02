@@ -42,9 +42,9 @@ def read_hiro_statuses(image, ocr, *, cache):
     """Use the full upstream column on the same captured frame as the hand."""
     from agent.production.vision import status as vision_status
 
-    from .hiro_maa_device import hiro_maa_ocr
+    from .live_core.device import maa_ocr
 
-    with hiro_maa_ocr(ocr):
+    with maa_ocr(ocr):
         rows = vision_status.read_status_column(image, cache=cache)
     return tuple(VisibleStatus(row['slot'], row['kind'], row.get('type'), row.get('card_id'),
         row.get('value'), row.get('unit'), row.get('turns'), tuple(row.get('alternatives', ())),

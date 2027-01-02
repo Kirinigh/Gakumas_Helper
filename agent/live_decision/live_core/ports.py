@@ -2,13 +2,29 @@
 
 import time
 from types import SimpleNamespace
-from collections import Counter
 from dataclasses import field, asdict, dataclass
 
 from agent.live_decision.live_core.session import TargetChanged
 
 from . import timing
-from .hand import hand_changed, hand_or_empty, observed_card_slot
+from .hand import (
+    faces,
+    draw_hint,
+    hand_changed,
+    untaken_hand,
+    visible_play,
+    arriving_hand,
+    art_draw_hint,
+    hand_or_empty,
+    same_skip_turn,
+    superseded_row,
+    play_observable,
+    redraw_excluded,
+    screen_superseded,
+    changed_under_hand,
+    dealt_on_extension,
+    observed_card_slot,
+)
 from .loop import Effect, ReturnToRoute
 from .events import emit
 from .memory import ExamJournal
@@ -19,6 +35,7 @@ from .receipts import SELECT_RECOVERY, tap_intent, checked_job, drink_consumed, 
 from ..exam_hud import battle_choice_buttons
 from ..exam_hand import hiro_hand_click_box
 from ..exam_loop import ExamNoProgress
+from ..hif_card_retry import same_readable_resources
 from ..hif_upstream_ui import HIRO_SKIP_BOX, HIF_SKIP_RECOGNITION, upstream_drink_actions
 from ..high_score.contracts import ActionKind
 
@@ -43,6 +60,8 @@ def _center(box):
 def _skip_box(host, frame, initial):
     if frame.remaining is None or initial.remaining != frame.remaining or getattr(frame, 'floating', False):
         return None
+    if screen_superseded(initial, frame):
+        return None
     name = 'ProduceRecognitionSkipRound'
     hit = host.context.run_recognition(name, frame.img, pipeline_override={name: HIF_SKIP_RECOGNITION})
     if getattr(hit, 'hit', False):
@@ -65,10 +84,10 @@ class TurnMemory:
     attr_permil: dict = field(default_factory=dict)
     blocked: list = field(default_factory=list)
 
-    def observe_turn(self, remaining):
+    def observe_turn(self, remaining, *, deal_observed=False):
         if remaining is None:
             return
-        if self.last_remaining is None or remaining < self.last_remaining:
+        if self.last_remaining is None or remaining < self.last_remaining or deal_observed:
             self.turn += 1
             self.blocked.clear()
         self.last_remaining = remaining
@@ -109,6 +128,10 @@ class Attempt:
     physical_slot: int | None = None
     advised: bool = False
     checked_survivors: bool = False
+    settling_survivors: tuple[tuple[str, ...], float] | None = None
+    untaken_sample: tuple | None = None
+    draws: int | None = None
+    exchange: bool = False
 
     @property
     def kind(self):
@@ -133,12 +156,13 @@ class ExamPort:
         self.clock, self.sleep = clock, sleep
         self.actions = ExamActions(self, clock=clock, sleep=sleep)
         self.session = session
-        self.journal = ExamJournal(session, label, host.log)
+        self.journal = ExamJournal(session, label, host.log, host=host)
         self.memory = self.journal.open(initial)
         self.initial = initial
         self.journal.panel(self.memory, getattr(host, 'opening_panel', None))
         self.attempt = None
         self.last_image = None
+        self.sample_number = 0
         self.stale_streak = 0
         self.last_state = None
         self.last_animation = float('-inf')
@@ -169,6 +193,7 @@ class ExamPort:
 
     def capture(self):
         self._check_running()
+        self.sample_number += 1
         self.last_image = self._capture()
         return self.last_image
 
@@ -277,6 +302,21 @@ class ExamPort:
 
     def _choice_started(self):
         return False
+
+    def _play_not_taken(self, frame):
+        """Two ordinary live observations, never a second tap or a nested polling loop."""
+        active = self.attempt
+        prior, active.untaken_sample = active.untaken_sample, None
+        if (active.kind is not ActionKind.PLAY_CARD or active.phases != {'card-open'}
+                or active.sending or active.unavailable or self._choice_started()
+                or not self._same_hand_after_change(frame) or self.selects(frame.img)):
+            return False
+        stamp = frame.screen.observation.frame_id if getattr(frame, 'screen', None) else self.frame_id
+        active.untaken_sample = self.sample_number, stamp
+        if prior is None or prior[0] + 1 != self.sample_number or prior[1] == stamp:
+            return False
+        active.reason = 'play-not-taken'
+        return True
 
     def _can_issue(self, phase):
         """The same one-shot phases apply to native and screen-only actions."""
@@ -409,8 +449,12 @@ class ExamPort:
     def _new_turn(self, frame):
         if self.first_frame:
             self.first_frame = False
+            # A separately visible bonus can raise the total on the existing
+            # dial. Keep the attempt and its schedule in that case.
+            dial = getattr(frame, 'turn_dial', None)
             if (self.journal.restored and not self.pending and self.memory.last_remaining is not None
-                    and frame.remaining is not None and frame.remaining > self.memory.last_remaining):
+                    and frame.remaining is not None and frame.remaining > self.memory.last_remaining
+                    and (dial is None or dial > self.memory.last_remaining)):
                 self.memory = self.journal.restart(self.initial)
                 self.journal.panel(self.memory, getattr(self.host, 'opening_panel', None))
 
@@ -462,10 +506,48 @@ class ExamPort:
         return outcome
 
     def finish(self):
+        interval = None
         if self.result is not None:
             from .finals import note_exam
-            note_exam(self.host, self.label, self.last_state, self.memory, self.result)
+            interval = note_exam(self.host, self.label, self.last_state, self.memory, self.result)
         self.journal.save(self.memory, finished=self.result is not None)
+        return interval
+
+
+def turn_end_in_flight(host, box, screen):
+    """The old survivors and a fallback SKIP coordinate do not prove an extra play."""
+    if screen is None or getattr(screen, 'skip', True) not in (None, HIRO_SKIP_BOX):
+        return False
+    probe = getattr(getattr(host, 'native_session', None), 'turn_end_in_flight', None)
+    return probe is not None and probe(box.request, box.pending_action, screen.observation)
+
+
+@dataclass(frozen=True)
+class DealProgress:
+    partial: bool = False
+    item_pending: bool = False
+    extended: bool = False
+    awaiting_first_draw: bool = False
+
+
+def deal_progress(host, box, screen):
+    """Read a pending draw once, using the same projection on restart and in the loop."""
+    session = getattr(host, 'native_session', None)
+    preview = getattr(session, 'preview_deal', None)
+    before, action = box.request, box.pending_action
+    frame = getattr(screen, 'observation', None)
+    if preview and frame and (trial := preview(before, action, frame)) is not None:
+        partial = len(frame.hand) < len(trial.zone('hand'))
+        # The simulator can retract an unobserved bonus. Never apply that
+        # correction to a card's own draw while only its survivors show.
+        first = (partial and action is not None and trial.current_turn == session.native.current_turn
+                 and action.kind is ActionKind.PLAY_CARD and len(frame.hand) + 1 == len(before.state.deck.hand)
+                 and session.draws_on_play(action.card_instance_id))
+        return DealProgress(partial=partial, awaiting_first_draw=first,
+                            item_pending=session.turn_item_in_flight(before, action, frame, trial=trial),
+                            extended=(trial.current_turn > session.native.current_turn
+                                      and frame.turns == before.state.turns_remaining))
+    return DealProgress()
 
 
 class NativePort(ExamPort):
@@ -484,6 +566,10 @@ class NativePort(ExamPort):
             # Only the screen reader owns this previous attempt and its receipts.
             raise ExamNoProgress('screen_exam_resume_pending')
         bridge.session = session
+        self._arriving_turn = None
+        self._arrival_source = None
+        self._settle_until = 0.
+        self._deal_signature = None
         if self.box.pending_action is not None:
             if not bridge.action_taps:
                 raise ExamNoProgress('maa_exam_restored_receipt_missing')
@@ -513,6 +599,123 @@ class NativePort(ExamPort):
 
     def usable(self, frame):
         return frame.screen is not None
+
+    def settling_play(self, frame):
+        """Do not turn the last card's animation into a speculative extra play."""
+        active = self.attempt
+        if (active and (active.kind is ActionKind.END_TURN or
+                        active.confirmed and active.kind in (ActionKind.PLAY_CARD, ActionKind.USE_DRINK))
+                and (not active.checked_survivors or active.settling_survivors is not None)):
+            exchange = getattr(getattr(self.host, 'native_session', None), 'exchange_in_flight', None)
+            if exchange and exchange(self.box.request, self.box.pending_action, frame.screen.observation):
+                # The card or bottle left first. The previous cards and their
+                # covered grades are not draws. Reuse the existing settle budget.
+                if not active.checked_survivors:
+                    active.checked_survivors = True
+                    active.settling_survivors = frame.screen.observation.hand, self.clock() + timing.SETTLE_FAST_MAX
+                if self.clock() < active.settling_survivors[1]:
+                    return True
+        reread = super().settling_play(frame)
+        if not active or not active.checked_survivors:
+            return reread
+        # Reuse the fast-settle budget for this receipt only. Never renew it.
+        if reread:
+            if turn_end_in_flight(self.host, self.box, frame.screen):
+                active.settling_survivors = frame.screen.observation.hand, self.clock() + timing.SETTLE_FAST_MAX
+            return True
+        if active.settling_survivors is not None:
+            survivors, until = active.settling_survivors
+            if (frame.remaining == self.box.request.state.turns_remaining and self.clock() < until
+                    and frame.screen.skip in (None, HIRO_SKIP_BOX) and frame.screen.observation.hand == survivors):
+                return True
+            active.settling_survivors = None
+        return False
+
+    def settling_turn(self, frame, previous):
+        """Keep moving cards and late StartPlay gains on the ordinary observation path."""
+        if frame.remaining is None:
+            return False
+        before = self.box.request
+        if self.pending:
+            previous = getattr(before.state, 'turns_remaining', previous)
+        source = (getattr(before, 'snapshot_id', None), self.pending)
+        arriving = self._arriving_turn == frame.remaining and self._arrival_source == source
+        if arriving and self.clock() >= self._settle_until:
+            return False
+        session = getattr(self.host, 'native_session', None)
+        current = getattr(frame.screen, 'observation', None)
+        changed = previous != frame.remaining
+        uncertain = changed and not arriving and getattr(frame.screen, 'skip', True) in (None, HIRO_SKIP_BOX)
+        moving = delayed = False
+        if not changed and not self.pending:
+            prior = getattr(getattr(self.host, 'live_screen', None), 'observation', None)
+            if prior and current and session and getattr(self.host, '_late_hif_deal', None):
+                # A late append can also be visible after committing the
+                # original play. A score tick alone is not a new deal.
+                moving = len(current.hand) > len(prior.hand) and session.settling_draw_effects(prior, current)
+        elif current and (not self.pending or self.attempt.confirmed):
+            deal = self._deal(frame)
+            delayed = deal.item_pending
+            moving = deal.extended or deal.partial
+        if not (uncertain or moving or delayed):
+            self._deal_signature = None
+            return False
+        if not arriving:
+            self._arriving_turn = frame.remaining
+            self._arrival_source = source
+            self._deal_signature = None
+            # Date the incoming row, not the departing card's animation.
+            # Its first weak SKIP may arrive after the old row disappeared.
+            self._settle_until = self.clock() + timing.SETTLE_FAST_MAX
+        # Hiro's light signature uses the HUD and hand markers from this
+        # frame. Never wait for a predicted count, score or a repeated OCR.
+        if moving:
+            signature = self.host.read_progress_signature(frame.img, screen=frame.screen)
+            moving = signature is not None and not timing.same_position(self._deal_signature, signature)
+            self._deal_signature = signature
+        return (uncertain or delayed or moving) and self.clock() < self._settle_until
+
+    def _deal(self, frame):
+        # Observation and reconciliation share the same trial, never the next frame's.
+        if getattr(self, '_preview_frame', None) is not frame:
+            self._preview = deal_progress(self.host, self.box, frame.screen)
+            self._preview_frame = frame
+        return self._preview
+
+    def _turn_changed_before_tap(self, frame, image):
+        """Recheck a provisional deal on the existing dispatch capture."""
+        prior = getattr(getattr(frame, 'screen', None), 'observation', None)
+        if image is getattr(frame, 'img', None) or prior is None:
+            # A trace-only proposal has no row to compare. The action still
+            # resolves its physical card, bottle or button on this capture.
+            return False
+        # The dispatch capture is already read for a bottle or SKIP. Reuse
+        # it before posting. Card taps bind the physical card separately.
+        if (self.attempt is not None and self.attempt.kind is not ActionKind.PLAY_CARD
+                and (now := getattr(getattr(self.recognize(image), 'screen', None), 'observation', None)) is not None):
+            base = getattr(getattr(self.host, 'native_session', None), '_base_card_id', None)
+            if callable(base):
+                old = tuple(base(cid) if cid else None for cid in prior.hand)
+                new = tuple(base(cid) if cid else None for cid in now.hand)
+            else:
+                old, new = prior.hand, now.hand
+            if ((prior.turns, prior.attribute) != (now.turns, now.attribute) or superseded_row(old, new)):
+                return True
+        if self._arriving_turn is None or self._arriving_turn != frame.remaining:
+            return False
+        from agent.production.vision.hand_slots import played_card_floating
+
+        if getattr(image, 'ndim', 0) == 3 and played_card_floating(image):
+            return True
+        current = self.signature(image)
+        counters = prior.turns, prior.stamina, prior.genki
+        if current is None:
+            return False
+        # The same dispatch capture already contains the hand markers.
+        # A sliding row can change the number of targets even if HP and
+        # remaining turns are unchanged. Do not compare jitter pixel by pixel.
+        return (not same_readable_resources(counters, current[0])
+                or bool(current[1]) and len(current[1]) != len(prior.hand))
 
     def signature(self, image):
         return self.bridge.signature(image)
@@ -614,6 +817,7 @@ class NativePort(ExamPort):
             return False
         self.last_state = state
         request = self.box.request
+        self.journal.align_turn(getattr(request.state, 'turn', None), frame.remaining)
         legal = tuple(state.candidates.values())
         pick = None
         if force_skip and 'skip' in state.candidates:
@@ -622,7 +826,7 @@ class NativePort(ExamPort):
             if getattr(advisor := current_campaign(), 'strict', False):
                 advisor.blocked('exam', '连续无进展，未替 ChinAI 强制跳过')
             action = state.candidates['skip']
-            self.box.bind_host_action(request, action, legal)
+            self.box.bind_host_action(request, action, legal, origin='forced')
         else:
             advisor = getattr(self.box, 'advisor', None)
             if advisor is not None:
@@ -636,7 +840,7 @@ class NativePort(ExamPort):
                 action = self.box.choose(request, legal)
             else:
                 action = legal[pick]
-                self.box.bind_host_action(request, action, legal)
+                self.box.bind_host_action(request, action, legal, origin='advisor')
         # Forced and single-legal-action decisions bypass the search entirely.
         # Never keep an unused child alive while an input is pending.
         if self._preload is not None:
@@ -650,7 +854,9 @@ class NativePort(ExamPort):
         image = self._dispatch_image(frame)
         point = None
         if image is not None and self.dialog_top(image) is None:
-            if action.kind is ActionKind.PLAY_CARD:
+            if self._turn_changed_before_tap(frame, image):
+                self.attempt.reason = 'turn-start-changed'
+            elif action.kind is ActionKind.PLAY_CARD:
                 target = self.host.current_card_target(image, self.host.live_screen, action.source_slot)
                 if target is not None:
                     fresh, slot, box = target
@@ -677,12 +883,26 @@ class NativePort(ExamPort):
         finally:
             bridge.executing = False
         if sent:
+            self._arriving_turn = None
             bridge.waiting_since = self.clock()
             bridge.no_effect = self.attempt.unavailable
             if bridge.feedback is None:
-                bridge.feedback = self.host.action_feedback(request, action, hiro_ui=True)
+                bridge.feedback = self.host.action_feedback(request, action, shared_ui=True)
             self.attempt.start = self.clock()
         return sent
+
+    def _same_hand_after_change(self, frame):
+        bridge = self.bridge
+        session = getattr(self.host, 'native_session', None)
+        if (not session or not bridge.last_job or bridge.dispatched_effect_pending()
+                or bridge.pending_tower_creation() or not frame.screen
+                or not changed_under_hand(self.host.live_screen.observation, frame.screen.observation)):
+            return False
+        # The ordered screen IDs (including upgrades) are already identical.
+        # Use the bound instances for the official effect and same-name test.
+        hand = [session.native.card_info(guid)[:2] for guid, _ in
+                sorted(self.box.request.card_slots, key=lambda pair: pair[1])]
+        return redraw_excluded(hand, self.box.pending_action.source_slot)
 
     def reconcile(self, frame):
         bridge = self.bridge
@@ -696,6 +916,9 @@ class NativePort(ExamPort):
             return Effect.WAIT
         if not active.confirmed and self._check_selection(frame.img):
             return Effect.WAIT
+        if (active.confirmed and active.kind is ActionKind.PLAY_CARD and getattr(frame, 'screen', None)
+                and self._deal(frame).awaiting_first_draw):
+            return Effect.WAIT
         prior_frame = getattr(self.host, 'frame_id', None)
         if bridge.reconcile(frame, allow_miss=waiting or active.unavailable):
             if bridge.action_applied or bridge.settlement is not None:
@@ -703,16 +926,45 @@ class NativePort(ExamPort):
                 return self._complete(Effect.APPLIED)
             emit(bridge, 'reread', request)
             self._save_current()
+            current = self.box.request
+            if (not active.confirmed and active.kind is ActionKind.PLAY_CARD
+                    and current.state.turns_remaining < request.state.turns_remaining):
+                # As in the screen path, the new turn has already progressed.
+                # An obsolete selection is not a failed action on the new hand.
+                active.reason = 'automatic-turn-before-confirmation'
+                return self._complete(Effect.REREAD)
+            # The preceding effect can finish dealing after a first tap
+            # or SKIP. Use the bound physical slots, not the private deck.
+            # A plain refresh of the same request proves no such progress.
+            if current is not request and (current.card_slots != request.card_slots
+                                           or current.state.turn != request.state.turn):
+                active.reason = 'deal-before-confirmation'
+                return self._complete(Effect.REREAD)
             return self._complete(Effect.MISSED)
         # Inspection can open a different panel. Never retap a pre-inspection image.
         if getattr(self.host, 'frame_id', None) != prior_frame:
             return Effect.WAIT
+        if self._play_not_taken(frame):
+            observed = self.host.reobserve_visible(frame.img, request, frame.screen)
+            if observed is not None:
+                from .cultivation import sync_audition_rates
+
+                current, fresh = observed
+                self.box.reobserve_unsubmitted(request, action, current)
+                self.host.accept_live_screen(fresh, current)
+                sync_audition_rates(self.host, fresh, box=self.box)
+                bridge.reset_after_feedback()
+                emit(bridge, 'reread', request)
+                self._save_current()
+                return self._complete(Effect.REREAD)
         if active.confirmed and self._check_selection(frame.img):
             return Effect.WAIT
         deselected = ('card-deselect' in active.phases and not self.selects(frame.img)
                       and not self._choice_started())
-        if ((deselected or waiting and action.kind is ActionKind.END_TURN) and not bridge.dialog_confirmation_sent
-                and self.host.same_live(frame.screen, self.host.live_screen)
+        missed_skip = (waiting and action.kind is ActionKind.END_TURN and not bridge.dialog_confirmation_sent
+                       and same_skip_turn(self.host.live_screen.observation, frame.screen.observation))
+        if ((missed_skip or deselected and self.host.same_live(frame.screen, self.host.live_screen))
+                and not bridge.dialog_confirmation_sent
                 and frame.screen.observation.frame_id != request.snapshot_id
                 and self.host.current_skip(frame.img, request.state.turns_remaining) is not None):
             # A positive input job and an unchanged, playable turn are different facts.
@@ -761,9 +1013,19 @@ class NativePort(ExamPort):
             if self._preload is not None:
                 self._preload.close()
         finally:
-            if self.result is None or self.result.score is None:
-                self.box.close()
-            super().finish()
+            interval = None
+            try:
+                if self.result is None:
+                    self.box.close()
+                elif self.result.score is None:
+                    if getattr(self.box, 'lifecycle', None) is not None:
+                        self.box.close(unscored=self.result)
+                    else:
+                        self.box.close()
+                interval = super().finish()
+            finally:
+                if getattr(self.box, 'lifecycle', None) is not None:
+                    self.box.close(interval=interval)
 
 
 class ScreenPort(ExamPort):
@@ -799,10 +1061,11 @@ class ScreenPort(ExamPort):
             return
         signature = saved['signature']
         self.attempt = Attempt(saved['token'], self.clock(),
-                               SimpleNamespace(signature=signature, remaining=signature[0]),
+                               SimpleNamespace(signature=signature, remaining=signature[0], turn_dial=saved['turn_dial']),
                                phases=set(saved['phases']), receipts=saved['receipts'], taps=saved['taps'],
                                reason=saved['reason'], unavailable=saved['unavailable'], layout=saved.get('layout'),
-                               card_point=saved['card_point'], restored=True)
+                               card_point=saved['card_point'], restored=True, draws=saved['draws'],
+                               exchange=saved['exchange'])
         if saved.get('moves') is not None:
             self.moves.restore(saved['moves'])
         self.waiting_for_retry = False
@@ -810,7 +1073,7 @@ class ScreenPort(ExamPort):
         self.first_frame = False
 
     def save_screen_pending(self):
-        if self.journal.path is None:
+        if not self.journal.persistent:
             return
         from .screen_receipt import snapshot
 
@@ -837,7 +1100,10 @@ class ScreenPort(ExamPort):
     def _capture(self):
         self._restore_attempt()
         image = self.device.screenshot()
-        self.host.check_tower_date(image)
+        # The screen reader borrows an external capture, so a tower route
+        # must still see the day-change dialog. Production handles it in its loop.
+        if check := getattr(self.host, 'check_tower_date', None):
+            check(image)
         return image
 
     def recognize(self, image):
@@ -986,7 +1252,7 @@ class ScreenPort(ExamPort):
         if token == 'skip':
             box = _skip_box(self.host, frame, initial)
             return _center(box) if box is not None else None
-        if frame.remaining is None or initial.remaining != frame.remaining:
+        if frame.remaining is None or initial.remaining != frame.remaining or screen_superseded(initial, frame):
             return None
         slot = self.reader.physical_slot(frame, token)
         if slot is None:
@@ -1008,8 +1274,41 @@ class ScreenPort(ExamPort):
             self.advisor.resolve(False)
         self.moves.finish()
 
+    def _probe_schedule(self, frame):
+        """Use the route's own optional opening probe and return to fresh observation."""
+        from agent.production.exec import schedule_probe
+
+        if (self.session is None or self.journal.restored or self.memory.turn > 1
+                or self.pending or self.moves.independent or frame.remaining is None
+                or getattr(self.host, 'opening_panel', None) is not None
+                or not schedule_probe.enabled() or not schedule_probe.should_probe(self.label)):
+            return False
+        seen = timing.schedule_probed()
+        if self.label in seen:
+            return False
+        probe = getattr(self.host, 'probe_opening_schedule', None)
+        if probe is None:
+            return False
+        from ..cultivation_maa_exam import read_opening_schedule
+
+        seen.add(self.label)
+        panel = probe(frame.img, frame.remaining, reader=read_opening_schedule)
+        if panel and self.label in ('hajime-mid1', 'hajime-final') and panel.get('current_turn') == 1:
+            self.host.apply_opening_schedule(panel)
+        label = getattr(self.host, 'label', self.label)
+        if label != self.label:
+            self.label = label
+            seen.add(label)
+            self.initial = self.reader.new_memory(label)
+            self.journal = ExamJournal(self.session, label, self.host.log, host=self.host)
+            self.memory = self.journal.open(self.initial)
+        self.journal.panel(self.memory, getattr(self.host, 'opening_panel', None))
+        return True
+
     def dispatch(self, frame, *, force_skip):
         self._new_turn(frame)
+        if self._probe_schedule(frame):
+            return False
         prior = getattr(self.session, 'last', None)
         advisor = self.advisor if not force_skip else None
         if force_skip:
@@ -1025,6 +1324,7 @@ class ScreenPort(ExamPort):
                 self._cancel_idle_selection(frame.img)
             return False
         self.last_state = self.reader.last_state
+        self.journal.align_turn(self.memory.turn, frame.remaining)
         observed = getattr(self.session, 'last', None)
         image = self._dispatch_image(frame)
         if image is None or self.dialog_top(image) is not None:
@@ -1043,6 +1343,7 @@ class ScreenPort(ExamPort):
         source = frame if token.startswith('drink:') else current
         self.attempt = Attempt(token, self.clock(), source, observed if observed is not prior else None,
                                advised=advisor is not None and advisor.pending is not None)
+        self.attempt.draws, self.attempt.exchange = draw_hint(self.last_state, token, source.signature[3])
         self.moves.remember(self.last_state, token)
         if not self._execute(current, point):
             return False
@@ -1054,10 +1355,14 @@ class ScreenPort(ExamPort):
         # The existing no-progress path may stop on the third verified miss.
         # Resolve that negative result once before it raises. Keep APPLIED
         # behind the host's successful journal write.
-        if outcome is Effect.MISSED and self.advisor is not None:
+        rejected = outcome is Effect.MISSED
+        if outcome is Effect.REREAD and self.attempt.kind is ActionKind.PLAY_CARD:
+            self.reader.retract(self.memory)
+            rejected = self.attempt.reason in ('play-not-taken', 'automatic-turn-before-confirmation')
+        if rejected and self.advisor is not None:
             self.advisor.resolve(False)
         result = super()._complete(outcome)
-        if self.advisor is not None and outcome is not Effect.MISSED:
+        if self.advisor is not None and not rejected:
             self.advisor.resolve(True if outcome is Effect.APPLIED else None)
         self.restoring = False
         self.moves.finish()
@@ -1088,7 +1393,26 @@ class ScreenPort(ExamPort):
                 return True
         return super()._selection_has_changed(image)
 
-    def _accept(self):
+    def _same_hand_after_change(self, frame):
+        before = self.attempt.frame
+        prior, now = before.signature, frame.signature
+        if (self.attempt.restored or now[0] is None or now[0] != prior[0]
+                or now[4] != prior[4] or len(now[3]) != len(prior[3]) or getattr(frame, 'floating', False)):
+            return False
+
+        def changed(a, b):
+            return a is not None and b is not None and a != b
+
+        if not (changed(prior[1], now[1]) or changed(prior[2], now[2])
+                or changed(getattr(before, 'score', None), getattr(frame, 'score', None))):
+            return False
+
+        def ids(f):
+            return [(row.get('card_id'), row.get('upgrade')) for row in getattr(f, 'hand', None) or ()]
+
+        return untaken_hand(ids(before), ids(frame), self.attempt.slot)
+
+    def _accept(self, *, extended_remaining=None):
         action = self.attempt
         if action.restored:
             # No policy proposal survives a process restart. Only the verified
@@ -1098,43 +1422,84 @@ class ScreenPort(ExamPort):
             self.memory.record_skip()
         else:
             self.reader.commit(self.memory, action.token)
+        if extended_remaining is not None:
+            self.memory.observe_turn(extended_remaining, deal_observed=True)
         return self._complete(Effect.APPLIED)
 
     def reconcile(self, frame):
         attempt = self.attempt
         before = attempt.frame
         prior, actual = before.signature, frame.signature
-        changed_turn = before.remaining != frame.remaining
+        changed_turn = frame.remaining is not None and before.remaining is not None and frame.remaining < before.remaining
+        # An increased total can be a grant on the departing hand. Only
+        # consume the next turn on a visible deal or a reduced total.
+        extended = (not changed_turn and attempt.kind is not ActionKind.USE_DRINK
+                    and dealt_on_extension(before, frame))
+        changed_turn = changed_turn or extended
+        if attempt.draws is None and attempt.kind is ActionKind.PLAY_CARD and attempt.confirmed:
+            attempt.draws, attempt.exchange = art_draw_hint(faces(prior[3])[attempt.slot])
+        if (not changed_turn and attempt.confirmed and (attempt.draws or attempt.exchange)
+                and self.clock() - attempt.start < timing.SETTLE_FAST_MAX
+                and arriving_hand(prior, actual, attempt.slot if attempt.kind is ActionKind.PLAY_CARD else None,
+                                  attempt.draws, attempt.exchange)):
+            # Continue normal panel/result polling. Do not extend the animation
+            # budget or require an exact predicted count on a screen-only route.
+            return Effect.WAIT
         if attempt.kind is ActionKind.USE_DRINK:
             effect = 'drink-use' in attempt.phases and drink_consumed(prior[4], actual[4], attempt.slot)
         elif attempt.kind is ActionKind.PLAY_CARD:
             # A hand change alone on an automatic turn end cannot prove that
             # an unconfirmed first tap played the card.
-            source = prior[3][attempt.slot][0]
-            removed = False
-            if source and all(name for name, _ in (*prior[3], *actual[3])):
-                missing = Counter(name for name, _ in prior[3]) - Counter(name for name, _ in actual[3])
-                removed = missing == {source: 1}
-            elif source is None and attempt.confirmed and len(actual[3]) + 1 == len(prior[3]):
-                # Game recommendation does not require a card catalog. Keep
-                # the ordered survivors when the selected title is unavailable.
-                removed = actual[3] == prior[3][:attempt.slot] + prior[3][attempt.slot + 1:]
-            effect = (changed_turn and attempt.confirmed) or (not changed_turn and removed)
+            effect = attempt.confirmed if changed_turn else visible_play(
+                prior, actual, attempt.slot, confirmed=attempt.confirmed, exchange=attempt.exchange, draws=attempt.draws)
         else:
             effect = changed_turn
         if effect:
-            return self._accept()
+            return self._accept(extended_remaining=frame.remaining if extended else None)
         if changed_turn:
+            if extended:
+                self.memory.observe_turn(frame.remaining, deal_observed=True)
+            if (attempt.kind is ActionKind.PLAY_CARD and attempt.phases == {'card-open'}
+                    and not attempt.restored and not self._choice_started() and not attempt.sending
+                    and None not in prior[:3] and actual[0] is not None and actual[0] < prior[0]
+                    and prior[1:3] == actual[1:3] and prior[4] == actual[4] and getattr(before, 'hand', None)):
+                target = before.hand[attempt.slot]
+                if target.get('card_id') and play_observable(target['card_id'], target.get('upgrade')):
+                    attempt.reason = 'automatic-turn-before-confirmation'
             return self._complete(Effect.REREAD)
         if self._check_selection(frame.img):
             return Effect.WAIT
+        if self._play_not_taken(frame):
+            return self._complete(Effect.REREAD)
+        if attempt.untaken_sample:
+            return Effect.WAIT
         # Hiro _same_sig permits a masked HP/genki digit, but no change to
         # the turn, ordered hand (including availability), or drink rack.
-        unchanged = timing.same_position((prior[:3], prior[3:]), (actual[:3], actual[3:]))
+        dials = getattr(before, 'turn_dial', None), getattr(frame, 'turn_dial', None)
+        dial_changed = None not in dials and dials[0] != dials[1]
+        names_changed = any(left[0] != right[0] for left, right in zip(prior[3], actual[3]))
+        if (attempt.kind is not ActionKind.USE_DRINK and (dial_changed or prior[0] != actual[0] or names_changed)
+                and self.clock() - attempt.start >= timing.EFFECT_WAIT and prior[4] == actual[4]
+                and faces(prior[3]) == faces(actual[3]) and all(faces(prior[3]))
+                and not attempt.sending and not self._choice_started() and not self.selects(frame.img)
+                and not getattr(frame, 'floating', False)):
+            # A badge or suffix changed, not the observed deal. Discard the
+            # stale proposal, without crediting a play, retrying it or recording a miss.
+            attempt.reason = 'visible-modifier-changed'
+            return self._complete(Effect.REREAD)
+        unchanged = not dial_changed and timing.same_position((prior[:3], prior[3:]), (actual[:3], actual[3:]))
         if ('card-deselect' in attempt.phases and unchanged
                 and not self.selects(frame.img) and not self._choice_started()):
             return self._complete(Effect.MISSED)
         if (attempt.unavailable or self.clock() - attempt.start >= timing.EFFECT_WAIT) and unchanged:
+            if (attempt.phases == {'card-open'} and getattr(before, 'score', None) is not None
+                    and getattr(frame, 'score', None) is not None and before.score != frame.score):
+                # The lightweight signature omits the score. A possible redraw
+                # is a new screen decision, not a verified miss or play.
+                if self._choice_started() or self.selects(frame.img):
+                    return Effect.WAIT
+                attempt.reason = 'changed-score-unconfirmed'
+                return self._complete(Effect.REREAD)
             if not attempt.confirmed or (attempt.kind is ActionKind.END_TURN and 'dialog-confirm' not in attempt.phases):
                 return self._complete(Effect.MISSED)
         return Effect.WAIT

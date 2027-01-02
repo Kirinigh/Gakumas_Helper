@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import cv2
 import numpy as np
 import pytest
+from produce_action_stub import stub_services
 
 from agent.route import hif_preselect
 from agent.route import chinai77_formation as formation
@@ -180,16 +181,20 @@ class Game:
         def stop(area, reason):
             raise ValueError(f'{area}：{reason}')
 
-        return NS(formation=dict(preselect_set=14, manual=cached), tracker=tracker, package_mode=True, idol='idol',
-                  blocked=stop, save=lambda **_: None, policy=NS(confirm_formation=self.confirmed.append))
+        return NS(formation=dict(preselect_set=14, manual=cached, record_roster=self.confirmed.append),
+                  tracker=tracker, idol='idol',
+                  blocked=stop, save=lambda **_: None)
 
 
 @pytest.fixture
 def game(monkeypatch):
     game = Game()
     game.modules = game.modules()
-    for module in (reader, formation, hif_preselect):
-        monkeypatch.setattr(module, 'hiro_module', game.modules.__getitem__)
+    # The selection reader and the formation observer now import the same
+    # services. Keep the actual scoped observers and replace only their reads.
+    game.modules['vision.memory_icons'].observe_step3 = memory_icons.observe_step3
+    stub_services(monkeypatch, {name: mod for name, mod in game.modules.items()
+                                if name not in ('runtime.opening', 'vision.support_screens')})
     monkeypatch.setattr(support_screens, 'read_support_formation', game.modules['vision.support_screens'].read_support_formation)
     monkeypatch.setattr(memory_icons, 'card_key', game.modules['vision.memory_icons'].card_key)
     monkeypatch.setattr(opening, '_tap_next_once', game.modules['runtime.opening']._tap_next_once)
@@ -505,8 +510,7 @@ def sets(monkeypatch):
     rt = Sets()
     modules = {'vision.ui_templates': rt.templates, 'vision.ocr': NS(screen_texts=rt.texts),
                'runtime.nav': NS(find=rt.find), 'runtime.loop': NS(ResumeBlocked=RuntimeError)}
-    for module in (reader, hif_preselect):
-        monkeypatch.setattr(module, 'hiro_module', modules.__getitem__)
+    stub_services(monkeypatch, modules)
     monkeypatch.setattr(opening, '_wait_step', lambda *_: None)
     monkeypatch.setattr(prep_steps, 'select_set', rt.original)
     original = opening._handlers.get()

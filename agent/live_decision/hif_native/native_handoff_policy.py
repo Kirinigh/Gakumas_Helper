@@ -1,34 +1,30 @@
 """Profile-specific computation recovery behind the same verified handoff."""
 from types import SimpleNamespace
 
-from route.battle_policy import STRONG_PROFILE as STRONG
-from route.battle_policy import NETWORK_PROFILES
+from agent.route.battle_policy import STRONG_PROFILE as STRONG
+from agent.route.battle_policy import NETWORK_PROFILES
 
 
 def phase(policy):
-    if policy is None:
-        return None
-    if getattr(policy, 'profile', None) == STRONG:
-        if policy._window_incomplete:
-            return None
-        return ('pending_intent' if policy._pending is not None else
-            'observed_successor' if policy._expected_after is not None else None)
-    return getattr(policy, '_phase', None)
+    """Only the provider knows whether its private record is consistent."""
+    return getattr(policy, 'handoff_phase', None)
 
 
 def pending_action(policy, state):
     """Read the original intent without selecting or advancing its policy."""
-    if phase(policy) != 'pending_intent' or policy._pending is None:
+    if phase(policy) != 'pending_intent':
         raise ValueError('HIF selected recovery lacks its original pending action')
-    if getattr(policy, 'profile', None) == STRONG:
-        before, action = policy._pending['before'], policy._pending['action']
-        expected = policy.kernel._canonical_probability_state(state)
-    else:
-        before, action = policy._pending
-        expected = state
-    if before != expected:
+    action = policy.pending_action_for(state)
+    if action is None:
         raise ValueError('HIF selected recovery changed its original pending state')
     return action
+
+
+def matches_network_action(checkpoint):
+    """Only an exact network intent can satisfy a non-deferred action checkpoint."""
+    policy = checkpoint['policy']
+    return (getattr(policy, 'profile', None) in NETWORK_PROFILES and phase(policy) == 'pending_intent'
+            and policy.pending_action_for(checkpoint['state']) == checkpoint['action'])
 
 
 def restore_policy(runtime, source, bundle, *, before=None, action=None, submitted=False,
@@ -72,7 +68,7 @@ def restore_policy(runtime, source, bundle, *, before=None, action=None, submitt
         return None, dict(verified_complete_pending_computation=report, deferred_until_observed_settlement=True,
             profile=STRONG, source_record=source['id'], input_authorized=False)
     if selected:
-        from live_decision.high_score.hif_mcts_native import HifMctsSelectedIntentPolicy
+        from agent.live_decision.high_score.hif_mcts_native import HifMctsSelectedIntentPolicy
 
         intent = HifMctsSelectedIntentPolicy(bundle, baseline=baseline,
             journal=source['gray_selection_journal'], profile=STRONG)

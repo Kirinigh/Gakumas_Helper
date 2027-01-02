@@ -10,11 +10,20 @@ from .cards import description_text
 _HIF_TRIGGER = 'p_trigger-start_audition-for_hif_memory'
 _TRIGGER_CARD = re.compile(r'以降\d+回まで、(.+?)使用後')
 _NUMBER = re.compile(r'(?<![\d.])(\d+(?:\.\d+)?)(?![\d.]|次)')
-_GROUPS = ('inherited', 'ordinary', 'hif', 'stage')
+_GROUPS = ('inherited', 'ordinary', 'hif', 'stage', 'pitems')
 
 
 def compact(text):
     return ''.join(unicodedata.normalize('NFKC', text).split())
+
+
+def permanent_grade(level):
+    """A card can be permanently upgraded once. Lesson-only boosts stay in the exam catalog."""
+    return type(level) is int and level in (0, 1)
+
+
+def temporary_title(name):
+    return compact(name).endswith('++')
 
 
 def effect_key(text):
@@ -33,17 +42,43 @@ def _at_least(text, requested):
             and all(Decimal(a) >= Decimal(b) for a, b in zip(actual[1::2], wanted[1::2], strict=True)))
 
 
+@dataclass(frozen=True)
+class MemoryItem:
+    item_id: str
+    asset: str
+    support: str
+    idol: str
+
+
 @dataclass
 class MemoryCatalog:
     cards: dict[tuple[str, int], str] = field(default_factory=dict)
     ordinary: set[str] = field(default_factory=set)
     hif: set[str] = field(default_factory=set)
+    items: dict[str, MemoryItem] = field(default_factory=dict)
+    item_icons: dict[str, set[str]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, master):
         catalog = cls()
         for card in master.rows('ProduceCard'):
-            catalog.cards[card['id'], card['upgradeCount']] = compact(card['name'])
+            if permanent_grade(card['upgradeCount']):
+                catalog.cards[card['id'], card['upgradeCount']] = compact(card['name'])
+        # Compare actual stage items, not a support name or an event prediction.
+        # Keep all icon collisions, even if the other item isn't a selectable goal.
+        seen = set()
+        for row in master.rows('ProduceItem'):
+            name, asset = compact(row['name']), row['assetId']
+            if asset and name:
+                catalog.item_icons.setdefault(asset, set()).add(name)
+            if (not name or not row['isExamEffect'] or row['libraryHidden']
+                    or row['id'].startswith('pitem_tower_')):
+                continue
+            if name in seen:
+                catalog.items.pop(name, None)
+                continue
+            seen.add(name)
+            catalog.items[name] = MemoryItem(row['id'], asset, row['originSupportCardId'], row['originIdolCardId'])
         wanted = {(row['skillId'], row['level']) for row in master.rows('MemoryAbility')}
         for skill in master.rows('ProduceSkill'):
             if (skill['id'], skill['level']) not in wanted:
@@ -55,13 +90,19 @@ class MemoryCatalog:
         return catalog
 
     def alternatives(self, group, text, minimum):
+        if group == 'pitems':
+            if text not in self.items:
+                raise ValueError(f'回忆结算：P 道具名称不明确或不在考试道具目录「{text}」。')
+            return frozenset([text])
         if group in ('inherited', 'stage'):
+            if temporary_title(text):
+                raise ValueError(f'回忆结算：「{text}」含临时强化，不能继承。请改选「{text.rstrip("+")}+」。')
             forms = [(key, grade) for (key, grade), name in self.cards.items() if name == text]
             if len(forms) != 1:
                 raise ValueError(f'回忆结算：技能卡名或强化等级不明确「{text}」。')
             key, grade = forms[0]
             return frozenset(name for (family, level), name in self.cards.items()
-                             if family == key and (level == grade or minimum and level > grade))
+                             if family == key and (level == grade or minimum and level == 1))
 
         effects = self.hif if group == 'hif' else self.ordinary
         if group == 'hif':
@@ -93,9 +134,24 @@ class Memory:
     hif: str | None = None
     stage: tuple[str, ...] | None = None
     timing: str | None = None
+    pitems: tuple[str, ...] | None = None
+    stage_custom: tuple[tuple[int, ...] | None, ...] | None = None
+    stats: tuple[int, ...] | None = None
+    pitem_variants: tuple[tuple[str, ...], ...] = ()
+
+    def __post_init__(self):
+        # Old receipts can predate the restriction. An impossible grade is
+        # incomplete evidence, never a reason to spend a regeneration ticket.
+        if self.inherited and temporary_title(self.inherited):
+            object.__setattr__(self, 'inherited', None)
+        if self.stage and any(temporary_title(name) for name in self.stage):
+            object.__setattr__(self, 'stage', None)
+            object.__setattr__(self, 'stage_custom', None)
 
     def compare(self, target, minimum):
         values = getattr(self, target.group)
+        if target.group == 'pitems' and any(target.matches.intersection(names) for names in self.pitem_variants):
+            return None
         if values is None:
             return None
         if isinstance(values, str):
@@ -130,6 +186,16 @@ class Plan:
         known = None not in results
         satisfied = (all if self.mode == 'all' else any)(results) if known else None
         values = {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(memory).items()}
+        if self.requested('pitems') and memory.pitem_variants:
+            values['pitem_variants'] = [list(names) for names in memory.pitem_variants]
+        else:
+            values.pop('pitem_variants')
+        if not self.requested('pitems'):
+            values.pop('pitems')  # Previously saved candidates must still compare equal on resume.
+        if not self.requested('stage_custom'):
+            values.pop('stage_custom')
+        if not self.requested('stats'):
+            values.pop('stats')
         return dict(memory=values, matches=results, hits=results.count(True), satisfied=satisfied)
 
     def winner(self, results):
@@ -157,9 +223,9 @@ def configured(options):
     return options.get('mode', 'off') != 'off' and any(str(options.get(k, '')).strip() for k in _GROUPS)
 
 
-def parse_plan(options, catalog, *, hif):
+def parse_plan(options, catalog, *, hif, allow_empty=False):
     """Validate active fields before opening a cultivation. Blank goals are inert."""
-    if not configured(options):
+    if not configured(options) and not allow_empty:
         return None
     mode = _choice(options, 'mode', 'off', ('all', 'any'))
     grade, value, quantity = (_choice(options, k, 'exact', ('exact', 'minimum')) for k in ('grade', 'value', 'quantity'))

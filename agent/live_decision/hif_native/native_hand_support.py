@@ -13,10 +13,10 @@ def inventory_planning_support(bundle, source):
     import json
     from dataclasses import asdict
 
-    from live_decision.opening_observer import valid_opening_frame_ids
-    from live_decision.inventory_support import verified_inventory_hand_support_fact
-    from live_decision.high_score.opening import expected_permanent_inventory_keys
-    from live_decision.high_score.contracts import PlanType, _jsonable
+    from agent.live_decision.opening_observer import valid_opening_frame_ids
+    from agent.live_decision.inventory_support import verified_inventory_hand_support_fact
+    from agent.live_decision.high_score.opening import expected_permanent_inventory_keys
+    from agent.live_decision.high_score.contracts import PlanType, _jsonable
 
     if source is None:
         return bundle, []
@@ -68,8 +68,8 @@ def inventory_planning_support(bundle, source):
 
 def inventory_supported_outcomes(bundle, action, submitted, row, source):
     """Recompute one already dispatched play without changing its old binding."""
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.skill_support import supported_definition, project_supported_card_once
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.skill_support import supported_definition, project_supported_card_once
 
     from .native_single_plus import recorded_single_plus_estimate
     from .native_card_evidence import dispatched_card_refreshes
@@ -155,7 +155,7 @@ def bind_planning_hand_support(bundle, row, *, runtime=None, module=None, trail=
         if receipts != expected:
             raise ValueError('native inventory planning support differs from the original full detail')
         return bind_visible_hand_projection(projected, row)
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
     policy = BoundHifOpeningPolicy(bundle, action_order=())
     identities = set()
@@ -176,10 +176,10 @@ def bind_visible_hand_projection(bundle, row):
     """
     from dataclasses import asdict
 
-    from live_decision.contracts import LiveState
-    from live_decision.high_score.contracts import _jsonable
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
-    from live_decision.high_score.hif_mcts_cache import same_json
+    from agent.live_decision.contracts import LiveState
+    from agent.live_decision.high_score.contracts import _jsonable
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.hif_mcts_cache import same_json
 
     def same(left, right):
         return same_json(_jsonable(left), _jsonable(right))
@@ -240,12 +240,12 @@ def _source_inventory_detail_support(bundle, row, runtime, module, trail=(), *, 
     from collections import Counter
     from dataclasses import asdict
 
-    from live_decision.inventory_support import verify_inventory_ordinary_plus, observe_inventory_ordinary_plus
-    from live_decision.high_score.opening import expected_permanent_inventory_keys
-    from live_decision.high_score.restart import _same
-    from live_decision.high_score.contracts import PlanType
-    from live_decision.inventory_customization import load_customization_catalog
-    from live_decision.high_score.settled_restart import _core
+    from agent.live_decision.inventory_support import verify_inventory_ordinary_plus, observe_inventory_ordinary_plus
+    from agent.live_decision.high_score.opening import expected_permanent_inventory_keys
+    from agent.live_decision.high_score.restart import _same
+    from agent.live_decision.high_score.contracts import PlanType
+    from agent.live_decision.inventory_customization import load_customization_catalog
+    from agent.live_decision.high_score.settled_restart import _core
 
     from .native_opening_root import verify_native_round_context
     from .native_pending_restart import _no_business_submission
@@ -466,9 +466,9 @@ def supported_transition_candidates(bundle, action, submitted, source_row, obser
     """
     from types import SimpleNamespace
 
-    from live_decision.high_score.contracts import ActionKind
-    from live_decision.high_score.live_policy import BoundHifOpeningPolicy
-    from live_decision.high_score.hif_observed_transition import observed_committed_transition
+    from agent.live_decision.high_score.contracts import ActionKind
+    from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
+    from agent.live_decision.high_score.hif_observed_transition import observed_committed_transition
 
     policy = BoundHifOpeningPolicy(bundle, action_order=())
     policy.response = SimpleNamespace(action=action)
@@ -489,7 +489,7 @@ def supported_transition_candidates(bundle, action, submitted, source_row, obser
 
 def require_supported_outcome(bundle, action, submitted, source_row, observed):
     """Reject source-free or revived facts before comparing complete outcomes."""
-    from live_decision.high_score.hif_support_continuity import hand_support_candidate_continuity
+    from agent.live_decision.high_score.hif_support_continuity import hand_support_candidate_continuity
 
     if not hand_support_candidate_continuity(bundle.state, observed):
         raise ValueError('native settlement hand support has no current prestate source')
@@ -505,7 +505,7 @@ def rebind_support_after_verified_history(source_bundle, restored_bundle, receip
     epoch may differ. The receipt is rechecked in its original epoch. No slot,
     frame, selection or input permission is transferred.
     """
-    from live_decision.high_score.hif_support_planning import verified_hand_support_fact, uses_hand_support_for_strategy
+    from agent.live_decision.high_score.hif_support_planning import verified_hand_support_fact, uses_hand_support_for_strategy
 
     if (source_bundle.kernel.ruleset_id != restored_bundle.kernel.ruleset_id
             or any(getattr(source_bundle.kernel, key) != getattr(restored_bundle.kernel, key)

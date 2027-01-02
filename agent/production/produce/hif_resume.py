@@ -57,9 +57,37 @@ class _History:
                      f"体力 {saved.get('stamina')}/{saved.get('max_stamina')}），画面读到就覆盖")
 
 
+def _starting_cards():
+    from .. import preferences
+
+    # The Maa route has its own run ledger. A former launcher's environment is
+    # not evidence that these cards were actually carried into this run.
+    if preferences.active():
+        return ()
+    from ..formation_env import MEMORY_CARDS
+
+    return MEMORY_CARDS
+
+
 class ProduceHistory:
     RESUME_STEP_SLACK = 1
     RESUME_LOW_READS = 2
+
+    @property
+    def exam_count(self):
+        return self.s.exam_count
+
+    @exam_count.setter
+    def exam_count(self, value):
+        self.s.exam_count = value
+
+    @property
+    def lesson_count(self):
+        return self.s.lesson_count
+
+    @lesson_count.setter
+    def lesson_count(self, value):
+        self.s.lesson_count = value
 
     def _prior_trace_dirs(self):
         current = Path(self.s.trace.dir)
@@ -67,9 +95,9 @@ class ProduceHistory:
         return [path for path in prior_trace_dirs(current) if not broken or path == current]
 
     def _restore_run(self):
-        from ..formation_env import MEMORY_CARDS
         from ..state.finals_context import CONTEXT_FILE, load_context
 
+        starting = _starting_cards()
         history = _History()
         dirs = self._prior_trace_dirs()
         for path in dirs:
@@ -80,25 +108,24 @@ class ProduceHistory:
                 history.observe(row, prior=prior)
         history.merge(self.s)
         self._seed_idol_item()
-        owned = set(ledger.owned_cards(ledger.steps_of(dirs), MEMORY_CARDS))
-        self.deciders.picked_musts.update(owned, MEMORY_CARDS)
+        owned = set(ledger.owned_cards(ledger.steps_of(dirs), starting))
+        self.deciders.picked_musts.update(owned, starting)
         self.deciders.farm_picked = ledger.picked_cards(ledger.steps_of(dirs))
         seeded = 0
-        if self.scenario == 'qualify' and not type(self).exams_done:
-            type(self).exams_done = seeded = history.completed
-        self.exam_count, self.lesson_count = type(self).exams_done, type(self).lessons_done
-        # 同一会话在首次读到日程前重建宿主时，类上的场数也继承了旧段的基数。
+        if self.scenario == 'qualify' and not self.exam_count:
+            self.exam_count = seeded = history.completed
+        # 会话在首次读到日程前重建宿主时，场数已包含旧段的基数。
         # 只接续尚未核实的基数，不能在判错局时把本段新增的场数清掉。
         watchers = self.s.listeners
         for watcher in tuple(watchers):
             if getattr(watcher, '__name__', None) == '_resume_watch':
                 previous = getattr(watcher, '__self__', None)
-                if type(previous) is type(self) and not seeded:
+                if getattr(previous, 's', None) is self.s and not seeded:
                     seeded = previous._restored_exams
                 watchers.remove(watcher)
         self._resume_ref_step = history.prior_step
         if history.prior_step is not None:
-            self._restored_cards, self._restored_exams = owned - set(MEMORY_CARDS), seeded
+            self._restored_cards, self._restored_exams = owned - set(starting), seeded
             self._resume_seen_seq, self._resume_low_reads = None, 0
             watchers.append(self._resume_watch)
 
@@ -133,20 +160,19 @@ class ProduceHistory:
             self._drop_resume_restore(step, self._resume_ref_step)
 
     def _drop_resume_restore(self, step, ref):
-        from ..formation_env import MEMORY_CARDS
         from ..state.finals_context import CONTEXT, CONTEXT_FILE, load_context
 
         self.s.resume_broken = True
         paths = self._prior_trace_dirs()
         self.deciders.picked_musts.difference_update(self._restored_cards)
-        self.deciders.picked_musts.update(ledger.owned_cards(ledger.steps_of(paths), MEMORY_CARDS))
+        self.deciders.picked_musts.update(ledger.owned_cards(ledger.steps_of(paths), _starting_cards()))
         self.deciders.farm_picked = ledger.picked_cards(ledger.steps_of(paths))
         CONTEXT.clear()
         for path in paths:
             if (path / CONTEXT_FILE).is_file():
                 load_context(path)
         if self._restored_exams:
-            self.exam_count = type(self).exams_done = max(0, self.exam_count - self._restored_exams)
+            self.exam_count = max(0, self.exam_count - self._restored_exams)
         state = self.s.state
         stale = {key for key, value in state.sources.items() if key.startswith('produce.') and key != 'produce.mode'
                  and value.origin == 'infer' and value.seq == -1}

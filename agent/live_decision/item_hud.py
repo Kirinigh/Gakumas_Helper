@@ -13,9 +13,9 @@ try:
     from agent.live_decision.item_assets import ItemHudCatalogCoverageError as ItemHudCatalogCoverageError
     from agent.live_decision.item_assets import load_hud_references
 except ModuleNotFoundError:
-    from p_item_recognition.icons import highpass
-    from live_decision.item_assets import ItemHudCatalogCoverageError as ItemHudCatalogCoverageError
-    from live_decision.item_assets import load_hud_references
+    from agent.p_item_recognition.icons import highpass
+    from agent.live_decision.item_assets import ItemHudCatalogCoverageError as ItemHudCatalogCoverageError
+    from agent.live_decision.item_assets import load_hud_references
 
 from .inventory import _inventory_ocr
 from .item_panel import resolve_item_descriptions, observe_item_description_transaction

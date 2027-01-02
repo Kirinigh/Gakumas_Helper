@@ -175,25 +175,28 @@ def test_export_retains_published_tests_and_guides_but_no_other_test(tmp_path):
     source, output = tmp_path / "source", tmp_path / "output"
     tests = {
         "tests/test_" + name + ".py" for name in (
-            "consult_discard", "consult_discard_ocr", "hif_exam91", "hif_history", "hif_history_formation",
+            "hif_history", "hif_history_formation", "chinai77_observed_state",
             "hif_charge_replay", "hif_display_host", "hif_exam_boundary",
             "hif_hdr", "hif_memory_banner", "hif_memory_customization",
             "hif_memory_icons", "hif_memory_replay", "hif_memory_selection",
             "hif_portrait", "hif_preselect", "hif_preselect_memory",
             "hif_rental", "hif_rental_art", "hif_rental_level",
             "hif_rental_scan",
-            "hif_history_host", "hif_initial_item", "hif_package", "hif_package_campaign", "hif_package_retry", "hif_package_swap",
-            "hif_package_ui", "hif_ui_contract", "public91_import", "search91_public",
+            "hif_initial_item", "hif_qualifier_retry", "hif_formation_ui", "hif_ui_contract",
         )
     }
-    guides = {"guides/README.md", "guides/HIF_PACKAGES.md", "guides/HIF_EXAM_PROVIDER.md"}
+    guides = {"guides/README.md", "guides/HIF_FORMATION.md"}
     paths = tests | guides | {"tools/task275/tests/test_engine_tracker.py"}
     for name in paths | {"tests/test_unapproved.py"}:
         (source / name).parent.mkdir(exist_ok=True, parents=True)
         (source / name).write_text("sample", encoding="utf8")
     assert "guides" in snapshot.DIRECTORY_ALLOWLIST
     snapshot._copy_tree(source, output, "guides")
-    snapshot._retain_public_inputs(source, output, paths)
+    retired = snapshot.published.RETIRED_HIF_INPUTS
+    assert retired.isdisjoint(snapshot.published.PUBLISHED_INPUTS)
+    assert snapshot.published.HIF_REPLACEMENTS <= paths
+    snapshot._retain_public_inputs(source, output, paths | retired)
+    assert not any((output / name).exists() for name in retired)
     assert all((output / name).read_bytes() == (source / name).read_bytes() for name in paths)
     assert snapshot._validate_snapshot(output)["files_scanned"] == len(paths)
     for extra in ("tests/test_unapproved.py", "tools/task275/tests/private.py", "tools/idol_road/package.py",
@@ -201,7 +204,10 @@ def test_export_retains_published_tests_and_guides_but_no_other_test(tmp_path):
         assert not (output / extra).exists() and not snapshot._is_allowlisted_public_file(Path(extra))
     for missing in ("guides/new-previously-published.md", "tests/test_new_published_file.py"):
         with pytest.raises(snapshot.PublicSnapshotError, match="would drop"):
-            snapshot._retain_public_inputs(source, output, paths | {missing})
+            snapshot._retain_public_inputs(source, output, paths | retired | {missing})
+    # The old input names alone cannot excuse omitting the new formation guide.
+    with pytest.raises(snapshot.PublicSnapshotError, match="HIF_FORMATION"):
+        snapshot._retain_public_inputs(source, tmp_path / "without-guides", set(retired))
     (output / "tests/test_unapproved.py").write_bytes(b"not reviewed")
     with pytest.raises(snapshot.PublicSnapshotError, match="forbidden|allowlist"):
         snapshot._validate_snapshot(output)
@@ -277,3 +283,51 @@ def test_documented_sdk_version_never_exempts_a_new_file_or_address(tmp_path):
         for flags in ({}, {"history_commit": prs.HIF_BASE, "reviewed_source_history": True}):
             with pytest.raises(snapshot.PublicSnapshotError, match="private network"):
                 snapshot._validate_snapshot(tmp_path, **flags)
+
+
+def test_retired_hif_inputs_only_in_the_known_parent_history(tmp_path):
+    legacy = snapshot.published
+    head, root, child, sibling = legacy.LAST_HIF_PARENT, "a" * 40, "b" * 40, "c" * 40
+    graph = {root: (), head: (root,), child: (head,), sibling: (root,)}
+    history = legacy.hif_ancestors(graph)
+    assert history == {root, head}
+    assert not legacy.hif_ancestors({root: ()})
+    fixtures = ("tests/test_consult_discard.py", "tools/task275/tests/test_chinai77_hif11.py",
+                "tools/task276/verify_chinai_hif11.py")
+    for name in fixtures:
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"# previous source\n")
+        assert not snapshot._is_allowlisted_public_file(Path(name))
+    for commit in (head, root):
+        result = snapshot._validate_snapshot(tmp_path, history_commit=commit, hif_history=history)
+        assert result["files_scanned"] == len(fixtures)
+    for commit in (None, sibling, child):
+        with pytest.raises(snapshot.PublicSnapshotError, match="forbidden|allowlist"):
+            snapshot._validate_snapshot(tmp_path, history_commit=commit, hif_history=history)
+    (tmp_path / "tests/unknown.py").write_bytes(b"# unrelated test\n")
+    with pytest.raises(snapshot.PublicSnapshotError, match="forbidden|allowlist"):
+        snapshot._validate_snapshot(tmp_path, history_commit=head, hif_history=history)
+
+
+def test_retired_fixture_cannot_bypass_the_allowlist_via_history_cache(tmp_path):
+    repo = tmp_path / "repo"
+    name = "tests/test_consult_discard.py"
+    (repo / "tests").mkdir(parents=True)
+    (repo / name).write_bytes(b"# same content\n")
+    config = tmp_path / "empty-config"
+    config.touch()
+    env = snapshot._release_git_environment(config, commit_date="2026-12-27T00:00:00Z")
+
+    def git(*args):
+        return snapshot._run(("git", "-c", "core.autocrlf=false", *args), cwd=repo, env=env)
+
+    git("init", "-q")
+    git("add", "--", name)
+    tree = git("write-tree")
+    out = tmp_path / "child"
+    cached = {(name, git("rev-parse", f"{tree}:{name}"))}
+    snapshot._materialize_git_tree(repo, tree, out, env=env, verified_files=cached)
+    assert (out / name).is_file()
+    with pytest.raises(snapshot.PublicSnapshotError, match="forbidden"):
+        snapshot._validate_snapshot(out, history_commit="f" * 40)

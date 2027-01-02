@@ -58,7 +58,8 @@ def unsubmitted_proposal(row):
 
 def _require_repaired_geometry(checkpoint, failures):
     import cv2
-    from card_selection.model import frame_identifier
+
+    from agent.card_selection.model import frame_identifier
 
     row = checkpoint['row']
     ids = [fid for f in failures for fid in f['frame_ids']]
@@ -178,8 +179,9 @@ def opening_source_chain(runtime, row):
 
 def require_repaired_identity(checkpoint):
     import cv2
-    from card_selection.model import frame_identifier
-    from card_selection.types import CandidateBox, CardPrediction
+
+    from agent.card_selection.model import frame_identifier
+    from agent.card_selection.types import CandidateBox, CardPrediction
 
     from ..hif_opening_art import corroborate
 

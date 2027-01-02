@@ -1,5 +1,5 @@
 """同局回首页。参考 Hiro df0d2ae9 loop/date_change.py、loop/rescue.py (AGPL-3.0-or-later)
-及 GKH hiro_cultivation 的标题页加载、下载进度与重试约束。
+及 GKH cultivation_run 的标题页加载、下载进度与重试约束。
 """
 
 import time

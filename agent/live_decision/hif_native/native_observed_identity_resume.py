@@ -61,7 +61,7 @@ def restore_unsubmitted_drink_policy(runtime, row, bundle, proposal):
     if owner['id'] != row['id'] or not same_pending_plan(plan, dict(proposal['trace']['planning'], action=plan.get('action'))):
         raise ValueError('unsubmitted drink inspection changed its complete evaluated plan')
     policy, restored = restore_policy(runtime, row, bundle, unsubmitted_plan=plan)
-    observed = policy._drink_binding.observed_action(pending_action(policy, bundle.state))
+    observed = policy.observed_action(pending_action(policy, bundle.state))
     if asdict(observed) != proposal['action']:
         raise ValueError('unsubmitted drink inspection changed its observed bottle')
     return policy, restored
@@ -415,9 +415,10 @@ def verify_post_commit_source(row, parent, module):
 
 def require_repaired_post_commit_identity(checkpoint, *, readback=None, runtime=None, context=None):
     import cv2
-    from utils.runtime_paths import resolve_runtime_path
-    from card_selection.model import frame_identifier, isolate_card_candidates
-    from card_selection.embedding import EmbeddingCardRecognizer
+
+    from agent.utils.runtime_paths import resolve_runtime_path
+    from agent.card_selection.model import frame_identifier, isolate_card_candidates
+    from agent.card_selection.embedding import EmbeddingCardRecognizer
 
     from ..hif_visual import HifFrameTitleCache, hif_unselected_row_candidates
     from ..masked_art import FrozenMaskedArt
@@ -429,8 +430,7 @@ def require_repaired_post_commit_identity(checkpoint, *, readback=None, runtime=
     has_intent = drink_proposal is not None or unsubmitted_post_commit_proposal(row) is not None or upstream_resource_intent_stop(row)
     if (not is_post_commit_identity_stop(row) or checkpoint.get('untouched_opening')
             or checkpoint.get('selected') or checkpoint.get('pending')
-            or phase(checkpoint['policy']) != ('pending_intent' if has_intent else 'observed_successor')
-            or (checkpoint['policy']._pending is not None) != has_intent):
+            or phase(checkpoint['policy']) != ('pending_intent' if has_intent else 'observed_successor')):
         raise ValueError('HIF identity continuation is not a completely settled successor')
     if readback is not None:
         return _require_new_post_commit_observation(checkpoint, readback, runtime, context)
@@ -535,7 +535,8 @@ def _require_new_post_commit_observation(checkpoint, readback, runtime, context)
     from types import SimpleNamespace
 
     import cv2
-    from card_selection.model import frame_identifier
+
+    from agent.card_selection.model import frame_identifier
 
     row, module = checkpoint['row'], checkpoint['observer_module']
     if (not isinstance(readback, dict) or set(readback) != {'source_record', 'capture_record'}

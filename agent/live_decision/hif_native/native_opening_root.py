@@ -57,9 +57,9 @@ def confirmed_deck_baseline_from_source(row, *, complete_component_only=False, g
             raise ValueError('observed deck source is not the same untouched complete opening')
         # This is a replay of static card evidence after an assembler repair,
         # not an accepted native opening or renewed observation authority.
-        from utils.runtime_paths import resolve_runtime_path
-        from live_decision.hif_visual import HifLiveRunContext
-        from live_decision.high_score.opening import assemble_hif_opening
+        from agent.utils.runtime_paths import resolve_runtime_path
+        from agent.live_decision.hif_visual import HifLiveRunContext
+        from agent.live_decision.high_score.opening import assemble_hif_opening
         root=resolve_runtime_path(Path('assets/data'), Path('data'))
         if not (root/'skill_cards.csv').is_file():
             raise ValueError('observed deck source catalog is unavailable')
@@ -105,7 +105,7 @@ def confirmed_deck_baseline_from_source(row, *, complete_component_only=False, g
 
 
 def _round_evidence(row, module, *, required=False):
-    from live_decision.hif_session import bind_hif_round_context
+    from agent.live_decision.hif_session import bind_hif_round_context
 
     event = row.get('context_recovery') or {}
     saved = event.get('round_context')
@@ -233,11 +233,11 @@ def load_native_round_context(runtime, row, module, *, run=None, trail=()):
 
 def load_native_opening_root(row, module=None):
     """Rebuild one complete opening; dispatch/selection verification stays upstream."""
-    from live_decision.hif_visual import HifLiveRunContext
-    from live_decision.high_score.opening import assemble_hif_opening
+    from agent.live_decision.hif_visual import HifLiveRunContext
+    from agent.live_decision.high_score.opening import assemble_hif_opening
 
     if module is None:
-        from utils.runtime_paths import resolve_runtime_path
+        from agent.utils.runtime_paths import resolve_runtime_path
         module = SimpleNamespace(HifLiveRunContext=HifLiveRunContext,
             CATALOG_PATH=resolve_runtime_path(Path('assets/data/skill_cards.csv'), Path('data/skill_cards.csv')))
     openings = [event for event in row.get('live_events', ())

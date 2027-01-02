@@ -18,7 +18,7 @@ CARDS = ('軌道修正', 'アドリブ', 'やる気は満点')
 
 
 def catalog():
-    return MemoryCatalog({(name, grade): name + '+' * grade for name in CARDS for grade in range(4)}, set(STATS), {ABILITY})
+    return MemoryCatalog({(name, grade): name + '+' * grade for name in CARDS for grade in range(2)}, set(STATS), {ABILITY})
 
 
 def word(text, x, y, width=90, conf=.99):
@@ -243,5 +243,9 @@ def test_weak_card_title_can_only_use_unambiguous_grade_and_art(monkeypatch):
     monkeypatch.setattr(panels.deck, 'match_grid_card', lambda _: SimpleNamespace(_id='軌道修正'))
     assert panels._card(cell, [word('軌道…', 60, 65)], book) == '軌道修正'
     icon(cell, 0, 0, 125, True)
-    assert panels._card(cell, [word('軌道…', 60, 65)], book) is None
-    assert panels._card(cell, [word('軌道修正++', 60, 65)], book) == '軌道修正++'
+    assert panels._card(cell, [word('軌道…', 60, 65)], book) == '軌道修正+'
+    for text in ('軌道修正++', '軌道修正＋＋＋', '軌道++…'):
+        assert panels._card(cell, [word(text, 60, 65)], book) is None
+    assert panels._card(cell, [word('軌道修正', 60, 65)], book) is None
+    monkeypatch.setattr(panels.deck, 'read_upgrade', lambda _: 2)
+    assert panels._card(cell, [word('軌道修正+', 60, 65)], book) is None

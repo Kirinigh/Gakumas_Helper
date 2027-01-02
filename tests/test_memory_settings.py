@@ -18,10 +18,10 @@ from test_live_core_entry import (
 from test_hif_display_host import host as host
 from test_memory_settlement import Replay, after
 
-from agent.route import ownership, hiro_product, memory_settings
-from agent.live_decision import hiro_maa_device
+from agent.route import ownership, campaign_entry, memory_settings
 from agent.route.ownership import write_hif_record as save_record
 from agent.production.loop.errors import ResumeBlocked
+from agent.live_decision.live_core import device as maa_device
 from agent.production.brain.memory_targets import configured
 
 NODE = 'ProduceMemorySettlementSettings'
@@ -160,8 +160,8 @@ def test_production_route_binds_only_the_final_cultivation(task, monkeypatch, di
     def stop(ctx, phase, error):
         raise error
 
-    monkeypatch.setattr(hiro_product, 'run_hiro_cultivation', dispatch)
-    monkeypatch.setattr(hiro_product, 'run_hiro_hif_campaign', dispatch)
+    monkeypatch.setattr(campaign_entry, 'run_cultivation_segment', dispatch)
+    monkeypatch.setattr(campaign_entry, 'run_hif_campaign', dispatch)
     monkeypatch.setattr(task.hif, '_report_cultivation_stop', stop)
     assert not getattr(task.hif, node['custom_action'])().run(task.ctx, argv)
     report = task.records[-1]
@@ -203,7 +203,7 @@ def test_legacy_generation_uses_existing_callbacks_and_returns_at_rewards(task, 
         yield replay.rt
         assert replay.calls == [(358, 1110), (359, 1159)]
 
-    monkeypatch.setattr(hiro_maa_device, 'hiro_maa_route', offline)
+    monkeypatch.setattr(maa_device, 'maa_route', offline)
     monkeypatch.setattr(nav, 'at_home', lambda _: False)
     assert task.produce.ProduceSettleMemory().run(task.ctx, argv)
     assert task.records[-1]['status'] == 'memory_checked'
@@ -233,7 +233,7 @@ def test_each_loop_resets_limits_but_unsettled_task_restores_the_original_reques
             assert resumed.route_receipts.report['trace_run'] == second.route_receipts.report['run_id']
             assert resumed.memory_settlement.state['attempts'] == state['attempts']
             assert not resumed.memory_settlement.live_open
-    last, prior = hiro_product._latest_hiro_cultivation(tmp_path, GAME)
+    last, prior = campaign_entry._latest_cultivation(tmp_path, GAME)
     assert last.name.endswith('-loop-22.json') and prior['status'] == 'stopped'
     with pytest.raises(FileExistsError):
         with run(22):
@@ -243,8 +243,8 @@ def test_each_loop_resets_limits_but_unsettled_task_restores_the_original_reques
         with run(23):
             pytest.fail('the same cultivation received a new ticket allowance')
     report = dict(run_id='separate', produce='produce-001', idol=IDOL, exam_policies=dict(hajime='recommended'))
-    assert hiro_product._trace_run(tmp_path, GAME, report, 'hajime', False) == 'separate'
+    assert campaign_entry._trace_run(tmp_path, GAME, report, 'hajime', False) == 'separate'
     assert 'memory_settlement' not in report
-    assert hiro_product._trace_run(tmp_path, GAME, report, 'hajime', True) == second.route_receipts.report['run_id']
+    assert campaign_entry._trace_run(tmp_path, GAME, report, 'hajime', True) == second.route_receipts.report['run_id']
     with pytest.raises(ValueError, match='未完成'):
         memory_settings.bind(Obj(route_receipts=Obj(report=report)), None, pytest.fail)

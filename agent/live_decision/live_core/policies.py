@@ -2,13 +2,50 @@
 
 from __future__ import annotations
 
+import sys
 from enum import Enum
 from math import isfinite
-from typing import TYPE_CHECKING
 from dataclasses import dataclass
 
-if TYPE_CHECKING:
-    from ..high_score.contracts import GameAction
+
+class HighScoreContractError(ValueError):
+    """Raised when a high-score request cannot describe a trustworthy decision."""
+
+
+class ActionKind(str, Enum):
+    PLAY_CARD = "PLAY_CARD"
+    USE_DRINK = "USE_DRINK"
+    END_TURN = "END_TURN"
+    HOLD_CARD = "HOLD_CARD"
+    MOVE_CARD = "MOVE_CARD"
+    FREE_PLAY = "FREE_PLAY"
+    PAID_PLAY = "PAID_PLAY"
+    CHOOSE_TARGET = "CHOOSE_TARGET"
+    FINISH_SELECTION = "FINISH_SELECTION"
+
+
+@dataclass(frozen=True)
+class GameAction:
+    kind: ActionKind
+    card_instance_id: str | None = None
+    drink_id: str | None = None
+    target_id: str | None = None
+    source_slot: int | None = None
+
+    def validate(self) -> None:
+        if self.kind in {
+            ActionKind.PLAY_CARD,
+            ActionKind.HOLD_CARD,
+            ActionKind.MOVE_CARD,
+            ActionKind.FREE_PLAY,
+            ActionKind.PAID_PLAY,
+        }:
+            if not self.card_instance_id:
+                raise HighScoreContractError(f"{self.kind.value} requires card_instance_id")
+        if self.kind is ActionKind.USE_DRINK and not self.drink_id:
+            raise HighScoreContractError("USE_DRINK requires drink_id")
+        if self.kind is ActionKind.CHOOSE_TARGET and not self.target_id:
+            raise HighScoreContractError("CHOOSE_TARGET requires target_id")
 
 
 @dataclass(frozen=True)
@@ -97,3 +134,8 @@ class ScreenRecommendation:
         if len(cards) == 1 or wait_elapsed:
             return f'play:{cards[0][0]}'
         return None
+
+
+# External strategy providers can still import the public short spelling.
+# Share the action types used by the canonical Maa entry.
+sys.modules.setdefault(__name__[6:] if __name__.startswith('agent.') else 'agent.' + __name__, sys.modules[__name__])

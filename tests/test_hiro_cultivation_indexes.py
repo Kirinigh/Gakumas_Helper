@@ -9,7 +9,7 @@ import pytest
 
 from agent.production import vision
 from agent.production.vision import deck, assets, card_db, card_art, memory_icons
-from agent.route.hiro_cultivation import _hiro_memory_indexes
+from agent.route.cultivation_run import _memory_indexes
 from agent.production.defaults.assets import PublicAssetSource
 
 
@@ -33,12 +33,12 @@ def test_segment_refreshes_art_once_and_releases_even_on_error(monkeypatch, exam
     for index in indexes:
         index()
     for mounted in ('stock', 'supplement', 'stock'):
-        with _hiro_memory_indexes():
+        with _memory_indexes():
             for index in indexes:
                 assert index()[0] == mounted
                 assert index() is index()
         assert all(index.cache_info().currsize == 0 for index in indexes)
-    with pytest.raises(RuntimeError, match='end segment'), _hiro_memory_indexes():
+    with pytest.raises(RuntimeError, match='end segment'), _memory_indexes():
         for index in indexes:
             index()
         raise RuntimeError('end segment')
@@ -48,7 +48,7 @@ def test_segment_refreshes_art_once_and_releases_even_on_error(monkeypatch, exam
 def test_card_rail_first_loaded_during_segment_is_released(monkeypatch):
     # Importing the rail itself reads the exam layout. Leave it lazy.
     monkeypatch.delattr(vision, 'status', raising=False)
-    with _hiro_memory_indexes():
+    with _memory_indexes():
         assert not hasattr(vision, 'status')
         rail = cache(object)
         monkeypatch.setattr(vision, 'status', SimpleNamespace(_card_index=rail), raising=False)
@@ -62,7 +62,7 @@ def test_unavailable_optional_gallery_does_not_block_segment_entry(monkeypatch):
 
     monkeypatch.setattr(assets, 'source', missing)
     monkeypatch.setattr(card_db, '_MEMO', {'previous': ()})
-    with _hiro_memory_indexes():
+    with _memory_indexes():
         assert not card_db._MEMO
 
 
@@ -82,7 +82,7 @@ def test_only_changed_shared_art_expires_grid_search_and_same_crop_memo(monkeypa
         (directory / f'{name}.png').write_bytes(cv2.imencode('.png', crop)[1].tobytes())
 
     def check(*expected):
-        with _hiro_memory_indexes():
+        with _memory_indexes():
             assert card_db.query(crop) == list(expected)
             assert deck._grid_art_index()[0] == list(expected)
             assert card_db.query(crop.copy()) == list(expected)

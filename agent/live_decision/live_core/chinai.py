@@ -13,8 +13,6 @@ class ChinaiExamPlan:
 
     @classmethod
     def for_actor(cls, opening, *, hybrid=False, strict=False):
-        if getattr(opening, 'version', None) == 'v3':
-            return cls('v3', True)
         return cls('hybrid' if hybrid else 'v2' if opening is not None else 'solver', strict)
 
     def propose(self, progress, *, turn, plays, opening, search):
@@ -30,8 +28,6 @@ class ChinaiExamPlan:
         return search()
 
     def committed(self, progress, *, pending_choice):
-        if self.engine == 'v3':
-            progress['observed_transitions'] = progress.get('observed_transitions', 0) + 1
         if not pending_choice:
             progress.pop('retrieval', None)
             if self.engine == 'hybrid':

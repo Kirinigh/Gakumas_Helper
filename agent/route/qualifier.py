@@ -10,7 +10,8 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 from .memory_picker import MemoryPicker, picker_open
 from .qualifier_result import finish_qualifier, is_qualifier_result, qualifier_certificate, qualifier_exam_number, read_qualifier_result
@@ -229,7 +230,7 @@ def support_level(frame, x, y, *, context=None):
         except ValueError:
             if context is None:
                 return None, None
-            from live_decision.hif_recovery import _field
+            from agent.live_decision.hif_recovery import _field
 
             level = int(_field(context, frame.image, 'HifQualifierSupportLevel', level_box, number)['text'])
     except ValueError:
@@ -548,14 +549,15 @@ def run_native_qualifier(context, argv, options):
     """Bind only the real Produce task and the existing exclusive device lease."""
     from maa.context import Context
     from maa.custom_action import CustomAction
-    from live_decision.catalog import SkillCardFeatureCatalog
-    from live_decision.hif_capture_adapter import adapt_hif_context
 
-    from .hiro_hif import finish_hiro_qualifier
+    from agent.live_decision.catalog import SkillCardFeatureCatalog
+    from agent.live_decision.hif_capture_adapter import adapt_hif_context
+
     from .bootstrap import _endpoint, _PinnedContext, _product_paths, _instance_endpoint
     from .ownership import write_hif_record, locked_hif_record
-    from .hiro_product import prepare_auto_qualifier
-    from .hiro_formation import auto_formation_selected
+    from .hif_campaign import finish_qualifier_memory
+    from .campaign_entry import prepare_auto_qualifier
+    from .cultivation_formation import auto_formation_selected
 
     if (not isinstance(context, Context) or not isinstance(argv, CustomAction.RunArg)
             or argv.node_name != 'ProduceHifQualifierPrepareEntry' or argv.custom_action_name != 'ProduceHifQualifierPrepare'
@@ -621,7 +623,7 @@ def run_native_qualifier(context, argv, options):
                     or (qualifier_exam_number(f, result=False) and label(f, '合格条件', bottom=850)))),
                 'qualifier entry or settlement')
             if qualifier_certificate(frame):
-                report = dict(finish_hiro_qualifier(ui, frame), paid_start=False)
+                report = dict(finish_qualifier_memory(ui, frame), paid_start=False)
             else:
                 if label(frame, 'プロデュース', top=920, bottom=1070):
                     if auto_formation_selected(context):
@@ -635,7 +637,7 @@ def run_native_qualifier(context, argv, options):
                     from custom.action.produce import ProduceCardsAuto
 
                     play_qualifier_exams(ui, frame, ProduceCardsAuto()._run_recommended_exam, report=report,
-                                         finish=finish_hiro_qualifier)
+                                         finish=finish_qualifier_memory)
             return report
         finally:
             context.gkh_hif_qualifier_report = dict(report, plan=plan, inputs=ui.attempts,

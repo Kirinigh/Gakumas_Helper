@@ -21,7 +21,7 @@ from .hif_inspection_neighbor import RECOGNIZER, _view, _model, _common_region, 
 try:
     from agent.card_selection.model import frame_identifier
 except ModuleNotFoundError:
-    from card_selection.model import frame_identifier
+    from agent.card_selection.model import frame_identifier
 
 SCOPE = 'current_selected_neighbor_inspected_a_exact_screen_art_v1'
 

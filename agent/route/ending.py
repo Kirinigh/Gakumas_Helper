@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from pathlib import Path
 
 import cv2
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 from .hif import SUPPORTED_IDOL, active_hif_role
 from .ownership import valid_terminal_frame_ids
@@ -49,7 +50,7 @@ def _display_row(rows, name, pattern, roi, evidence, *, label=None, context=None
             return None
         if getattr(image, 'shape', ()) != (1280, 720, 3):
             raise ValueError('unsupported completion display crop resolution')
-        from live_decision.hif_recovery import _field
+        from agent.live_decision.hif_recovery import _field
         try:
             observed = _field(context, image, node, roi, pattern)
         except ValueError as error:
@@ -70,7 +71,7 @@ def read_round_one_award(context, image, rows):
     import csv
     from pathlib import Path
 
-    from utils.runtime_paths import resolve_runtime_path
+    from agent.utils.runtime_paths import resolve_runtime_path
 
     from .calendar import read_route_resources
     from .production import _text
@@ -107,7 +108,7 @@ def read_round_one_award(context, image, rows):
 
 
 def ending_round_context(receipt, *, round_number=2):
-    from live_decision.hif_session import HifRoundContext
+    from agent.live_decision.hif_session import HifRoundContext
     raw = receipt.get('round_context')
     if not isinstance(raw, dict) or set(raw) != {
             'run_id', 'revision', 'round_number', 'base_turn_count', 'frame_ids'}:
@@ -164,8 +165,8 @@ def verified_ending_receipt(host, *, terminal_report=None, round_number=2):
 
 
 def read_verified_round_one_result(rows, receipt, *, role=(SUPPORTED_IDOL, 'sense')):
-    from live_decision.hif_result import _read_hif_result
-    from live_decision.hif_profiles import supported_hif_identity
+    from agent.live_decision.hif_result import _read_hif_result
+    from agent.live_decision.hif_profiles import supported_hif_identity
 
     from .production import UnknownRecoveryPage, _row
     profile = supported_hif_identity(*role)
@@ -185,8 +186,8 @@ def read_verified_round_one_result(rows, receipt, *, role=(SUPPORTED_IDOL, 'sens
 
 
 def read_verified_round_two_result(rows, receipt, *, role=(SUPPORTED_IDOL, 'sense')):
-    from live_decision.hif_result import _read_hif_result
-    from live_decision.hif_profiles import supported_hif_identity
+    from agent.live_decision.hif_result import _read_hif_result
+    from agent.live_decision.hif_profiles import supported_hif_identity
 
     from .production import _row
     profile = supported_hif_identity(*role)
@@ -227,7 +228,7 @@ def read_star_reward(rows, *, context=None, image=None):
     except ValueError:
         full_total = None
     if context is not None:
-        from live_decision.hif_recovery import _field
+        from agent.live_decision.hif_recovery import _field
         if getattr(image, 'shape', ()) != (1280, 720, 3):
             raise ValueError('unsupported star reward crop resolution')
         # Actual 123 merged the orange star icon into the full-frame number.
@@ -280,7 +281,7 @@ def read_generated_memory(rows):
 
 
 def read_generated_memory_detail(rows, *, role=(SUPPORTED_IDOL, 'sense')):
-    from live_decision.hif_profiles import supported_hif_identity
+    from agent.live_decision.hif_profiles import supported_hif_identity
 
     from .production import _row, _text
     profile = supported_hif_identity(*role)
@@ -356,7 +357,7 @@ def read_event_points_result(rows):
 
 
 def read_ending_page(context, image, rows, host, *, terminal_report=None, round_number=2):
-    from live_decision.hif_profiles import supported_hif_identity
+    from agent.live_decision.hif_profiles import supported_hif_identity
 
     receipt = verified_ending_receipt(host, terminal_report=terminal_report, round_number=round_number)
     role = active_hif_role(host)

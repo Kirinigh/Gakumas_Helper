@@ -44,8 +44,8 @@ def case(tmp_path):
     rt.session.state.produce = dict(step=4, votes=3400)
     nia.set_mode(rt.session, nia.MODES['pro'])
 
-    class Trial(nia.nia_core('produce-004')):
-        exam_count = 0
+    class Trial(nia.NiaCore):
+        produce_id = 'produce-004'
         next_exam_file = tmp_path / 'next-exam.json'
         s = rt.session
         rec = Obj(log=lambda event, **kw: logs.append(dict(event=event, **kw)))
@@ -218,7 +218,7 @@ def test_day_change_neither_counts_nor_advances_then_the_fresh_result_can_retry(
     core.exam_count = 2
     result = dict(rank=2, failed=True, score=9492, next=[382, 1134], retry=dict(left=1, free=True))
     button = Obj(text='再挑戦', rect=Obj(center=Obj(y=1134)))
-    monkeypatch.delenv('HIRO_NIA_RETRY', raising=False)
+    monkeypatch.delenv('GKH_NIA_RETRY', raising=False)
     monkeypatch.setattr(nia_tiers, 'record', lambda *a, **kw: None)
     monkeypatch.setattr(hif, 'is_hif_result', lambda _: False)
     monkeypatch.setattr(hajime, 'exam_rank', lambda _: result)
@@ -253,7 +253,7 @@ def test_day_change_neither_counts_nor_advances_then_the_fresh_result_can_retry(
 def test_switch_disables_retry_without_touching_a_free_attempt(case, monkeypatch):
     from agent.production.vision import hif, hajime
 
-    monkeypatch.setenv('HIRO_NIA_RETRY', 'off')
+    monkeypatch.setenv('GKH_NIA_RETRY', 'off')
     monkeypatch.setattr(hif, 'is_hif_result', lambda _: False)
     monkeypatch.setattr(hajime, 'exam_rank', lambda _: dict(rank=2, failed=True, retry=dict(left=1, free=True)))
     case.core._click_retry = pytest.fail
@@ -346,7 +346,7 @@ def test_vote_read_to_actual_rule_decision_and_selected_tier(case, monkeypatch, 
     from agent.production.vision import ocr
     from agent.production.brain.deciders import ProduceDeciders
 
-    monkeypatch.delenv('HIRO_NIA_TIER_HISTORY', raising=False)
+    monkeypatch.delenv('GKH_NIA_TIER_HISTORY', raising=False)
     case.core.deciders = ProduceDeciders(None)
     texts = [ocr.Text(header + 'オーディション', ocr.Box(10, 68, 200, 98)),
              ocr.Text('オーディションを選択してください', ocr.Box(30, 150, 600, 182))]
@@ -402,8 +402,8 @@ def test_retry_from_recovered_result_checks_the_dialog_even_with_a_free_hint(cas
     from agent.production.vision import ocr, hajime
     from agent.production.produce import hif
 
-    monkeypatch.delenv('HIRO_RETRY_MAX', raising=False)
-    monkeypatch.delenv('HIRO_NIA_RETRY', raising=False)
+    monkeypatch.delenv('GKH_RETRY_MAX', raising=False)
+    monkeypatch.delenv('GKH_NIA_RETRY', raising=False)
     monkeypatch.setattr(hif, 'time', Obj(monotonic=case.rt.clock))
     monkeypatch.setattr(hif, 'sleep', case.rt.sleep)
     monkeypatch.setattr(hif, '_dialog_on', lambda _: False)
@@ -443,7 +443,7 @@ def test_nia_starts_only_through_the_single_shared_prepare_and_start(case, monke
 
 @pytest.mark.parametrize('received,manual', [(True, False), (False, False), (True, True)])
 def test_route_keeps_one_exam_and_rechecks_only_an_active_automatic_choice(tmp_path, monkeypatch, received, manual):
-    from agent.route import hiro_cultivation as route
+    from agent.route import cultivation_run as route
     from agent.route.cultivation_dispatch import RouteReceipts
     from agent.live_decision.live_core.device import DispatchReceipt
 

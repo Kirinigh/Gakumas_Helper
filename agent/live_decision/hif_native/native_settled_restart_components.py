@@ -93,9 +93,9 @@ def load_settled_restart_components_source(runtime, name, module, *, prepared, h
     returned by the ordinary settled-history loader and new latest-history
     gate. A failed turns reader is retained as failure, never a return proof.
     """
-    from live_decision.opening_observer import opening_component
-    from live_decision.high_score.restart import _frame_sets, _reject_retained
-    from live_decision.high_score.settled_restart import continue_settled_restart_history
+    from agent.live_decision.opening_observer import opening_component
+    from agent.live_decision.high_score.restart import _frame_sets, _reject_retained
+    from agent.live_decision.high_score.settled_restart import continue_settled_restart_history
 
     from .native_opening_root import verify_native_round_context
     from .native_settled_restart import _PARENTS, _OTHER_ROOTS, _submissions
@@ -180,7 +180,7 @@ def load_settled_restart_components_source(runtime, name, module, *, prepared, h
 
 def verify_settled_restart_component_completion(row, settlement, resumed):
     """Keep exact original readers and require new unchanged initial/final cores."""
-    from live_decision.high_score.restart import _frame_sets
+    from agent.live_decision.high_score.restart import _frame_sets
 
     audit = resumed['audit']
     if (row.get('native_settled_restart_components_source') != audit['source']

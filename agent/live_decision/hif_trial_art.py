@@ -15,7 +15,7 @@ from PIL import Image
 try:
     from agent.card_selection.embedding import EmbeddingGallery, EmbeddingCardRecognizer, extract_upgrade_marker
 except ModuleNotFoundError:
-    from card_selection.embedding import EmbeddingGallery, EmbeddingCardRecognizer, extract_upgrade_marker
+    from agent.card_selection.embedding import EmbeddingGallery, EmbeddingCardRecognizer, extract_upgrade_marker
 
 from .masked_art import FrozenMaskedArt, PreparedMaskedArt
 from .partial_card import LivePartialCardView, preprocess_live_card_view

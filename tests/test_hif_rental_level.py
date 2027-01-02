@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 import cv2
 import numpy as np
 import pytest
+from produce_action_stub import stub_services
 
 from agent.route import hif_rental_level as levels
 
@@ -30,7 +31,7 @@ def rig(monkeypatch):
     modules = {'vision.support_screens': screens, 'vision.digits': NS(_read_glyphs=glyphs),
                'vision.ocr': NS(ocr=recognize, digits_image=lambda pic, white_min: 255-pic)}
     state.modules = modules
-    monkeypatch.setattr(levels, 'hiro_module', modules.__getitem__)
+    stub_services(monkeypatch, modules)
     return state
 
 
@@ -385,7 +386,7 @@ def test_offset_nominal_panel_cannot_invent_a_conflicting_zero(rig, bright, monk
 
 
 @pytest.fixture
-def own(rig, bright):
+def own(rig, bright, monkeypatch):
     image, tile = bright('40')
     tile.update(rect=[29, 715, 211, 118], label_rect=[29, 715, 211, 118], breaks=None)
     image[715:833, 29:240] = image[847:965, 483:694]
@@ -396,6 +397,7 @@ def own(rig, bright):
         ART_TOP=.55, _library=lambda: (['a', 'b'], np.eye(2), index),
         _vec=lambda region: np.array([.91, .1]) if region.mean() < 180 else np.array([.1, .91]),
     )
+    stub_services(monkeypatch, {'vision.support': rig.modules['vision.support']})
     return image, tile
 
 

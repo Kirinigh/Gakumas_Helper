@@ -5,7 +5,7 @@ from .native_card_evidence import _same, _fresh, _frames, _number, dispatched_ca
 
 def recorded_single_plus_estimate(bundle, action, report, *, source_row):
     """Call after decoded_dispatched_action; never promote a zero-submit receipt."""
-    from live_decision.hif_single_plus import verify_selected_single_plus_estimate
+    from agent.live_decision.hif_single_plus import verify_selected_single_plus_estimate
 
     stages = report.get('execution_selection_events', ())
     title_steps = [(index, event) for index, event in enumerate(stages)
@@ -34,7 +34,7 @@ def recorded_single_plus_estimate(bundle, action, report, *, source_row):
     if superseded:
         from types import SimpleNamespace
 
-        from live_decision.high_score.live_policy import BoundHifOpeningPolicy
+        from agent.live_decision.high_score.live_policy import BoundHifOpeningPolicy
 
         from .native_selected_support import bind_recorded_selected_support
 
@@ -91,7 +91,7 @@ def recorded_single_plus_estimate(bundle, action, report, *, source_row):
     center = x + width // 2, y + height // 2
     allowed_targets = {center}
     if len(boxes[-1]) in (4,5):
-        from live_decision.hif_visual import hif_selection_click_box
+        from agent.live_decision.hif_visual import hif_selection_click_box
 
         x,y,width,height = hif_selection_click_box(boxes[-1],slot)
         allowed_targets.add((x+width//2,y+height//2))

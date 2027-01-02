@@ -299,7 +299,7 @@ def bind_current_game_instance(restored, current_task):
     import re
     from datetime import datetime, timezone
 
-    from route.cultivation_factory import validate_creation_task
+    from agent.route.cultivation_factory import validate_creation_task
 
     validate_creation_task(current_task)
     bundle, policy, row, proof = restored

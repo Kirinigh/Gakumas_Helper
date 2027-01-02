@@ -63,10 +63,10 @@ class OpeningHold:
                                             for i, cid in enumerate(self.host.deck_ids) if cid in forms)
 
     def read(self, image):
-        from ..hiro_maa_exam import hiro_maa_vision, _guard_exam_clicks
+        from .maa_exam import maa_vision, _guard_exam_clicks
 
         try:
-            with hiro_maa_vision(self.host.ocr), _guard_exam_clicks(self.host, self.label, opening_frame=image):
+            with maa_vision(self.host.ocr), _guard_exam_clicks(self.host, self.label, opening_frame=image):
                 return self.moves.handle(image, from_action=False, opening_hold=True)
         except TargetChanged:
             return True

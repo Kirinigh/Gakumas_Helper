@@ -7,8 +7,8 @@ import pytest
 
 from agent.production import master
 from agent.live_decision import idol_road_formation
+from agent.route.exam_deck import exam_deck_card_reader
 from agent.production.vision import deck, status, enchant_art, memory_icons, prebuilt_card_art
-from agent.route.hiro_exam_deck import exam_deck_card_reader
 
 _KEY = "img_general_skillcard_act-2_007"
 _OTHER = "img_general_skillcard_ido-3_553"

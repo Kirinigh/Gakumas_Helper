@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from arena_winrate._p_item_detail_evidence import p_item_body_support, complete_p_item_body
-from arena_winrate._p_item_detail_decorations import _same_frame_mark_match
+
+from agent.arena_winrate._p_item_detail_evidence import p_item_body_support, complete_p_item_body
+from agent.arena_winrate._p_item_detail_decorations import _same_frame_mark_match
 
 
 @pytest.mark.parametrize(("support", "body", "complete"), [

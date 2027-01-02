@@ -13,7 +13,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "agent")]
 if (ROOT / "runtimes/win-x64/native").is_dir():
     os.environ["MAAFW_BINARY_PATH"] = str(ROOT / "runtimes/win-x64/native")
 
-from agent.live_decision.hiro_runtime import HIRO_MASTER_REVISION
+from agent.production.paths import MASTER_REVISION as HIRO_MASTER_REVISION
 
 
 def tower_effects(master):

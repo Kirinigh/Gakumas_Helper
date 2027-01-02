@@ -94,10 +94,14 @@ def note_multiplier(host, image, permil):
 
 def stance_slots(host, image, slots, *, cache):
     """Read the gauge only for an Anomaly model decision with a bound frame."""
+    from ..high_score.policy_factory import describe_policy
+
+    algorithm = getattr(host, 'algorithm', None)
+    spec = describe_policy(algorithm)
     hud = current_hud(host, image)
     idol = getattr(getattr(host, 'loadout', None), 'idol', None)
     if (hud is None or getattr(image, 'shape', ()) != _FRAME or getattr(idol, 'plan', None) != PlanType.ANOMALY
-            or getattr(host, 'algorithm', None) in ('recorded', 'chinai-77', 'gakumas-engine', 'rust-gnrpa')):
+            or algorithm == 'recorded' or (spec and spec.raw_engine)):
         return slots
     from .stance import read_stance
 
@@ -164,7 +168,7 @@ def _schedule(host, image, hud, frame, lesson):
             source = 'schedule'
         else:
             source = 'bound'
-        hud.multipliers[attr] = Reading(value, source, source not in ('schedule', 'briefing'))
+        hud.multipliers[attr] = Reading(value, source, source not in ('schedule', 'briefing', 'hud'))
 
     for turn, attr in enumerate(panel.get('turn_types') or (), 1):
         hud.schedule[turn] = Reading(_ATTRS.get(attr), 'schedule')
@@ -176,6 +180,22 @@ def _schedule(host, image, hud, frame, lesson):
     visible = hud.read('visible_permil')
     hud.fields['current_permil'] = (visible if visible.value is not None
                                     else hud.multipliers.get(frame.attribute, Reading()))
+    if (not lesson and getattr(host, 'entry', None) is not None
+            and getattr(image, 'shape', ()) == _FRAME):
+        # As in Hiro, the rotating arrow may obscure a leading digit. Reuse
+        # this image; an unread number is not a reason to delay the exam.
+        from agent.production.vision import hif
+
+        candidate = visible.value or hud.read('percent_without_unit').value
+        bound = hud.multipliers.get(frame.attribute)
+        if candidate and bound and bound.kind == 'observed' and bound.value == candidate:
+            hud.fields['verified_permil'] = Reading(candidate, 'attribute_hud')
+        elif candidate:
+            pct, _ = hif._vote_multiplier(image, candidate // 10, None, frame.attribute)
+            if pct and pct * 10 == candidate:
+                hud.fields['verified_permil'] = Reading(candidate, 'attribute_hud')
+        if 'verified_permil' in hud.fields:
+            hud.fields['current_permil'] = hud.fields['verified_permil']
 
 
 def read_turns(host, image, turns):
@@ -225,7 +245,7 @@ def observe_hud(host, image, blocked_slot):
             genki=Reading(frame.genki, 'genki_hud'),
             max_stamina=Reading(getattr(overview, 'max_stamina', None), 'loadout', True),
             statuses=Reading(frame.statuses or None, 'status_values'),
-            status_slots=Reading(frame.status_slots if getattr(host, 'hiro_policy_route', False) else None,
+            status_slots=Reading(frame.status_slots if getattr(host, 'shared_exam', False) else None,
                                  'status_column'),
         )
         if frame.rejected_score is not None:
@@ -250,6 +270,15 @@ def observe_hud(host, image, blocked_slot):
         _active.reset(token)
 
 
+def counted_items(host):
+    """The same bound finite items are eligible on formation and on later turns."""
+    known = {key for key, uses in host.item_uses.items() if uses is not None}
+    session = getattr(host, 'native_session', None)
+    if session is not None and getattr(session, 'rules', None) is getattr(host, 'native_rules', None):
+        known.update(host.item_uses.keys() & getattr(session, 'counted_items', ()))
+    return known
+
+
 def note_items(host, observed):
     """Item badges are sampled only when the existing rule path requests them."""
     screen = getattr(host, 'live_screen', None)
@@ -259,6 +288,44 @@ def note_items(host, observed):
         for key in hud.item_uses:
             hud.item_uses[key] = Reading(observed.get(key), 'item_badge')
     return observed
+
+
+def session_fields(screen):
+    """Hiro's ready observation bypasses the normal vision adapter. Only reuse this frame."""
+    frame = screen.observation
+    stats = dict(frame.statuses)
+    fields = {'buffs': stats}
+    for name, key in (('motivation', 'motivation'), ('good_impression_turns', 'impression')):
+        if name in stats:
+            fields[key] = stats[name]
+    hud = getattr(screen, 'hud', None)
+    if hud is None or hud.frame_id != frame.frame_id:
+        return fields
+    # An occluded percentage must not hide the attribute itself.
+    attr = hud.read('attribute')
+    if attr.kind == 'observed' and attr.value == frame.attribute:
+        fields['attr'] = next((key for key, name in _ATTRS.items() if name == attr.value), None)
+    if (rank := hud.read('rank')).kind == 'observed':
+        fields['my_rank_index'] = rank.value
+    if (rivals := hud.read('rivals')).kind == 'observed':
+        fields['npc_scores'] = list(rivals.value)
+    if (stance := hud.read('stance')).kind == 'observed':
+        fields['stance'] = dict(stance.value)
+    if (column := hud.read('status_slots')).kind == 'observed':
+        from agent.production.vision.observe import statuses_observation
+
+        rows = [row for row in column.value if not row.faint and not row.alternatives
+                and (row.effect_type or row.card_id)]
+        statuses = statuses_observation(dict(kind=row.kind, type=row.effect_type, value=row.value,
+                                             unit=row.unit) for row in rows)
+        for effect, row in zip(statuses, rows):
+            if row.turns is not None:
+                effect['turns'] = row.turns
+            if row.card_id:
+                effect['card_id'] = row.card_id
+        if statuses or not column.value:
+            fields['statuses'] = statuses
+    return fields
 
 
 def note_request(screen, request):

@@ -410,7 +410,7 @@ def join_round_two_turn_pages(pages, *, current_score_multiplier, require_bottom
 def _observe_round_two_turn_pages(context, *, capture_frames, frame_identifier, current_turn,
                                   turns_remaining, current_score_multiplier, round_context,
                                   maximum_age_ms, event, started):
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     from .inventory import _inventory_ocr
 
@@ -492,7 +492,7 @@ def observe_turn_information_transaction(context, *, capture_frames, checkpoint,
                                          run_id, revision, maximum_age_ms=1000, round_context=None):
     """Open the turn table once and restore the same Live; no gameplay input."""
     round_number, base_turn_count = resolve_hif_round_context(round_context, run_id=run_id, revision=revision)
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     from .inventory import (
         _inventory_ocr,

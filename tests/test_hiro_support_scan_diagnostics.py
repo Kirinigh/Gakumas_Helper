@@ -5,8 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from agent.route import hiro_formation
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.route import inventory_supports, cultivation_formation
 
 
 def _card(identity, col, row_y=600, level=40, score=.92, *, partial=False, breaks=4):
@@ -19,6 +18,8 @@ def _page(*cards):
 
 
 def _run(monkeypatch, frames):
+    from agent.production.vision import support_screens
+
     captures, swipes, clicks = [], [], []
     reads = {}
 
@@ -30,10 +31,10 @@ def _run(monkeypatch, frames):
         captures.append(device_frame)
         return samples[min(sample, len(samples) - 1)]
 
-    monkeypatch.setattr(hiro_module('vision.support_screens'), 'read_support_list', read)
+    monkeypatch.setattr(support_screens, 'read_support_list', read)
     device = SimpleNamespace(shoot=lambda: len(swipes), click=lambda *args: clicks.append(args),
                              sleep=lambda _: None, swipe=lambda *args, **kw: swipes.append(args))
-    return hiro_formation.scan_support_inventory(device), captures, swipes, clicks
+    return cultivation_formation.scan_support_inventory(device), captures, swipes, clicks
 
 
 def test_unread_cell_can_be_rechecked_in_place_then_used_for_complete_cache(monkeypatch):
@@ -42,7 +43,7 @@ def test_unread_cell_can_be_rechecked_in_place_then_used_for_complete_cache(monk
     inventory, captures, swipes, clicks = _run(monkeypatch, [[unknown, unknown, unknown, fresh], [fresh]])
 
     assert inventory['unknown'] == [] and list(inventory['cards']) == ['a', 'b', 'c']
-    assert inventory['complete'] and hiro_formation._usable_support_cache(inventory)
+    assert inventory['complete'] and cultivation_formation._usable_support_cache(inventory)
     assert len(captures) == 6 and len(swipes) == 2 and clicks == [(220, 1157)]
     assert inventory['scan_diagnostics'] == {
         'stop': 'end_observed', 'screens': 3, 'rereads': 1, 'recovered': 1,
@@ -62,7 +63,7 @@ def test_weak_or_conflicting_position_evidence_never_resolves_unknown_card(monke
     inventory, _, swipes, _ = _run(monkeypatch, [[unknown, unknown, unknown, fresh], [unknown]])
 
     assert len(swipes) == 2 and inventory['scan_finished'] and not inventory['complete']
-    assert hiro_formation._usable_support_cache(inventory)  # Only the two known cards, never the unresolved cell.
+    assert cultivation_formation._usable_support_cache(inventory)  # Only the two known cards, never the unresolved cell.
     assert list(inventory['cards']) == ['a', 'b']
     diagnostic = inventory['scan_diagnostics']
     assert diagnostic['recovered'] == 0 and diagnostic['rereads'] == 3
@@ -141,6 +142,8 @@ def test_adjacent_viewport_supplies_a_visible_level_without_extra_input_or_old_b
 
 
 def test_adjacent_viewport_recovers_identity_from_the_same_full_grid_cell(monkeypatch):
+    from agent.production.vision import support_screens
+
     old = dict(_card(None, 2, 945, level=10, score=.522), rect=(476, 945, 211, 118))
     fresh = _card('a', 2, 672, level=10)
     before, after = _overlap_pages(old, fresh)
@@ -150,8 +153,8 @@ def test_adjacent_viewport_recovers_identity_from_the_same_full_grid_cell(monkey
     assert inventory['complete'] and inventory['scan_diagnostics']['adjacent_recovered'] == 1
     assert inventory['cards']['a']['level'] == 10 and inventory['unknown'] == []
     assert len(captures) == 7 and len(swipes) == 3 and clicks == [(220, 1157)]
-    repaired, _, _ = hiro_formation._merge_adjacent_support_viewports(
-        [before, after, confirmation], hiro_module('vision.support_screens'), .70)
+    repaired, _, _ = inventory_supports._merge_adjacent_support_viewports(
+        [before, after, confirmation], support_screens, .70)
     assert repaired[0]['cards'][0]['row_y'] == 945
     assert repaired[0]['cards'][0]['rect'] == old['rect']
     assert repaired[0]['cards'][0]['score'] == .522
@@ -183,13 +186,15 @@ def test_adjacent_verified_level_is_usable_but_a_moving_tail_cannot_complete_cac
 
 
 def test_adjacent_partial_level_without_rank_does_not_conflict_with_a_full_rank():
+    from agent.production.vision import support_screens
+
     known = _card('a', 0, 730, level=37, breaks=2)
     unread = _card('a', 0, 630, level=None)
     partial = dict(_card(None, 0, 530, level=37, partial=True), attr_icon='Da')
     before, middle = _overlap_pages(known, unread, anchors=((1, 850), (2, 850)), shift=100)
     _, after = _overlap_pages(unread, partial, anchors=((1, 750), (2, 750)), shift=100)
-    repaired, _, _ = hiro_formation._merge_adjacent_support_viewports(
-        [before, middle, after], hiro_module('vision.support_screens'), .70)
+    repaired, _, _ = inventory_supports._merge_adjacent_support_viewports(
+        [before, middle, after], support_screens, .70)
     assert repaired[1]['cards'][0]['level'] == 37 and repaired[1]['cards'][0]['breaks'] == 2
 
 
@@ -197,6 +202,8 @@ def test_adjacent_partial_level_without_rank_does_not_conflict_with_a_full_rank(
                                      'conflicting-level', 'conflicting-attribute', 'hidden-numeric-roi',
                                      'no-confirmed-owner'])
 def test_adjacent_viewport_rejects_ambiguous_or_unsupported_reads(failure):
+    from agent.production.vision import support_screens
+
     old = _card('a', 0, 812, level=None)
     fresh = dict(_card(None, 0, 539, level=10, partial=True), attr_icon='Da')
     if failure == 'conflicting-level':
@@ -217,8 +224,8 @@ def test_adjacent_viewport_rejects_ambiguous_or_unsupported_reads(failure):
     if failure == 'duplicate-grid-cell':
         after = dict(after, cards=[*after['cards'], dict(fresh, row_y=541)])
     pages = [before, after]
-    repaired, recovered, _ = hiro_formation._merge_adjacent_support_viewports(
-        pages, hiro_module('vision.support_screens'), .70)
+    repaired, recovered, _ = inventory_supports._merge_adjacent_support_viewports(
+        pages, support_screens, .70)
     assert recovered == 0 and repaired is pages
 
 
@@ -240,9 +247,9 @@ def test_adjacent_reports_the_a29_unread_breakthrough_pair_without_inventing_a_l
 @pytest.mark.parametrize(('font', 'white_ocr', 'expected'), [(7, 7, 7), (7, None, None),
                                                            (7, 8, None), (10, 10, 10)])
 def test_support_scan_supplies_one_independent_glyph_vote(monkeypatch, font, white_ocr, expected):
-    screens = hiro_module('vision.support_screens')
-    digits = hiro_module('vision.digits')
-    ocr = hiro_module('vision.ocr')
+    from agent.production.vision import ocr, digits
+    from agent.production.vision import support_screens as screens
+
     old = digits.read_dddd
     image = np.zeros((1280, 720, 3), dtype=np.uint8)
     font_boxes = []
@@ -267,7 +274,7 @@ def test_support_scan_supplies_one_independent_glyph_vote(monkeypatch, font, whi
     monkeypatch.setattr(screens, 'read_support_list', read)
     device = SimpleNamespace(shoot=lambda: None, click=lambda *_: None,
                              sleep=lambda _: None, swipe=lambda *_, **__: None)
-    assert hiro_formation.scan_support_inventory(device)['complete']
+    assert cultivation_formation.scan_support_inventory(device)['complete']
     assert widget_reads and set(widget_reads) == {expected}
     wide = screens.LEVEL_BOX[2]
     assert font_boxes == [wide, screens.LEVEL_X2_ONE_DIGIT if font < 10 else wide] * len(widget_reads)

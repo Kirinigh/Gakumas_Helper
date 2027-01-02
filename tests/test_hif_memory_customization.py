@@ -5,6 +5,7 @@ from dataclasses import replace
 import cv2
 import numpy as np
 import pytest
+from produce_action_stub import stub_services
 
 from agent.route import chinai77_formation as formation
 
@@ -22,7 +23,7 @@ def sample(monkeypatch, tmp_path):
         'vision.prebuilt_card_art': NS(render_archive=lambda: archive),
         'vision.memory_icons': NS(card_key=lambda cid: 'act-2_100' if cid == 'id' else None),
     }
-    monkeypatch.setattr(formation, 'hiro_module', modules.__getitem__)
+    stub_services(monkeypatch, modules)
     icon = dict(asset='target', card='act-2_100', known=True, method='render')
     boxes = [('センスのみ', .95, (248, 270, 370, 293)), ('集中消費3', .99, (252, 320, 340, 348)),
              ('★', .35, (224, 360, 240, 380)), ('元気+9', .98, (290, 358, 390, 384)),

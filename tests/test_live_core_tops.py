@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.production.paths import MASTER_REVISION
+from agent.production.paths import root as rule_root
 from tools.task275.live_core_tops import Move, panel_source, inspect_catalog
-from agent.live_decision.hiro_runtime import HIRO_MASTER_REVISION, hiro_runtime_root
 
 WHITEBOARD = 'pitem_01-1-099-refine'
 SCHEDULE = 'pitem_01-2-170-refine'
@@ -16,11 +17,11 @@ TEA = 'pdrink_03-2-007'
 
 @pytest.fixture(scope='module')
 def catalog():
-    path = hiro_runtime_root() / 'vendor/gakumas-player/data/master' / HIRO_MASTER_REVISION / 'catalog.tables'
+    path = rule_root() / 'vendor/gakumas-player/data/master' / MASTER_REVISION / 'catalog.tables'
     if not path.is_file():
         pytest.skip('requires the packed Hiro master')
     data = inspect_catalog(path)
-    assert data['revision'] == HIRO_MASTER_REVISION
+    assert data['revision'] == MASTER_REVISION
     return data
 
 
@@ -138,10 +139,10 @@ def test_screen_completion_forgets_the_previous_bottle_but_keeps_receipts(monkey
 
 
 def test_tops_is_not_a_standalone_hif_segment(monkeypatch):
-    from agent.route import hiro_product
+    from agent.route import campaign_entry
 
     monkeypatch.delenv('GKH_HIF_RESUME_CLI', raising=False)
-    monkeypatch.setattr(hiro_product, 'resource', lambda _: SimpleNamespace(is_file=lambda: True))
-    monkeypatch.setattr(hiro_product, 'load_native_tower', lambda: pytest.fail('must reject before loading a host'))
+    monkeypatch.setattr(campaign_entry, 'resource', lambda _: SimpleNamespace(is_file=lambda: True))
+    monkeypatch.setattr(campaign_entry, 'load_native_tower', lambda: pytest.fail('must reject before loading a host'))
     with pytest.raises(ValueError, match='unknown standalone HIF segment'):
-        hiro_product.run_hiro_product(SimpleNamespace(get_node_data=lambda _: {}), (), campaign=True, log=None, hif_segment='tops')
+        campaign_entry.run_campaign(SimpleNamespace(get_node_data=lambda _: {}), (), campaign=True, log=None, hif_segment='tops')

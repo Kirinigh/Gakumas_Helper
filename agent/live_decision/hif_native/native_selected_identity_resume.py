@@ -106,22 +106,17 @@ def require_repaired_neighbor_identity(checkpoint):
     a fresh observation. Keep the original SELECT/no-submit and computation
     binding; grant no card identity or input permission from this check.
     """
-    from .native_handoff_policy import STRONG, phase
+    from .native_handoff_policy import phase
 
     row = checkpoint['row']
     policy, state = checkpoint['policy'], checkpoint['state']
     if (not is_unsubmitted_neighbor_identity_stop(row) or checkpoint.get('selected') is not True
             or checkpoint.get('pending') or checkpoint.get('untouched_opening')
-            or phase(policy) != 'pending_intent' or policy._pending is None):
+            or phase(policy) != 'pending_intent'):
         raise ValueError('HIF neighbor recovery lacks its original selected intent')
-    if getattr(policy, 'profile', None) == STRONG:
-        before, action = policy._pending['before'], policy._pending['action']
-        expected = policy.kernel._canonical_probability_state(state)
-    else:
-        before, action = policy._pending
-        expected = state
+    action = policy.pending_action_for(state)
     failure = row['live_events'][-1]['failure_events'][-1]
     slot = failure['expected_selected_slot']
-    if (before != expected or action.source_slot != slot
+    if (action is None or action.source_slot != slot
             or action.card_instance_id != state.deck.hand[slot].instance_id):
         raise ValueError('HIF neighbor recovery changed its original selected intent')

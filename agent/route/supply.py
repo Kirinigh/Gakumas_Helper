@@ -75,7 +75,7 @@ class HifSupplyProducer:
         self.last_frame_ids = ()
 
     def _page(self, image):
-        from live_decision.hif_recovery import _field, read_recovery_page
+        from agent.live_decision.hif_recovery import _field, read_recovery_page
 
         from .production import _current_rows, read_interval_page, read_bound_drink_slots
         rows = _current_rows(self.context, image)

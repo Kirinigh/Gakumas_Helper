@@ -59,7 +59,7 @@ class BattleProgress:
     def retry_network(self, context, image, *, click):
         """Use the shared Hiro retry while HIF retains its audited input path."""
         from .inventory import _inventory_ocr
-        from .hiro_maa_exam import ExamCommunication
+        from .live_core.maa_exam import ExamCommunication
         from .hif_capture_adapter import captured_at
 
         if getattr(context.tasker, 'stopping', False):
@@ -678,7 +678,8 @@ def _repaired_model_selection_layout(row, report, reference, slot):
 def repaired_selected_layout_frames(row, groups, reference, slot, *, reference_selected=False):
     """Check retained geometry after a repair, never supply fresh input proof."""
     import cv2
-    from card_selection.model import frame_identifier, isolate_card_candidates
+
+    from agent.card_selection.model import frame_identifier, isolate_card_candidates
 
     from .hif_visual import hif_selected_row_proposal
 
@@ -941,9 +942,8 @@ def verify_recovery_checkpoint(row, checkpoint, *, readback=None, runtime=None, 
             else stopped_policy_decision(event)['trace'])
         policy = checkpoint['policy']
         if (checkpoint.get('selected') or checkpoint.get('pending') or checkpoint.get('untouched_opening')
-                or phase(policy) != 'observed_successor' or policy._pending is not None
-                or getattr(policy, '_window_incomplete', False)
-                or trace is not None and getattr(policy, '_windows', None) != trace['planning_window_index']
+                or phase(policy) != 'observed_successor'
+                or trace is not None and getattr(policy, 'planning_windows', None) != trace['planning_window_index']
                 or trace is None and checkpoint.get('cache_report', {}).get('restored_complete_policy') is not True
                 or checkpoint.get('cache_report', {}).get('restored') is not True):
             raise ValueError('HIF policy continuation lacks its complete saved computation')
@@ -952,7 +952,7 @@ def verify_recovery_checkpoint(row, checkpoint, *, readback=None, runtime=None, 
     if is_unconsumed_observation(row):
         if (checkpoint.get('reconciled_unconsumed') is not True or checkpoint.get('pending')
                 or phase(checkpoint['policy']) != 'pending_intent'
-                or checkpoint['row'] != row or checkpoint['policy']._pending is None):
+                or checkpoint['row'] != row):
             raise ValueError('unconsumed recovery lacks its verified unchanged intention')
         return
     from .hif_native.native_settlement_resume import (
@@ -1080,10 +1080,10 @@ def load_completed_control_chain(runtime, session, completed):
     """
     from types import SimpleNamespace
 
-    from route.host import windows_route_clock
-    from route.run_budget import validate_budget
-    from route.cultivation import _budget_container
-    from route.continuation import _validate_battle_execution_resume
+    from agent.route.host import windows_route_clock
+    from agent.route.run_budget import validate_budget
+    from agent.route.cultivation import _budget_container
+    from agent.route.continuation import _validate_battle_execution_resume
 
     from .hif_recovery_reports import recovery_control_chain
 

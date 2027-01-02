@@ -558,9 +558,8 @@ def test_host_review_consumes_job_once_and_emits_only_the_merged_deck(monkeypatc
     monkeypatch.setattr(deck, 'read_deck_list', read_screen)
     monkeypatch.setattr(hif, 'screen_texts', lambda frame: [SimpleNamespace(text='閉じる', rect=SimpleNamespace(center=(349, 1163)))])
     core = hif.HifCore.__new__(hif.HifCore)
-    core.exam_count = 0
     events, observed = [], []
-    core.s = SimpleNamespace(state=GameState(produce={'deck': []}), trace=SimpleNamespace(next_seq=lambda: 5),
+    core.s = SimpleNamespace(exam_count=0, state=GameState(produce={'deck': []}), trace=SimpleNamespace(next_seq=lambda: 5),
                              emit=events.append, note=lambda _: None, observe=lambda **data: observed.append(data))
     with active.bound(_runtime(panel.clock, lambda: panel.pictures[panel.page], panel.click, panel.swipe)):
         core._maybe_review_deck()

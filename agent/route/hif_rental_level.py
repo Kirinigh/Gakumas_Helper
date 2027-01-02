@@ -15,8 +15,6 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 _CONFLICTS = frozenset({'attribute_conflict', 'breaks_conflict', 'shape_conflict', 'ocr_conflict', 'art_conflict'})
 LEVEL_CHECKS = _CONFLICTS | frozenset({
     'bad_tile', 'bad_geometry', 'bad_label_rect', 'attribute_missing', 'breaks_uncertain',
@@ -58,6 +56,8 @@ def _badges(card, screens):
 
 def _number(card, box):
     """Reject clipped, incomplete or uncertain digits, including isolated single digits."""
+    from agent.production.vision import digits
+
     x1, y1, x2, y2 = box
     crop = card[y1:y2, x1:x2]
     peak = float(np.percentile(crop.min(axis=2), 99))
@@ -65,7 +65,6 @@ def _number(card, box):
         return None
     # Normalize brightness for shape comparison only. The OCR sees the original exposure.
     adjusted = cv2.convertScaleAbs(card, alpha=255 / peak)
-    digits = hiro_module('vision.digits')
     text, unsure, info = digits._read_glyphs(adjusted, box)
     if (unsure or not info or info['occluded'] or info['glyphs'] != 2
             or not re.fullmatch('[1-5][0-9]|60', text)):
@@ -98,7 +97,8 @@ def _split_pair(rows, text, width):
 
 
 def _font_check(card, box, text, *, anchor=None):
-    ocr = hiro_module('vision.ocr')
+    from agent.production.vision import ocr
+
     x1, y1, x2, y2 = box
     crop = card[y1:y2, x1:x2]
     # Recheck the same two views used by the normal reader. If either reports
@@ -204,11 +204,13 @@ def _locate(mask, bank, x0, x1):
 
 def _outline(card):
     """Locate both complete numerals even when their shadow is too light for a dark-ring test."""
+    from agent.production.vision import digits as vision_digits
+
     white = card.min(axis=2).astype(np.float32)
     peak = float(np.percentile(white[77:108, 3:46], 98))
     if peak < 190:
         return None
-    bank = _outline_bank(hiro_module('vision.digits')._templates)
+    bank = _outline_bank(vision_digits._templates)
     if not bank:
         return None
     clean = np.clip((white - peak + 25) * (255/25), 0, 255)
@@ -234,10 +236,11 @@ def _outline(card):
 
 
 def _view_check(label):
+    from agent.production.vision import ocr
+
     text, original, separated = label
     if not re.fullmatch('[1-5][0-9]|60', text):
         return 'shape_conflict'
-    ocr = hiro_module('vision.ocr')
     uncertain = False
     # Keep the original view at a smaller scale to avoid splitting
     # a two-digit label. Never concatenate boxes, even if both are digits.
@@ -282,7 +285,8 @@ def _own_label(card, native, screens, tile, adjacent):
     This does not establish a rank. The caller still has to verify the master
     limit for an unbroken copy and the rest of the team before using this result.
     """
-    support = hiro_module('vision.support')
+    from agent.production.vision import support
+
     keys, vectors, index = support._library()
     if len(keys) < 2:
         return 'own_art_uncertain', None
@@ -321,6 +325,8 @@ def _own_label(card, native, screens, tile, adjacent):
 
 def recover_level(image, tile, *, diagnostics=None, allow_unread_breaks=False) -> dict | None:
     """Read the same frame only. Optionally check the original Step 2 slot before resizing."""
+    from agent.production.vision import support_screens as vision_support_screens
+
     from .hif_rental import _reliable
 
     def finish(reason, text=None):
@@ -340,7 +346,7 @@ def recover_level(image, tile, *, diagnostics=None, allow_unread_breaks=False) -
     if card is None:
         return finish('bad_geometry')
     try:
-        screens = hiro_module('vision.support_screens')
+        screens = vision_support_screens
         native = None
         if (rect := tile.get('label_rect')) is not None:
             native = _canonical(image, rect)

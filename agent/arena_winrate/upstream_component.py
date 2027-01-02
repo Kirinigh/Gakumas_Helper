@@ -32,14 +32,14 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 try:  # Repository/package imports and the installed agent/main.py entrypoint.
     from ..github_credentials import get_launch_token
 except ImportError:
-    from github_credentials import get_launch_token
+    from agent.github_credentials import get_launch_token
 
 try:  # Repository imports and the installed agent entrypoint.
     from ..card_selection.model import ModelIntegrityError
     from ..card_selection.embedding import SHARED_UPGRADE_MARKER_SCHEMA, EmbeddingCardRecognizer
 except ImportError:
-    from card_selection.model import ModelIntegrityError
-    from card_selection.embedding import SHARED_UPGRADE_MARKER_SCHEMA, EmbeddingCardRecognizer
+    from agent.card_selection.model import ModelIntegrityError
+    from agent.card_selection.embedding import SHARED_UPGRADE_MARKER_SCHEMA, EmbeddingCardRecognizer
 
 from .config import PROJECT_ROOT, DEFAULT_BUNDLE_DIR
 from .stages import StageCatalogError, ContestStageCatalog, ContestSeasonDefinition
@@ -194,7 +194,7 @@ def _log_component_failure(stage: str, error: BaseException, **details: object) 
     """Keep the original chain in the existing detailed log, away from the GUI."""
 
     try:
-        from utils import logger
+        from agent.utils import logger
 
         context = json.dumps(details, ensure_ascii=False, default=str)
         chain = "".join(traceback.format_exception(error))
@@ -252,7 +252,7 @@ class _GitHubApiRedirectHandler(urllib.request.HTTPRedirectHandler):
 def _log_component_update_notice(message: str, *, recovered: bool = False) -> None:
     """Show a concise update outcome even when arena diagnostics are hidden."""
 
-    from utils import logger
+    from agent.utils import logger
 
     visible_logger = logger.bind(ui_visible=True)
     if recovered:
@@ -2120,7 +2120,7 @@ def _validate_component_reference_coverage(
     except (ArenaCatalogError, OSError, ValueError) as error:
         raise ArenaComponentError(f"arena component entity catalog is invalid: {error}") from error
     try:
-        from p_item_recognition import PItemReferenceError, PItemRenderedReferenceGallery
+        from agent.p_item_recognition import PItemReferenceError, PItemRenderedReferenceGallery
     except ImportError as error:
         raise ArenaComponentError(
             "host P-item reference runtime is unavailable"

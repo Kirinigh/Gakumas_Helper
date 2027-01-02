@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from dataclasses import asdict
 from collections.abc import Callable, Sequence
 
-from arena_winrate import (
+from agent.arena_winrate import (
     TeamTarget,
     ArenaReaderError,
     ClickedSkillCard,

@@ -6,12 +6,12 @@ import pytest
 
 from agent.route.chinai77_state import ChinaiState
 from agent.route.chinai77_formation import MemoryBranches, observe_picker, watch_formation, selected_memories
-from agent.live_decision.hiro_runtime import hiro_module
 
 
 @pytest.fixture(scope='module')
 def tracker():
-    hiro_module('sim')
+    from agent.production import paths as rule_paths
+    rule_paths.prepare_rules()
     from gakumas_exam.master import Master
     master = Master()
     try:
@@ -27,7 +27,9 @@ def _entry(card_id, text, badge, index):
 
 
 def _plan(entries):
-    key = hiro_module('produce.memory_picker').entry_key
+    from agent.production.produce import memory_picker
+
+    key = memory_picker.entry_key
     return dict(memory=dict(
         chosen=[dict(**item['card'], key=key(item), cell=item['cell']) for item in entries],
         cards=[item['card']['card_id'] for item in entries]))
@@ -71,15 +73,17 @@ def test_reference_cards_become_real_picker_keys_and_grants(tracker):
 
 
 def test_hiro_sibling_check_ignores_only_the_duplicate_hif_badge():
+    from agent.production.produce import formation_writer as writer
     from agent.production.produce.formation_writer import match_memory_banners
 
-    writer = hiro_module('produce.formation_writer')
     original = writer._abilities_text
 
     def key(label, bonus):
+        from agent.production.produce import memory_picker
+
         row = _entry('p_card-01-act-3_185', '', True, 0)
         row['abilities'] = [dict(text=label), dict(text=f'ボーカルパラメータボーナス+{bonus}%')]
-        return hiro_module('produce.memory_picker').entry_key(row)
+        return memory_picker.entry_key(row)
 
     cached = key('H.I.F5H.I.F専用重複発動不可', '2.8')
     live = key('H.I.FaH.I.F専用重複発動不可', '2.8')
@@ -170,6 +174,7 @@ def test_low_margin_memory_requires_its_own_verified_write_and_same_icon():
 
 
 def test_existing_picker_two_images_supply_badge_and_banner_without_extra_reads(monkeypatch):
+    from agent.production.vision import memory as vision
     from agent.production.produce import memory_picker
 
     calls = []
@@ -179,7 +184,6 @@ def test_existing_picker_two_images_supply_badge_and_banner_without_extra_reads(
             calls.append(page)
             return np.zeros((1280, 720, 3), np.uint8), [('x', 1., [0, 1, 2, 3])]
 
-    vision = hiro_module('vision.memory')
     monkeypatch.setattr(memory_picker, '_parse_detail', lambda *_: _entry('p_card-01-act-2_001', '', None, 0))
     monkeypatch.setattr(vision, '_customized', lambda im: True)
     monkeypatch.setattr(vision, 'read_ability_page', lambda im, boxes: dict(ability='text', ability_truncated=True))
@@ -214,23 +218,26 @@ def test_more_button_can_hide_only_badges_but_must_not_infer_a_missing_effect(tr
 
 @pytest.mark.parametrize('mode', ['hif', 'nia'])
 def test_account_slices_reuse_hif_details_only_in_active_profile(monkeypatch, tmp_path, mode):
-    from agent.route import chinai77, hiro_inventory_memories
+    from agent.route import chinai77, inventory_memories
+    from agent.production import memory_scan as scanner
+    from agent.production.vision import memory
+    from agent.production.produce import memory_picker as pickers
+    from agent.production.produce import formation_menu
+    from agent.production.runtime import nav
 
-    scanner = hiro_module('memory_scan')
-    pickers = hiro_module('produce.memory_picker')
     seen = []
     ctrl = NS(clock=lambda: 0, sleep=lambda _: None, shoot=None, click=None, ocr=lambda _: [])
     store = NS(unlocks=dict, latest=lambda _: (None, []), import_inventory=lambda *a, **kw: {})
     monkeypatch.setattr(chinai77, 'current_campaign', lambda: NS(formation={}))
-    monkeypatch.setattr(hiro_module('produce.formation_menu'), 'open_picker', lambda *a, **kw: {})
-    monkeypatch.setattr(hiro_module('runtime.nav'), 'goto_home', lambda rt: None)
+    monkeypatch.setattr(formation_menu, 'open_picker', lambda *a, **kw: {})
+    monkeypatch.setattr(nav, 'goto_home', lambda rt: None)
     monkeypatch.setattr(scanner, 'split_locked', lambda keys, _: (keys, []))
     monkeypatch.setattr(scanner, 'scan_context', lambda *a: {'empty': True})
     monkeypatch.setattr(scanner, 'make_reopen', lambda *a, **kw: None)
     monkeypatch.setattr(pickers.Picker, 'to_page', lambda self, page, **kw: (None, []))
     monkeypatch.setattr(pickers.Picker, 'ensure_open', lambda self, **kw: None)
-    monkeypatch.setattr(hiro_module('vision.memory'), '_customized', lambda _: True)
-    monkeypatch.setattr(hiro_module('vision.memory'), 'read_ability_page', lambda *_: dict(ability=None))
+    monkeypatch.setattr(memory, '_customized', lambda _: True)
+    monkeypatch.setattr(memory, 'read_ability_page', lambda *_: dict(ability=None))
 
     def read(*_):
         item = _entry('p_card-01-act-2_001', '', None, 0)
@@ -243,7 +250,7 @@ def test_account_slices_reuse_hif_details_only_in_active_profile(monkeypatch, tm
 
     monkeypatch.setattr(pickers, '_parse_detail', read)
     monkeypatch.setattr(scanner, 'scan_slices', scan)
-    result = hiro_inventory_memories._scan(ctrl, ctrl, store, tmp_path, ['logic'], incremental=True,
+    result = inventory_memories._scan(ctrl, ctrl, store, tmp_path, ['logic'], incremental=True,
                                           budget=None, memory_slot=(mode, 2))
     assert result['complete']
     assert [s.get('customized') for s in seen] == [True if mode == 'hif' else None]
@@ -266,13 +273,15 @@ def _formation_reads(monkeypatch, screens, icons, team, seen):
 
 @pytest.mark.parametrize('advance', [None, False, True])
 def test_observed_support_and_rental_precede_planner_estimate(monkeypatch, advance):
+    from agent.production.vision import ocr
+    from agent.production.vision import memory_icons as icons
+    from agent.production.vision import support_screens as screens
+    from agent.production.produce import rental
+    from agent.production.produce import formation_steps as steps
+    from agent.production.runtime import opening
+
     reads = []
-    steps = hiro_module('produce.formation_steps')
-    screens = hiro_module('vision.support_screens')
-    icons = hiro_module('vision.memory_icons')
-    rental = hiro_module('produce.rental')
     own = [dict(support_card_id=f's{i}', level=45) for i in range(5)]
-    opening = hiro_module('runtime.opening')
     actual = dict(view='step2', slots=own, rental=dict(tile=dict(support_card_id='actual', level=60)))
     seen = [dict(known=True, card='men-1_025'), *[dict(empty=True) for _ in range(3)]]
     _formation_reads(monkeypatch, screens, icons, [*own, actual['rental']['tile']], seen)
@@ -283,7 +292,7 @@ def test_observed_support_and_rental_precede_planner_estimate(monkeypatch, advan
         return advance
 
     monkeypatch.setattr(opening, '_tap_next_once', tapped)
-    monkeypatch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda img: [NS(text='親愛度37')])
+    monkeypatch.setattr(ocr, 'screen_texts', lambda img: [NS(text='親愛度37')])
     clicks = []
     monkeypatch.setattr(rental, 'device', NS(click=lambda *xy: clicks.append(xy) or len(clicks)))
     monkeypatch.setattr(rental, '_sleep', lambda _: None)
@@ -367,12 +376,16 @@ def test_issued_abilities_require_complete_and_consistent_detail(tracker):
 @pytest.mark.parametrize('manual', [False, True])
 def test_issued_preserves_physical_slots_actual_rental_and_deduplicates_only_enchants(tracker, monkeypatch, manual):
     from agent.route.chinai77 import Campaign
+    from agent.production.vision import memory_icons as icons
+    from agent.production.vision import support_screens as screens
+    from agent.production.runtime import opening as step
     from agent.route.chinai77_strict import ChinaiAcceptanceError
 
     state = ChinaiState(tracker.master)
     state.update(level_limit_rank=6, potential_rank=1, dearness_level=37)
     checked = []
-    advisor = Campaign(NS(confirm_formation=checked.append), state, {}, hif8=True)
+    advisor = Campaign(NS(), state, {})
+    advisor.formation['record_roster'] = checked.append
     advisor.details = dict(issues={})
     banner = '試験ごとに、以降1回まで、シュプレヒコール使用後、ランダムな山札か捨札の眠気を除外に移動'
     entries = [dict(_entry(key, '', False, i), ability=banner, timing='start' if i == 0 else 'mid')
@@ -383,9 +396,6 @@ def test_issued_preserves_physical_slots_actual_rental_and_deduplicates_only_enc
         advisor.formation['manual'] = entries
     else:
         advisor.formation['memories'] = selected_memories(plan, entries, advisor)
-    icons = hiro_module('vision.memory_icons')
-    screens = hiro_module('vision.support_screens')
-    step = hiro_module('runtime.opening')
     seen = [dict(known=True, slot=0, card='act-2_001'), dict(slot=1, empty=True),
             dict(known=True, slot=2, card='men-1_025'), dict(slot=3, empty=True)]
     team = [dict(support_card_id='s_card-' + key, level=50, limit_rank=4)

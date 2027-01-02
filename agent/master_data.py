@@ -7,10 +7,7 @@ import sqlite3
 from pathlib import Path
 from contextlib import closing
 
-if __package__:
-    from .utils.runtime_paths import resolve_runtime_path
-else:
-    from utils.runtime_paths import resolve_runtime_path
+from agent.utils.runtime_paths import resolve_runtime_path
 
 SCHEMA_VERSION = 1
 logger = logging.getLogger(__name__)

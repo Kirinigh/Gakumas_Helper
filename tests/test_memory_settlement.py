@@ -176,6 +176,24 @@ def test_unread_and_wrong_identity_never_enter_ticket_flow(monkeypatch):
     assert not run.calls and run.state['results'][0]['matches'] == [None]
 
 
+@pytest.mark.parametrize('title', ['軌道修正++', 'アドリブ+++'])
+def test_temporary_title_blocks_debits_even_with_nonzero_budgets(monkeypatch, title):
+    run = Replay(monkeypatch, paid(grade='minimum'))
+    with pytest.raises(ResumeBlocked, match='没有读全'):
+        run.see(generated(title))
+    assert not run.calls and not run.state['attempts'] and run.state['results'][0]['satisfied'] is None
+
+
+@pytest.mark.parametrize('field,old', [('stage', ['アドリブ＋＋']), ('inherited', '軌道修正+++')])
+def test_legacy_temporary_result_cannot_drive_selection_after_resume(monkeypatch, field, old):
+    run = Replay(monkeypatch)
+    run.see(generated('アドリブ'))
+    previous = run.writes[-1]
+    previous['memory_settlement']['results'][0]['memory'][field] = old
+    with pytest.raises(ResumeBlocked, match='临时强化'):
+        Replay(monkeypatch, prior=previous)
+
+
 def test_stale_cost_and_unknown_modal_stop_without_generic_input(monkeypatch):
     run = Replay(monkeypatch)
     run.see(generated('アドリブ'))

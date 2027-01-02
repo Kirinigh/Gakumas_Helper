@@ -6,7 +6,7 @@ from typing import Any
 from dataclasses import dataclass
 from collections.abc import Sequence
 
-from p_item_recognition import PItemReferenceError, measure_p_item_content_generation
+from agent.p_item_recognition import PItemReferenceError, measure_p_item_content_generation
 
 from .reader import ArenaReaderError
 from ._reader_visual import _p_item_border_only_change, _p_item_source_proof_boxes

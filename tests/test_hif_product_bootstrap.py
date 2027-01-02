@@ -7,19 +7,20 @@ from types import SimpleNamespace
 from pathlib import Path
 from dataclasses import dataclass
 
-import utils
 import pytest
-from route import host
-from route import bootstrap as boot
-from route import production as real_production
-from route import cultivation as real_cultivation
-from utils import maa_input, local_data
-from route.hif import HifConfig
-from route.engine import Outcome, Decision
-from route.new_run import _start_candidate
-from route.battle_policy import FAST_PROFILE
-from route.input_receipt import persist_input_event
-from route.cultivation_factory import NativeCultivationTask, CultivationRecordBinding
+
+from agent import utils
+from agent.route import host
+from agent.route import bootstrap as boot
+from agent.route import production as real_production
+from agent.route import cultivation as real_cultivation
+from agent.utils import maa_input, local_data
+from agent.route.hif import HifConfig
+from agent.route.engine import Outcome, Decision
+from agent.route.new_run import _start_candidate
+from agent.route.battle_policy import FAST_PROFILE
+from agent.route.input_receipt import persist_input_event
+from agent.route.cultivation_factory import NativeCultivationTask, CultivationRecordBinding
 
 
 def configure_product(p, monkeypatch, tmp_path):
@@ -235,13 +236,13 @@ def product(monkeypatch, tmp_path):
             assert config == HifConfig(mode='advance')
             return Decision(Outcome.STOP, 'synthetic_runtime_finished')
 
-    monkeypatch.setitem(sys.modules, 'route.cultivation', SimpleNamespace(HifCultivationRuntime=Runtime,
+    monkeypatch.setitem(sys.modules, 'agent.route.cultivation', SimpleNamespace(HifCultivationRuntime=Runtime,
         _budget_container=real_cultivation._budget_container))
 
     def bind_nonbattle(context, **kwargs):
         assemblies.append((context, kwargs))
         return context
-    monkeypatch.setitem(sys.modules, 'route.production', SimpleNamespace(bind_hif_nonbattle_runtime=bind_nonbattle))
+    monkeypatch.setitem(sys.modules, 'agent.route.production', SimpleNamespace(bind_hif_nonbattle_runtime=bind_nonbattle))
     spec = importlib.util.spec_from_file_location('_product_hif.action', Path(__file__).resolve().parents[1] / 'agent/custom/action/hif.py')
     action = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(action)
@@ -307,16 +308,15 @@ def test_wrong_sdk_identity_cannot_bind(product, change):
 def test_product_callback_allocates_a_clean_hif_run_once(product, monkeypatch, tmp_path, missing):
     from shutil import copy2
 
-    from route import cultivation_factory
-    from live_decision import hif_gkms_runtime
-
+    from agent.route import cultivation_factory
     from agent.utils import runtime_paths
+    from agent.live_decision import hif_gkms_runtime
 
     factory = SimpleNamespace(**vars(cultivation_factory))
     monkeypatch.delattr(factory, 'completed_native_task_for_next_run', raising=False)
-    monkeypatch.setattr(sys.modules['route'], 'cultivation_factory', factory)
-    monkeypatch.setitem(sys.modules, 'route.cultivation_factory', factory)
-    monkeypatch.setitem(sys.modules, 'utils.runtime_paths', runtime_paths)
+    monkeypatch.setattr(sys.modules['agent.route'], 'cultivation_factory', factory)
+    monkeypatch.setitem(sys.modules, 'agent.route.cultivation_factory', factory)
+    monkeypatch.setitem(sys.modules, 'agent.utils.runtime_paths', runtime_paths)
 
     runtime = tmp_path / 'clean-install' / '.local' / 'runtime-data' / 'hif'
     path = runtime / 'current-hif-host.json'
@@ -489,16 +489,16 @@ def test_valid_battle_handoff_reentry_keeps_the_same_owner_and_scope(product):
 @pytest.fixture
 def real_product(product, monkeypatch):
     """Real binder/runtime/catalog/checkpoints; only OS/SDK and time are inert."""
-    from route import host as host_module
-    from route.host import RouteClock
-    from route.engine import Target, Proposal, Observation, TransitionGate
-    from route.ledger import HifLedger, CardInstance, LedgerEffect, HifLedgerState
-    from route.checkpoint import transition_checkpoint
-    from live_decision.catalog import SkillCardFeatureCatalog
+    from agent.route import host as host_module
+    from agent.route.host import RouteClock
+    from agent.route.engine import Target, Proposal, Observation, TransitionGate
+    from agent.route.ledger import HifLedger, CardInstance, LedgerEffect, HifLedgerState
+    from agent.route.checkpoint import transition_checkpoint
+    from agent.live_decision.catalog import SkillCardFeatureCatalog
 
     p = product
-    monkeypatch.setitem(sys.modules, 'route.production', real_production)
-    monkeypatch.setitem(sys.modules, 'route.cultivation', real_cultivation)
+    monkeypatch.setitem(sys.modules, 'agent.route.production', real_production)
+    monkeypatch.setitem(sys.modules, 'agent.route.cultivation', real_cultivation)
     monkeypatch.setattr(maa_input, 'verify_maa_input_endpoints', lambda *a, **kw: copy.deepcopy(p.endpoint))
     clock = RouteClock('bootstrap-real', lambda: 1000)
     monkeypatch.setattr(real_production, 'windows_route_clock', lambda: clock)
@@ -592,7 +592,7 @@ def test_process_instance_uses_normal_metadata_or_stops_without_fallback(monkeyp
 
 @pytest.mark.parametrize('case', ['success', 'stale_after_scope', 'not_true', 'missing', 'stopped', 'sdk_error'])
 def test_route_final_guard_runs_after_fresh_scope_but_before_sdk(product, monkeypatch, case):
-    from route.maa_bridge import RouteInputNotDispatched
+    from agent.route.maa_bridge import RouteInputNotDispatched
 
     p = product
     order, now = [], [900]
@@ -652,8 +652,8 @@ def test_route_final_guard_runs_after_fresh_scope_but_before_sdk(product, monkey
 @pytest.mark.parametrize('outer', ['scope', 'adapter'])
 def test_guarded_capture_preserves_both_wrapper_orders_and_frame_time(product, monkeypatch, outer):
     import numpy as np
-    from live_decision import hif_capture_adapter as capture
 
+    from agent.live_decision import hif_capture_adapter as capture
     from agent.production.devices import base as geometry
 
     p = product

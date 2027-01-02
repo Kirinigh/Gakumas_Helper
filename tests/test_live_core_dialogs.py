@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 
 from agent.live_decision.live_core import dialogs
-from agent.live_decision.hiro_runtime import hiro_module, hiro_ui_templates
 from agent.live_decision.high_score.contracts import ActionKind
 
 
@@ -47,10 +46,10 @@ def _buttons(image):
 
 
 def _template(image, name):
-    with hiro_ui_templates() as ui:
-        part = ui.tpl(name)
-        x, y, width, height = part.slice_rect
-        image[y:y + height, x:x + width] = cv2.imread(str(ui.PACK / part.file))
+    from agent.production.vision import ui_templates as ui
+    part = ui.tpl(name)
+    x, y, width, height = part.slice_rect
+    image[y:y + height, x:x + width] = cv2.imread(str(ui.PACK / part.file))
 
 
 @pytest.mark.parametrize(('kind', 'title', 'button'), [
@@ -552,7 +551,7 @@ def test_exam_consumers_agree_on_the_foreground_under_the_lesson_footer(reader, 
     from agent.live_decision import idol_road_choice
     from agent.idol_road_search import playback
     from agent.live_decision.live_core import ports, opening, visible_moves
-    from agent.live_decision.hiro_maa_exam import MaaExam
+    from agent.live_decision.live_core.maa_exam import MaaExam
 
     image = _frame()
     if background in ('orange', 'both'):

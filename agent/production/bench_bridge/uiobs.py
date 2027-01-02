@@ -58,6 +58,15 @@ def _turns(entry):
     return _layer_turns(entry) + int(bool(entry.get('limited')) and not entry.get('passing'))
 
 
+def status_turns(entry):
+    """Use the same clock for a displayed duration and its inverse at readback."""
+    label = entry['cls']
+    if (FLAG_KIND.get(label) == 'stance_lock' or entry.get('trig')
+            or label in LAYER_KIND and LAYER_KIND[label] not in ('lesson_debuff', 'stamina_consumption_add_fix')):
+        return _layer_turns(entry)
+    return _turns(entry)
+
+
 def _effects(state):
     return (state.get('status') or {}).get('effects') or ()
 
@@ -86,11 +95,11 @@ def _visible(entry):
         return ['play_card_limit', 1., _turns(entry)]
     if label in FLAG_KIND:
         key = FLAG_KIND[label]
-        duration = _layer_turns(entry) if key == 'stance_lock' else _turns(entry)
+        duration = status_turns(entry)
         amount = 1.
     elif label in LAYER_KIND:
         key = LAYER_KIND[label]
-        duration = _turns(entry) if key in ('lesson_debuff', 'stamina_consumption_add_fix') else _layer_turns(entry)
+        duration = status_turns(entry)
         amount = float(raw or 0) / (1000 if label in _RATIO else 1)
     else:
         return None

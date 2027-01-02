@@ -6,8 +6,9 @@ from types import SimpleNamespace
 from importlib import import_module
 from collections import Counter
 
+from agent.production.paths import root as rule_root
+
 from .contracts import DecisionKind
-from ..hiro_runtime import hiro_runtime_root
 from .gkms_shadow_adapter import TurnPlayHistory, _card, build_shadow_observation
 from .gkms_continuous_policy import _tower_legal_projection
 
@@ -19,7 +20,7 @@ class RustTowerStageBindingMissing(ValueError):
 def load_native_tower():
     if os.environ.get('GAKUMAS_EXAM_NATIVE') == '0':
         raise ValueError('idol_road_rust_backend_disabled')
-    runtime = hiro_runtime_root()
+    runtime = rule_root()
     if not runtime.is_dir():
         raise ValueError('idol_road_rust_runtime_missing')
     try:

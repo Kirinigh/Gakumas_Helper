@@ -4,10 +4,7 @@ import os
 import ctypes
 from pathlib import Path
 
-try:
-    from agent.live_decision.layout import calibrated_live_client_size
-except ModuleNotFoundError:
-    from live_decision.layout import calibrated_live_client_size
+from agent.live_decision.layout import calibrated_live_client_size
 
 
 class MaaInputEndpointError(RuntimeError):

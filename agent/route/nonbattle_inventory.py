@@ -8,7 +8,8 @@ from pathlib import Path
 from dataclasses import asdict
 
 import numpy as np
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 
 def bind_inventory_census(producer, parent_scope, retained=None):
@@ -59,10 +60,10 @@ def retain_inventory_registration(host, page, inventory):
 
 
 def load_flat_inventory_readers():
-    from card_selection import EmbeddingCardRecognizer
-    from live_decision.inventory import InventoryThumbnailRecognizer
-    from arena_winrate.badge_reference import BadgeReferenceGallery
-    from live_decision.inventory_customization import load_customization_catalog
+    from agent.card_selection import EmbeddingCardRecognizer
+    from agent.live_decision.inventory import InventoryThumbnailRecognizer
+    from agent.arena_winrate.badge_reference import BadgeReferenceGallery
+    from agent.live_decision.inventory_customization import load_customization_catalog
     reader = InventoryThumbnailRecognizer(
         BadgeReferenceGallery.load(resolve_runtime_path(Path('assets/resource/base/model/embedding/arena_badge_reference'),
             Path('resource/base/model/embedding/arena_badge_reference'))),
@@ -182,7 +183,7 @@ def read_course_thumbnail(reader, image, box, *, plan='sense'):
 
 
 def read_course_badge(image, slot):
-    from arena_winrate.customization_badge import measure_customization_badge, stable_customization_badge_presence
+    from agent.arena_winrate.customization_badge import measure_customization_badge, stable_customization_badge_presence
     zone, index, card_id, box = slot
     measurements = (measure_customization_badge(image, box),)
     decision = stable_customization_badge_presence(measurements, required_frames=1)
@@ -193,8 +194,8 @@ def read_course_badge(image, slot):
 
 
 def _course_detail_title(catalog, card_id, rows):
-    from live_decision.upgrade import normalize_upgrade_title
-    from live_decision.inventory import INVENTORY_DETAIL_TITLE_ROI
+    from agent.live_decision.upgrade import normalize_upgrade_title
+    from agent.live_decision.inventory import INVENTORY_DETAIL_TITLE_ROI
 
     from .nonbattle_observation import _within
     titles = [row for row in rows if _within(row.box, INVENTORY_DETAIL_TITLE_ROI)]
@@ -208,9 +209,9 @@ def _course_detail_title(catalog, card_id, rows):
 
 
 def _course_detail_badge(context, image, frame_id):
-    from live_decision.inventory import _inventory_ocr
-    from arena_winrate.customization_badge import measure_customization_badge
-    from live_decision.inventory_detail_badge import DETAIL_CARD_BOX, _plate, _frame_digit, _profile_canvases
+    from agent.live_decision.inventory import _inventory_ocr
+    from agent.arena_winrate.customization_badge import measure_customization_badge
+    from agent.live_decision.inventory_detail_badge import DETAIL_CARD_BOX, _plate, _frame_digit, _profile_canvases
     measured = measure_customization_badge(image, DETAIL_CARD_BOX)
     _, canvases = _plate(measured)
     measured.update(frame_id=frame_id, image_shape=list(image.shape), render_profile='nonbattle_white', ocr_variants=[])
@@ -326,7 +327,7 @@ class FlatInventoryCollector:
 
     def _observe(self, context, frames, rows_by_frame, frame_ids, *, inspect_index=None,
             allow_unknown_badges=False, allow_unknown_total=False):
-        from live_decision.inventory import inventory_scroll_displacement
+        from agent.live_decision.inventory import inventory_scroll_displacement
 
         from .engine import has_single_frame_id
         if len(frames) != 1 or len(rows_by_frame) != 1 or not has_single_frame_id(frame_ids):
@@ -444,7 +445,7 @@ class FlatInventoryCollector:
                 original_partial_customizations=old)
 
     def _inspect_detail(self, context, frames, rows_by_frame, frame_ids, index):
-        from live_decision.inventory_customization import read_inventory_detail_text_rows
+        from agent.live_decision.inventory_customization import read_inventory_detail_text_rows
         if len(frames) != 1 or len(rows_by_frame) != 1 or len(frame_ids) != 1:
             raise ValueError('inventory detail requires one current frame')
         if index not in self.boxes or index not in self.slots:

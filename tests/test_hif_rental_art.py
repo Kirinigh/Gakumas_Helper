@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 import cv2
 import numpy as np
 import pytest
+from produce_action_stub import stub_services
 
 from agent.route import hif_rental_art as art
 
@@ -26,7 +27,7 @@ def gallery(monkeypatch):
     screens = NS(STEP2_TILES=OWN, STEP2_RENTAL=RENT, TYPE_ATTR={ATTR: 'Vi'}, _attr_icon=lambda *_: state.icon)
     library = NS(_library=lambda: (state.keys, state.matrix, state.index))
     modules = {'vision.support': library, 'vision.support_screens': screens}
-    monkeypatch.setattr(art, 'hiro_module', modules.__getitem__)
+    stub_services(monkeypatch, modules)
     return state
 
 

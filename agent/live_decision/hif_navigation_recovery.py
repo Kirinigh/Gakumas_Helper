@@ -341,7 +341,7 @@ def find_unstarted_menu_resume(runtime, session, *, maximum_actions, timeout_sec
     control = deepcopy(latest['automatic_battle'])
     if (control['maximum_actions'], control['timeout_seconds']) != (maximum_actions, timeout_seconds):
         raise ValueError('HIF opening recovery cannot replace the original battle budget')
-    from route.cultivation import _budget_container
+    from agent.route.cultivation import _budget_container
 
     windows = (_budget_container(session.record['handoff']) or {}).get('automatic_cultivation', {}).get('execution_windows', ())
     new_parent = windows[-1].get('battle_resume', {}) if windows else {}
@@ -1255,7 +1255,7 @@ def find_completed_navigation_resume(runtime, session, *, maximum_actions, timeo
     source, boundary = _business_source(rows, record)
     if saved.get('source_result') != source['id']:
         return None
-    from route.date_recovery import verify_completed_date_return
+    from agent.route.date_recovery import verify_completed_date_return
 
     receipt = verify_completed_date_return(record, source)
     control = deepcopy(latest['automatic_battle'])

@@ -11,8 +11,8 @@ try:
 except ModuleNotFoundError as error:
     if error.name != "agent":
         raise
-    from card_selection.model import ModelIntegrityError, sha256_file
-    from card_selection.embedding import EmbeddingGallery
+    from agent.card_selection.model import ModelIntegrityError, sha256_file
+    from agent.card_selection.embedding import EmbeddingGallery
 
 from .types import (
     UNKNOWN_P_ITEM_ID,

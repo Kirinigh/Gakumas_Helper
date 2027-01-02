@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from agent.route import chinai77, hiro_cultivation
+from agent.route import chinai77, cultivation_run
 
 
 def forbidden(*args, **kwargs):
@@ -13,10 +13,10 @@ def forbidden(*args, **kwargs):
 
 
 def start_segment(tmp_path, idol, mode, actor):
-    trace = hiro_cultivation._Trace(tmp_path, mode, lambda _: None, None)
+    trace = cultivation_run._Trace(tmp_path, mode, lambda _: None, None)
     actor.begin_segment(mode, trace=trace)
     runtime = NS(clock=lambda: 0., sleep=forbidden, screen=NS(frame=None), classify=forbidden)
-    _, core = hiro_cultivation._new_runtime(
+    _, core = cultivation_run._new_runtime(
         runtime, trace, mode=mode, difficulty="pro" if mode in ("hajime", "nia") else None,
         skin=idol.replace("i_card-", "i_card-skin-"), main_attr="Da", play_exam=forbidden, fallback=forbidden,
         log=lambda _: None, retry=False, reward_policy="hiro",
@@ -35,15 +35,15 @@ def master():
 def open_segment(tmp_path, master):
     from agent.route.chinai77_state import ChinaiState
 
-    def create(*, rank=None, prior=None, idol=chinai77.IDOL, package=True, mode="qualify", skin_idol=None):
+    def create(*, rank=None, prior=None, idol=chinai77.IDOL, active=True, mode="qualify", skin_idol=None):
         tracker = ChinaiState(master, idol=idol, history=True)
         if rank is not None:
             tracker.update(potential_rank=rank)
-        actor = chinai77.Campaign(None, tracker, {}, package=NS(idol=idol) if package else None)
+        actor = chinai77.Campaign(None, tracker, {})
         if prior is not None:
             state = dict(mode="produce", produce=dict(step=1, items=prior))
             (tmp_path / "steps.jsonl").write_text(json.dumps(dict(seq=7, state=state)) + "\n", encoding="utf-8")
-        token = chinai77._active.set(actor if package else None)
+        token = chinai77._active.set(actor if active else None)
         try:
             return actor, start_segment(tmp_path, skin_idol or idol, mode, actor)
         finally:
@@ -112,7 +112,7 @@ def test_confirmed_roster_can_supply_rank_and_failed_preflight_cannot(open_segme
 
 
 def test_ordinary_hif_host_keeps_the_original_inference(open_segment):
-    actor, session = open_segment(rank=2, package=False)
+    actor, session = open_segment(rank=2, active=False)
     assert session.state.produce["items"] == [actor.tracker.idol["beforeProduceItemId"]]
 
 
@@ -152,12 +152,12 @@ def test_legacy_entry_only_reconciles_a_new_opening(monkeypatch, master, resumin
     def first_menu(runtime, mode, log):
         seen.append(runtime.session.state.produce["items"])
 
-    monkeypatch.setattr(hiro_cultivation, "hiro_maa_route", lambda *a, **kw: nullcontext(rt))
-    monkeypatch.setattr(hiro_cultivation, "_run_cultivation_steps", first_menu)
-    monkeypatch.setattr(hiro_cultivation, "_resume_native_exam_page", lambda *a: True)
+    monkeypatch.setattr(cultivation_run, "maa_route", lambda *a, **kw: nullcontext(rt))
+    monkeypatch.setattr(cultivation_run, "_run_cultivation_steps", first_menu)
+    monkeypatch.setattr(cultivation_run, "_resume_native_exam_page", lambda *a: True)
     token = chinai77._active.set(actor)
     try:
-        hiro_cultivation.run_hiro_cultivation(
+        cultivation_run.run_cultivation_segment(
             device, forbidden, mode="qualify", skin=actor.idol, enter=enter,
             play_exam=forbidden, log=lambda _: None,
         )

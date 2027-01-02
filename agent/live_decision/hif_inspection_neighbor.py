@@ -19,8 +19,8 @@ try:
     from agent.card_selection.model import frame_identifier
     from agent.card_selection.types import CandidateBox
 except ModuleNotFoundError:
-    from card_selection.model import frame_identifier
-    from card_selection.types import CandidateBox
+    from agent.card_selection.model import frame_identifier
+    from agent.card_selection.types import CandidateBox
 
 from .selection import live_selection_geometry_evidence
 from .masked_art import FrozenMaskedArt

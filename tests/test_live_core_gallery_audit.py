@@ -254,15 +254,15 @@ def test_reader_mismatch_does_not_hide_behind_the_archived_labels(monkeypatch):
     assert views["hand"]["labels"] == 0
     items = {"covered": 12, "sources": {"declared_without_pixels": [], "unusable_by_size": {"44": []}}}
     support = dict(field_conflicts={}, invalid_limits=[], index_without_pixels=[], pixels_without_index=[],
-                   missing_ids=["uncollected"], hif11=dict(missing_options=[], extra_options=[],
+                   missing_ids=["uncollected"], rental=dict(missing_options=[], extra_options=[],
                                                          inconsistent_options=[], unavailable=[]))
     report = dict(readers=views, support=support, hiro_items=items, gkh_items=items)
     assert inconsistencies(report) == ["readers.hand", "readers.enchant", "readers.memory_art", "readers.memory_rendered"]
     report["readers"] = {"grid": views["grid"]}
     assert not inconsistencies(report)
     support["source_differences"] = {"hiro": [], "masked": ["one"]}
-    support["hif11"]["missing_options"] = ["expected"]
-    assert inconsistencies(report) == ["support.source_differences.masked", "support.hif11.missing_options"]
+    support["rental"]["missing_options"] = ["expected"]
+    assert inconsistencies(report) == ["support.source_differences.masked", "support.rental.missing_options"]
 
 
 def test_offline_role_holds_explain_only_missing_views_with_decoded_art(monkeypatch, tmp_path):
@@ -424,18 +424,19 @@ def test_support_index_cannot_supply_missing_art_metadata_or_levels(tmp_path):
     assert report["index_without_pixels"] == [first] and report["bound"] == 1
 
 
-def test_support_dropdown_cannot_override_pool_or_repeat_a_card(monkeypatch):
-    from agent.route import hif_rental
-
-    monkeypatch.setattr(hif_rental, "_HIF11_CARDS", {"a", "b"})
-    cases = [{"name": "none"}, {"name": "custom"}]
+def test_support_dropdown_covers_all_plans_and_does_not_repeat_a_card():
+    cases = [{"name": "none"}]
     for name, target in (("a", "a"), ("a", "a"), ("c", "b")):
         cases.append(dict(name=name, pipeline_override={"ProduceHifRentalSettings": {"attach": {"support_id": target}}}))
     cards = [dict(id="a", planType="A"), dict(id="b", planType="B")]
-    result = rental_options(cases, cards, [], "A")
+    result = rental_options(cases, cards, ["b"])
     assert result["missing_options"] == ["b"] and result["extra_options"] == ["c"]
     assert result["inconsistent_options"] == ["a", "c"]
     assert result["unavailable"] == ["b"]
+    all_plans = [dict(name=k, pipeline_override={"ProduceHifRentalSettings": {"attach": {"support_id": k}}})
+                 for k in ("a", "b")]
+    assert rental_options(all_plans, cards, []) == dict(allowed=2, options=2, missing_options=[], extra_options=[],
+                                                       inconsistent_options=[], unavailable=[])
 
 
 @pytest.mark.parametrize("hud", [False, True])

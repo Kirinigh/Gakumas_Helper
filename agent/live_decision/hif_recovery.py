@@ -31,7 +31,7 @@ class _LiveNotReady(ValueError):
 
 def recovery_menu_target(image):
     """The three complete white bars inside the bottom-right Live control."""
-    from route.footer import cultivation_menu_target
+    from agent.route.footer import cultivation_menu_target
 
     if getattr(image, 'shape', ()) != (1280,720,3):
         raise ValueError('HIF recovery image size is uncalibrated')
@@ -262,8 +262,8 @@ def read_recovery_page(context, image, *, round_number=1, frame_id=None, epoch=N
 def recover_hif_live_context(context, *, revision=1, round_number=1, expected_live=None, entry_identity=None,
         completed_phases=()):
     """Bind a fresh entry from its route and current Live, or observe the notebook."""
-    from utils.maa_input import verify_maa_input_endpoints
-    from card_selection.model import frame_identifier
+    from agent.utils.maa_input import verify_maa_input_endpoints
+    from agent.card_selection.model import frame_identifier
 
     started = time.perf_counter()
     event = dict(phase='hif_context_recovery',accepted=False,input_click_count=0,

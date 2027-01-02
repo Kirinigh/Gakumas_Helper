@@ -8,8 +8,8 @@ try:
     from agent.card_selection.types import UNKNOWN, CardPrediction
     from agent.card_selection.embedding import focus_card_art
 except ModuleNotFoundError:  # Maa runtime exposes ``agent/`` as the import root.
-    from card_selection.types import UNKNOWN, CardPrediction
-    from card_selection.embedding import focus_card_art
+    from agent.card_selection.types import UNKNOWN, CardPrediction
+    from agent.card_selection.embedding import focus_card_art
 
 MIN_LIVE_HAND_SIZE = 1
 MAX_LIVE_HAND_SIZE = 5

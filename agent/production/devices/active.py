@@ -5,6 +5,7 @@
 """
 
 import time
+from threading import RLock
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -12,17 +13,16 @@ from .base import DeviceError
 
 _session = ContextVar('production_session', default=None)
 _recorder = ContextVar('production_click_recorder', default=None)
+MAA_SESSION_OWNER = RLock()
 
 
 class NoActiveDevice(RuntimeError):
     """调用者没有绑定 Maa 任务。"""
 
 
-def __getattr__(name):
-    # 旧调用方在临时切换前会读取父会话。新调用方直接用 bound。
-    if name == '_RT':
-        return _session.get()
-    raise AttributeError(name)
+def current():
+    """Return this caller's session without requiring an active device."""
+    return _session.get()
 
 
 def use(rt):

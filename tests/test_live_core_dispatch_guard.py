@@ -5,10 +5,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from agent.live_decision import hiro_maa_exam as exam
 from agent.production.runtime import guard
 from agent.live_decision.exam_loop import ExamNoProgress
 from agent.live_decision.live_core import ports, timing
+from agent.live_decision.live_core import maa_exam as exam
 from agent.live_decision.live_core.loop import Effect, ExamLoop
 from agent.live_decision.idol_road_runtime import TowerFrame
 from agent.live_decision.live_core.dialogs import Overlay
@@ -342,6 +342,81 @@ def _selected(fid, *, markers=((243, 1100),), hand=('A', 'B'), turn=3, hp=8, gen
     state = TowerFrame(fid, turn, 'dance', 40, hp, genki, hand, (), (0, 1))
     return NS(turn=turn, skip=True, panel=panel, markers=markers, state=state,
               layout=((turn, hp, genki), ((30, 145), (60, 145))[:len(hand)]))
+
+
+@pytest.mark.parametrize('previous,first,second,expected', [
+    (7, ports.HIRO_SKIP_BOX, SKIP_BOX, 6),  # hand arrived before the item
+    (7, None, None, 6),                     # a permanently unreadable SKIP is fine
+    (7, SKIP_BOX, None, 5),                 # ordinary fast path
+    (6, ports.HIRO_SKIP_BOX, None, 5),      # another move on an established turn
+])
+def test_native_deal_reads_past_item_animation_without_requiring_skip(host, previous, first, second, expected):
+    def deal(name, genki, skip):
+        image = _selected(name, turn=6, hp=32, genki=genki, hand=('666', '643', '864'), markers=())
+        image.skip = skip
+        return image
+
+    frames = iter((deal('arriving', 5, first), deal('settled', 6, second)))
+    host.capture = lambda: next(frames)
+    host.observe_live = lambda img: NS(observation=img.state, skip=img.skip)
+    box = NS(request=NS(state=NS(turns_remaining=previous)), pending_action=None)
+    bridge = exam.MaaExam(None, host, box, None)
+    port = ports.NativePort(bridge, 'qualify-1', pytest.fail, None)
+    port.overlay = lambda *_a, **_k: False
+    port.ended = lambda img: False
+    port.animation = pytest.fail
+    gaps = []
+
+    def dispatch(frame, *, force_skip):
+        assert not force_skip
+        bridge.settlement = frame.screen.observation.genki
+        return True
+
+    port.dispatch = dispatch
+    driver = ExamLoop(port, clock=lambda: 0., sleep=gaps.append)
+    driver.last_turn = previous
+    assert driver.run() == expected
+    assert gaps == ([timing.STABLE_GAP] if expected == 6 else [])
+    assert not host.taps
+
+
+@pytest.mark.parametrize('action', ['skip', 'drink:0'])
+@pytest.mark.parametrize('hand,changed', [
+    (('C', 'D'), True), (('A', 'B', 'C'), True), (('B', 'A'), False),
+    (('A', None), False), (('A', 'B'), False),
+])
+def test_existing_dispatch_image_distinguishes_a_replaced_row(host, action, hand, changed):
+    box = NS(request=NS(state=NS(turns_remaining=3)), pending_action=None)
+    bridge = exam.MaaExam(None, host, box, None)
+    port = ports.NativePort(bridge, 'qualify-1', pytest.fail, None)
+    host.observe_live = lambda img: NS(observation=img.state)
+    old, fresh = _selected('initial'), _selected('fresh', hand=hand)
+    frame = port.recognize(old)
+    port.attempt = ports.Attempt(action, 0., frame)
+    assert port._turn_changed_before_tap(frame, fresh) is changed
+    assert port.recognize(fresh).screen.observation is fresh.state
+    assert not host.taps
+
+
+def test_pending_turn_commit_does_not_lose_the_pre_tap_item_check(host):
+    box = NS(request=NS(state=NS(turns_remaining=7)), pending_action=None)
+    bridge = exam.MaaExam(None, host, box, None)
+    port = ports.NativePort(bridge, 'qualify-1', pytest.fail, None)
+    port.signature = lambda img: img.layout
+    first = _selected('deal', turn=6, hp=32, genki=5, markers=())
+    frame = bridge.recognized_frame(first, NS(observation=first.state, skip=ports.HIRO_SKIP_BOX))
+    port.attempt = ports.Attempt('play:0', 0.)
+    assert port.settling_turn(frame, None)
+    assert not port.settling_turn(frame, 7)
+    port.attempt = None
+    assert not port.settling_turn(frame, 6)
+    assert port._turn_changed_before_tap(frame, _selected('settled', turn=6, hp=32, genki=6))
+    assert not port._turn_changed_before_tap(frame, _selected('still', turn=6, hp=32, genki=5))
+    assert not port._turn_changed_before_tap(frame, _selected('unreadable', turn=6, hp=None, genki=None))
+    assert not port._turn_changed_before_tap(frame, NS(layout=None))
+    assert port._turn_changed_before_tap(frame, NS(layout=((6, 32, 5), ((15, 145), (45, 145), (75, 145)))))
+    assert not port._turn_changed_before_tap(frame, NS(layout=((6, 32, 5), ((31, 145), (61, 145)))))
+    assert not host.taps
 
 
 @pytest.fixture

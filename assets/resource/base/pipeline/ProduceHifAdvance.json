@@ -1,4 +1,16 @@
 {
+  "ProduceCampaignCountSettings": {
+    "enabled": false,
+    "attach": {
+      "runs": 1
+    }
+  },
+  "ProduceHifAcceptDefeatSettings": {
+    "enabled": false,
+    "attach": {
+      "accept": false
+    }
+  },
   "ProduceHiroStartSettings": {
     "enabled": false,
     "attach": {
@@ -13,6 +25,31 @@
       "ordinary": "",
       "hif": "",
       "stage": "",
+      "pitems": "",
+      "arena": "off",
+      "partner": "",
+      "rank": "SSS",
+      "sub_rank": "SSS",
+      "arena_stage": "",
+      "support_items": "",
+      "minimum_items": "2",
+      "minimum_cards": "0",
+      "maximum_junk": "",
+      "transition": "",
+      "switch_mode": "off",
+      "retries": "0",
+      "main_vo": "",
+      "main_da": "",
+      "main_vi": "",
+      "main_hp": "",
+      "sub_vo": "",
+      "sub_da": "",
+      "sub_vi": "",
+      "sub_hp": "",
+      "vo": "",
+      "da": "",
+      "vi": "",
+      "hp": "",
       "grade": "exact",
       "value": "exact",
       "quantity": "exact",
@@ -79,6 +116,36 @@
   },
   "ProduceHiroFormationSettings": {
     "action": "DoNothing"
+  },
+  "ProduceHifPostExamOuting": {
+    "action": "DoNothing",
+    "attach": {
+      "enabled": true
+    }
+  },
+  "ProduceHifRouteOrder": {
+    "action": "DoNothing",
+    "attach": {
+      "route_order": ""
+    }
+  },
+  "ProduceHifCardRule": {
+    "action": "DoNothing",
+    "attach": {
+      "cards": "flow"
+    }
+  },
+  "ProduceHifCardOrder": {
+    "action": "DoNothing",
+    "attach": {
+      "card_order": ""
+    }
+  },
+  "ProduceHifIntervalRule": {
+    "action": "DoNothing",
+    "attach": {
+      "resources": "balanced"
+    }
   },
   "ProduceHiroRewardSettings": {
     "action": "DoNothing",
@@ -263,7 +330,7 @@
   "ProduceHifDisplaySettings": {
     "action": "DoNothing",
     "attach": {
-      "mode": "preview"
+      "mode": "auto"
     }
   },
   "ProduceHifRentalSettings": {
@@ -274,10 +341,44 @@
       "min_level": ""
     }
   },
-  "ProduceChinaiMenuSettings": {
+  "ProduceTaskPreferences": {
     "action": "DoNothing",
     "attach": {
-      "model": "legacy"
+      "custom": false
+    }
+  },
+  "ProduceFormationPreferences": {
+    "action": "DoNothing",
+    "attach": {}
+  },
+  "ProduceHifScheduleSource": {
+    "action": "DoNothing",
+    "attach": {
+      "schedule": "auto"
+    }
+  },
+  "ProduceHifValuation": {
+    "action": "DoNothing",
+    "attach": {
+      "valuation": "simulate"
+    }
+  },
+  "ProduceRecognitionChecks": {
+    "action": "DoNothing",
+    "attach": {
+      "details": false
+    }
+  },
+  "ProduceHifOnlineSettings": {
+    "action": "DoNothing",
+    "attach": {
+      "tuning": ""
+    }
+  },
+  "ProduceHifPlanImport": {
+    "action": "DoNothing",
+    "attach": {
+      "blueprint": ""
     }
   }
 }

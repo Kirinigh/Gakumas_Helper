@@ -6,7 +6,8 @@ from copy import deepcopy
 from typing import Any
 
 import numpy as np
-from p_item_recognition import PItemReferenceError
+
+from agent.p_item_recognition import PItemReferenceError
 
 from .reader import ArenaReaderError
 from ._reader_visual import CARD_CONTENT_STABILITY_MAX_MEAN_ABS_ERROR

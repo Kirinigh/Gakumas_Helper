@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from test_live_core_routes import Device
 
-from agent.route import hiro_cultivation as route
-from agent.live_decision.hiro_runtime import hiro_module, hiro_binding
+from agent.route import cultivation_run as route
+from agent.production.devices.active import bound
 
 OLD = 'p_card-01-act-3_049'
 NEW = 'p_card-01-act-2_033'
@@ -21,6 +21,12 @@ class Daily:
     """A deterministic source of pages, policy decisions, clock and SDK receipts."""
 
     def __init__(self, tmp_path, mode, report=None):
+        from agent.production import contracts as service_contracts
+        from agent.production.vision import classify as service_vision_classify
+        from agent.production.produce import hif as service_produce_hif
+        from agent.production.runtime import loop
+        from agent.production.runtime import interrupts as service_runtime_interrupts
+
         self.now = 1.
         self.mode = mode
         self.inputs = Device()
@@ -29,11 +35,11 @@ class Daily:
         self.image = np.full((1280, 720, 3), 150, np.uint8)
         self.inputs.screenshot = lambda: self.image
         self.log, self.decisions = [], []
-        self.contracts = hiro_module('contracts')
-        self.hif = hiro_module('produce.hif')
-        self.recognised = hiro_module('vision.classify').PageHit
-        self.rt = hiro_module('runtime.loop').Runtime(
-            self.inputs, lambda _: self.hit, interrupts=(hiro_module('runtime.interrupts').rest_confirm,),
+        self.contracts = service_contracts
+        self.hif = service_produce_hif
+        self.recognised = service_vision_classify.PageHit
+        self.rt = loop.Runtime(
+            self.inputs, lambda _: self.hit, interrupts=(service_runtime_interrupts.rest_confirm,),
             clock=self.clock, sleep=self.sleep)
         self.rt.device = self.inputs
         self.trace = route._Trace(tmp_path, mode, self.log.append, None)
@@ -70,7 +76,7 @@ class Daily:
         self.after = after
 
     def step(self):
-        with hiro_binding(self.rt):
+        with bound(self.rt):
             return self.rt._step().kind
 
     def observe(self, page, fields, *, after='ACQUIRE'):
@@ -85,15 +91,20 @@ class Daily:
 def run(tmp_path, monkeypatch):
     @contextmanager
     def simulate(mode='qualify', report=None):
+        from agent.production.vision import ocr
+        from agent.production.vision import scene as service_vision_scene
+        from agent.production.produce import ops
+        from agent.production.runtime import frame
+
         with monkeypatch.context() as patch:
-            patch.setenv('HIRO_DECK_REVIEW', '0')
+            patch.setenv('GKH_DECK_REVIEW', '0')
             daily = Daily(tmp_path, mode, report)
             patch.setattr(daily.core.deciders, 'decide', daily.decide)
             patch.setattr(daily.hif, 'time', Obj(monotonic=daily.clock))
-            patch.setattr(hiro_module('produce.ops'), 'CALIB_DIR', None)
-            patch.setattr(hiro_module('vision.ocr'), 'screen_texts', lambda *_a, **_kw: [])
-            patch.setattr(hiro_module('vision.scene'), 'classify_current', lambda: Obj(scene=daily.after))
-            patch.setattr(hiro_module('runtime.frame'), 'screen_texts', lambda *_: [])
+            patch.setattr(ops, 'CALIB_DIR', None)
+            patch.setattr(ocr, 'screen_texts', lambda *_a, **_kw: [])
+            patch.setattr(service_vision_scene, 'classify_current', lambda: Obj(scene=daily.after))
+            patch.setattr(frame, 'screen_texts', lambda *_: [])
             yield daily, patch
     return simulate
 
@@ -104,8 +115,10 @@ def _menu(day, kind='rest'):
 
 
 def _rest(day, patch, *, lingering=False):
-    action = hiro_module('produce.action_select')
-    patch.setattr(hiro_module('vision.action_buttons'), 'available_actions', lambda _: [])
+    from agent.production.vision import action_buttons
+    from agent.production.produce import action_select as action
+
+    patch.setattr(action_buttons, 'available_actions', lambda _: [])
     day.actions['ACTION_SELECT'] = day.contracts.Action.produce_next('rest')
     clicks = day.inputs.taps
     def find(name):
@@ -119,11 +132,14 @@ def _rest(day, patch, *, lingering=False):
 def test_day_one_gift_selected_on_first_press_advances_as_one_menu_choice(run):
     # 12/29 first day: the gift remains selected at (360, 995) after one press.
     # 12/20 same offer: three controller receipts before the first reward.
+    from agent.production.vision import action_buttons
+    from agent.production.produce import action_select
+
     with run() as (day, patch):
-        buttons = hiro_module('vision.action_buttons')
+        buttons = action_buttons
         gift = buttons.ActionButton('gift', None, None, buttons.Box(320, 955, 400, 1035), 'InProduce.ButtonIconGift')
         patch.setattr(buttons, 'available_actions', lambda _: [gift])
-        patch.setattr(hiro_module('produce.action_select'), 'tpl',
+        patch.setattr(action_select, 'tpl',
                       lambda _: Obj(exists=lambda _: len(day.inputs.taps) < 3))
         day.s.classify = lambda: ('SELECT_DRINK' if len(day.inputs.taps) >= 3 else 'ACTION_SELECT', 'produce')
         day.actions['ACTION_SELECT'] = day.contracts.Action.produce_next('gift')
@@ -155,16 +171,19 @@ def test_day_menu_rest_recovers_after_confirmation_without_resending(run):
 
 
 def _offers(day, patch, *, selected=1, ids=(OLD, NEW, THIRD)):
+    from agent.production.vision import ocr
+    from agent.production.vision import extract as service_vision_extract
+    from agent.production.vision import card_select as select
+
     cands = [dict(slot=i, card_id=cid, upgrade=0, name='sample') for i, cid in enumerate(ids)]
     visible = dict(options=cands, recommended=selected)
-    rect = hiro_module('vision.ocr').Box
+    rect = ocr.Box
     options = [Obj(rect=rect(135+i*160, 920, 165+i*160, 950), card=Obj(_id=cid, name=cid,
                    upgrade_count=0, effect_display_text='sample')) for i, cid in enumerate(ids)]
-    select = hiro_module('vision.card_select')
     patch.setattr(select, 'select_card_options', lambda _: options)
     patch.setattr(select, 'recommended_index', lambda *_: selected)
     patch.setattr(day.hif, '_acquire_overlay', lambda _: None)
-    patch.setattr(hiro_module('vision.extract'), 'extract', lambda *_: (deepcopy(visible), 0.))
+    patch.setattr(service_vision_extract, 'extract', lambda *_: (deepcopy(visible), 0.))
     def acquire(center):
         day.inputs.tap(*center)
         day.inputs.tap(*day.hif.ops.RECEIVE_TAP)
@@ -175,6 +194,8 @@ def _offers(day, patch, *, selected=1, ids=(OLD, NEW, THIRD)):
 
 
 def test_gray_offer_does_not_leave_a_claim_receipt_for_selection_only(run):
+    from agent.production.produce import card_ops
+
     with run() as (day, patch):
         offer = _offers(day, patch)
         take = day.hif.ops.fast_acquire
@@ -185,7 +206,7 @@ def test_gray_offer_does_not_leave_a_claim_receipt_for_selection_only(run):
 
         patch.setattr(day.hif.ops, 'fast_acquire', preview)
         patch.setattr(day.core, '_settings_dialog', lambda _: False)
-        patch.setattr(hiro_module('produce.card_ops'), 'card_select_commit', lambda _: False)
+        patch.setattr(card_ops, 'card_select_commit', lambda _: False)
         patch.setattr(day.core, '_confirm_acquire', lambda: 0)
         day.observe('SELECT_CARD', offer, after='SELECT_CARD')
         assert not day.recorded('SELECT_CARD')[-1]['execution']['ok']
@@ -219,7 +240,8 @@ def _cards(*card_ids):
 
 
 def _card_grid(patch):
-    cards = hiro_module('produce.card_ops')
+    from agent.production.produce import card_ops as cards
+
     patch.setattr(cards, 'scan_dialog_deck', lambda *a, **kw: dict(screens=1, complete=True))
     patch.setattr(cards, 'change2_layout', lambda _: dict(area=cards.CHANGE2_CARD_AREA))
     return cards
@@ -272,7 +294,7 @@ def test_change_dialog_keeps_incoming_and_outgoing_identity_in_one_route_step(ru
         patch.setattr(cards, '_change_button', lambda *_: None)
         patch.setattr(deck, 'read_card_dialog', grid)
         patch.setattr(ui_templates, 'tpl', lambda name: Obj(exists=lambda _: day.after == 'SKILL_CARD_CHANGE_2'))
-        with route._hiro_captures(day.trace), route._hiro_card_changes():
+        with route._route_captures(day.trace), route._record_card_changes():
             assert day.observe('SKILL_CARD_CHANGE_1', first) == 'done'
             assert cards.LAST_CHANGED == dict(card_id=OLD, upgrade=1)
         assert day.inputs.taps == [(290, 910), (150, 910), (510, 1155)]
@@ -285,7 +307,7 @@ def test_change_dialog_keeps_incoming_and_outgoing_identity_in_one_route_step(ru
 def test_late_exchange_confirmation_never_certifies_a_deck_or_reuses_the_offer(run, left_page):
     from agent.production.loop import events
 
-    with run('hajime') as (day, _), route._hiro_card_changes():
+    with run('hajime') as (day, _), route._record_card_changes():
         c = day.contracts
         offer = c.Action(c.ActionKind.CHANGE_CARD, dict(stage=1, pick_index=0))
         before = day.s.state.produce['deck'].copy()
@@ -305,11 +327,13 @@ def test_late_exchange_confirmation_never_certifies_a_deck_or_reuses_the_offer(r
 
 def _enable_card_grid(day, patch):
     """Keep Hiro's actual grid, selected-card and page-close checks."""
+    from agent.production.vision import deck as grid
+    from agent.production.produce import shop
+
     cards = _card_grid(patch)
-    grid = hiro_module('vision.deck')
     operation = cards._card_op
     patch.setattr(grid, 'dialog_scroll', lambda *_: {'scrollable': False})
-    patch.setattr(hiro_module('produce.shop'), 'cancel_visible', lambda _: False)
+    patch.setattr(shop, 'cancel_visible', lambda _: False)
 
     def edit(kind, card_id, **kwargs):
         start = len(day.inputs.taps)
@@ -329,7 +353,8 @@ def _enable_card_grid(day, patch):
 
 def _enable_guidance(day, patch):
     """Use the native menu and confirmation operations with scripted OCR rectangles."""
-    sg = hiro_module('produce.special_guidance')
+    from agent.production.produce import special_guidance as sg
+
     customise, leave = sg.customize, sg.leave
     view = 'grid'
     end = (650, 1080)
@@ -387,7 +412,7 @@ def test_card_removal_enhancement_then_customization_runs_as_nonbattle_pages(run
         day.actions[page] = lambda state: (c.Action(c.ActionKind.CUSTOMIZE_CARD, details)
             if state.page_fields['cards'][0]['available'] else c.Action(c.ActionKind.CUSTOMIZE_END))
 
-        with route._hiro_card_changes():
+        with route._record_card_changes():
             assert day.observe('SKILL_CARD_REMOVAL', dict(cards=_cards(OLD, NEW), cancelable=False)) == 'done'
             assert day.s.state.produce['deck'] == [dict(card_id=NEW, upgrade=0)]
             assert day.observe('SKILL_CARD_ENHANCE', dict(cards=_cards(NEW), cancelable=False),
@@ -411,19 +436,23 @@ def _event_fields(labels):
 
 @pytest.mark.parametrize('page', ['STUDY', 'ACTION_SELECT'])
 def test_verified_menu_no_effect_returns_to_loop_without_losing_receipts(run, page):
+    from agent.production.vision import classify as service_vision_classify
+    from agent.production.vision import action_buttons
+    from agent.production.produce import action_select
+
     with run() as (day, patch):
         if page == 'STUDY':
             fields = _event_fields(['朝の授業', '好きな一曲'])
-            patch.setattr(hiro_module('vision.classify'), 'option_regions',
+            patch.setattr(service_vision_classify, 'option_regions',
                           lambda _: [Obj(center=(240, 780)), Obj(center=(240, 900))])
             day.actions[page] = day.contracts.Action.event_select(1)
             successor, presses = 'ACQUIRE', 2
         else:
-            buttons = hiro_module('vision.action_buttons')
+            buttons = action_buttons
             gift = buttons.ActionButton('gift', None, None, buttons.Box(320, 955, 400, 1035), 'InProduce.ButtonIconGift')
             fields = dict(_menu(1), step=1, options=[dict(option='gift', center=(360, 995))])
             patch.setattr(buttons, 'available_actions', lambda _: [gift])
-            patch.setattr(hiro_module('produce.action_select'), 'tpl', lambda _: Obj(exists=lambda _: day.after == page))
+            patch.setattr(action_select, 'tpl', lambda _: Obj(exists=lambda _: day.after == page))
             day.actions[page] = day.contracts.Action.produce_next('gift')
             successor, presses = 'SELECT_DRINK', 3
 
@@ -442,8 +471,10 @@ def test_verified_menu_no_effect_returns_to_loop_without_losing_receipts(run, pa
 
 
 def test_field_only_schedule_button_does_not_certify_a_transition_by_sleeping(run):
+    from agent.production.vision import action_buttons
+
     with run('nia') as (day, patch):
-        patch.setattr(hiro_module('vision.action_buttons'), 'available_actions', lambda _: [])
+        patch.setattr(action_buttons, 'available_actions', lambda _: [])
         day.actions['ACTION_SELECT'] = day.contracts.Action.produce_next('sales')
         assert day.observe('ACTION_SELECT', _menu(1, 'sales'), after='ACTION_SELECT') == 'done'
         result = day.recorded('ACTION_SELECT')[0]['execution']
@@ -452,10 +483,11 @@ def test_field_only_schedule_button_does_not_certify_a_transition_by_sleeping(ru
 
 
 def test_unchanged_event_uses_ordinary_repeat_limit_instead_of_waiting_for_idle_stop(run):
+    from agent.production.vision import classify
     from agent.production.loop.repeat_guard import RepeatedNoEffect
 
     with run() as (day, patch):
-        patch.setattr(hiro_module('vision.classify'), 'option_regions', lambda _: [Obj(center=(240, 780))])
+        patch.setattr(classify, 'option_regions', lambda _: [Obj(center=(240, 780))])
         day.actions['STUDY'] = day.contracts.Action.event_select(0)
         day.show('STUDY', _event_fields(['朝の授業']), after='STUDY')
         assert day.step() == 'done'
@@ -468,12 +500,14 @@ def test_unchanged_event_uses_ordinary_repeat_limit_instead_of_waiting_for_idle_
 
 @pytest.mark.parametrize('page', ['STUDY', 'OUTING'])
 def test_selected_event_relocates_same_option_if_first_double_press_did_not_leave(run, page):
+    from agent.production.vision import classify as service_vision_classify
+
     with run() as (day, patch):
         def buttons(_):
             y = 912 if day.inputs.taps else 900
             return [Obj(center=(240, 780)), Obj(center=(240, y))]
 
-        patch.setattr(hiro_module('vision.classify'), 'option_regions', buttons)
+        patch.setattr(service_vision_classify, 'option_regions', buttons)
         patch.setattr(day.hif, 'tpl', lambda _: Obj(exists=lambda _: False))
         day.actions[page] = day.contracts.Action.event_select(1)
         day.s.classify = lambda: (page if len(day.inputs.taps) < 4 else 'ACQUIRE', 'produce')
@@ -485,9 +519,11 @@ def test_selected_event_relocates_same_option_if_first_double_press_did_not_leav
 
 
 def test_initial_choice_waits_for_selection_in_one_decision_and_one_receipt(run):
+    from agent.production.vision import classify as service_vision_classify
+
     options = _event_fields(['授業のあと', '好きな一曲'])
     with run() as (day, patch):
-        patch.setattr(hiro_module('vision.classify'), 'option_regions',
+        patch.setattr(service_vision_classify, 'option_regions',
                       lambda _: [Obj(center=(240, 780)), Obj(center=(240, 900))])
         patch.setattr(day.core, '_preview_event_effects', lambda _: 0)
         patch.setattr(day.hif.ops, 'ocr_boxes', lambda _: [(row['text'],) for row in options['choices']])
@@ -507,11 +543,15 @@ def test_initial_choice_waits_for_selection_in_one_decision_and_one_receipt(run)
 
 @pytest.mark.parametrize('page', ['STUDY', 'OUTING', 'INITIAL_CHOICE'])
 def test_event_enters_handler_rechecks_options_and_returns_before_next_choice(run, page):
+    from agent.production.vision import action_buttons
+
     scene = 'EVENT_CHOICE' if page == 'INITIAL_CHOICE' else page
     options = _event_fields(['授業のあと', '好きな一曲'])
     alternate = _event_fields(['美味しい紅茶', '今日のお仕事'])
     def setup(day, patch):
-        patch.setattr(hiro_module('vision.classify'), 'option_regions',
+        from agent.production.vision import classify
+
+        patch.setattr(classify, 'option_regions',
                       lambda _: [Obj(center=(240, 780)), Obj(center=(240, 900))])
         patch.setattr(day.hif, 'tpl', lambda _: Obj(exists=lambda _: False))
         day.actions[scene] = day.contracts.Action.event_select(1)
@@ -520,7 +560,7 @@ def test_event_enters_handler_rechecks_options_and_returns_before_next_choice(ru
         before = []
         if page != 'INITIAL_CHOICE':
             kind = 'class' if page == 'STUDY' else 'outing'
-            patch.setattr(hiro_module('vision.action_buttons'), 'available_actions', lambda _: [])
+            patch.setattr(action_buttons, 'available_actions', lambda _: [])
             day.actions['ACTION_SELECT'] = day.contracts.Action.produce_next(kind)
             assert day.observe('ACTION_SELECT', _menu(1, kind), after=page) == 'done'
             before = day.inputs.taps.copy()
@@ -541,6 +581,8 @@ def test_event_enters_handler_rechecks_options_and_returns_before_next_choice(ru
 
 @pytest.mark.parametrize('page', ['NIA_SALES_PLACE', 'NIA_SALES_EVENT'])
 def test_nia_unchanged_menu_returns_to_current_handler_after_its_own_wait(run, page):
+    from agent.production.produce import nia as service_produce_nia
+
     with run('nia') as (day, _):
         day.actions[page] = day.contracts.Action.event_select(0)
         if page == 'NIA_SALES_PLACE':
@@ -555,7 +597,7 @@ def test_nia_unchanged_menu_returns_to_current_handler_after_its_own_wait(run, p
             shifted['choices'][0]['center'] = second
         assert day.observe(page, fields) == 'done'
         assert day.step() == 'stay' and day.inputs.taps == [first]
-        day.sleep(hiro_module('produce.nia').ACT_WAIT_S)
+        day.sleep(service_produce_nia.ACT_WAIT_S)
         assert day.observe(page, shifted) == 'done'
         assert day.inputs.taps == [first, second]
         assert day.inputs.route_receipts.pending['job_id'] == 2
@@ -567,19 +609,22 @@ def test_nia_unchanged_menu_returns_to_current_handler_after_its_own_wait(run, p
 
 
 def test_nia_sales_place_expansion_start_and_two_distinct_topics_from_one_day(run):
+    from agent.production.vision import action_buttons
+    from agent.production.produce import nia as service_produce_nia
+
     places = [dict(index=i, kind=k, center=[360, 650+100*i]) for i, k in enumerate(['shop', 'cafe'])]
     collapsed = dict(expanded=False, places=places)
     chosen = dict(expanded=True, places=places, selected=1, start=[300, 980])
     event = _event_fields(['音楽イベント', 'アイドル合同'])
     with run('nia') as (day, patch):
-        patch.setattr(hiro_module('vision.action_buttons'), 'available_actions', lambda _: [])
+        patch.setattr(action_buttons, 'available_actions', lambda _: [])
         day.actions['ACTION_SELECT'] = day.contracts.Action.produce_next('sales')
         assert day.observe('ACTION_SELECT', _menu(1, 'sales'), after='NIA_SALES_PLACE') == 'done'
         before = day.inputs.taps.copy()
         day.actions['NIA_SALES_PLACE'] = day.contracts.Action.event_select(1)
         assert day.observe('NIA_SALES_PLACE', collapsed) == 'done'
         assert day.inputs.taps == before + [(360, 750)] and not day.inputs.route_receipts.pending
-        day.sleep(hiro_module('produce.nia').ACT_WAIT_S)
+        day.sleep(service_produce_nia.ACT_WAIT_S)
         assert day.observe('NIA_SALES_PLACE', chosen) == 'done'
         assert day.inputs.taps == before + [(360, 750), (300, 980)]
         report = day.inputs.writes[-1]
@@ -602,6 +647,9 @@ def test_nia_sales_place_expansion_start_and_two_distinct_topics_from_one_day(ru
 
 
 def test_rest_finishes_visible_confirmation_but_reentry_cancels_without_replaying_rest(run):
+    from agent.production.vision import pages as service_vision_pages
+    from agent.production.vision import action_buttons
+
     with run() as (day, patch):
         _rest(day, patch, lingering=True)
         assert day.observe('ACTION_SELECT', _menu(1), after='TRANSITION') == 'done'
@@ -609,7 +657,7 @@ def test_rest_finishes_visible_confirmation_but_reentry_cancels_without_replayin
         report = day.inputs.writes[-1]
         assert report['route_pending']['job_id'] == 3
     with run(report=report) as (day, patch):
-        pages = hiro_module('vision.pages')
+        pages = service_vision_pages
         patch.setattr(pages, 'dialog_header', lambda _: (90, 110))
         patch.setattr(pages, 'read_dialog', lambda _: dict(kind='other', title='休み確認'))
         day.show('DIALOG', {})
@@ -617,7 +665,7 @@ def test_rest_finishes_visible_confirmation_but_reentry_cancels_without_replayin
         assert day.inputs.taps == [(236, 1161)] and not day.decisions
         assert day.inputs.route_receipts.pending['cancel']['job_id'] == 1
         patch.setattr(pages, 'dialog_header', lambda _: None)
-        patch.setattr(hiro_module('vision.action_buttons'), 'available_actions', lambda _: [])
+        patch.setattr(action_buttons, 'available_actions', lambda _: [])
         day.actions['ACTION_SELECT'] = day.contracts.Action.produce_next('shop')
         assert day.observe('ACTION_SELECT', _menu(1, 'consult')) == 'done'
         assert day.inputs.taps == [(236, 1161)] + [(150, 900)] * 3
@@ -625,14 +673,18 @@ def test_rest_finishes_visible_confirmation_but_reentry_cancels_without_replayin
 
 
 def test_still_visible_rest_prompt_uses_last_decision_and_current_button(run):
+    from agent.production.vision import ocr as service_vision_ocr
+    from agent.production.vision import pages as service_vision_pages
+    from agent.production.runtime import frame
+
     with run() as (day, patch):
         _rest(day, patch)
         assert day.observe('ACTION_SELECT', _menu(1), after='TRANSITION') == 'done'
-        pages = hiro_module('vision.pages')
-        ocr = hiro_module('vision.ocr')
+        pages = service_vision_pages
+        ocr = service_vision_ocr
         patch.setattr(pages, 'dialog_header', lambda _: (90, 110))
         patch.setattr(pages, 'read_dialog', lambda _: dict(kind='other', title='休み確認'))
-        patch.setattr(hiro_module('runtime.frame'), 'screen_texts',
+        patch.setattr(frame, 'screen_texts',
                       lambda _: [ocr.Text('休む', ocr.Box(500, 1090, 540, 1130))])
         day.rt.tick()
         day.rt.tick()
@@ -660,8 +712,8 @@ def test_fresh_reward_continues_after_a_recovered_identical_offer(run):
                                   'PDRINK_MAX', 'PDRINK_MAX_CONFIRM'])
 def test_open_exam_or_unresolved_exam_receipt_owns_all_similar_panels(run, page):
     from agent.live_decision import cultivation_maa_exam
+    from agent.production.runtime import loop
 
-    loop = hiro_module('runtime.loop')
     with run('qualify') as (day, patch):
         day.trace.open_exam = 'qualify-2'
         with pytest.raises(loop.ResumeBlocked, match='尚未交回'):
@@ -675,9 +727,11 @@ def test_open_exam_or_unresolved_exam_receipt_owns_all_similar_panels(run, page)
 
 
 def test_real_overflow_handler_unchecks_existing_before_taking_new_and_records_once(run):
+    from agent.production.produce import drink_swap
+
     with run('qualify') as (day, patch):
         c = day.contracts
-        swap = hiro_module('produce.drink_swap')
+        swap = drink_swap
         resolve = swap.resolve_overflow
         original_tap = day.inputs.tap
         track = {461: False, 790: True, 931: True}
@@ -714,7 +768,7 @@ def test_real_overflow_handler_unchecks_existing_before_taking_new_and_records_o
         incoming = dict(index=0, drink_id='pdrink_01-2-005', center=[100, 461])
         day.actions['PDRINK_MAX'] = c.Action(c.ActionKind.DISCARD_DRINK, dict(
             discard=[1], receive_indexes=[0], receive=True))
-        with route._hiro_reward_drink_button():
+        with route._reward_drink_button():
             assert day.observe('PDRINK_MAX', dict(held=held, incoming=incoming, complete=True)) == 'done'
         assert complete == [True] and [p[1] for p in day.inputs.taps] == [931, 461, 1155]
         event, = [e for e in day.s.state.ledger if e.kind == 'DRINK_DISCARD']
@@ -767,6 +821,8 @@ def test_reward_reader_can_resolve_a_new_offer_after_a_partial_classifier_hit(ru
 
 @pytest.mark.parametrize('slow', [False, True])
 def test_submitted_new_claim_can_advance_its_own_animation_without_an_extra_award(run, slow):
+    from agent.production.produce import card_ops
+
     with run('qualify') as (day, patch):
         assert day.observe('SELECT_CARD', _offers(day, patch)) == 'done'
         next_offer = _offers(day, patch, ids=(OLD, 'p_card-03-act-2_067', THIRD))
@@ -780,7 +836,7 @@ def test_submitted_new_claim_can_advance_its_own_animation_without_an_extra_awar
 
         patch.setattr(day.hif.ops, 'fast_acquire', pending)
         patch.setattr(day.core, '_settings_dialog', lambda _: False)
-        patch.setattr(hiro_module('produce.card_ops'), 'card_select_commit', lambda rect: fast(rect.center))
+        patch.setattr(card_ops, 'card_select_commit', lambda rect: fast(rect.center))
         patch.setattr(day.core, '_confirm_acquire', lambda: 1)
         assert day.observe('SELECT_CARD', next_offer, after='SELECT_CARD') == 'done'
         receipt = day.inputs.route_receipts.pending
@@ -806,9 +862,11 @@ def test_confirmed_reward_animation_is_advanced_without_another_choice(run):
 
 
 def test_drink_full_abandonment_and_confirmation_are_distinct_actions(run):
+    from agent.production.produce import drink_swap
+
     with run('qualify') as (day, patch):
         c = day.contracts
-        swap = hiro_module('produce.drink_swap')
+        swap = drink_swap
         patch.setattr(swap, 'skip_incoming', lambda: day.inputs.tap(360, 1160) or True)
         patch.setattr(day.hif, '_confirm_on_top', lambda _: day.hit.name == 'PDRINK_MAX_CONFIRM')
         patch.setattr(day.hif, '_tap_reward_skip_confirm', lambda _: day.inputs.tap(518, 1152) or True)
@@ -824,18 +882,21 @@ def test_drink_full_abandonment_and_confirmation_are_distinct_actions(run):
 
 
 def test_unknown_reward_confirmation_survives_reentry_without_another_tap(run):
+    from agent.production.devices import base as service_devices_base
     from agent.live_decision.live_core.device import DispatchReceipt
 
     with run('nia') as (day, patch):
         initial = _offers(day, patch)
         tap = day.inputs.tap
         def interrupted(x, y):
+            from agent.production.devices import base
+
             tap(x, y)
             if (x, y) == day.hif.ops.RECEIVE_TAP:
                 day.inputs.last_dispatch = DispatchReceipt('unknown', 2, 'post_click', (x, y), 11)
-                raise hiro_module('devices.base').DeviceError('missing game effect')
+                raise base.DeviceError('missing game effect')
         patch.setattr(day.inputs, 'tap', interrupted)
-        with pytest.raises(hiro_module('devices.base').DeviceError, match='missing game effect'):
+        with pytest.raises(service_devices_base.DeviceError, match='missing game effect'):
             day.observe('SELECT_CARD', initial)
         assert day.s.state.produce['deck'] == [dict(card_id=OLD, upgrade=0)]
         assert day.inputs.taps == [(310, 935), day.hif.ops.RECEIVE_TAP]

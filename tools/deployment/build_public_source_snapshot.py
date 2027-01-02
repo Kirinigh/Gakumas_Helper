@@ -693,6 +693,8 @@ def _materialize_git_tree(
             verified_files is not None
             and (git_path, object_sha) in verified_files
             and git_path not in HISTORY_METADATA_PATHS
+            # A validated old fixture cannot be reused beyond its historical allowance.
+            and git_path not in published.HISTORICAL_HIF_FILES
             and not git_path.startswith(tuple(recheck))
         ):
             continue
@@ -725,6 +727,10 @@ def _retain_public_inputs(source: Path, output: Path, parent_paths: set[str]) ->
         name for name in parent_paths
         if name.startswith("guides/") or "tests" in Path(name).parts or name in published.PUBLISHED_INPUTS
     }
+    if required & published.RETIRED_HIF_INPUTS:
+        # Only this explicit transition replaces a previous guide or test.
+        required.difference_update(published.RETIRED_HIF_INPUTS)
+        required.update(published.HIF_REPLACEMENTS)
     missing = sorted(name for name in required if not (output / name).is_file())
     if missing:
         raise PublicSnapshotError(f"public export would drop previously published inputs: {missing[:8]}")
@@ -1077,8 +1083,11 @@ def _validate_hif_drink_icons(directory: Path) -> None:
 
 def _validate_snapshot(
     output: Path, *, history_commit: str | None = None, reviewed_source_history: bool = False,
+    hif_history: frozenset[str] = frozenset(),
 ) -> dict[str, int]:
     public_test_paths = {Path(path) for path in PUBLIC_TEST_ALLOWLIST + FORMATION_TESTS + ADVISOR_TESTS + published.PUBLISHED_TESTS}
+    old_inputs = published.HISTORICAL_HIF_FILES if history_commit and history_commit in hif_history else ()
+    public_test_paths.update(Path(name) for name in old_inputs if "tests" in Path(name).parts)
     public_test_ancestors = {parent for path in public_test_paths for parent in path.parents}
     for path in output.rglob("*"):
         relative = path.relative_to(output)
@@ -1088,7 +1097,8 @@ def _validate_snapshot(
         ):
             raise PublicSnapshotError(f"public snapshot contains a forbidden path: {relative.as_posix()}")
         historical_tool = history_commit in TOWER_COMMITS and relative.as_posix() == HISTORICAL_TOWER_TOOL
-        if path.is_file() and not historical_tool and not _is_allowlisted_public_file(relative):
+        if (path.is_file() and not historical_tool and relative.as_posix() not in old_inputs
+                and not _is_allowlisted_public_file(relative)):
             raise PublicSnapshotError(
                 f"public snapshot contains a file outside the public allowlist: {relative.as_posix()}"
             )
@@ -1277,6 +1287,7 @@ def _validate_public_history(
     for key in reversed(commits):
         if key in reviewed:
             reviewed.update(parents_by_commit[key])
+    hif_history = published.hif_ancestors(parents_by_commit)
     history_root = temporary / "verified-public-history"
     history_root.mkdir()
     seen_versions: set[str] = set()
@@ -1429,7 +1440,7 @@ def _validate_public_history(
             verified_references=history_cache._reference_trees, listed_references=listed_references,
         )
         privacy = _validate_snapshot(
-            tree, history_commit=commit, reviewed_source_history=commit in reviewed,
+            tree, history_commit=commit, reviewed_source_history=commit in reviewed, hif_history=hif_history,
         )
         interface_path = tree / "assets" / "interface.json"
         try:

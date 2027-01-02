@@ -104,7 +104,7 @@ def configured_selection(config, *, catalog=None):
     enabled = config.customization_enabled is True
     if not enabled:
         return parse_customization_selection(None, profession='集中', enabled=False, catalog=catalog)
-    from utils.runtime_paths import resolve_runtime_path
+    from agent.utils.runtime_paths import resolve_runtime_path
     if catalog is None:
         from .customization import CustomizationCatalog
         catalog = CustomizationCatalog.load(

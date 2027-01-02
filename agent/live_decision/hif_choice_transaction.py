@@ -31,7 +31,7 @@ def _frame_identifier(image, index):
     try:
         from agent.card_selection.model import frame_identifier
     except ModuleNotFoundError:
-        from card_selection.model import frame_identifier
+        from agent.card_selection.model import frame_identifier
     return frame_identifier(image, index)
 
 

@@ -6,10 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-if __package__.startswith('agent.'):
-    from agent.utils.effect_text import normalize_score_effect_text
-else:
-    from utils.effect_text import normalize_score_effect_text
+from agent.utils.effect_text import normalize_score_effect_text
 
 from .turn_panel import ATTRIBUTES
 

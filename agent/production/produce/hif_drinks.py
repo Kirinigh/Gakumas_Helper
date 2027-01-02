@@ -84,17 +84,17 @@ class DrinkPages:
         if decision.source in self.DRINK_FULL_SOURCES or (auto and decision.source == 'llm'):
             return decision
         if decision.source == 'llm':
-            why = f'饮料已满（所持上限），规则未能判断。HIRO_DRINK_FULL_AUTO=0，未执行 LLM 建议「{decision.reason}」，请手动选一下'
+            why = f'饮料已满（所持上限），规则未能判断。GKH_DRINK_FULL_AUTO=0，未执行 LLM 建议「{decision.reason}」，请手动选一下'
         else:
             why = f'饮料已满（所持上限），持有或新饮料认不出，无法判断是否替换（{decision.reason}）'
         if not auto:
             return self._stop(_MENU, why, obs=obs, decision=decision)
-        self.s.note(f'{why}。HIRO_DRINK_FULL_AUTO 默认跳过这瓶')
+        self.s.note(f'{why}。GKH_DRINK_FULL_AUTO 默认跳过这瓶')
         logger.warning('%s，默认跳过', why)
         return Decision(
             Action(ActionKind.DISCARD_DRINK, dict(receive=False, discard=[])),
             f'饮料已满，默认跳过（原决策 {decision.source}，{decision.reason}）',
-            source='fallback', confidence=0.3, warnings=['HIRO_DRINK_FULL_AUTO 默认跳过'], decider='drink_overflow',
+            source='fallback', confidence=0.3, warnings=['GKH_DRINK_FULL_AUTO 默认跳过'], decider='drink_overflow',
         )
 
     def _drink_full_skip(self) -> bool:
@@ -274,7 +274,7 @@ class DrinkPages:
             if result.ok:
                 return
             if attempt == self.PDRINK_SWAP_RETRIES:
-                why = f'饮料替换 {attempt + 1} 次都没完成（{result.error}），不落到 KAA 默认（会丢新饮料）'
+                why = f'饮料替换 {attempt + 1} 次都没完成（{result.error}），已暂停替换以免丢弃新饮料'
                 return self._stop(_OVERFLOW, why, obs=obs, decision=decision)
             self.s.recover('tap_no_effect', f'饮料替换未完成（{result.error}），按可见的已有饮料重新决策')
             obs = self._reread_overflow()

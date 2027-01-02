@@ -7,14 +7,18 @@ import numpy as np
 import pytest
 
 from agent.route.chinai77_strict import ChinaiAcceptanceError
-from agent.live_decision.hiro_runtime import hiro_module
 from agent.route.chinai77_menu_review import review_menu
 
 
 @pytest.fixture
 def menu(tmp_path, monkeypatch):
-    ctl = hiro_module('contracts')
-    session = hiro_module('loop.session').Session(NS(dir=tmp_path), shoot=pytest.fail)
+    from agent.production import contracts as ctl
+    from agent.production.loop import session as service_loop_session
+    from agent.production.vision import deck as service_vision_deck
+    from agent.production.vision import items, pages
+    from agent.production.produce import deck_review
+
+    session = service_loop_session.Session(NS(dir=tmp_path), shoot=pytest.fail)
     state = session.state
     state.seq = 210
     state.page.name = 'SELECT_CARD'
@@ -35,11 +39,11 @@ def menu(tmp_path, monkeypatch):
         called.append(kw)
         return result
 
-    monkeypatch.setattr(hiro_module('vision.deck'), 'find_deck_button', lambda image: (654, 1200))
-    monkeypatch.setattr(hiro_module('produce.deck_review'), 'review_deck', panel)
-    monkeypatch.setattr(hiro_module('vision.items'), 'read_bar_drinks',
+    monkeypatch.setattr(service_vision_deck, 'find_deck_button', lambda image: (654, 1200))
+    monkeypatch.setattr(deck_review, 'review_deck', panel)
+    monkeypatch.setattr(items, 'read_bar_drinks',
                         lambda image: dict(drinks=['old', 'new'], drink_capacity=4))
-    monkeypatch.setattr(hiro_module('vision.pages'), 'read_hud_resources',
+    monkeypatch.setattr(pages, 'read_hud_resources',
                         lambda image: dict(stamina=37, max_stamina=None, produce_point=310))
     core, advisor = NS(s=session), NS(tracker=tracker)
 
@@ -90,10 +94,12 @@ def test_change_full_grid_syncs_the_same_hiro_deck_without_reopening(menu, scree
     ('infer', None, True), ('screen', 'predicted', True), ('screen', 'predicted', False),
 ])
 def test_reread_only_when_inferred_deck_differs_from_the_known_receipts(menu, origin, status, conflict):
+    from agent.production import contracts
+
     state = menu.s.state
     state.pending_review = []
     state.field_status['produce.deck'] = status
-    state.sources['produce.deck'] = hiro_module('contracts').Source(origin, 199)
+    state.sources['produce.deck'] = contracts.Source(origin, 199)
     menu.tracker._run.update(deck_known=True, deck=[dict(id='old', up=1)])
     if conflict:
         state.produce['deck'].append(dict(card_id='acquired', upgrade=0))
@@ -121,9 +127,12 @@ def test_nested_menu_keeps_candidate_slots_receipt_sequence_and_current_bar(menu
 
 @pytest.mark.parametrize('case', ('no-button', 'partial', 'changed', 'old-frame', 'through-grid', 'cue-only'))
 def test_unobserved_fields_stay_unknown(menu, monkeypatch, case):
+    from agent.production.vision import deck as service_vision_deck
+    from agent.production.vision import items
+
     state = menu.s.state
     if case == 'no-button':
-        monkeypatch.setattr(hiro_module('vision.deck'), 'find_deck_button', lambda image: None)
+        monkeypatch.setattr(service_vision_deck, 'find_deck_button', lambda image: None)
     if case == 'partial':
         menu.result['deck'] = None
     if case == 'changed':
@@ -134,7 +143,7 @@ def test_unobserved_fields_stay_unknown(menu, monkeypatch, case):
         state.page.name = 'SKILL_CARD_CHANGE_2'
     if case == 'cue-only':
         menu.result.update(deck=None, opened=False, closed=False)
-    monkeypatch.setattr(hiro_module('vision.items'), 'read_bar_drinks', lambda image: dict(drinks=[], drink_capacity=None))
+    monkeypatch.setattr(items, 'read_bar_drinks', lambda image: dict(drinks=[], drink_capacity=None))
     after = menu.read()
     assert len(menu.called) == int(case in ('partial', 'cue-only'))
     assert after.produce['drinks'] == ['old'] and 'produce.drinks' in after.pending_review
@@ -185,6 +194,7 @@ def pick(menu, monkeypatch):
     import numpy as np
 
     from agent.route import chinai77_menu_review as bridge
+    from agent.production.vision import digits
 
     st = menu.s.state
     st.page.name = 'SELECT_PITEM'
@@ -210,8 +220,8 @@ def pick(menu, monkeypatch):
             return str({164: 564, 324: 992, 484: 531}[box[0]]), False
         return '', False
 
-    monkeypatch.setattr(hiro_module('vision.digits'), 'read_text', glyphs)
-    monkeypatch.setattr(hiro_module('vision.digits'), 'read_number',
+    monkeypatch.setattr(digits, 'read_text', glyphs)
+    monkeypatch.setattr(digits, 'read_number',
                         lambda image, box: {192: 225, 195: 255}[image[0, 0, 0]])
     return menu
 
@@ -219,6 +229,9 @@ def pick(menu, monkeypatch):
 @pytest.mark.parametrize('tight,ocr,valid', [('941', '941', True), ('941', '9941', False), ('941', '947', False),
                                            ('947', '941', False)])
 def test_three_digit_bonus_excludes_the_attribute_icon_and_requires_agreement(pick, monkeypatch, tight, ocr, valid):
+    from agent.production.vision import ocr as service_vision_ocr
+    from agent.production.vision import digits
+
     def glyphs(image, box):
         return {91: ('941', True), 109: (tight, False), 315: ('1905', False), 539: ('658', False)}[box[0]]
 
@@ -226,8 +239,8 @@ def test_three_digit_bonus_excludes_the_attribute_icon_and_requires_agreement(pi
         assert crop.shape == (44, 100, 3)
         return ocr
 
-    monkeypatch.setattr(hiro_module('vision.digits'), 'read_text', glyphs)
-    monkeypatch.setattr(hiro_module('vision.ocr'), 'ocr_line', line)
+    monkeypatch.setattr(digits, 'read_text', glyphs)
+    monkeypatch.setattr(service_vision_ocr, 'ocr_line', line)
     st = pick.read()
     if valid:
         assert st.produce['params'] == {'Vo': 941, 'Da': 1905, 'Vi': 658}
@@ -265,6 +278,8 @@ def test_exam_reward_uses_hiro_schedule_only_for_the_preceding_selection_day(pic
 
 @pytest.mark.parametrize('case', ('full-list', 'missing-button', 'partial-list', 'all-received', 'second-exam'))
 def test_known_opening_deck_cannot_hide_missing_midterm_grants(pick, monkeypatch, case):
+    from agent.production.vision import deck as service_vision_deck
+
     st = pick.s.state
     # An opening-zone reconciliation already cleared the earlier story gap.
     st.pending_review.clear()
@@ -280,7 +295,7 @@ def test_known_opening_deck_cannot_hide_missing_midterm_grants(pick, monkeypatch
         st.ledger.append(pick.event(seq=seq, kind='CARD_ACQUIRE', origin='observed', confirmed=True,
                                     args=dict(card_id='other', upgrade=0, memory_effect=True)))
     if case == 'missing-button':
-        monkeypatch.setattr(hiro_module('vision.deck'), 'find_deck_button', lambda image: None)
+        monkeypatch.setattr(service_vision_deck, 'find_deck_button', lambda image: None)
     if case == 'partial-list':
         pick.result['deck'] = None
     state = pick.read()
@@ -312,6 +327,8 @@ def test_no_selection_result_chain_cannot_advance_a_day(pick, case):
 
 @pytest.mark.parametrize('case', ('old', 'later-grant', 'spent', 'refreshed', 'no-frame'))
 def test_without_a_current_reward_observation_the_view_stays_pending(pick, monkeypatch, case):
+    from agent.production import contracts
+
     st = pick.s.state
     if case == 'old':
         st.ledger[-1].seq = 193
@@ -321,7 +338,7 @@ def test_without_a_current_reward_observation_the_view_stays_pending(pick, monke
         st.ledger.append(pick.event(seq=193, kind='SHOP_BUY', origin='action', args={}))
     elif case == 'refreshed':
         for key in ('produce.star', 'produce.params'):
-            st.sources[key] = hiro_module('contracts').Source('screen', 193)
+            st.sources[key] = contracts.Source('screen', 193)
     else:
         monkeypatch.setattr('agent.route.chinai77_menu_review._frame', lambda item: None)
     view = pick.read()

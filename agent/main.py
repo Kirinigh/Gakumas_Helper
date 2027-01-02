@@ -18,18 +18,18 @@ parent_dir = os.path.dirname(current_dir)
 os.chdir(parent_dir)
 # print(f"设置工作目录为: {parent_dir}")
 
-# Maa 直接执行 agent/main.py。兼容现有顶层导入和 agent.* 包导入。
+# Maa 直接运行 agent/main.py，custom 负责注册，业务模块统一从 agent 包导入。
 if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 if parent_dir not in sys.path:
     sys.path.insert(sys.path.index(current_dir) + 1, parent_dir)
 
-from github_credentials import consume_launch_token
+from agent.github_credentials import consume_launch_token
 
 consume_launch_token()
 
 try:
-    from utils import logger
+    from agent.utils import logger
 except ImportError:
     # 如果logger不存在，创建一个简单的logger
     import logging
@@ -37,7 +37,7 @@ except ImportError:
     logging.basicConfig(format="%(asctime)s | %(levelname)s | %(message)s", level=logging.INFO)
     logger = logging
 
-from utils.win32_input_gate import enforce_maapicli_win32_input_gate
+from agent.utils.win32_input_gate import enforce_maapicli_win32_input_gate
 
 
 def _start_agent_server(agent_server, socket_id: str) -> None:
@@ -324,7 +324,7 @@ def check_and_install_dependencies():
     """
     检查并安装依赖
     """
-    from portable_dependencies import prune_empty_metadata
+    from agent.portable_dependencies import prune_empty_metadata
     prune_empty_metadata(Path(parent_dir))
     configure_maafw_binary_path()
     required_maafw = read_required_maafw_version()
@@ -430,10 +430,11 @@ def agent():
         import custom
         from maa.library import Library
         from maa.toolkit import Toolkit
-        from arena_winrate import DEFAULT_OWN_SCORE_CACHE, OwnScoreCacheStore
-        from arena_winrate.task_log import register_arena_log_sinks
         from maa.agent.agent_server import AgentServer
-        from arena_winrate.evidence_retention import cleanup_arena_evidence_on_startup
+
+        from agent.arena_winrate import DEFAULT_OWN_SCORE_CACHE, OwnScoreCacheStore
+        from agent.arena_winrate.task_log import register_arena_log_sinks
+        from agent.arena_winrate.evidence_retention import cleanup_arena_evidence_on_startup
 
         cleanup_arena_evidence_on_startup(logger)
 

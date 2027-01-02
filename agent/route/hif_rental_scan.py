@@ -8,8 +8,6 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from agent.live_decision.hiro_runtime import hiro_module
-
 from .hif_preselect import _shot, _dispatch_once
 
 _BUTTON_REGION = (373, 1100, 259, 118)
@@ -88,6 +86,9 @@ def _controls(frame):
 
 def _read(frame, request=None):
     """Use only a current, unoccluded list, with independent evidence for the button."""
+    from agent.production.vision import ui_templates as ui
+    from agent.production.vision import support_screens as screens
+
     if frame.img.shape != (1280, 720, 3) or frame.img.dtype != np.uint8:
         raise _Blocked('bad_frame', '借卡窗口尺寸或画面异常，已停止。')
     if frame.has_dialog:
@@ -96,11 +97,9 @@ def _read(frame, request=None):
     if controls is None:
         return None
     boxes, (x, y) = controls
-    screens = hiro_module('vision.support_screens')
     view = screens.read_rental_list(frame.img, boxes)
     if not view or not view.get('rows'):
         return None
-    ui = hiro_module('vision.ui_templates')
     matches = ui.tpl('Produce.Step2.Rent.ConfirmButton').find_all(frame.img, region=_BUTTON_REGION)
     if len(matches) != 1:
         return None
@@ -448,7 +447,9 @@ def _scan(rt, request, trace):
 
 def pick_exact(rt, request, *, log=None):
     """Return a verified tile after one decision. Step 2 still needs an independent receipt."""
-    blocked = hiro_module('runtime.loop').ResumeBlocked
+    from agent.production.runtime import loop as runtime_loop
+
+    blocked = runtime_loop.ResumeBlocked
     trace = _Trace(rt, log)
     try:
         return _scan(rt, request, trace)

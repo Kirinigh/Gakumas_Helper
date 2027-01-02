@@ -42,6 +42,11 @@ def effective(base, a, s, v=0):
     return 10 * math.ceil(c_float(combined / 10).value)
 
 
+def in_range(base, value, v=0):
+    """Hiro's plausible envelope for readings checked against the base curve."""
+    return effective(base, 0, S_MIN, v) * 0.98 <= value <= effective(base, A_MAX, S_MAX, v) * 1.02
+
+
 def base_for(card, stage, params):
     if not card or stage not in _STAGES or not all((params or {}).get(name) for name in ATTRS):
         return None
@@ -83,8 +88,7 @@ def resolve(base, seen, *, star, stage, a=DEFAULT_A, v=0, trusted=None):
     if not all(int((base or {}).get(k) or 0) > 0 for k in ATTRS):
         return Resolved(readings, '读数', a, None) if len(readings) == 3 else Resolved(None, '无', a, None)
     values = {k: int(base[k]) for k in ATTRS}
-    usable = {k: x for k, x in readings.items()
-              if effective(values[k], 0, S_MIN, v) * 0.98 <= x <= effective(values[k], A_MAX, S_MAX, v) * 1.02}
+    usable = {k: x for k, x in readings.items() if in_range(values[k], x, v)}
     bonus = star_bonus(stage, star)
     source = '推算'
     overrides = {}

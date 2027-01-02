@@ -4,8 +4,8 @@
       "name": "开始培育",
       "entry": "Produce",
       "option": [
-        "培育难度",
-        "培育偶像"
+        "培育偶像",
+        "培育难度"
       ],
       "resource": [
         "官服",
@@ -168,8 +168,10 @@
           "name": "HIF 非战斗推进",
           "label": "$HIF 非战斗推进",
           "option": [
+            "允许战败",
             "HIF 锁种跟踪",
             "Hiro 培育演出",
+            "培育高级偏好",
             "HIF 回忆结算"
           ],
           "pipeline_override": {
@@ -202,10 +204,13 @@
           "description": "$HIF 高分说明",
           "option": [
             "Hiro 开局方式",
-            "Hiro 培育选卡",
-            "Hiro 培育演出",
+            "整局培育次数",
             "使用体力药",
             "使用道具",
+            "允许战败",
+            "HIF 培育策略",
+            "Hiro 培育演出",
+            "培育高级偏好",
             "HIF 回忆结算"
           ],
           "pipeline_override": {
@@ -233,10 +238,13 @@
           "description": "$HIF 快速说明",
           "option": [
             "Hiro 开局方式",
-            "Hiro 培育选卡",
-            "Hiro 培育演出",
+            "整局培育次数",
             "使用体力药",
             "使用道具",
+            "允许战败",
+            "HIF 培育策略",
+            "Hiro 培育演出",
+            "培育高级偏好",
             "HIF 回忆结算"
           ],
           "pipeline_override": {
@@ -263,13 +271,16 @@
           "label": "$HIF 本战网络入口",
           "description": "$HIF UINet 2.1 说明",
           "option": [
-            "HIF 锁种跟踪",
-            "HIF 本战网络模型",
             "Hiro 开局方式",
-            "Hiro 培育选卡",
-            "Hiro 培育演出",
+            "整局培育次数",
             "使用体力药",
             "使用道具",
+            "允许战败",
+            "HIF 本战网络模型",
+            "HIF 培育策略",
+            "HIF 锁种跟踪",
+            "Hiro 培育演出",
+            "培育高级偏好",
             "HIF 回忆结算"
           ],
           "pipeline_override": {
@@ -296,13 +307,16 @@
           "label": "$HIF 千奈本战",
           "description": "$HIF 千奈本战说明",
           "option": [
-            "HIF 锁种跟踪",
             "Hiro 开局方式",
-            "HIF 千奈资料",
-            "HIF 千奈出牌方式",
-            "Hiro 培育演出",
+            "整局培育次数",
             "使用体力药",
             "使用道具",
+            "允许战败",
+            "HIF 千奈资料",
+            "HIF 千奈出牌方式",
+            "HIF 锁种跟踪",
+            "Hiro 培育演出",
+            "培育高级偏好",
             "HIF 回忆结算"
           ],
           "pipeline_override": {
@@ -586,6 +600,32 @@
       ],
       "label": "$智能选卡识别阈值"
     },
+    "高级调试设置": {
+      "type": "switch",
+      "label": "$高级调试设置",
+      "description": "$高级调试设置说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "LocalDataConfigureProduce": {
+              "custom_action_param": {
+                "capture_mode": "off",
+                "root": ".local/runtime-data"
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "option": [
+            "本地画面采集",
+            "详细识别核对"
+          ]
+        }
+      ]
+    },
     "本地画面采集": {
       "type": "select",
       "default_case": "关闭",
@@ -650,41 +690,41 @@
           "name": "初",
           "option": [
             "「初」难度",
-            "初／NIA 出牌策略",
-            "初最终试镜目标",
             "培育次数",
             "使用体力药",
             "使用道具",
+            "初／NIA 出牌策略",
+            "跳过准备阶段",
             "跳过选择偶像",
             "启用自动支援卡",
             "启用自动回忆",
             "启用关注租借",
-            "启用培育失败重试",
-            "跳过准备阶段",
             "跟随老师的建议",
+            "启用培育失败重试",
+            "初最终试镜目标",
             "回忆结算",
-            "本地画面采集"
+            "高级调试设置"
           ]
         },
         {
           "name": "NIA",
           "option": [
             "「NIA」难度",
-            "启用试镜难度降低",
-            "试镜手动接管",
-            "初／NIA 出牌策略",
             "培育次数",
             "使用体力药",
             "使用道具",
+            "初／NIA 出牌策略",
+            "跳过准备阶段",
             "跳过选择偶像",
             "启用自动支援卡",
             "启用自动回忆",
             "启用关注租借",
-            "启用培育失败重试",
-            "跳过准备阶段",
             "跟随老师的建议",
+            "启用试镜难度降低",
+            "试镜手动接管",
+            "启用培育失败重试",
             "回忆结算",
-            "本地画面采集"
+            "高级调试设置"
           ]
         },
         {
@@ -693,7 +733,7 @@
           "option": [
             "HIF 主属性",
             "HIF 推进模式",
-            "本地画面采集"
+            "高级调试设置"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -722,14 +762,19 @@
           "label": "$HIF 仅选拔入口",
           "option": [
             "Hiro 开局方式",
-            "HIF 编成方式",
-            "Hiro 培育选卡",
-            "Hiro 培育演出",
-            "HIF 选拔出牌策略",
-            "HIF 锁种跟踪",
+            "整局培育次数",
             "使用体力药",
             "使用道具",
-            "本地画面采集"
+            "允许战败",
+            "HIF 编成方式",
+            "HIF 选人检查",
+            "HIF 支援借卡",
+            "HIF 培育策略",
+            "HIF 选拔出牌策略",
+            "HIF 锁种跟踪",
+            "Hiro 培育演出",
+            "通用培育高级偏好",
+            "高级调试设置"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -750,14 +795,17 @@
           "label": "$HIF 完整培育入口",
           "option": [
             "Hiro 开局方式",
+            "整局培育次数",
+            "使用体力药",
+            "使用道具",
+            "允许战败",
             "HIF 编成方式",
             "HIF 全程方案",
             "HIF 锁种跟踪",
             "Hiro 培育演出",
-            "使用体力药",
-            "使用道具",
+            "培育高级偏好",
             "HIF 回忆结算",
-            "本地画面采集"
+            "高级调试设置"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
@@ -777,16 +825,18 @@
           "label": "$初 LEGEND",
           "description": "$初 LEGEND 支持范围",
           "option": [
-            "HIF 编成方式",
-            "初 LEGEND 出牌策略",
-            "初最终试镜目标",
-            "Hiro 培育选卡",
-            "Hiro 培育演出",
+            "整局培育次数",
             "使用体力药",
             "使用道具",
+            "HIF 编成方式",
+            "Hiro 培育选卡",
+            "初 LEGEND 出牌策略",
             "启用培育失败重试",
+            "初最终试镜目标",
+            "Hiro 培育演出",
+            "通用培育高级偏好",
             "回忆结算",
-            "本地画面采集"
+            "高级调试设置"
           ],
           "pipeline_override": {
             "ProduceCultivationScenarioSettings": {
@@ -807,7 +857,8 @@
           }
         }
       ],
-      "label": "$培育难度"
+      "label": "$培育难度",
+      "description": "$培育模式说明"
     },
     "「初」难度": {
       "type": "select",
@@ -831,7 +882,9 @@
               }
             },
             "ProduceChooseDifficulty": {
-              "expected": "REGULAR"
+              "custom_recognition_param": {
+                "expected": "REGULAR"
+              }
             },
             "ProduceEntryFlag": {
               "next": "ProduceEntry"
@@ -856,7 +909,9 @@
               }
             },
             "ProduceChooseDifficulty": {
-              "expected": "PRO"
+              "custom_recognition_param": {
+                "expected": "PRO"
+              }
             },
             "ProduceEntryFlag": {
               "next": "ProduceEntry"
@@ -881,7 +936,9 @@
               }
             },
             "ProduceChooseDifficulty": {
-              "expected": "MASTER"
+              "custom_recognition_param": {
+                "expected": "MASTER"
+              }
             },
             "ProduceEntryFlag": {
               "next": "ProduceEntry"
@@ -913,7 +970,9 @@
               }
             },
             "ProduceChooseDifficulty": {
-              "expected": "PRO"
+              "custom_recognition_param": {
+                "expected": "PRO"
+              }
             },
             "ProduceEntryFlag": {
               "next": "ProduceEntryNIA"
@@ -938,7 +997,9 @@
               }
             },
             "ProduceChooseDifficulty": {
-              "expected": "MASTER"
+              "custom_recognition_param": {
+                "expected": "MASTER"
+              }
             },
             "ProduceEntryFlag": {
               "next": "ProduceEntryNIA"
@@ -969,7 +1030,8 @@
           }
         }
       ],
-      "label": "$使用体力药"
+      "label": "$使用体力药",
+      "description": "$使用体力药说明"
     },
     "使用道具": {
       "type": "checkbox",
@@ -999,6 +1061,126 @@
       ],
       "label": "$使用道具"
     },
+    "整局培育次数": {
+      "label": "$培育次数",
+      "type": "select",
+      "default_case": "1",
+      "description": "$整局培育次数说明",
+      "cases": [
+        {
+          "name": "1",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 1
+              }
+            }
+          },
+          "label": "1"
+        },
+        {
+          "name": "2",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 2
+              }
+            }
+          },
+          "label": "2"
+        },
+        {
+          "name": "3",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 3
+              }
+            }
+          },
+          "label": "3"
+        },
+        {
+          "name": "4",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 4
+              }
+            }
+          },
+          "label": "4"
+        },
+        {
+          "name": "5",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 5
+              }
+            }
+          },
+          "label": "5"
+        },
+        {
+          "name": "6",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 6
+              }
+            }
+          },
+          "label": "6"
+        },
+        {
+          "name": "∞",
+          "label": "$无限培育",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": "all"
+              }
+            }
+          }
+        },
+        {
+          "name": "手动输入次数",
+          "label": "$手动输入次数",
+          "option": [
+            "手动输入培育次数"
+          ]
+        }
+      ]
+    },
+    "允许战败": {
+      "type": "switch",
+      "label": "$允许战败",
+      "description": "$允许战败说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceHifAcceptDefeatSettings": {
+              "attach": {
+                "accept": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceHifAcceptDefeatSettings": {
+              "attach": {
+                "accept": true
+              }
+            }
+          }
+        }
+      ]
+    },
     "培育次数": {
       "label": "$培育次数",
       "type": "select",
@@ -1010,6 +1192,11 @@
           "pipeline_override": {
             "ProduceLoop": {
               "max_hit": 1
+            },
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 1
+              }
             }
           },
           "label": "1"
@@ -1019,6 +1206,11 @@
           "pipeline_override": {
             "ProduceLoop": {
               "max_hit": 2
+            },
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 2
+              }
             }
           },
           "label": "2"
@@ -1028,6 +1220,11 @@
           "pipeline_override": {
             "ProduceLoop": {
               "max_hit": 3
+            },
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 3
+              }
             }
           },
           "label": "3"
@@ -1037,6 +1234,11 @@
           "pipeline_override": {
             "ProduceLoop": {
               "max_hit": 4
+            },
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 4
+              }
             }
           },
           "label": "4"
@@ -1046,6 +1248,11 @@
           "pipeline_override": {
             "ProduceLoop": {
               "max_hit": 5
+            },
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 5
+              }
             }
           },
           "label": "5"
@@ -1055,13 +1262,25 @@
           "pipeline_override": {
             "ProduceLoop": {
               "max_hit": 6
+            },
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": 6
+              }
             }
           },
           "label": "6"
         },
         {
           "name": "∞",
-          "label": "∞"
+          "label": "$无限培育",
+          "pipeline_override": {
+            "ProduceCampaignCountSettings": {
+              "attach": {
+                "runs": "all"
+              }
+            }
+          }
         },
         {
           "name": "手动输入次数",
@@ -1087,6 +1306,11 @@
       "pipeline_override": {
         "ProduceLoop": {
           "max_hit": "{produce_times}"
+        },
+        "ProduceCampaignCountSettings": {
+          "attach": {
+            "runs": "{produce_times}"
+          }
         }
       }
     },
@@ -1153,7 +1377,8 @@
           }
         }
       ],
-      "label": "$启用自动回忆"
+      "label": "$启用自动回忆",
+      "description": "$常规开局选项说明"
     },
     "启用关注租借": {
       "type": "switch",
@@ -1176,7 +1401,8 @@
           }
         }
       ],
-      "label": "$启用关注租借"
+      "label": "$启用关注租借",
+      "description": "$常规开局选项说明"
     },
     "跳过准备阶段": {
       "type": "switch",
@@ -1243,7 +1469,7 @@
           "label": "$无"
         }
       ],
-      "label": "卡片选择优先级"
+      "label": "$卡片选择优先级"
     },
     "跳过选择偶像": {
       "type": "switch",
@@ -1272,7 +1498,8 @@
           }
         }
       ],
-      "label": "$跳过选择偶像"
+      "label": "$跳过选择偶像",
+      "description": "$常规开局选项说明"
     },
     "跟随老师的建议": {
       "type": "switch",
@@ -1295,7 +1522,8 @@
           }
         }
       ],
-      "label": "$跟随老师的建议"
+      "label": "$跟随老师的建议",
+      "description": "$常规开局选项说明"
     },
     "启用培育失败重试": {
       "type": "switch",
@@ -1335,7 +1563,8 @@
           }
         }
       ],
-      "label": "$启用培育失败重试"
+      "label": "$启用培育失败重试",
+      "description": "$培育失败重试说明"
     },
     "启用试镜难度降低": {
       "type": "select",
@@ -6062,7 +6291,7 @@
     },
     "初／NIA 出牌策略": {
       "type": "select",
-      "label": "初／NIA 出牌策略",
+      "label": "$常规出牌策略",
       "default_case": "游戏推荐",
       "cases": [
         {
@@ -6170,11 +6399,13 @@
     },
     "Hiro 从主页开始": {
       "type": "select",
-      "label": "Hiro 从主页开始",
+      "label": "$培育开局流程",
+      "description": "$培育开局流程说明",
       "default_case": "现有开局",
       "cases": [
         {
           "name": "现有开局",
+          "label": "$培育常规开局",
           "option": [
             "Hiro 培育选卡"
           ],
@@ -6182,17 +6413,239 @@
         },
         {
           "name": "Hiro 全流程",
+          "label": "$培育从主页开始",
           "option": [
             "Hiro 开局方式",
             "HIF 编成方式",
             "Hiro 培育选卡",
-            "Hiro 培育演出"
+            "Hiro 培育演出",
+            "通用培育高级偏好"
           ],
           "pipeline_override": {
             "LocalDataConfigureProduce": {
               "next": [
                 "ProduceHiroCampaignEntry"
               ]
+            }
+          }
+        }
+      ]
+    },
+    "HIF 培育策略": {
+      "type": "select",
+      "label": "$HIF 培育策略",
+      "description": "$HIF 培育策略说明",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "$HIF 自动流派",
+          "pipeline_override": {
+            "ProduceHiroRewardSettings": {
+              "attach": {
+                "preset": "auto",
+                "policy": "hiro"
+              }
+            }
+          }
+        },
+        {
+          "name": "training",
+          "label": "$HIF 训练优先",
+          "pipeline_override": {
+            "ProduceHiroRewardSettings": {
+              "attach": {
+                "preset": "training",
+                "policy": "hiro"
+              }
+            }
+          }
+        },
+        {
+          "name": "recommended",
+          "label": "$HIF 奖励推荐",
+          "pipeline_override": {
+            "ProduceHiroRewardSettings": {
+              "attach": {
+                "preset": "recommended",
+                "policy": "recommended"
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "$HIF 自定义策略",
+          "option": [
+            "HIF 日程优先",
+            "HIF 考后外出",
+            "HIF 选牌依据",
+            "HIF 优先卡名",
+            "HIF 轮间偏好",
+            "HIF 日程来源",
+            "HIF 培育估值"
+          ],
+          "pipeline_override": {
+            "ProduceHiroRewardSettings": {
+              "attach": {
+                "preset": "custom",
+                "policy": "hiro"
+              }
+            }
+          }
+        },
+        {
+          "name": "online",
+          "label": "$HIF 联网攻略",
+          "option": [
+            "HIF 联网微调"
+          ],
+          "pipeline_override": {
+            "ProduceHiroRewardSettings": {
+              "attach": {
+                "preset": "online",
+                "policy": "hiro"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 考后外出": {
+      "type": "switch",
+      "label": "$HIF 考后外出",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceHifPostExamOuting": {
+              "attach": {
+                "enabled": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceHifPostExamOuting": {
+              "attach": {
+                "enabled": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 日程优先": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "route_order",
+          "label": "$HIF 日程优先",
+          "description": "$HIF 日程优先说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$HIF 日程优先说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifRouteOrder": {
+          "attach": {
+            "route_order": "{route_order}"
+          }
+        }
+      }
+    },
+    "HIF 选牌依据": {
+      "type": "select",
+      "label": "$HIF 选牌依据",
+      "default_case": "flow",
+      "cases": [
+        {
+          "name": "flow",
+          "label": "$HIF 按流派选牌",
+          "pipeline_override": {
+            "ProduceHifCardRule": {
+              "attach": {
+                "cards": "flow"
+              }
+            }
+          }
+        },
+        {
+          "name": "flow_builtin",
+          "label": "$HIF 仅内置流派",
+          "pipeline_override": {
+            "ProduceHifCardRule": {
+              "attach": {
+                "cards": "flow_builtin"
+              }
+            }
+          }
+        }
+      ],
+      "description": "$HIF 选牌依据说明"
+    },
+    "HIF 优先卡名": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "card_order",
+          "label": "$HIF 优先卡名",
+          "description": "$HIF 优先卡名说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$HIF 优先卡名说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifCardOrder": {
+          "attach": {
+            "card_order": "{card_order}"
+          }
+        }
+      }
+    },
+    "HIF 轮间偏好": {
+      "type": "select",
+      "label": "$HIF 轮间偏好",
+      "description": "$HIF 轮间说明",
+      "default_case": "balanced",
+      "cases": [
+        {
+          "name": "balanced",
+          "label": "$HIF 轮间均衡",
+          "pipeline_override": {
+            "ProduceHifIntervalRule": {
+              "attach": {
+                "resources": "balanced"
+              }
+            }
+          }
+        },
+        {
+          "name": "recover",
+          "label": "$HIF 轮间回体",
+          "pipeline_override": {
+            "ProduceHifIntervalRule": {
+              "attach": {
+                "resources": "recover"
+              }
+            }
+          }
+        },
+        {
+          "name": "core",
+          "label": "$HIF 轮间核心",
+          "pipeline_override": {
+            "ProduceHifIntervalRule": {
+              "attach": {
+                "resources": "core"
+              }
             }
           }
         }
@@ -6326,7 +6779,10 @@
             "Hiro 自动选择主属性",
             "Hiro 自动选择支援卡",
             "Hiro 自动选择回忆",
-            "Hiro 固定编成位"
+            "Hiro 固定编成位",
+            "编成排序依据",
+            "按头像筛选偶像",
+            "导入编成方案"
           ],
           "pipeline_override": {
             "ProduceHifAutoFormationSettings": {
@@ -6336,7 +6792,8 @@
             }
           }
         }
-      ]
+      ],
+      "description": "$培育编成说明"
     },
     "Hiro 固定编成位": {
       "type": "switch",
@@ -6504,7 +6961,10 @@
           "name": "Yes",
           "option": [
             "Hiro 支援库存读取",
-            "Hiro 支援编成覆盖授权"
+            "Hiro 支援编成覆盖授权",
+            "按类型筛选支援卡",
+            "普通租借刷新次数",
+            "普通租借允许替代"
           ],
           "pipeline_override": {
             "ProduceHifAutoFormationSettings": {
@@ -6537,8 +6997,7 @@
         {
           "name": "Yes",
           "option": [
-            "Hiro 回忆库存读取",
-            "Hiro 开局前补扫回忆",
+            "回忆扫描方式",
             "Hiro 回忆编成覆盖授权"
           ],
           "pipeline_override": {
@@ -6566,6 +7025,7 @@
     },
     "Hiro 支援编成号": {
       "type": "input",
+      "label": "$HIF 支援编成号",
       "inputs": [
         {
           "name": "hiro_support_set",
@@ -6590,6 +7050,7 @@
     },
     "Hiro 回忆编成号": {
       "type": "input",
+      "label": "$HIF 回忆编成号",
       "inputs": [
         {
           "name": "hiro_memory_set",
@@ -6614,6 +7075,7 @@
     },
     "Hiro 支援编成覆盖授权": {
       "type": "input",
+      "label": "$HIF 允许覆盖的支援编成号",
       "inputs": [
         {
           "name": "hiro_overwrite_support",
@@ -6633,6 +7095,7 @@
     },
     "Hiro 回忆编成覆盖授权": {
       "type": "input",
+      "label": "$HIF 允许覆盖的回忆编成号",
       "inputs": [
         {
           "name": "hiro_overwrite_memory",
@@ -6814,6 +7277,7 @@
             "回忆继承卡",
             "回忆普通词条",
             "回忆舞台卡组",
+            "回忆舞台道具",
             "回忆强化匹配",
             "回忆词条数值",
             "回忆舞台数量",
@@ -6838,6 +7302,7 @@
             "回忆继承卡",
             "回忆普通词条",
             "回忆舞台卡组",
+            "回忆舞台道具",
             "回忆强化匹配",
             "回忆词条数值",
             "回忆舞台数量",
@@ -6879,11 +7344,13 @@
             "回忆普通词条",
             "回忆专用能力",
             "回忆舞台卡组",
+            "回忆舞台道具",
             "回忆强化匹配",
             "回忆词条数值",
             "回忆舞台数量",
             "回忆再生成额度",
-            "回忆选留"
+            "回忆选留",
+            "竞技场练卡设置"
           ]
         },
         {
@@ -6901,14 +7368,289 @@
             "回忆普通词条",
             "回忆专用能力",
             "回忆舞台卡组",
+            "回忆舞台道具",
             "回忆强化匹配",
             "回忆词条数值",
             "回忆舞台数量",
             "回忆再生成额度",
-            "回忆选留"
+            "回忆选留",
+            "竞技场练卡设置"
           ]
         }
       ]
+    },
+    "回忆舞台道具": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "memory_pitems",
+          "label": "$回忆舞台道具",
+          "description": "$回忆舞台道具说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$回忆舞台道具说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceMemorySettlementSettings": {
+          "attach": {
+            "pitems": "{memory_pitems}"
+          }
+        }
+      }
+    },
+    "竞技场练卡设置": {
+      "type": "input",
+      "label": "$竞技场练卡设置",
+      "inputs": [
+        {
+          "name": "memory_arena",
+          "label": "$练卡_arena",
+          "description": "$竞技场练卡说明",
+          "default": "off",
+          "pipeline_type": "string",
+          "verify": "^(off|main|sub|pair|reverse)$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_partner",
+          "label": "$练卡_partner",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_rank",
+          "label": "$练卡_rank",
+          "description": "$竞技场练卡说明",
+          "default": "SSS",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_sub_rank",
+          "label": "$练卡_sub_rank",
+          "description": "$竞技场练卡说明",
+          "default": "SSS",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_arena_stage",
+          "label": "$练卡_arena_stage",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_support_items",
+          "label": "$练卡_support_items",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_minimum_items",
+          "label": "$练卡_minimum_items",
+          "description": "$竞技场练卡说明",
+          "default": "2",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_minimum_cards",
+          "label": "$练卡_minimum_cards",
+          "description": "$竞技场练卡说明",
+          "default": "0",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_maximum_junk",
+          "label": "$练卡_maximum_junk",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_transition",
+          "label": "$练卡_transition",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_switch_mode",
+          "label": "$练卡_switch_mode",
+          "description": "$练卡_switch_help",
+          "default": "off",
+          "pipeline_type": "string",
+          "verify": "^(off|auto)$",
+          "pattern_msg": "$练卡_switch_help"
+        },
+        {
+          "name": "memory_retries",
+          "label": "$练卡_retries",
+          "description": "$竞技场练卡说明",
+          "default": "0",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_main_vo",
+          "label": "$练卡_main_vo",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_main_da",
+          "label": "$练卡_main_da",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_main_vi",
+          "label": "$练卡_main_vi",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_main_hp",
+          "label": "$练卡_main_hp",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_sub_vo",
+          "label": "$练卡_sub_vo",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_sub_da",
+          "label": "$练卡_sub_da",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_sub_vi",
+          "label": "$练卡_sub_vi",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_sub_hp",
+          "label": "$练卡_sub_hp",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_vo",
+          "label": "$练卡_vo",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_da",
+          "label": "$练卡_da",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_vi",
+          "label": "$练卡_vi",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        },
+        {
+          "name": "memory_hp",
+          "label": "$练卡_hp",
+          "description": "$竞技场练卡说明",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[^\\r\\n]*$",
+          "pattern_msg": "$竞技场练卡说明"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceMemorySettlementSettings": {
+          "attach": {
+            "arena": "{memory_arena}",
+            "partner": "{memory_partner}",
+            "rank": "{memory_rank}",
+            "sub_rank": "{memory_sub_rank}",
+            "arena_stage": "{memory_arena_stage}",
+            "support_items": "{memory_support_items}",
+            "minimum_items": "{memory_minimum_items}",
+            "minimum_cards": "{memory_minimum_cards}",
+            "maximum_junk": "{memory_maximum_junk}",
+            "transition": "{memory_transition}",
+            "switch_mode": "{memory_switch_mode}",
+            "retries": "{memory_retries}",
+            "main_vo": "{memory_main_vo}",
+            "main_da": "{memory_main_da}",
+            "main_vi": "{memory_main_vi}",
+            "main_hp": "{memory_main_hp}",
+            "sub_vo": "{memory_sub_vo}",
+            "sub_da": "{memory_sub_da}",
+            "sub_vi": "{memory_sub_vi}",
+            "sub_hp": "{memory_sub_hp}",
+            "vo": "{memory_vo}",
+            "da": "{memory_da}",
+            "vi": "{memory_vi}",
+            "hp": "{memory_hp}"
+          }
+        }
+      }
     },
     "回忆继承卡": {
       "type": "input",
@@ -7150,7 +7892,7 @@
       "type": "select",
       "label": "$Hiro 培育演出",
       "description": "$Hiro 培育演出说明",
-      "default_case": "default",
+      "default_case": "skip",
       "cases": [
         {
           "name": "default",
@@ -7167,6 +7909,50 @@
               }
             }
           }
+        },
+        {
+          "name": "play",
+          "label": "$培育演出 play",
+          "pipeline_override": {
+            "ProduceHiroLiveSettings": {
+              "attach": {
+                "mode": "play"
+              }
+            }
+          }
+        },
+        {
+          "name": "play_pick",
+          "label": "$培育演出 play_pick",
+          "pipeline_override": {
+            "ProduceHiroLiveSettings": {
+              "attach": {
+                "mode": "play_pick"
+              }
+            }
+          }
+        },
+        {
+          "name": "watch",
+          "label": "$培育演出 watch",
+          "pipeline_override": {
+            "ProduceHiroLiveSettings": {
+              "attach": {
+                "mode": "watch"
+              }
+            }
+          }
+        },
+        {
+          "name": "pick",
+          "label": "$培育演出 pick",
+          "pipeline_override": {
+            "ProduceHiroLiveSettings": {
+              "attach": {
+                "mode": "pick"
+              }
+            }
+          }
         }
       ]
     },
@@ -7179,7 +7965,9 @@
           "name": "custom",
           "label": "$HIF 分项设置",
           "option": [
-            "Hiro 培育选卡",
+            "HIF 选人检查",
+            "HIF 支援借卡",
+            "HIF 培育策略",
             "HIF 选拔出牌策略",
             "HIF Hiro 本战策略"
           ]
@@ -7190,7 +7978,6 @@
           "description": "$HIF 千奈全程说明",
           "option": [
             "HIF 千奈资料",
-            "HIF 千奈培育菜单",
             "HIF 千奈出牌方式"
           ],
           "pipeline_override": {
@@ -7210,43 +7997,27 @@
               }
             }
           }
-        },
-        {
-          "name": "local-package",
-          "label": "$HIF 本机策略包",
-          "description": "$HIF 本机策略包说明",
-          "option": [
-            "HIF 本机策略包",
-            "HIF 选人检查",
-            "HIF 支援借卡"
-          ],
-          "pipeline_override": {
-            "ProduceHiroRewardSettings": {
-              "attach": {
-                "policy": "hiro"
-              }
-            },
-            "ProduceHifQualifierBattleSettings": {
-              "attach": {
-                "algorithm": "chinai-77"
-              }
-            },
-            "ProduceChinaiBattleSettings": {
-              "attach": {
-                "engine": "package",
-                "strict": true
-              }
-            }
-          }
         }
-      ]
+      ],
+      "description": "$全程策略说明"
     },
     "HIF 选人检查": {
       "type": "select",
       "label": "$HIF 选人检查",
       "description": "$HIF 选人检查说明",
-      "default_case": "preview",
+      "default_case": "auto",
       "cases": [
+        {
+          "name": "auto",
+          "label": "$HIF 自动选人",
+          "pipeline_override": {
+            "ProduceHifDisplaySettings": {
+              "attach": {
+                "mode": "auto"
+              }
+            }
+          }
+        },
         {
           "name": "preview",
           "label": "$HIF 只读预览",
@@ -7340,100 +8111,177 @@
           }
         },
         {
-          "name": "s_card-3-0030",
-          "label": "$HIF 借卡 s_card-3-0030",
+          "name": "s_card-3-0001",
+          "label": "$HIF 借卡 s_card-3-0001",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-3-0030"
+                "support_id": "s_card-3-0001"
               }
             }
           }
         },
         {
-          "name": "s_card-3-0046",
-          "label": "$HIF 借卡 s_card-3-0046",
+          "name": "s_card-3-0005",
+          "label": "$HIF 借卡 s_card-3-0005",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-3-0046"
+                "support_id": "s_card-3-0005"
               }
             }
           }
         },
         {
-          "name": "s_card-3-0055",
-          "label": "$HIF 借卡 s_card-3-0055",
+          "name": "s_card-3-0010",
+          "label": "$HIF 借卡 s_card-3-0010",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-3-0055"
+                "support_id": "s_card-3-0010"
               }
             }
           }
         },
         {
-          "name": "s_card-3-0069",
-          "label": "$HIF 借卡 s_card-3-0069",
+          "name": "s_card-3-0012",
+          "label": "$HIF 借卡 s_card-3-0012",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-3-0069"
+                "support_id": "s_card-3-0012"
               }
             }
           }
         },
         {
-          "name": "s_card-3-0070",
-          "label": "$HIF 借卡 s_card-3-0070",
+          "name": "s_card-3-0013",
+          "label": "$HIF 借卡 s_card-3-0013",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-3-0070"
+                "support_id": "s_card-3-0013"
               }
             }
           }
         },
         {
-          "name": "s_card-3-0085",
-          "label": "$HIF 借卡 s_card-3-0085",
+          "name": "s_card-3-0016",
+          "label": "$HIF 借卡 s_card-3-0016",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-3-0085"
+                "support_id": "s_card-3-0016"
               }
             }
           }
         },
         {
-          "name": "s_card-2-0007",
-          "label": "$HIF 借卡 s_card-2-0007",
+          "name": "s_card-3-0023",
+          "label": "$HIF 借卡 s_card-3-0023",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-2-0007"
+                "support_id": "s_card-3-0023"
               }
             }
           }
         },
         {
-          "name": "s_card-2-0062",
-          "label": "$HIF 借卡 s_card-2-0062",
+          "name": "s_card-3-0033",
+          "label": "$HIF 借卡 s_card-3-0033",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-2-0062"
+                "support_id": "s_card-3-0033"
               }
             }
           }
         },
         {
-          "name": "s_card-2-0081",
-          "label": "$HIF 借卡 s_card-2-0081",
+          "name": "s_card-3-0034",
+          "label": "$HIF 借卡 s_card-3-0034",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-2-0081"
+                "support_id": "s_card-3-0034"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0053",
+          "label": "$HIF 借卡 s_card-3-0053",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0053"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0080",
+          "label": "$HIF 借卡 s_card-3-0080",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0080"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0098",
+          "label": "$HIF 借卡 s_card-3-0098",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0098"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0002",
+          "label": "$HIF 借卡 s_card-3-0002",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0002"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0027",
+          "label": "$HIF 借卡 s_card-3-0027",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0027"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0028",
+          "label": "$HIF 借卡 s_card-3-0028",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0028"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0037",
+          "label": "$HIF 借卡 s_card-3-0037",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0037"
               }
             }
           }
@@ -7461,12 +8309,793 @@
           }
         },
         {
-          "name": "s_card-3-0098",
-          "label": "$HIF 借卡 s_card-3-0098",
+          "name": "s_card-3-0078",
+          "label": "$HIF 借卡 s_card-3-0078",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
-                "support_id": "s_card-3-0098"
+                "support_id": "s_card-3-0078"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0107",
+          "label": "$HIF 借卡 s_card-3-0107",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0107"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0113",
+          "label": "$HIF 借卡 s_card-3-0113",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0113"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0115",
+          "label": "$HIF 借卡 s_card-3-0115",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0115"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0117",
+          "label": "$HIF 借卡 s_card-3-0117",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0117"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0122",
+          "label": "$HIF 借卡 s_card-3-0122",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0122"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0048",
+          "label": "$HIF 借卡 s_card-3-0048",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0048"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0056",
+          "label": "$HIF 借卡 s_card-3-0056",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0056"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0065",
+          "label": "$HIF 借卡 s_card-3-0065",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0065"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0072",
+          "label": "$HIF 借卡 s_card-3-0072",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0072"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0076",
+          "label": "$HIF 借卡 s_card-3-0076",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0076"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0083",
+          "label": "$HIF 借卡 s_card-3-0083",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0083"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0088",
+          "label": "$HIF 借卡 s_card-3-0088",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0088"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0090",
+          "label": "$HIF 借卡 s_card-3-0090",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0090"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0103",
+          "label": "$HIF 借卡 s_card-3-0103",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0103"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0114",
+          "label": "$HIF 借卡 s_card-3-0114",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0114"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0045",
+          "label": "$HIF 借卡 s_card-3-0045",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0045"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0061",
+          "label": "$HIF 借卡 s_card-3-0061",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0061"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0066",
+          "label": "$HIF 借卡 s_card-3-0066",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0066"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0073",
+          "label": "$HIF 借卡 s_card-3-0073",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0073"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0084",
+          "label": "$HIF 借卡 s_card-3-0084",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0084"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0096",
+          "label": "$HIF 借卡 s_card-3-0096",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0096"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0106",
+          "label": "$HIF 借卡 s_card-3-0106",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0106"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0108",
+          "label": "$HIF 借卡 s_card-3-0108",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0108"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0109",
+          "label": "$HIF 借卡 s_card-3-0109",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0109"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0004",
+          "label": "$HIF 借卡 s_card-3-0004",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0004"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0008",
+          "label": "$HIF 借卡 s_card-3-0008",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0008"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0014",
+          "label": "$HIF 借卡 s_card-3-0014",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0014"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0017",
+          "label": "$HIF 借卡 s_card-3-0017",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0017"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0022",
+          "label": "$HIF 借卡 s_card-3-0022",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0022"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0046",
+          "label": "$HIF 借卡 s_card-3-0046",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0046"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0049",
+          "label": "$HIF 借卡 s_card-3-0049",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0049"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0057",
+          "label": "$HIF 借卡 s_card-3-0057",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0057"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0068",
+          "label": "$HIF 借卡 s_card-3-0068",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0068"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0069",
+          "label": "$HIF 借卡 s_card-3-0069",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0069"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0071",
+          "label": "$HIF 借卡 s_card-3-0071",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0071"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0030",
+          "label": "$HIF 借卡 s_card-3-0030",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0030"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0041",
+          "label": "$HIF 借卡 s_card-3-0041",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0041"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0052",
+          "label": "$HIF 借卡 s_card-3-0052",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0052"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0055",
+          "label": "$HIF 借卡 s_card-3-0055",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0055"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0059",
+          "label": "$HIF 借卡 s_card-3-0059",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0059"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0070",
+          "label": "$HIF 借卡 s_card-3-0070",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0070"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0085",
+          "label": "$HIF 借卡 s_card-3-0085",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0085"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0009",
+          "label": "$HIF 借卡 s_card-3-0009",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0009"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0026",
+          "label": "$HIF 借卡 s_card-3-0026",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0026"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0029",
+          "label": "$HIF 借卡 s_card-3-0029",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0029"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0036",
+          "label": "$HIF 借卡 s_card-3-0036",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0036"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0040",
+          "label": "$HIF 借卡 s_card-3-0040",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0040"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0050",
+          "label": "$HIF 借卡 s_card-3-0050",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0050"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0079",
+          "label": "$HIF 借卡 s_card-3-0079",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0079"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0094",
+          "label": "$HIF 借卡 s_card-3-0094",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0094"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0105",
+          "label": "$HIF 借卡 s_card-3-0105",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0105"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0032",
+          "label": "$HIF 借卡 s_card-3-0032",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0032"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0043",
+          "label": "$HIF 借卡 s_card-3-0043",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0043"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0062",
+          "label": "$HIF 借卡 s_card-3-0062",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0062"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0081",
+          "label": "$HIF 借卡 s_card-3-0081",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0081"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0082",
+          "label": "$HIF 借卡 s_card-3-0082",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0082"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0095",
+          "label": "$HIF 借卡 s_card-3-0095",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0095"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0116",
+          "label": "$HIF 借卡 s_card-3-0116",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0116"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0000",
+          "label": "$HIF 借卡 s_card-3-0000",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0000"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0003",
+          "label": "$HIF 借卡 s_card-3-0003",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0003"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0006",
+          "label": "$HIF 借卡 s_card-3-0006",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0006"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0007",
+          "label": "$HIF 借卡 s_card-3-0007",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0007"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0011",
+          "label": "$HIF 借卡 s_card-3-0011",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0011"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0015",
+          "label": "$HIF 借卡 s_card-3-0015",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0015"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0018",
+          "label": "$HIF 借卡 s_card-3-0018",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0018"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0025",
+          "label": "$HIF 借卡 s_card-3-0025",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0025"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0039",
+          "label": "$HIF 借卡 s_card-3-0039",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0039"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0067",
+          "label": "$HIF 借卡 s_card-3-0067",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0067"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0086",
+          "label": "$HIF 借卡 s_card-3-0086",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0086"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0099",
+          "label": "$HIF 借卡 s_card-3-0099",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0099"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0031",
+          "label": "$HIF 借卡 s_card-3-0031",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0031"
               }
             }
           }
@@ -7478,6 +9107,28 @@
             "ProduceHifRentalSettings": {
               "attach": {
                 "support_id": "s_card-3-0064"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0077",
+          "label": "$HIF 借卡 s_card-3-0077",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0077"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0087",
+          "label": "$HIF 借卡 s_card-3-0087",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0087"
               }
             }
           }
@@ -7505,23 +9156,265 @@
           }
         },
         {
-          "name": "s_card-3-0099",
-          "label": "$HIF 借卡 s_card-3-0099",
-          "pipeline_override": {
-            "ProduceHifRentalSettings": {
-              "attach": {
-                "support_id": "s_card-3-0099"
-              }
-            }
-          }
-        },
-        {
           "name": "s_card-3-0111",
           "label": "$HIF 借卡 s_card-3-0111",
           "pipeline_override": {
             "ProduceHifRentalSettings": {
               "attach": {
                 "support_id": "s_card-3-0111"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0024",
+          "label": "$HIF 借卡 s_card-3-0024",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0024"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0035",
+          "label": "$HIF 借卡 s_card-3-0035",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0035"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0038",
+          "label": "$HIF 借卡 s_card-3-0038",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0038"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0042",
+          "label": "$HIF 借卡 s_card-3-0042",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0042"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0060",
+          "label": "$HIF 借卡 s_card-3-0060",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0060"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0063",
+          "label": "$HIF 借卡 s_card-3-0063",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0063"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0074",
+          "label": "$HIF 借卡 s_card-3-0074",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0074"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0089",
+          "label": "$HIF 借卡 s_card-3-0089",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0089"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0092",
+          "label": "$HIF 借卡 s_card-3-0092",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0092"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0110",
+          "label": "$HIF 借卡 s_card-3-0110",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0110"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0112",
+          "label": "$HIF 借卡 s_card-3-0112",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0112"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0118",
+          "label": "$HIF 借卡 s_card-3-0118",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0118"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0021",
+          "label": "$HIF 借卡 s_card-3-0021",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0021"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0047",
+          "label": "$HIF 借卡 s_card-3-0047",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0047"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0051",
+          "label": "$HIF 借卡 s_card-3-0051",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0051"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0054",
+          "label": "$HIF 借卡 s_card-3-0054",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0054"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0058",
+          "label": "$HIF 借卡 s_card-3-0058",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0058"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0091",
+          "label": "$HIF 借卡 s_card-3-0091",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0091"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0101",
+          "label": "$HIF 借卡 s_card-3-0101",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0101"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0102",
+          "label": "$HIF 借卡 s_card-3-0102",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0102"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0104",
+          "label": "$HIF 借卡 s_card-3-0104",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0104"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0019",
+          "label": "$HIF 借卡 s_card-3-0019",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0019"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-3-0020",
+          "label": "$HIF 借卡 s_card-3-0020",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-3-0020"
               }
             }
           }
@@ -7538,35 +9431,1106 @@
           }
         },
         {
-          "name": "custom",
-          "label": "$HIF 输入借卡号",
-          "option": [
-            "HIF 借卡完整卡号"
-          ]
-        }
-      ]
-    },
-    "HIF 借卡完整卡号": {
-      "type": "input",
-      "label": "$HIF 借卡完整卡号",
-      "description": "$HIF 借卡完整卡号说明",
-      "inputs": [
+          "name": "s_card-2-0001",
+          "label": "$HIF 借卡 s_card-2-0001",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0001"
+              }
+            }
+          }
+        },
         {
-          "name": "hif_rental_support_id",
-          "label": "$HIF 借卡完整卡号",
-          "default": "",
-          "pipeline_type": "string",
-          "verify": "^s_card-[123]-[0-9]{4}$(?![\\r\\n])",
-          "pattern_msg": "$HIF 借卡完整卡号格式"
-        }
-      ],
-      "pipeline_override": {
-        "ProduceHifRentalSettings": {
-          "attach": {
-            "support_id": "{hif_rental_support_id}"
+          "name": "s_card-2-0002",
+          "label": "$HIF 借卡 s_card-2-0002",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0002"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0003",
+          "label": "$HIF 借卡 s_card-2-0003",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0003"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0010",
+          "label": "$HIF 借卡 s_card-2-0010",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0010"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0012",
+          "label": "$HIF 借卡 s_card-2-0012",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0012"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0040",
+          "label": "$HIF 借卡 s_card-2-0040",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0040"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0050",
+          "label": "$HIF 借卡 s_card-2-0050",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0050"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0021",
+          "label": "$HIF 借卡 s_card-2-0021",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0021"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0030",
+          "label": "$HIF 借卡 s_card-2-0030",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0030"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0055",
+          "label": "$HIF 借卡 s_card-2-0055",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0055"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0065",
+          "label": "$HIF 借卡 s_card-2-0065",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0065"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0075",
+          "label": "$HIF 借卡 s_card-2-0075",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0075"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0015",
+          "label": "$HIF 借卡 s_card-2-0015",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0015"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0020",
+          "label": "$HIF 借卡 s_card-2-0020",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0020"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0026",
+          "label": "$HIF 借卡 s_card-2-0026",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0026"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0027",
+          "label": "$HIF 借卡 s_card-2-0027",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0027"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0042",
+          "label": "$HIF 借卡 s_card-2-0042",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0042"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0049",
+          "label": "$HIF 借卡 s_card-2-0049",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0049"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0063",
+          "label": "$HIF 借卡 s_card-2-0063",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0063"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0066",
+          "label": "$HIF 借卡 s_card-2-0066",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0066"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0069",
+          "label": "$HIF 借卡 s_card-2-0069",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0069"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0086",
+          "label": "$HIF 借卡 s_card-2-0086",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0086"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0056",
+          "label": "$HIF 借卡 s_card-2-0056",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0056"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0060",
+          "label": "$HIF 借卡 s_card-2-0060",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0060"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0071",
+          "label": "$HIF 借卡 s_card-2-0071",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0071"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0073",
+          "label": "$HIF 借卡 s_card-2-0073",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0073"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0078",
+          "label": "$HIF 借卡 s_card-2-0078",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0078"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0085",
+          "label": "$HIF 借卡 s_card-2-0085",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0085"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0006",
+          "label": "$HIF 借卡 s_card-2-0006",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0006"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0007",
+          "label": "$HIF 借卡 s_card-2-0007",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0007"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0008",
+          "label": "$HIF 借卡 s_card-2-0008",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0008"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0009",
+          "label": "$HIF 借卡 s_card-2-0009",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0009"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0022",
+          "label": "$HIF 借卡 s_card-2-0022",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0022"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0025",
+          "label": "$HIF 借卡 s_card-2-0025",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0025"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0037",
+          "label": "$HIF 借卡 s_card-2-0037",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0037"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0038",
+          "label": "$HIF 借卡 s_card-2-0038",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0038"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0016",
+          "label": "$HIF 借卡 s_card-2-0016",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0016"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0019",
+          "label": "$HIF 借卡 s_card-2-0019",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0019"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0024",
+          "label": "$HIF 借卡 s_card-2-0024",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0024"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0034",
+          "label": "$HIF 借卡 s_card-2-0034",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0034"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0035",
+          "label": "$HIF 借卡 s_card-2-0035",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0035"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0048",
+          "label": "$HIF 借卡 s_card-2-0048",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0048"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0054",
+          "label": "$HIF 借卡 s_card-2-0054",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0054"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0062",
+          "label": "$HIF 借卡 s_card-2-0062",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0062"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0070",
+          "label": "$HIF 借卡 s_card-2-0070",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0070"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0081",
+          "label": "$HIF 借卡 s_card-2-0081",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0081"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0029",
+          "label": "$HIF 借卡 s_card-2-0029",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0029"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0033",
+          "label": "$HIF 借卡 s_card-2-0033",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0033"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0036",
+          "label": "$HIF 借卡 s_card-2-0036",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0036"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0044",
+          "label": "$HIF 借卡 s_card-2-0044",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0044"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0077",
+          "label": "$HIF 借卡 s_card-2-0077",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0077"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0082",
+          "label": "$HIF 借卡 s_card-2-0082",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0082"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0046",
+          "label": "$HIF 借卡 s_card-2-0046",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0046"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0052",
+          "label": "$HIF 借卡 s_card-2-0052",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0052"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0067",
+          "label": "$HIF 借卡 s_card-2-0067",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0067"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0080",
+          "label": "$HIF 借卡 s_card-2-0080",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0080"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0000",
+          "label": "$HIF 借卡 s_card-2-0000",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0000"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0004",
+          "label": "$HIF 借卡 s_card-2-0004",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0004"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0005",
+          "label": "$HIF 借卡 s_card-2-0005",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0005"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0011",
+          "label": "$HIF 借卡 s_card-2-0011",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0011"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0013",
+          "label": "$HIF 借卡 s_card-2-0013",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0013"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0032",
+          "label": "$HIF 借卡 s_card-2-0032",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0032"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0039",
+          "label": "$HIF 借卡 s_card-2-0039",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0039"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0023",
+          "label": "$HIF 借卡 s_card-2-0023",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0023"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0057",
+          "label": "$HIF 借卡 s_card-2-0057",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0057"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0058",
+          "label": "$HIF 借卡 s_card-2-0058",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0058"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0064",
+          "label": "$HIF 借卡 s_card-2-0064",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0064"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0068",
+          "label": "$HIF 借卡 s_card-2-0068",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0068"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0084",
+          "label": "$HIF 借卡 s_card-2-0084",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0084"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0017",
+          "label": "$HIF 借卡 s_card-2-0017",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0017"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0018",
+          "label": "$HIF 借卡 s_card-2-0018",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0018"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0028",
+          "label": "$HIF 借卡 s_card-2-0028",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0028"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0031",
+          "label": "$HIF 借卡 s_card-2-0031",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0031"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0053",
+          "label": "$HIF 借卡 s_card-2-0053",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0053"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0059",
+          "label": "$HIF 借卡 s_card-2-0059",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0059"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0061",
+          "label": "$HIF 借卡 s_card-2-0061",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0061"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0072",
+          "label": "$HIF 借卡 s_card-2-0072",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0072"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0041",
+          "label": "$HIF 借卡 s_card-2-0041",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0041"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0043",
+          "label": "$HIF 借卡 s_card-2-0043",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0043"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0045",
+          "label": "$HIF 借卡 s_card-2-0045",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0045"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0047",
+          "label": "$HIF 借卡 s_card-2-0047",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0047"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0051",
+          "label": "$HIF 借卡 s_card-2-0051",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0051"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0074",
+          "label": "$HIF 借卡 s_card-2-0074",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0074"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0076",
+          "label": "$HIF 借卡 s_card-2-0076",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0076"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0079",
+          "label": "$HIF 借卡 s_card-2-0079",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0079"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-2-0014",
+          "label": "$HIF 借卡 s_card-2-0014",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-2-0014"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0001",
+          "label": "$HIF 借卡 s_card-1-0001",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0001"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0003",
+          "label": "$HIF 借卡 s_card-1-0003",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0003"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0005",
+          "label": "$HIF 借卡 s_card-1-0005",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0005"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0010",
+          "label": "$HIF 借卡 s_card-1-0010",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0010"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0002",
+          "label": "$HIF 借卡 s_card-1-0002",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0002"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0007",
+          "label": "$HIF 借卡 s_card-1-0007",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0007"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0008",
+          "label": "$HIF 借卡 s_card-1-0008",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0008"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0009",
+          "label": "$HIF 借卡 s_card-1-0009",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0009"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0012",
+          "label": "$HIF 借卡 s_card-1-0012",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0012"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0000",
+          "label": "$HIF 借卡 s_card-1-0000",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0000"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0004",
+          "label": "$HIF 借卡 s_card-1-0004",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0004"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0006",
+          "label": "$HIF 借卡 s_card-1-0006",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0006"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0011",
+          "label": "$HIF 借卡 s_card-1-0011",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0011"
+              }
+            }
+          }
+        },
+        {
+          "name": "s_card-1-0013",
+          "label": "$HIF 借卡 s_card-1-0013",
+          "pipeline_override": {
+            "ProduceHifRentalSettings": {
+              "attach": {
+                "support_id": "s_card-1-0013"
+              }
+            }
           }
         }
-      }
+      ]
     },
     "HIF 借卡最低等级": {
       "type": "input",
@@ -7575,7 +10539,7 @@
       "inputs": [
         {
           "name": "hif_rental_min_level",
-          "label": "$HIF 借卡最低等级",
+          "label": "$HIF 借卡等级范围",
           "default": "",
           "pipeline_type": "string",
           "verify": "^(?:[1-9]|[1-5][0-9]|60)?$(?![\\r\\n])",
@@ -7586,74 +10550,6 @@
         "ProduceHifRentalSettings": {
           "attach": {
             "min_level": "{hif_rental_min_level}"
-          }
-        }
-      }
-    },
-    "HIF 本机策略包": {
-      "type": "input",
-      "label": "$HIF 策略包与偶像资料",
-      "description": "$HIF 策略包与偶像资料说明",
-      "inputs": [
-        {
-          "name": "hif_package_id",
-          "label": "$HIF 策略包 ID",
-          "default": "sora-hif11",
-          "pipeline_type": "string",
-          "verify": "^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$)[a-z0-9][a-z0-9_-]{0,63}$(?![\\r\\n])",
-          "pattern_msg": "$HIF 策略包 ID 格式"
-        },
-        {
-          "name": "limit_rank",
-          "label": "$千奈特训阶段",
-          "default": "",
-          "pipeline_type": "string",
-          "verify": "^[0-6]?$"
-        },
-        {
-          "name": "potential_rank",
-          "label": "$千奈才能开花",
-          "default": "",
-          "pipeline_type": "string",
-          "verify": "^[0-4]?$"
-        },
-        {
-          "name": "dearness_level",
-          "label": "$千奈亲爱度",
-          "default": "",
-          "pipeline_type": "string",
-          "verify": "^([1-9]|[12][0-9]|3[0-7])?$"
-        },
-        {
-          "name": "panel_04",
-          "label": "$千奈SP面板",
-          "default": "",
-          "pipeline_type": "string",
-          "verify": "^[0-5]?$"
-        },
-        {
-          "name": "panel_06",
-          "label": "$千奈上限面板",
-          "default": "",
-          "pipeline_type": "string",
-          "verify": "^[0-6]?$"
-        }
-      ],
-      "pipeline_override": {
-        "ProduceChinaiMenuSettings": {
-          "attach": {
-            "model": "package",
-            "hif_package_id": "{hif_package_id}"
-          }
-        },
-        "ProduceHiroHifFinalsSettings": {
-          "attach": {
-            "battle_policy": "chinai-77",
-            "chinai_dearness_level": "{dearness_level}",
-            "chinai_level_limit_rank": "{limit_rank}",
-            "chinai_potential_rank": "{potential_rank}",
-            "chinai_panel_04": "{panel_04}",
-            "chinai_panel_06": "{panel_06}"
           }
         }
       }
@@ -7693,17 +10589,6 @@
             "ProduceChinaiBattleSettings": {
               "attach": {
                 "engine": "hybrid"
-              }
-            }
-          }
-        },
-        {
-          "name": "v3",
-          "label": "$HIF 千奈 V3",
-          "pipeline_override": {
-            "ProduceChinaiBattleSettings": {
-              "attach": {
-                "engine": "v3"
               }
             }
           }
@@ -7764,35 +10649,800 @@
         }
       }
     },
-    "HIF 千奈培育菜单": {
-      "type": "select",
-      "label": "$HIF 千奈培育菜单",
-      "description": "$HIF 千奈培育菜单说明",
-      "default_case": "legacy",
+    "培育高级偏好": {
+      "type": "switch",
+      "label": "$培育高级偏好",
+      "description": "$培育高级偏好说明",
+      "default_case": "No",
       "cases": [
         {
-          "name": "legacy",
-          "label": "$HIF 千奈原菜单",
+          "name": "No",
           "pipeline_override": {
-            "ProduceChinaiMenuSettings": {
+            "ProduceTaskPreferences": {
               "attach": {
-                "model": "legacy"
+                "custom": false
               }
             }
           }
         },
         {
-          "name": "hif8",
-          "label": "$HIF 千奈 HIF8",
+          "name": "Yes",
+          "option": [
+            "未读剧情",
+            "手动等待时间",
+            "每场再挑战上限",
+            "再挑战前手动接管",
+            "本战再挑战分差",
+            "牌组复核时机",
+            "额外读取审查日程",
+            "使用已知回合属性",
+            "饮料满栏无法判断"
+          ],
           "pipeline_override": {
-            "ProduceChinaiMenuSettings": {
+            "ProduceTaskPreferences": {
               "attach": {
-                "model": "hif8"
+                "custom": true
               }
             }
           }
         }
       ]
+    },
+    "未读剧情": {
+      "type": "select",
+      "label": "$未读剧情",
+      "description": "$未读剧情说明",
+      "default_case": "skip",
+      "cases": [
+        {
+          "name": "skip",
+          "label": "$未读剧情 skip",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "story": "skip"
+              }
+            }
+          }
+        },
+        {
+          "name": "stop",
+          "label": "$未读剧情 stop",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "story": "stop"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "手动等待时间": {
+      "type": "select",
+      "label": "$手动等待时间",
+      "description": "$手动等待时间说明",
+      "default_case": "60",
+      "cases": [
+        {
+          "name": "60",
+          "label": "$手动等待时间 60",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "wait": 60
+              }
+            }
+          }
+        },
+        {
+          "name": "30",
+          "label": "$手动等待时间 30",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "wait": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "120",
+          "label": "$手动等待时间 120",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "wait": 120
+              }
+            }
+          }
+        },
+        {
+          "name": "180",
+          "label": "$手动等待时间 180",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "wait": 180
+              }
+            }
+          }
+        },
+        {
+          "name": "300",
+          "label": "$手动等待时间 300",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "wait": 300
+              }
+            }
+          }
+        }
+      ]
+    },
+    "每场再挑战上限": {
+      "type": "select",
+      "label": "$每场再挑战上限",
+      "description": "$每场再挑战上限说明",
+      "default_case": "3",
+      "cases": [
+        {
+          "name": "3",
+          "label": "$每场再挑战上限 3",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "retries": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "$每场再挑战上限 2",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "retries": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "1",
+          "label": "$每场再挑战上限 1",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "retries": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "0",
+          "label": "$每场再挑战上限 0",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "retries": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "牌组复核时机": {
+      "type": "select",
+      "label": "$牌组复核时机",
+      "description": "$牌组复核时机说明",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "$牌组复核时机 auto",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "review": "auto"
+              }
+            }
+          }
+        },
+        {
+          "name": "first",
+          "label": "$牌组复核时机 first",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "review": "first"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "额外读取审查日程": {
+      "type": "switch",
+      "label": "$额外读取审查日程",
+      "description": "$额外读取审查日程说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "probe": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "probe": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "使用已知回合属性": {
+      "type": "switch",
+      "label": "$使用已知回合属性",
+      "description": "$使用已知回合属性说明",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "known_turns": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "known_turns": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "编成排序依据": {
+      "type": "select",
+      "label": "$编成排序依据",
+      "description": "$编成排序依据说明",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "$编成排序依据 auto",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "formation": "auto"
+              }
+            }
+          }
+        },
+        {
+          "name": "value",
+          "label": "$编成排序依据 value",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "formation": "value"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "按头像筛选偶像": {
+      "type": "switch",
+      "label": "$按头像筛选偶像",
+      "description": "$按头像筛选偶像说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "filter_idol": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "filter_idol": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "按类型筛选支援卡": {
+      "type": "switch",
+      "label": "$按类型筛选支援卡",
+      "description": "$按类型筛选支援卡说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "filter_support": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "filter_support": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "扫描中断后继续": {
+      "type": "switch",
+      "label": "$扫描中断后继续",
+      "description": "$扫描中断后继续说明",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "scan_resume": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "scan_resume": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 日程来源": {
+      "type": "select",
+      "label": "$HIF 日程来源",
+      "description": "$HIF 日程来源说明",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "$HIF 日程来源 auto",
+          "pipeline_override": {
+            "ProduceHifScheduleSource": {
+              "attach": {
+                "schedule": "auto"
+              }
+            }
+          }
+        },
+        {
+          "name": "builtin",
+          "label": "$HIF 日程来源 builtin",
+          "pipeline_override": {
+            "ProduceHifScheduleSource": {
+              "attach": {
+                "schedule": "builtin"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 培育估值": {
+      "type": "select",
+      "label": "$HIF 培育估值",
+      "description": "$HIF 培育估值说明",
+      "default_case": "simulate",
+      "cases": [
+        {
+          "name": "simulate",
+          "label": "$HIF 培育估值 simulate",
+          "pipeline_override": {
+            "ProduceHifValuation": {
+              "attach": {
+                "valuation": "simulate"
+              }
+            }
+          }
+        },
+        {
+          "name": "rules",
+          "label": "$HIF 培育估值 rules",
+          "pipeline_override": {
+            "ProduceHifValuation": {
+              "attach": {
+                "valuation": "rules"
+              }
+            }
+          }
+        },
+        {
+          "name": "estimate",
+          "label": "$HIF 培育估值 estimate",
+          "pipeline_override": {
+            "ProduceHifValuation": {
+              "attach": {
+                "valuation": "estimate"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "通用培育高级偏好": {
+      "type": "switch",
+      "label": "$培育高级偏好",
+      "description": "$培育高级偏好说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "custom": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "option": [
+            "未读剧情",
+            "手动等待时间",
+            "每场再挑战上限",
+            "再挑战前手动接管",
+            "牌组复核时机",
+            "额外读取审查日程",
+            "使用已知回合属性",
+            "饮料满栏无法判断"
+          ],
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "custom": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "本战再挑战分差": {
+      "type": "select",
+      "label": "$本战再挑战分差",
+      "description": "$本战再挑战分差说明",
+      "default_case": "30",
+      "cases": [
+        {
+          "name": "30",
+          "label": "$本战再挑战分差 30",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "gap": 30
+              }
+            }
+          }
+        },
+        {
+          "name": "20",
+          "label": "$本战再挑战分差 20",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "gap": 20
+              }
+            }
+          }
+        },
+        {
+          "name": "10",
+          "label": "$本战再挑战分差 10",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "gap": 10
+              }
+            }
+          }
+        }
+      ]
+    },
+    "饮料满栏无法判断": {
+      "type": "select",
+      "label": "$饮料满栏无法判断",
+      "description": "$饮料满栏无法判断说明",
+      "default_case": "auto",
+      "cases": [
+        {
+          "name": "auto",
+          "label": "$饮料满栏无法判断 auto",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "drink": "auto"
+              }
+            }
+          }
+        },
+        {
+          "name": "manual",
+          "label": "$饮料满栏无法判断 manual",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "drink": "manual"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "普通租借刷新次数": {
+      "type": "select",
+      "label": "$普通租借刷新次数",
+      "description": "$普通租借刷新次数说明",
+      "default_case": "10",
+      "cases": [
+        {
+          "name": "10",
+          "label": "$普通租借刷新次数 10",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "refreshes": 10
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "$普通租借刷新次数 3",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "refreshes": 3
+              }
+            }
+          }
+        },
+        {
+          "name": "0",
+          "label": "$普通租借刷新次数 0",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "refreshes": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "普通租借允许替代": {
+      "type": "switch",
+      "label": "$普通租借允许替代",
+      "description": "$普通租借允许替代说明",
+      "default_case": "Yes",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "fallback": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "fallback": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "详细识别核对": {
+      "type": "switch",
+      "label": "$详细识别核对",
+      "description": "$详细识别核对说明",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceRecognitionChecks": {
+              "attach": {
+                "details": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceRecognitionChecks": {
+              "attach": {
+                "details": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HIF 联网微调": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "tuning",
+          "label": "$HIF 联网微调",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[A-Za-z0-9+/=]*$"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifOnlineSettings": {
+          "attach": {
+            "tuning": "{tuning}"
+          }
+        }
+      }
+    },
+    "回忆扫描方式": {
+      "type": "select",
+      "label": "$回忆扫描方式",
+      "description": "$回忆扫描方式说明",
+      "default_case": "slices",
+      "cases": [
+        {
+          "name": "slices",
+          "label": "$按组扫描",
+          "option": [
+            "Hiro 回忆库存读取",
+            "Hiro 开局前补扫回忆",
+            "扫描中断后继续"
+          ],
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "memory_scan": "slices"
+              }
+            }
+          }
+        },
+        {
+          "name": "whole",
+          "label": "$整表扫描",
+          "option": [
+            "整表库存读取"
+          ],
+          "pipeline_override": {
+            "ProduceFormationPreferences": {
+              "attach": {
+                "memory_scan": "whole"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "整表库存读取": {
+      "type": "select",
+      "label": "$Hiro 回忆库存读取",
+      "description": "$整表库存读取说明",
+      "default_case": "cache",
+      "cases": [
+        {
+          "name": "cache",
+          "label": "$Hiro 使用库存缓存",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "refresh_memory": "cache"
+              }
+            }
+          }
+        },
+        {
+          "name": "full",
+          "label": "$Hiro 全量重扫回忆库存",
+          "pipeline_override": {
+            "ProduceHifAutoFormationSettings": {
+              "attach": {
+                "refresh_memory": "full"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "导入编成方案": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "blueprint",
+          "label": "$导入编成方案",
+          "default": "",
+          "pipeline_type": "string",
+          "verify": "^[A-Za-z0-9+/=]*$"
+        }
+      ],
+      "pipeline_override": {
+        "ProduceHifPlanImport": {
+          "attach": {
+            "blueprint": "{blueprint}"
+          }
+        }
+      }
+    },
+    "再挑战前手动接管": {
+      "type": "switch",
+      "label": "$再挑战前手动接管",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "No",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "handoff": false
+              }
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "pipeline_override": {
+            "ProduceTaskPreferences": {
+              "attach": {
+                "handoff": true
+              }
+            }
+          }
+        }
+      ],
+      "description": "$再挑战前手动接管说明"
     }
   }
 }

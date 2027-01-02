@@ -88,7 +88,7 @@ def scenario(reply, *, failure=None, misses=False, blocked=()):
               current_card_target=Mock(return_value=(screen, 1, (9, 10, 11, 12))),
               current_drink_target=Mock(return_value=(4, 5)), current_skip=Mock(return_value=(9, 10, 20, 30)),
               live_screen=screen, position_owner='private', context=NS(tasker=NS(stopping=False)))
-    from agent.live_decision.hiro_maa_exam import MaaExam
+    from agent.live_decision.live_core.maa_exam import MaaExam
 
     bridge = MaaExam(None, host, box, lambda _: choices)
     bridge.refresh_live = Mock(return_value=req)
@@ -129,6 +129,16 @@ def test_filters_hidden_order_and_unknown_or_estimated_reads():
     assert second['score'] is None and second['drinks'] is None
     screen.hud.frame_id = 'stale'
     assert native_view(screen, rules, keys) is None
+
+
+def test_verified_same_frame_digits_can_survive_an_occluded_percent_sign():
+    _, screen, rules, legal = position()
+    keys = tuple(map(token_for, legal))
+    fields = screen.hud.fields
+    fields.update(visible_permil=Reading(), verified_permil=Reading(21700, 'attribute_hud'))
+    assert native_view(screen, rules, keys)['multiplier_permil'] == 21700
+    fields.update(verified_permil=Reading(), current_permil=Reading(18500, 'base', True))
+    assert native_view(screen, rules, keys)['multiplier_permil'] is None
 
 
 def test_visible_turn_dial_and_extra_badge_share_one_frame():

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from arena_winrate._detail_title_region import _white_detail_panels
+
+from agent.arena_winrate._detail_title_region import _white_detail_panels
 
 
 def prepare_card_detector_input(image: np.ndarray) -> tuple[np.ndarray, int | None]:

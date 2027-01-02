@@ -1,4 +1,4 @@
-"""按攻略包的推荐率编成，保留足够的主副属性 SP 卡。
+"""按攻略包的推荐率编成，按各培育模式的要求补足 SP 卡。
 
 排序、补位和报告约定依据 matto49/hiro-gakumas-hero df0d2ae9
 brain/support_rank.py (AGPL-3.0-or-later)。
@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from . import support_select as ss
+from .support_select import sp_attrs
 
 NEED_MAIN, NEED_SUB = 2, 1
 LOW_LEVEL = 0.75
@@ -41,10 +42,6 @@ def reachable_level(entry: dict) -> int:
     else:
         cap = next((r['levelLimit'] for r in levels if rank and r['rank'] == rank), None)
     return max(level, int(cap)) if cap else level
-
-
-def sp_attrs(slot):
-    return {axis for axis, rate in (slot.sp_rate or {}).items() if rate > 0}
 
 
 @dataclass
@@ -111,11 +108,16 @@ def _balance(ranked, limit, needs, levels):
     return [ranked[i] for i in sorted(selected)], counts, swaps, shortages
 
 
-def _rental(rows, owned, size, shares, baseline):
+def _rental_pool(rows, size):
     options = [s for row in rows if (s := ss.make_slot(row, rental=True))]
     estimated = not options and size >= 6
     if estimated:
         options = [s for row in ss.virtual_rentals() if (s := ss.make_slot(row, rental=True))]
+    return options, estimated
+
+
+def _rental(rows, owned, size, shares, baseline):
+    options, estimated = _rental_pool(rows, size)
     selected = max((s for s in options if s.card_id not in owned),
                    key=lambda s: (shares.get(s.card_id, 0), ss.card_value(s, baseline)[0]), default=None)
     if selected is None:
@@ -123,7 +125,8 @@ def _rental(rows, owned, size, shares, baseline):
     return _Candidate(selected, selected, selected.level, shares.get(selected.card_id)), estimated
 
 
-def choose_by_rate(inventory, shares, *, main, sub, need_main=NEED_MAIN, need_sub=NEED_SUB, size=6, levels='reach'):
+def choose_by_rate(inventory, shares, *, main, sub, need_main=NEED_MAIN, need_sub=NEED_SUB, size=6, levels='reach',
+                   hif_sp=False):
     if levels not in LEVELS:
         raise ValueError(f"levels 只能是 {' / '.join(LEVELS)}：{levels!r}")
     inv = ss.normalize_inventory(inventory)
@@ -141,16 +144,43 @@ def choose_by_rate(inventory, shares, *, main, sub, need_main=NEED_MAIN, need_su
 
     baseline = ss.sp_counts([])
     ranked.sort(key=lambda row: (-row.effective, -ss.card_value(row.rated, baseline)[0], row.rated.card_id))
-    needs = ((main, need_main), (sub, need_sub))
-    picked, counts, swaps, shortages = _balance(ranked, size - int(size >= 6), needs, levels)
-    team = [row.current for row in picked]
-    rental, estimated = _rental(inv.get('rentals') or (), {s.card_id for s in team}, size, shares, baseline)
-    if rental:
-        team.append(rental.current)
+    limit = size - int(size >= 6)
+    if hif_sp:
+        loans, estimated = _rental_pool(inv.get('rentals') or (), size)
+        # Runtime inventory can omit the sixth slot. A loan estimate is only a
+        # projection. At Step 2 the actual list is compared again.
+        by_id = {row.current.card_id: row for row in ranked}
+        team = ss.hif_team([row.current for row in ranked], loans, size=size, shares=shares)
+        # If every available loan duplicates one of the only five owned
+        # cards, leave the fifth intact and look for a real sixth in Step 2.
+        if not loans or len(team) < min(limit, len(ranked)) + 1:
+            team = [row.current for row in ranked[:limit]]
+        picked = [by_id[s.card_id] for s in team if not s.rental]
+        loan = next((s for s in team if s.rental), None)
+        rental = _Candidate(loan, loan, loan.level, shares.get(loan.card_id)) if loan else None
+        details = ss.sp_details(team)
+        counts, needs, shortages = details['sp_cards'], details['need'], details['shortages']
+        swaps = []
+        removed = [r.current for r in ranked[:limit] if r not in picked]
+        added = [r.current for r in picked if r not in ranked[:limit]]
+        for old, new in zip(reversed(removed), added):
+            swaps.append({'out': old.name, 'out_id': old.card_id, 'in': new.name, 'in_id': new.card_id, 'for': 'SP'})
+    else:
+        needs = ((main, need_main), (sub, need_sub))
+        picked, counts, swaps, shortages = _balance(ranked, limit, needs, levels)
+        team = [row.current for row in picked]
+        rental, estimated = _rental(inv.get('rentals') or (), {s.card_id for s in team}, size, shares, baseline)
+        if rental:
+            team.append(rental.current)
     # 实际编成、考试、租借估值始终使用当前等级。可升等级仅用于排序和报告。
     total, sp = ss.formation_value(team)
     report = ss.summary(team, total, sp)
-    return dict(report, method='rate', main_attr=main, sub_attr=sub, own=[row.describe(sp, swaps) for row in picked],
+    own = [row.describe(sp, swaps) for row in picked]
+    if hif_sp:
+        report['sp_total'] = details['sp_total']
+        for row, selected in zip(own, picked, strict=True):
+            row['sp_attrs'] = sorted(sp_attrs(selected.current))
+    return dict(report, method='rate', main_attr=main, sub_attr=sub, own=own,
                 rental=rental.describe(sp, swaps) if rental else None, rental_estimated=estimated,
                 sp_cards={axis: counts[axis] for axis in report['counts']}, need=dict(needs),
                 swaps=swaps, shortages=shortages, excluded=excluded)

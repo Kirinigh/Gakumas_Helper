@@ -515,7 +515,7 @@ def observe_complete_history(context, *, capture_frames, checkpoint, frame_ident
     No action is submitted. Each input uses fresh geometry and permission
     checks after the slower three-frame semantic observation has finished.
     """
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     if type(maximum_age_ms) is not int or not 0 < maximum_age_ms <= 1000:
         raise ValueError('history input evidence cannot exceed 1000 milliseconds')

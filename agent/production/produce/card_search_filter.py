@@ -4,7 +4,6 @@
 produce/card_search_filter.py（AGPL-3.0-or-later，原思路来自侠客的编成时提前筛选）。
 """
 
-import os
 import re
 import logging
 import sqlite3
@@ -12,12 +11,13 @@ import sqlite3
 import cv2
 import numpy as np
 
+from agent.production import preferences
 from agent.production.vision.textnorm import fold
 
 from .ops import dispatch
 
 log = logging.getLogger(__name__)
-ENV = 'HIRO_CARD_SEARCH_FILTER'
+ENV = 'GKH_CARD_SEARCH_FILTER'
 IDOL_ENTRY = (269, 746)
 AVATAR_AREA = (270, 185, 666, 580)
 AVATAR_MIN, AVATAR_MARGIN = .74, .055
@@ -44,7 +44,7 @@ class SearchFilterError(RuntimeError):
 
 
 def enabled(kind):
-    value = os.getenv(ENV, '').lower().strip()
+    value = preferences.get(ENV, '').lower().strip()
     return value in {'1', 'on', 'all', 'yes', 'true'} or kind in {s.strip() for s in value.split(',')}
 
 

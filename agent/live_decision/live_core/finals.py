@@ -14,6 +14,7 @@ HIF_STAGES = {
     'r1': ('produce-008', 'mid1'),
     'r2': ('produce-008', 'final'),
 }
+HIF_MODES = frozenset(produce for produce, _ in HIF_STAGES.values())
 
 
 def first_round_recorded(trace):
@@ -102,6 +103,35 @@ def with_player_gain(page, gain):
 def _positive(values):
     return {key: value for key, value in (values or {}).items()
             if key in ATTRS and type(value) is int and value > 0}
+
+
+def restore_opening_briefing(session, label):
+    """Restore the last pre-play briefing only for the same visible finals opening."""
+    from agent.production.loop.ledger import steps_of
+
+    trace = getattr(session, 'trace', None)
+    current = getattr(getattr(session, 'state', None), 'exam_session', None)
+    if (label not in ('r1', 'r2') or getattr(trace, 'mode', None) != 'main'
+            or not getattr(trace, 'dir', None) or getattr(session, 'resume_broken', False)
+            or current is None or getattr(current, 'label', None) not in (None, label)
+            or getattr(current, 'brief_exam_no', None) is not None):
+        return
+    # The opening can fail before the first native checkpoint. Keep the
+    # briefing from that exact segment, never a prior round or sibling run.
+    last = None
+    try:
+        for last in steps_of([trace.dir]):
+            pass
+    except OSError:
+        return  # An unavailable briefing still permits HUD-based rates.
+    if not last or ((last.get('observation') or {}).get('page') or {}).get('name') != 'EXAM':
+        return
+    saved = ((last.get('state_after') or last.get('state') or {}).get('exam_session') or {})
+    if (saved.get('label') == label and saved.get('turn') == 0 and saved.get('last_remaining') is None
+            and saved.get('brief_exam_no') is None and isinstance(saved.get('brief_permil'), dict)):
+        rates = _positive(saved['brief_permil'])
+        if rates:
+            current.brief_permil = rates | _positive(getattr(current, 'brief_permil', None))
 
 
 def observed_multipliers(label, state, panel):
@@ -223,3 +253,4 @@ def note_exam(host, label, state, memory, result):
     observed = {**_positive(getattr(memory, 'attr_permil', None)), **measured}
     max_hp = getattr(memory, 'max_hp', None) or getattr(getattr(host, 'entry', None), 'max_stamina', None)
     save_interval(session, drinks=drinks, permil=observed, max_hp=max_hp)
+    return (tuple(drinks) if drinks is not None else None, tuple(observed.get(key) for key in ATTRS), max_hp)

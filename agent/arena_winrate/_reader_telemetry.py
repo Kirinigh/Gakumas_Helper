@@ -10,10 +10,10 @@ from typing import Any, Protocol
 from collections import deque
 from collections.abc import Mapping, Sequence
 
-from arena_winrate import TeamTarget, ArenaReaderError, _reader_metrics
-from arena_winrate.recognition_probe import RecognitionProbe, _skill_domain_failure
-from arena_winrate._card_detail_state import ClosedCardDetail
-from arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence
+from agent.arena_winrate import TeamTarget, ArenaReaderError, _reader_metrics
+from agent.arena_winrate.recognition_probe import RecognitionProbe, _skill_domain_failure
+from agent.arena_winrate._card_detail_state import ClosedCardDetail
+from agent.arena_winrate._detail_capture_evidence import _FullFrameOcrEvidence
 
 
 def _bind_confirmed_p_item_family_name(diagnostic: dict[str, Any]) -> None:

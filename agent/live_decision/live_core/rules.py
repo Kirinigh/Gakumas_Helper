@@ -3,9 +3,10 @@
 import json
 from dataclasses import field, dataclass
 
+from agent.production.paths import MASTER_REVISION, REFERENCE_REVISION
+
 from .zones import NativeCardZones, instance_keys, apply_known_prefix
 from ..exam_loop import ExamResult
-from ..hiro_runtime import HIRO_REVISION, HIRO_MASTER_REVISION
 from ..idol_road_runtime import ATTRIBUTES, TowerFrame
 from ..high_score.contracts import CardRef, ActionKind, GameAction, DecisionKind
 
@@ -15,11 +16,16 @@ from ..high_score.contracts import CardRef, ActionKind, GameAction, DecisionKind
 NATIVE_RULES_REVISION = 1
 
 
+def rule_source_revision(saved):
+    """Old records identify the rule source by the application it came with."""
+    return saved.get('rule_source_revision', saved.get('hiro'))
+
+
 def require_position_rules(saved):
-    if saved.get('hiro') != HIRO_REVISION:
+    if rule_source_revision(saved) != REFERENCE_REVISION:
         raise ValueError('idol_road_saved_rules_changed')
     if saved.get('pending') is not None and (
-            saved.get('master') != HIRO_MASTER_REVISION
+            saved.get('master') != MASTER_REVISION
             or type(saved.get('native_revision')) is not int or saved['native_revision'] != NATIVE_RULES_REVISION):
         raise ValueError('idol_road_saved_rules_changed: 未结动作与当前主表或本地结算规则不匹配，已保留原回执。')
 
@@ -105,6 +111,7 @@ class NativeRuleSession(NativeCardZones):
         self.candidate = None
         self.actions = {}
         self.visible_stance = None
+        self.visible_status_slots = ()
         self.choice_receipts = []
         self.recovered_item_uses = {}
         self.creation_receipt = None
@@ -117,10 +124,14 @@ class NativeRuleSession(NativeCardZones):
                 or self.choice_receipts or self.creation_receipt is not None or self.move_deck is not None
                 or self.native.pending_choice() is not None):
             return None
-        return dict(hiro=HIRO_REVISION, master=HIRO_MASTER_REVISION, native_revision=NATIVE_RULES_REVISION,
-                    native=self.native.export_json(), public=public_request(request),
-                    card_slots=request.card_slots, observed_types=list(self.observed_types),
-                    unknown_deck=self.unread_formation_cards)
+        position = dict(rule_source_revision=REFERENCE_REVISION, master=MASTER_REVISION,
+                        native_revision=NATIVE_RULES_REVISION,
+                        native=self.native.export_json(), public=public_request(request),
+                        card_slots=request.card_slots, observed_types=list(self.observed_types),
+                        unknown_deck=self.unread_formation_cards)
+        if lifecycle := getattr(self, 'strategy_session', None):
+            position['strategy'] = lifecycle.checkpoint()
+        return position
 
     def record_choice(self, choice, receipt):
         instances = {card.instance_id: card.card_id for card in choice.cards}
@@ -143,6 +154,8 @@ class NativeRuleSession(NativeCardZones):
         if choice.effect_type == 9 and choice.destination == 4 and selected:
             self.random_insertion = True
             self.moved_to_top = ()
+        if lifecycle := getattr(self, 'strategy_session', None):
+            lifecycle.accepted_choice(choice, receipt, len(self.choice_receipts))
 
     def pending_choice(self, before, action):
         trial = self._fork(before, action, None)
@@ -159,6 +172,7 @@ class NativeRuleSession(NativeCardZones):
         """Bind Rust indices to this hand and actual (possibly sparse) bottle slots."""
         self.actions = {}
         self.visible_stance = None
+        self.visible_status_slots = ()
         if self.result is not None:
             return ()
         drinks = self._drink_bindings(request)
@@ -196,6 +210,8 @@ class NativeRuleSession(NativeCardZones):
         self.actions = bound
         self._bound_snapshot = request.snapshot_id
         self.visible_stance = getattr(frame, 'stance', None)
+        if getattr(frame, 'frame_id', None) == request.snapshot_id:
+            self.visible_status_slots = getattr(frame, 'status_slots', ())
         return tuple(bound.values())
 
     def _bound_token(self, before, action):
@@ -297,6 +313,7 @@ class NativeRuleSession(NativeCardZones):
         self.unread_formation_cards = self.candidate[4]
         self.actions = {}
         self.visible_stance = None
+        self.visible_status_slots = ()
         self.candidate = None
 
     def observe_transition(self, before, action, step):
@@ -311,6 +328,7 @@ class NativeRuleSession(NativeCardZones):
     def _clear_action(self):
         self.actions = {}
         self.visible_stance = None
+        self.visible_status_slots = ()
         self.confirmed_drink = None
         self.creation_receipt = None
         self.creation_preflight = set()

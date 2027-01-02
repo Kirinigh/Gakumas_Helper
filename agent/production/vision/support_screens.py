@@ -2,7 +2,7 @@
 
 区域、文字容错与阈值依据 matto49/hiro-gakumas-hero df0d2ae9
 vision/support_screens.py (AGPL-3.0-or-later)。库存补读与编成观察沿用
-GKH route/{hiro_formation,chinai77_formation}.py 的范围。
+GKH route/{cultivation_formation,chinai77_formation}.py 的范围。
 """
 
 import re

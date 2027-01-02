@@ -6,8 +6,8 @@ from dataclasses import replace
 from agent.production import contracts
 from agent.production.vision import ocr, digits, observe
 
+from .exam_deck import exam_deck_card_reader
 from .chinai77_state import ChinaiState
-from .hiro_exam_deck import exam_deck_card_reader
 
 # These are produce menus with the normal resource header and the shopping
 # bag. In particular do not read the bar through a deck grid or PDRINK_MAX.
@@ -87,7 +87,7 @@ def _check_midterm(state, tracker, result):
         if event.kind == 'CARD_ACQUIRE' and event.confirmed and event.args.get('memory_effect'):
             acquired[event.args['card_id'], event.args.get('upgrade')] += 1
     if Counter((c['id'], c['up']) for c in memories) - acquired:
-        from .hiro_cultivation import _mark_deck_pending
+        from .cultivation_run import _mark_deck_pending
 
         _mark_deck_pending(state)
 

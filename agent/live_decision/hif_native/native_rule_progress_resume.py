@@ -3,7 +3,7 @@
 import json
 from dataclasses import asdict, replace
 
-from route.battle_policy import FORMAL_PROFILES
+from agent.route.battle_policy import FORMAL_PROFILES
 
 SCOPE = 'rule_maintained_information_boundary_v1'
 PREINPUT_SCOPE = 'rule_maintained_preinput_v1'
@@ -39,7 +39,7 @@ def is_rule_progress(event):
 
 def verify_rule_progress(bundle, candidates, baseline, action, event):
     """Rebuild the receipt from original candidates and its recorded fresh core."""
-    from live_decision.high_score.hif_rule_progress import resolve_rule_progress
+    from agent.live_decision.high_score.hif_rule_progress import resolve_rule_progress
 
     saved = rule_receipt(event)
     source = source_receipt(baseline)
@@ -51,7 +51,7 @@ def verify_rule_progress(bundle, candidates, baseline, action, event):
     if state is None or rebuilt.get('accepted') is not True or not _same(saved, rebuilt):
         raise ValueError('native rule progress differs from original action and fresh observation')
     if event.get('observation_mode') == 'pending_core_comparison':
-        from live_decision.high_score.hif_rule_progress import resolve_rule_pending
+        from agent.live_decision.high_score.hif_rule_progress import resolve_rule_pending
 
         observed, proof = resolve_rule_pending(bundle, candidates, baseline_event=source,
             action=action, initial_core=event['initial_core'], core=event['core'],
@@ -73,7 +73,7 @@ def verify_rule_progress(bundle, candidates, baseline, action, event):
 
 def verify_rule_preinput(row, bundle, baseline):
     """Recheck the new small preinput observation against the verified source."""
-    from live_decision.high_score.hif_rule_progress import resolve_rule_preinput
+    from agent.live_decision.high_score.hif_rule_progress import resolve_rule_preinput
 
     events = [event for event in row.get('live_events', ())
         if event.get('event') == 'live_preinput_state']
@@ -87,7 +87,7 @@ def verify_rule_preinput(row, bundle, baseline):
         if len(projections) > 1:
             raise ValueError('native rule hand projection is ambiguous')
         if projections:
-            from live_decision.high_score.hif_rule_progress import with_hand_projection
+            from agent.live_decision.high_score.hif_rule_progress import with_hand_projection
 
             source = with_hand_projection(bundle, source_receipt(baseline), projections[0])
             key = ('rule_preinput' if baseline.get('verification_scope') == PREINPUT_SCOPE else
@@ -106,7 +106,7 @@ def verify_rule_preinput(row, bundle, baseline):
     if len(projections) > 1:
         raise ValueError('native rule hand projection is ambiguous')
     if projections:
-        from live_decision.high_score.hif_rule_progress import with_hand_projection
+        from agent.live_decision.high_score.hif_rule_progress import with_hand_projection
 
         source = with_hand_projection(bundle, source, projections[0])
     state, rebuilt = resolve_rule_preinput(bundle, baseline_event=source,
@@ -161,7 +161,7 @@ def restore_unsubmitted_intent(runtime, name, bundle, baseline, parent):
 
 def promote_rule_bundle(bundle, state, event):
     """Maintain business slots only; this creates no screen or input evidence."""
-    from live_decision.high_score.opening import (
+    from agent.live_decision.high_score.opening import (
         verified_expired_start_drinks,
         verified_expired_start_scores,
         expected_permanent_inventory_keys,
@@ -174,8 +174,8 @@ def promote_rule_bundle(bundle, state, event):
     slots = tuple(bundle.drink_slots or ())
     action = receipt.get('action', {})
     if action.get('kind') == 'USE_DRINK':
-        from live_decision.high_score.contracts import ActionKind, GameAction
-        from live_decision.high_score.hif_rule_progress import rule_drink_slots
+        from agent.live_decision.high_score.contracts import ActionKind, GameAction
+        from agent.live_decision.high_score.hif_rule_progress import rule_drink_slots
 
         slots = rule_drink_slots(bundle, GameAction(**dict(action,kind=ActionKind.USE_DRINK)),
             receipt.get('action_confirmation'))
@@ -212,8 +212,8 @@ def restore_rule_source(runtime, row, module, trail=()):
 
 def reconcile_legacy_hand_order(bundle, state, event):
     """Correct only an old deterministic receipt's ordering, retaining the original."""
-    from live_decision.high_score.hif_mcts_cache import action_from_json
-    from live_decision.high_score.hif_rule_progress import resolve_rule_progress
+    from agent.live_decision.high_score.hif_mcts_cache import action_from_json
+    from agent.live_decision.high_score.hif_rule_progress import resolve_rule_progress
 
     saved = rule_receipt(event)
     if saved.get('observation_mode') != 'deterministic_hand_removal' or 'hand_order_revision' in saved:

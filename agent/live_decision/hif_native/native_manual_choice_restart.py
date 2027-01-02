@@ -8,7 +8,7 @@ from .native_settlement_resume import load_result
 
 
 def _latest_groups(lines):
-    from live_decision.history import normalize_history_text
+    from agent.live_decision.history import normalize_history_text
 
     result = []
     for raw in lines:
@@ -28,10 +28,10 @@ def _latest_groups(lines):
 
 def collect_manual_choice_restart_source(runtime, name, module):
     """Reverify the real drink ancestry, then collect its already observed prefix."""
-    from live_decision.history import normalize_history_text
-    from live_decision.upgrade import normalize_upgrade_title
-    from live_decision.high_score.opening import assemble_hif_opening
-    from live_decision.high_score.restart import _bound_history_line
+    from agent.live_decision.history import normalize_history_text
+    from agent.live_decision.upgrade import normalize_upgrade_title
+    from agent.live_decision.high_score.opening import assemble_hif_opening
+    from agent.live_decision.high_score.restart import _bound_history_line
 
     projected, baseline, row = load_choice_source(runtime, name, module)
     if row['choice_journal'].get('choice', {}).get('confirmation_submitted') is True:
@@ -94,7 +94,7 @@ def collect_manual_choice_restart_source(runtime, name, module):
 
 def collect_manual_history_source(runtime, name, module):
     """Keep an already complete history in its original, still-pending epoch."""
-    from live_decision.high_score.manual_choice_restart import prepare_manual_choice_restart
+    from agent.live_decision.high_score.manual_choice_restart import prepare_manual_choice_restart
 
     row = load_result(runtime,name)
     if (row.get('manual_history_source') or row.get('manual_choice_settlement',{}).get('accepted') is True
@@ -110,7 +110,7 @@ def collect_manual_history_source(runtime, name, module):
 
 
 def _prepare_record(runtime, row, module):
-    from live_decision.high_score.manual_choice_restart import (
+    from agent.live_decision.high_score.manual_choice_restart import (
         resume_manual_choice_history,
         prepare_manual_choice_restart,
     )
@@ -143,7 +143,7 @@ def _prepare_record(runtime, row, module):
 
 def collect_manual_component_source(runtime, name, module):
     """Reverify the pending source and retain only its three complete fresh scans."""
-    from live_decision.high_score.manual_choice_restart import resume_manual_choice_components
+    from agent.live_decision.high_score.manual_choice_restart import resume_manual_choice_components
 
     row = load_result(runtime,name)
     if (not row.get('manual_history_source') or row.get('manual_component_source')
@@ -159,8 +159,8 @@ def collect_manual_component_source(runtime, name, module):
 
 def load_verified_manual_choice_source(runtime, name, module):
     """Revalidate saved fresh observations; an external action never needs fake dispatch."""
-    from live_decision.high_score.restart import _frame_sets
-    from live_decision.high_score.manual_choice_restart import finalize_manual_choice_restart
+    from agent.live_decision.high_score.restart import _frame_sets
+    from agent.live_decision.high_score.manual_choice_restart import finalize_manual_choice_restart
 
     row = load_result(runtime,name)
     if (row.get('live_return') is not True

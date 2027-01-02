@@ -3,13 +3,14 @@
 import json
 from dataclasses import replace
 
-from utils import logger, log_diagnostic, diagnostic_only
-from route.hif import HifConfig, training_main_attribute
-from route.host import HifRouteHost
-from route.maa_bridge import HifRuntimeHooks, run_hif_sequence
 from maa.custom_action import CustomAction
 from maa.agent.agent_server import AgentServer
-from live_decision.hif_recovery_reports import recovery_report_scope
+
+from agent.utils import logger, log_diagnostic, diagnostic_only
+from agent.route.hif import HifConfig, training_main_attribute
+from agent.route.host import HifRouteHost
+from agent.route.maa_bridge import HifRuntimeHooks, run_hif_sequence
+from agent.live_decision.hif_recovery_reports import recovery_report_scope
 
 from .produce import _report_cultivation, _report_cultivation_stop
 
@@ -38,7 +39,7 @@ class ProduceHifAdvance(CustomAction):
                 config = replace(config, main_attribute=training_main_attribute(context) or config.main_attribute)
             if not any(getattr(context, name, None) is not None for name in (
                     'gkh_hif_runtime_hooks', 'gkh_hif_route_host', 'gkh_hif_cultivation_runtime')):
-                from route.bootstrap import bind_hif_product_resume
+                from agent.route.bootstrap import bind_hif_product_resume
 
                 binding = bind_hif_product_resume(context, argv, config)
                 if binding is not None:
@@ -56,7 +57,7 @@ class ProduceHifAdvance(CustomAction):
             cultivation = getattr(context, 'gkh_hif_cultivation_runtime', None)
             with diagnostic_only():
                 if cultivation is not None:
-                    from route.cultivation import HifCultivationRuntime
+                    from agent.route.cultivation import HifCultivationRuntime
                     if not isinstance(cultivation, HifCultivationRuntime) or cultivation.bound is not context:
                         raise ValueError('conflicting trusted HIF cultivation runtime')
                     decision = cultivation.run(config)
@@ -89,7 +90,7 @@ class ProduceHifAdvance(CustomAction):
 @AgentServer.custom_action("ProduceHifQualifierPrepare")
 class ProduceHifQualifierPrepare(CustomAction):
     def run(self, context, argv):
-        from route.qualifier import run_native_qualifier
+        from agent.route.qualifier import run_native_qualifier
 
         try:
             options = context.get_node_data('ProduceHifQualifierPreparationSettings')['attach']
@@ -114,30 +115,29 @@ class ProduceRunHiroCultivation(CustomAction):
     def run(self, context, argv):
         from pathlib import Path
 
-        from route.bootstrap import _endpoint, _PinnedContext, _product_paths, _instance_endpoint
-
-        from agent.route.hiro_hif import _read_ocr
-        from agent.route.hiro_exam import play_cultivation_exam
+        from agent.route.bootstrap import _endpoint, _PinnedContext, _product_paths, _instance_endpoint
+        from agent.production.paths import require_resource
         from agent.production.runtime import hajime as runtime_hajime
         from agent.production.runtime import nia_sample as runtime_nia_sample
+        from agent.route.exam_handoff import ExamHandoff
+        from agent.route.hif_campaign import _read_ocr
         from agent.route.battle_policy import cultivation_algorithm
-        from agent.route.memory_settings import direct_report
-        from agent.route.hiro_cultivation import (
+        from agent.route.cultivation_run import (
             nia_fallback,
             _capture_sink,
             maa_next_nodes,
-            run_hiro_cultivation,
             selected_reward_policy,
+            run_cultivation_segment,
             selected_hajime_final_rank,
         )
-        from agent.live_decision.hiro_runtime import hiro_route_file
+        from agent.route.memory_settings import direct_report
 
         from .produce import _cultivation_option, _cultivation_entries
 
         try:
             task, settings = _cultivation_option(context, argv)
             entry = _cultivation_entries[task]
-            algorithm = cultivation_algorithm(settings['algorithm'])
+            algorithm = cultivation_algorithm(settings['algorithm'], produce=entry.produce)
             hajime = runtime_hajime.MODES
             nia = runtime_nia_sample.MODES
             mode, difficulty = next((mode, difficulty) for mode, choices in (('hajime', hajime), ('nia', nia))
@@ -149,9 +149,9 @@ class ProduceRunHiroCultivation(CustomAction):
                     # Retain the player's explicit manual audition choice.
                     return True
             try:
-                hiro_route_file(Path('assets/pack/ui/templates.json'))
+                require_resource(Path('assets/pack/ui/templates.json'))
             except (FileNotFoundError, ImportError) as error:
-                _report_cultivation_stop(context, '自动培育', error, message='自动培育已停止：无法加载 Hiro 培育识别资源。')
+                _report_cultivation_stop(context, '自动培育', error, message='自动培育已停止：无法加载培育识别资源。')
                 return False
             failure = 'ProduceNIAFailedFlag' if mode == 'nia' else 'ProduceFailedFlag'
             retry = 'ProduceFailedStop' not in maa_next_nodes(context, failure)
@@ -175,15 +175,23 @@ class ProduceRunHiroCultivation(CustomAction):
             logger.info(f'{"初" if mode == "hajime" else "NIA"}自动培育开始。')
             with direct_report(context, argv, authorize, endpoint, entry.produce, entry.idol, algorithm, mode,
                                _report_cultivation) as device:
-                run_hiro_cultivation(device, lambda image: _read_ocr(context, image),
+                run_cultivation_segment(device, lambda image: _read_ocr(context, image),
                     mode=mode, difficulty=difficulty, skin=entry.idol,
-                    play_exam=play_cultivation_exam(context, entry, algorithm, log=_report_cultivation),
+                    play_exam=ExamHandoff(context, entry, algorithm, log=_report_cultivation),
                     log=_report_cultivation, fallback=nia_fallback(context, authorize) if mode == 'nia' else None,
                     review_hajime_deck=mode == 'hajime' and algorithm != 'recommended',
                     save_frame=_capture_sink(_report_cultivation), retry=retry, final_rank=final_rank,
                     reward_policy=selected_reward_policy(context))
             _report_cultivation(dict(event='hiro_cultivation_settled', produce=entry.produce))
-            return False  # StopTask owns both settlement and interrupted routes.
+            # The classic launch has already spent a hit on ProduceLoop.
+            # Continue through its original limit, never enter this exam again.
+            from agent.route.campaign_entry import cultivation_count
+
+            if cultivation_count(context) != 1 and not context.tasker.stopping:
+                return context.override_pipeline({
+                    'ProduceHiroCultivationAfterStart': {'next': ['ProduceLoop', 'ProduceComplete']},
+                }) is True
+            return False
         except (ImportError, KeyError, OSError, RuntimeError, StopIteration, TypeError, ValueError) as error:
             _report_cultivation_stop(context, '自动培育', error)
             return False
@@ -196,7 +204,8 @@ class ProduceRunHiroCampaign(CustomAction):
 
         def stop(phase, error):
             reason = str(error)
-            message = reason if reason.startswith(('HIF 选人：', 'HIF 借卡：', 'HIF 开局：', 'HIF 编成：', 'ChinAI HIF 回忆：', 'HIF 回忆：')) else None
+            message = reason if reason.startswith(('HIF 选人：', 'HIF 借卡：', 'HIF 开局：', 'HIF 编成：',
+                                                   'ChinAI HIF 回忆：', 'HIF 回忆：', '竞技场练卡：', '回忆结算：')) else None
             _report_cultivation_stop(context, phase, error, message=message)
 
         def report(data):
@@ -213,16 +222,18 @@ class ProduceRunHiroCampaign(CustomAction):
             _report_cultivation(data)
 
         try:
-            from agent.route.hiro_product import run_hiro_product
+            from agent.route.campaign_entry import run_campaign
 
             params = argv.custom_action_param
             params = json.loads(params) if isinstance(params, str) else params
             settings = params or {}
             phase = 'HIF 自动培育' if settings.get('hif') else '自动培育'
             logger.info(f'正在准备{phase}。')
-            result = run_hiro_product(context, argv, campaign=bool(settings.get('hif')),
+            result = run_campaign(context, argv, campaign=bool(settings.get('hif')),
                                       hif_segment=settings.get('hif_segment'), log=report)
-            if result.get('finals_skipped'):
+            if result.get('status') == 'settled' and result.get('defeat'):
+                logger.info(f'{phase}已按战败结算。')
+            elif result.get('finals_skipped'):
                 logger.info('选拔已结束，未到达本战开始页，未开启本战。')
             elif result['status'] == 'settled':
                 logger.info(f'{phase}已完成。')

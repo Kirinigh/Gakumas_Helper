@@ -22,8 +22,8 @@ try:
     from agent.card_selection.model import frame_identifier
     from agent.card_selection.embedding import EmbeddingHit, resolve_card_identity, extract_upgrade_marker
 except ModuleNotFoundError:
-    from card_selection.model import frame_identifier
-    from card_selection.embedding import EmbeddingHit, resolve_card_identity, extract_upgrade_marker
+    from agent.card_selection.model import frame_identifier
+    from agent.card_selection.embedding import EmbeddingHit, resolve_card_identity, extract_upgrade_marker
 
 
 def unresolved_live_resource_evidence(error):

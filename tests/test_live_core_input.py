@@ -174,7 +174,8 @@ def test_stale_marker_can_also_arrive_after_the_missed_selection_retry():
     (('11', '52', '56'), ('52', '11', '52'), None),
 ])
 def test_host_rebinds_the_current_card_or_refuses_an_ambiguous_swap(old, current, expected):
-    from agent.live_decision.idol_road_maa import TowerFrame, TowerScreen, IdolRoadMaaBattle
+    from agent.live_decision.idol_road_maa import TowerScreen, IdolRoadMaaBattle
+    from agent.live_decision.idol_road_runtime import TowerFrame
 
     boxes = tuple((x, 910, 150, 240) for x in (110, 285, 460))
     before = TowerFrame('before', 5, 'vocal', 4200, 19, 8, old, (), (0, 1, 2))

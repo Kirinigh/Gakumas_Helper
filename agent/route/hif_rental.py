@@ -1,4 +1,4 @@
-"""Explicit support-card rental for a registered H.I.F. campaign.
+"""Explicit support-card rental for an ordinary H.I.F. qualifier.
 
 A list row is never sufficient evidence of what the game actually equipped.
 All decisions remain scoped to this opening, until the existing AP preflight.
@@ -9,10 +9,11 @@ from __future__ import annotations
 import re
 import math
 from pathlib import Path
+from contextlib import contextmanager
 from dataclasses import dataclass
 
+from agent.production.paths import require_resource
 from agent.production.vision import support_bank
-from agent.live_decision.hiro_runtime import hiro_module, hiro_route_file
 
 _NODE = 'ProduceHifRentalSettings'
 _PREFIX = 'HIF 借卡：'
@@ -23,12 +24,6 @@ _RECHECK_SECONDS = 8
 _ID = re.compile(r's_card-[123]-[0-9]{4}')
 _ATTRS = {'SupportCardType_Vocal': 'Vo', 'SupportCardType_Dance': 'Da',
           'SupportCardType_Visual': 'Vi', 'SupportCardType_Assist': 'HP'}
-# This model's opening estimator explicitly rejects any team outside its audited pool.
-# Do not impose this release-specific contract on unrelated idols or other packages.
-_HIF11 = 'sora.hif11.91.v1'
-_HIF11_CARDS = frozenset(f's_card-3-{n:04}' for n in (30, 44, 46, 55, 64, 69, 70, 75, 85, 93, 97, 98, 99, 100, 111)) | {
-    's_card-2-0007', 's_card-2-0062', 's_card-2-0081',
-}
 
 
 def _require(ok, message):
@@ -37,12 +32,16 @@ def _require(ok, message):
 
 
 def _stop(message):
-    raise hiro_module('runtime.loop').ResumeBlocked(_PREFIX + message)
+    from agent.production.runtime import loop as runtime_loop
+
+    raise runtime_loop.ResumeBlocked(_PREFIX + message)
 
 
 def _artwork():
-    folder = hiro_route_file(Path('assets/pack/support/index.json')).parent
-    keys, _, index = hiro_module('vision.support')._read_library(folder, None)
+    from agent.production.vision import support as vision_support
+
+    folder = require_resource(Path('assets/pack/support/index.json')).parent
+    keys, _, index = vision_support._read_library(folder, None)
     return {index[k]['id']: index[k] for k in keys if k in index}
 
 
@@ -53,7 +52,7 @@ class Card:
     limits: tuple[int, ...]
 
 
-def _catalog(master, idol, model):
+def _catalog(master, idol):
     rows = [row for row in master.rows('IdolCard') if row['id'] == idol]
     _require(len(rows) == 1 and rows[0].get('planType'), '无法核实偶像方针。')
     plan = rows[0]['planType']
@@ -67,8 +66,6 @@ def _catalog(master, idol, model):
     result = {}
     for row in master.rows('SupportCard'):
         sid = row['id']
-        if model == _HIF11 and sid not in _HIF11_CARDS:
-            continue
         if row.get('planType') not in (plan, 'ProducePlanType_Common') or sid not in artwork:
             continue
         caps = limits.get(row.get('supportCardLevelLimitId'), {})
@@ -122,7 +119,7 @@ class RentalRequest:
         return self.min_level <= level <= card.limits[rank if rank is not None else 4]
 
 
-def rental_request(context, master, idol, package):
+def rental_request(context, master, idol):
     """Parse only the active mode. No paths, external lookups or fuzzy name matching."""
     node = context.get_node_data(_NODE) or {}
     values = node.get('attach', {})
@@ -134,13 +131,10 @@ def rental_request(context, master, idol, package):
     sid, raw = '', ''
     if mode == 'fixed':
         sid, raw = values.get('support_id', ''), values.get('min_level', '')
-        _require(isinstance(sid, str) and _ID.fullmatch(sid), '请在「指定支援卡」中选一张卡，或填写完整卡号。')
+        _require(isinstance(sid, str) and _ID.fullmatch(sid), '请从「指定支援卡」中选择要借的支援卡。')
         _require(isinstance(raw, str) and re.fullmatch(r'(?:[1-9]|[1-5][0-9]|60)?', raw),
                  '最低等级必须是 1 至 60 的整数，留空表示不限。')
-    model = package.menu_model
-    if model == _HIF11 and sid:
-        _require(sid in _HIF11_CARDS, '当前 HIF11 仅支持下拉列表中的 18 张支援卡，请重新选择。')
-    cards = _catalog(master, idol, model)
+    cards = _catalog(master, idol)
     level = int(raw or '1')
     if sid:
         _require(sid in cards, '指定卡与当前偶像方针不符，或本机图鉴无法识别。')
@@ -181,9 +175,11 @@ def _contradicts(tile, expected):
 
 
 def _matches_support_page(frame):
+    from agent.production.runtime import nav as runtime_nav
+
     if frame.img.shape != (1280, 720, 3) or frame.has_dialog:
         return False
-    find = hiro_module('runtime.nav').find
+    find = runtime_nav.find
     if any(find(frame, name) is not None for name in ('Produce.TextAPInsufficient', 'Produce.ButtonHifFinalsStart')):
         return False
     headers = [k for k in ('1', '2', '3', '4Or2')
@@ -274,7 +270,9 @@ def _read_board(frame, reader):
 
 def _refine_board(frame, board, cards):
     """Use the physical support grid, never a list row or a prior frame as proof."""
-    screens = hiro_module('vision.support_screens')
+    from agent.production.vision import support_screens as screens
+    from agent.production.runtime import opening as runtime_opening
+
     slots = board.get('slots') or ()
     if len(slots) != 5:
         return board
@@ -283,7 +281,7 @@ def _refine_board(frame, board, cards):
     slot = dict(board.get('rental') or {})
     x, y = screens.STEP2_RENTAL
     tile = slot.get('tile')
-    if slot.get('empty') is True and hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext'):
+    if slot.get('empty') is True and runtime_opening._next_enabled(frame, 'Produce.Step2.ButtonNext'):
         # Hiro searches the entire OCR result for an empty-slot label. An unrelated
         # label cannot invalidate a strongly identified occupied sixth position.
         tile = screens.read_tile(frame.img, x, y)
@@ -325,7 +323,7 @@ _REASONS = {
     'own_level': '自有支援卡的等级未读清',
     'own_conflict': '自有支援卡的属性、等级或突破读数有冲突',
     'rank': '第六格等级与突破数不符',
-    'unsupported': '第六格不在此策略包的支持范围内',
+    'unsupported': '第六格支援卡不适用于当前流派',
     'conflict': '卡面与属性读数不一致',
     'duplicate': '借卡与自有五张重复',
     'original': '借位仍与开始手选前相同',
@@ -403,7 +401,9 @@ def _explain(reason, board):
 
 def preview_support(frame, request=None):
     """Single-frame diagnostics only. No device, waits, sessions or opening credentials."""
-    screens = hiro_module('vision.support_screens')
+    from agent.production.vision import support_screens as screens
+    from agent.production.runtime import opening as runtime_opening
+
     board = _read_board(frame, screens.read_support_formation)
     if board is None or len(board.get('slots') or ()) != 5:
         return dict(message='只读预览。支援页标题或卡格未读清。', evidence='page')
@@ -434,7 +434,7 @@ def preview_support(frame, request=None):
     own = _own_ids(board)
     if not reason and own is not None and sid in own:
         reason = 'duplicate'
-    enabled = hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext') is not None
+    enabled = runtime_opening._next_enabled(frame, 'Produce.Step2.ButtonNext') is not None
     labels = ' / '.join(str(v) if v is not None else '?' for v in levels)
     facts = _reading_facts(raw, tile)
     message = f'只读预览。自有支援等级 {labels}。'
@@ -453,8 +453,10 @@ def preview_support(frame, request=None):
                 next_enabled=enabled, reading=facts)
 
 
-def refine_automatic_support(image, board, advisor, *, kept):
+def refine_automatic_support(image, board, master, idol, *, kept):
     """Only complete missing own levels and a retained, occupied sixth slot."""
+    from agent.production.vision import support_screens as screens
+
     slots = list(board.get('slots') or ())
     if len(slots) != 5:
         return board
@@ -465,8 +467,7 @@ def refine_automatic_support(image, board, advisor, *, kept):
               and (tile.get('support_card_id') is None or tile.get('level') is None))
     if not pending and not repair:
         return board
-    screens = hiro_module('vision.support_screens')
-    cards = _catalog(advisor.tracker.db, advisor.idol, advisor.package.menu_model)
+    cards = _catalog(master, idol)
 
     def checked(row, point, *, own):
         result = refine_tile(image, row, *point, cards, own=own)
@@ -494,7 +495,7 @@ def note_automatic(board, log):
     label = _artwork().get(sid, {}).get('name')
     if label:
         log(dict(event='hif_rental', mode='auto', state='observed', support_id=sid, level=level, breaks=rank,
-                 message=f'Hiro 自动借卡，第六格识别为【{label}】Lv{level}。'))
+                 message=f'自动借卡，第六格识别为【{label}】Lv{level}。'))
 
 
 class _MissingLabel(Exception):
@@ -598,7 +599,7 @@ class RentalSession:
                             _stop('指定借卡已在自有五张支援中。请换一张借卡或调整保存的支援套组。')
                         for pos, sid in enumerate(own, start=1):
                             if sid not in self.request.cards:
-                                _stop(f'第 {pos} 格自有支援 {sid} 不在当前策略包可用范围内，请核对套组和支援目录。')
+                                _stop(f'第 {pos} 格自有支援未能匹配当前偶像的方针或支援图鉴，请核对套组。')
                         return frame, board
                     previous, previous_seq, previous_time = key, sequence, frame.t
                 else:
@@ -628,6 +629,8 @@ class RentalSession:
         _dispatch_once(self.rt, point, unchanged, lambda: self.rt.device.tap(*point))
 
     def _wait_for_equipped(self, expected, original):
+        from agent.production.runtime import opening as runtime_opening
+
         from .hif_preselect import _shot
 
         rt, request = self.rt, self.request
@@ -666,7 +669,7 @@ class RentalSession:
                     reason = 'mismatch'
                 elif manual and original and not _contradicts(tile, original):
                     reason = 'original'
-                elif hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext') is None:
+                elif runtime_opening._next_enabled(frame, 'Produce.Step2.ButtonNext') is None:
                     reason = 'disabled'
                 else:
                     reason = self._own_issue(board)
@@ -728,6 +731,8 @@ class RentalSession:
                    for a, b in zip(self.last_own_levels, self._levels(board), strict=True))
 
     def choose(self):
+        from agent.production.runtime import opening as runtime_opening
+
         if self.started:
             _stop('重复的支援借卡请求，未再次操作。')
         self.started = True
@@ -740,7 +745,7 @@ class RentalSession:
         elif self.request.accepts(original):
             # The initial read already required two identical, reliable observations.
             if (self._own_issue(board) is None
-                    and hiro_module('runtime.opening')._next_enabled(frame, 'Produce.Step2.ButtonNext') is not None):
+                    and runtime_opening._next_enabled(frame, 'Produce.Step2.ButtonNext') is not None):
                 self.accepted = original
                 self.last_own_levels = self._levels(board)
             else:
@@ -803,8 +808,10 @@ class RentalSession:
             _stop('支援页「次へ」位置不符。')
 
         def unchanged(current):
+            from agent.production.runtime import opening as runtime_opening
+
             fresh = verified if current is frame else self._before_next(current, 'dispatch')
-            button = hiro_module('runtime.opening')._next_enabled(current, 'Produce.Step2.ButtonNext')
+            button = runtime_opening._next_enabled(current, 'Produce.Step2.ButtonNext')
             if button is None or tuple(button.rect.center) != point:
                 return False
             if self.recheck_until is not None and rt.clock() >= self.recheck_until:
@@ -829,3 +836,36 @@ class RentalSession:
             return False  # Hiro's next_step loop will supply a new frame.
         self.sent = True
         return True
+
+    def advance_next(self, runtime, frame, indicator, match, step):
+        from agent.production.runtime import opening
+
+        def send():
+            return opening._tap_next_once(runtime, frame, indicator, match, step)
+
+        return self.advance(runtime, frame, match, send) if step == 2 else send()
+
+
+@contextmanager
+def bind_rental(rt, request, set_no, log, *, check=None):
+    """Run the selected rental between the normal support check and Step 2 Next."""
+    from agent.production.vision import support_screens
+    from agent.production.produce import formation_steps
+    from agent.production.runtime import opening
+
+    def read_support(image, *, boxes):
+        return support_screens.read_support_formation(image, boxes=boxes, notify=False)
+
+    session = RentalSession(request, rt, set_no, read_support, log)
+
+    def checked(image, plan, number, **kw):
+        result = (check or formation_steps.check_support)(image, plan, number, **kw)
+        # A previous occupant can already have enabled Next. Resolve the user's
+        # explicit choice even when the ordinary automatic picker would skip it.
+        session.choose()
+        return result
+
+    with formation_steps.bind(check_support=checked), opening.bind(
+        next_once=session.advance_next, rental_pick=session.forbid_fallback,
+    ):
+        yield session

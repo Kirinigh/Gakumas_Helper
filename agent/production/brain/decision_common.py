@@ -4,8 +4,7 @@ Decision parameters from matto49/hiro-gakumas-hero df0d2ae9
 (brain/deciders.py, AGPL-3.0-or-later).
 """
 
-import os
-
+from agent.production import preferences
 from agent.production.contracts import Action, Candidate
 from agent.production.state.modes import NIA, HAJIME, family
 from agent.production.state.produce import ATTRS, FINALS, SELECTION, ProduceState
@@ -19,18 +18,18 @@ def _is_hajime_nia(mode):
     return family(mode) in (HAJIME, NIA)
 
 
-def _empty_state(profile):
+def _empty_state(idol, mode):
     """Preview a card without claiming an inventory, badge count or current step."""
     return ProduceState(
-        idol_card_id=profile.idol_id if profile else 'i_card-shro-3-007',
-        mode=SELECTION, step=1, stamina=0, max_stamina=0, produce_point=0,
+        idol_card_id=idol or '', mode=mode if mode == FINALS else SELECTION,
+        step=1, stamina=0, max_stamina=0, produce_point=0,
         params=dict.fromkeys(ATTRS, 0), growth_permil=dict.fromkeys(ATTRS, 1000),
         star=0, wappen_left=0,
     )
 
 
 def _sim_ready():
-    if os.environ.get('HIRO_SIM') == '0':
+    if preferences.get('GKH_SIM') == '0':
         return False
     from agent.production.state.master_dir import catalog_path
 
@@ -63,7 +62,14 @@ def _product(item):
         info = DRINK_CLASSES[drink_class(key)]
         return drink_name(key), f"{info['label']}（默认 {info['tier']} 档）：{info['note']}"
     if item.get('kind') == 'card' and (key := item.get('card_id')):
-        return card_name(key, item.get('upgrade') or 0), YARUKI_CARDS.get(key, {}).get('note')
+        from . import flows
+        from .cultivation_policy import active_flow
+
+        if policy := active_flow():
+            note = (flows.priority(policy.idol, key) or {}).get('role')
+        else:
+            note = YARUKI_CARDS.get(key, {}).get('note')
+        return card_name(key, item.get('upgrade') or 0), note
     return item.get('name') or '（未识别）', None
 
 

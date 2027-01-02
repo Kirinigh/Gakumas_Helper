@@ -4,7 +4,6 @@
 df0d2ae9 exec/schedule_probe.py (AGPL-3.0-or-later)。
 """
 
-import os
 import re
 import time
 import logging
@@ -13,12 +12,13 @@ from copy import deepcopy
 import cv2
 import numpy as np
 
+from agent.production import preferences
 from agent.production.vision import schedule
 from agent.production.loop.errors import ResumeBlocked
 from agent.production.devices.active import sleep as _sleep
 
 logger = logging.getLogger(__name__)
-ENABLED_ENV = 'HIRO_EXAM_SCHEDULE_PROBE'
+ENABLED_ENV = 'GKH_EXAM_SCHEDULE_PROBE'
 EXAM_LABEL = re.compile(r'(?:qualify-\d|r[12]|hajime-(?:mid1|final)|nia-(?:mid[12]|final))(?:#.*)?')
 EXAM_PAGES = ('EXAM', 'HIF_EXAM', 'TOWER_EXAM', 'LESSON')
 BONUS_TAP = (115, 95)
@@ -33,7 +33,7 @@ SCROLL_FROM, SCROLL_TO = (360, 950), (360, 450)
 
 
 def enabled():
-    return os.environ.get(ENABLED_ENV) == '1'
+    return preferences.get(ENABLED_ENV) == '1'
 
 
 def should_probe(label):

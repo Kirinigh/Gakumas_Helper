@@ -43,7 +43,7 @@ def _selected_instance(panel):
 
 
 def _dispatch(context, box, captured_at, record, journal, stage):
-    from utils.maa_input import verify_maa_input_endpoints
+    from agent.utils.maa_input import verify_maa_input_endpoints
 
     controller = context.tasker.controller
     endpoints = verify_maa_input_endpoints(controller.info,

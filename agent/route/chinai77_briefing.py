@@ -63,28 +63,6 @@ def observe_briefing(classify, advisor):
     return classify_frame
 
 
-def observed_percent(inputs):
-    """Use a complete, independently read triplet. Never project it from exam.permil."""
-    panel = inputs.get('panel') or {}
-    settled = (inputs.get('briefing') or {}).get('settled') or {}
-
-    def valid(n):
-        return type(n) is int and n > 0 and n % 10 == 0
-
-    if any(source.get(k) is not None and not valid(source[k]) for source in (panel, settled) for k in _ATTRS):
-        raise ValueError('V3 画面倍率格式错误')
-    if any(valid(panel.get(k)) and valid(settled.get(k)) and panel[k] != settled[k] for k in _ATTRS):
-        raise ValueError('V3 画面倍率冲突')
-    for source in (panel, settled):
-        if all(valid(source.get(k)) for k in _ATTRS):
-            values = [source[k] // 10 for k in _ATTRS]
-            calculated = inputs.get('calculated')
-            if calculated is not None and [value // 10 for value in calculated] != values:
-                raise ValueError('V3 本场开考属性与画面倍率冲突')
-            return values
-    return None
-
-
 def opening_inputs(host, advisor):
     """Populate only this exam. A visible panel value always wins over a calculation."""
     from agent.live_decision.high_score.chinai77_battle import _Worker
@@ -105,20 +83,14 @@ def opening_inputs(host, advisor):
         for name in stats:
             state.sources['produce.' + name] = Source('screen', state.seq)
         effect = advisor.tracker.audition_effect
-        provider = getattr(advisor, 'exam_provider', None)
-        if ('star' in stats and effect is not None
-                and (provider is not None or getattr(advisor, 'engine', None) == 'v3' or not all(read.get(k) for k in _ATTRS))):
+        if 'star' in stats and effect is not None and not all(read.get(k) for k in _ATTRS):
             try:
-                worker = provider
-                if worker is None:
-                    worker = (getattr(advisor, 'worker_factory', None) or _Worker)(advisor.policy.solver_root, None)
+                worker = (getattr(advisor, 'worker_factory', None) or _Worker)(advisor.policy.solver_root, None)
                 try:
-                    idol = provider.idol if provider is not None else IDOL
-                    computed = worker.exam_bonuses(dict(idol=idol, stage=_STAGES[label], parameters=brief['parameters'],
+                    computed = worker.exam_bonuses(dict(idol=IDOL, stage=_STAGES[label], parameters=brief['parameters'],
                                                         star=stats['star'], effect=effect))
                 finally:
-                    if provider is None:
-                        worker.close()
+                    worker.close()
             except (OSError, ValueError, KeyError) as exc:
                 advisor.issue('briefing', exc)
     known = dict(zip(_ATTRS, computed, strict=True)) if computed else {}
@@ -136,9 +108,4 @@ def opening_inputs(host, advisor):
     except (ValueError, TypeError, KeyError) as exc:
         inputs['resource_issue'] = str(exc)[:120]
         advisor.issue('exam_resources', exc)
-    if getattr(advisor, 'package_mode', False):
-        # The same six observed support cards apply in all five exams. They
-        # are independent of the optional inventory used to price round two.
-        supports, _ = advisor.tracker._supports(host.session.state.produce or {}, False)
-        inputs['support_cards'] = [dict(support_card_id=row['id'], permil=row['permil']) for row in supports]
     advisor.save(flush=True)

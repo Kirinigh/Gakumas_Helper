@@ -214,8 +214,8 @@ def load_default_drink_icons(directory, catalog_ids):
         raw = directory / f'{item}.png'
         if raw.is_file():
             return raw
-        from .hiro_runtime import hiro_runtime_root
-        runtime = hiro_runtime_root()
+        from agent.production.paths import root as rule_root
+        runtime = rule_root()
         name = manifest.get('source_files', {}).get(item)
         if (directory.resolve() != (runtime.parents[2] / 'hif_drink_icons').resolve()
                 or not isinstance(name, str) or not name.endswith('.png') or any(c in name for c in '/\\:')):

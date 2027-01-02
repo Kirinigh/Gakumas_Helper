@@ -401,6 +401,9 @@ def _upgrade_target(ps: ProduceState) -> tuple[int, str] | None:
     from agent.production.state.context import catalog
     from agent.production.state.knowledge import UPGRADE_ORDER
 
+    from .cultivation_policy import active_deck
+
+    policy = active_deck()
     bonuses = {cid: 10 * rank for rank, cid in enumerate(reversed(UPGRADE_ORDER), 1)}
     target = None
     highest = 0
@@ -408,13 +411,16 @@ def _upgrade_target(ps: ProduceState) -> tuple[int, str] | None:
         if card.upgrade:
             continue
         cid = card.card_id
-        score = bonuses.get(cid, 0) + _card_priority(cid)
+        if policy and policy.adaptive:
+            score = policy.upgrade_score(cid)
+        else:
+            score = bonuses.get(cid, 0) + _card_priority(cid)
         if score <= highest:
             continue
         try:
             catalog().card(cid, 1)
         except (LookupError, RuntimeError, ValueError, TypeError):
             continue
-        target = index, _rating(cid)['name']
+        target = index, _card_label(dict(card_id=cid)) if policy else _rating(cid)['name']
         highest = score
     return target

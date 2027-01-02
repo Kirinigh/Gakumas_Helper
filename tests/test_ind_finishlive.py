@@ -43,7 +43,7 @@ class Clock:
 
 @pytest.fixture(autouse=True)
 def preferences(monkeypatch):
-    for key in ('HIRO_LIVE', 'HIRO_PHOTO_PICK', 'HIRO_UNREAD_STORY'):
+    for key in ('GKH_PRODUCE_LIVE', 'GKH_PHOTO_PICK', 'GKH_UNREAD_STORY'):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(pause_flag, 'ENABLED', False)
 
@@ -99,15 +99,15 @@ def rig(monkeypatch):
 
 
 def test_live_settings_restore_on_error_and_retry_cannot_be_delegated(monkeypatch):
-    monkeypatch.setenv('HIRO_PHOTO_PICK', 'stop')
-    monkeypatch.setenv('HIRO_RETRY_HANDOFF', '1')
-    before, active = live_mode.driver(), live_mode.LiveDriver({'HIRO_LIVE': 'auto'})
+    monkeypatch.setenv('GKH_PHOTO_PICK', 'stop')
+    monkeypatch.setenv('GKH_RETRY_HANDOFF', '1')
+    before, active = live_mode.driver(), live_mode.LiveDriver({'GKH_PRODUCE_LIVE': 'auto'})
     assert live_mode.mode() == 'play' and photo_pick.mode() == 'stop'
-    assert not retry_handoff.enabled() and not retry_handoff.enabled({'HIRO_RETRY_HANDOFF': '1'})
+    assert not retry_handoff.enabled() and not retry_handoff.enabled({'GKH_RETRY_HANDOFF': '1'})
     with live_mode.bind(driver=active, photo_override='auto'):
         assert live_mode.driver() is active
-        assert photo_pick.mode({'HIRO_PHOTO_PICK': 'stop'}) == 'auto'
-        with pytest.raises(RuntimeError), live_mode.bind(driver=live_mode.LiveDriver({'HIRO_LIVE': 'pick'})):
+        assert photo_pick.mode({'GKH_PHOTO_PICK': 'stop'}) == 'auto'
+        with pytest.raises(RuntimeError), live_mode.bind(driver=live_mode.LiveDriver({'GKH_PRODUCE_LIVE': 'pick'})):
             assert photo_pick.mode() == 'stop'
             raise RuntimeError
         assert live_mode.driver() is active and photo_pick.mode() == 'auto'
@@ -116,7 +116,7 @@ def test_live_settings_restore_on_error_and_retry_cannot_be_delegated(monkeypatc
 
 def test_song_page_skip_confirmation_and_next_performance():
     clock, sent = Clock(), []
-    driver = live_mode.LiveDriver({'HIRO_LIVE': 'auto'}, clock)
+    driver = live_mode.LiveDriver({'GKH_PRODUCE_LIVE': 'auto'}, clock)
 
     def step(*items):
         return driver.step(1280, 720, items, lambda *p: sent.append(p), pytest.fail)
@@ -159,7 +159,7 @@ def test_live_only_runs_in_landscape_and_preserves_play():
 
 def test_manual_watch_observes_the_user_without_ever_dispatching():
     clock = Clock()
-    driver = live_mode.LiveDriver({'HIRO_LIVE': 'watch'}, clock, sleep=clock.sleep)
+    driver = live_mode.LiveDriver({'GKH_PRODUCE_LIVE': 'watch'}, clock, sleep=clock.sleep)
     song = [('TAP TO START', (640, 650))]
     frames = iter([[], song, [], []])
     assert driver.step(1280, 720, song, pytest.fail, lambda: (1280, 720, next(frames))) == 'watched'
@@ -171,7 +171,7 @@ def test_manual_watch_observes_the_user_without_ever_dispatching():
 
 def test_reveal_quota_and_skip_cooldown_reset_for_a_new_performance():
     clock, sent = Clock(), []
-    driver = live_mode.LiveDriver({'HIRO_LIVE': 'auto'}, clock)
+    driver = live_mode.LiveDriver({'GKH_PRODUCE_LIVE': 'auto'}, clock)
     for _ in range(10):
         driver.step(1280, 720, (), lambda *p: sent.append(p), pytest.fail)
         clock.sleep(8.)
@@ -319,14 +319,14 @@ def test_ownership_revoked_before_allowance_dispatch(rig):
 def test_only_opening_charges_the_handed_back_finals_button(rig, failure):
     from copy import deepcopy
 
-    from agent.route.hiro_opening import HiroOpening
+    from agent.route.cultivation_opening import CultivationOpening
 
     # 选拔结束时仅剩按钮模板与报价，开始确认文字未读出。
     boundary = page('80→60', buttons={opening.FINALS_START_BUTTON: (360, 1078)})
     saved = []
     run = rig(*([boundary] * 5), page(), failure=failure)
     run.rt.classify = lambda _: classify.PageHit('ACTION_SELECT')
-    entry = HiroOpening(costs={'main': 20}, persist=lambda starts: saved.append(deepcopy(starts)), refill=None)
+    entry = CultivationOpening(costs={'main': 20}, persist=lambda starts: saved.append(deepcopy(starts)), refill=None)
     assert finish.finish_produce_end(run.rt) and opening.on_start_confirm(run.rt.screen.frame)
     assert not entry.starts and not run.taps
     if failure:
@@ -344,24 +344,37 @@ def test_only_opening_charges_the_handed_back_finals_button(rig, failure):
 
 
 def test_hif_recovery_respects_a_pending_download_before_resuming(rig):
-    from agent.route.hiro_hif import _resume_entry
-    from agent.route.hiro_cultivation import _resume_hiro_hif
+    from agent.route.hif_campaign import _resume_entry
+    from agent.route.cultivation_run import _resume_hif_save
 
     download = page('データダウンロード中', '5.01%')
     run = rig(download, download, RESUME, RESUME, page())
     assert _resume_entry(finish, RESUME, classify.UNKNOWN, (800, 640, 1030)) is finish.resume_produce
-    assert _resume_hiro_hif(run.rt) == 'resumed'
+    assert _resume_hif_save(run.rt) == 'resumed'
     assert run.taps == [(504, 1160)]
     assert run.rt._download_pct == 5.01
 
 
+def test_qualifier_evaluation_returns_to_the_existing_produce_loop_after_live(rig, monkeypatch):
+    from agent.route.cultivation_run import _resume_hif_save
+
+    run = rig(page('選抜試験評価', '16492', 'TAPで次へ'))
+    seen = {'quick_tap_de_next'}
+    monkeypatch.setattr(quick, '_white_hit', lambda _, key: key in seen)
+    run.rt.classify = lambda _: classify.PageHit('TRANSITION', 'quick', fields={'kind': 'tap_hint'})
+    assert not finish._in_session(run.rt, run.rt.screen.shot(), ['TAPで次へ'])
+    seen.add('quick_select_eval_title')
+    assert _resume_hif_save(run.rt) == 'already'
+    assert not run.taps
+
+
 def test_auto_performance_from_the_product_logs_only_successful_taps(rig):
-    from agent.route.hiro_product import hiro_live_mode
+    from agent.route.campaign_entry import presentation_mode
 
     events = []
     run = rig(page(), failure=2, landscape=True)
     run.rt.screen.shot()
-    with hiro_live_mode('auto', log=events.append):
+    with presentation_mode('auto', log=events.append):
         assert photo_pick.mode() == 'auto'
         step = live_mode.driver().step
         assert step(1280, 720, [('TAP TO START', (640, 650))], run.rt.device.tap, pytest.fail) == 'start'
@@ -404,7 +417,7 @@ def test_only_unresolved_exam_input_can_hold_an_observed_settlement(rig, tmp_pat
 
 
 def test_stop_photo_setting_only_observes_until_result_is_visible(monkeypatch, rig):
-    monkeypatch.setenv('HIRO_PHOTO_PICK', 'stop')
+    monkeypatch.setenv('GKH_PHOTO_PICK', 'stop')
     run = rig(page(PHOTO), page('×'), page(PHOTO, SAVE, '決定'), page('保存中'),
               page(*TABS), page(*TABS), page(*TABS), CONFIRM)
     assert finish.finish_produce_end(run.rt)

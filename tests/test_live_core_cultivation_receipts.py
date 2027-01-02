@@ -13,10 +13,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from agent.live_decision import idol_road_maa
 from agent.live_decision import cultivation_maa_exam as host
-from agent.live_decision.live_core import cultivation
-from agent.live_decision.hiro_runtime import hiro_module
+from agent.live_decision.live_core import maa_host, cultivation
 from agent.live_decision.idol_road_native import NativeTowerRules, TowerCardCatalog
 from agent.live_decision.live_core.timing import schedule_scope
 from agent.live_decision.idol_road_runtime import TowerFrame, tower_opening
@@ -217,8 +215,8 @@ def _read_board(monkeypatch, battle, hud, *, marked=None):
     battle.estimate_occluded_upgrades = lambda frame, boxes, cards, count: (cards, frozenset())
     battle.numbers = lambda *args, **kwargs: None
     battle.read_live_drinks = lambda *args: {}
-    monkeypatch.setattr(idol_road_maa, 'read_tower_status_values', lambda image, read: dict(hud.statuses))
-    monkeypatch.setattr(idol_road_maa, 'read_hiro_statuses', lambda *a, **kw: ())
+    monkeypatch.setattr(maa_host, 'read_tower_status_values', lambda image, read: dict(hud.statuses))
+    monkeypatch.setattr(maa_host, 'read_hiro_statuses', lambda *a, **kw: ())
     fresh = battle.observe_live(image)
     assert fresh.hud.frame_id == fresh.observation.frame_id == battle.frame_id
     assert fresh.observation.hand == hud.hand
@@ -412,8 +410,9 @@ def test_nia_partial_drink_binds_known_and_new_copies_to_their_own_slots(monkeyp
 
 @pytest.mark.parametrize('wrong', [None, 'stage', 'row', 'tower', '選抜', '選拔', 'return-turn', 'return-score'])
 def test_hajime_opening_schedule_belongs_to_the_bound_exam_and_returned_hud(monkeypatch, wrong):
-    schedule = hiro_module('exec.schedule_probe')
-    ocr = hiro_module('vision.ocr')
+    from agent.production.exec import schedule_probe as schedule
+    from agent.production.vision import ocr
+
     battle = object.__new__(host.CultivationMaaExam)
     battle.entry = host.CultivationEntry('produce-002', 'i_card-jsna-3-020', 45,
                                          (550, 684, 1020), round_key='mid1')

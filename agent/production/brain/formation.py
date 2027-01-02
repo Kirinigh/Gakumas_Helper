@@ -575,7 +575,8 @@ def _manual_message(rows):
     return f'{names}分数够进方案，但导入的回忆算不出在选择页哪一片，不能自动编成，方案里没选；{tail}{suffix}'
 
 
-def select_memories(inventory, *, gains=None, finals=None, plan='ProducePlanType_Plan2', profile=None, guide=None, rate=None):
+def select_memories(inventory, *, gains=None, finals=None, plan='ProducePlanType_Plan2', profile=None, guide=None, rate=None,
+                    targets=None):
     """Choose at most four distinct cards without losing the picker keys of their best copies."""
     rows = _rows(inventory)
     imports = content_index(rows)
@@ -596,6 +597,12 @@ def select_memories(inventory, *, gains=None, finals=None, plan='ProducePlanType
             actual = None
         if actual not in (None, plan, 'ProducePlanType_Common'):
             continue
+        if targets is not None:
+            # Filter after indexing the full inventory. Duplicate copies still
+            # contribute their positions and comparison signatures.
+            required = targets.get(m['card_id'])
+            if required is None or any(m.get(k) != v for k, v in required.items()):
+                continue
         copy = _evaluate(m, profile, gains, finals, guide, rate)
         where = imports.get(id(raw))
         (manual if where is not None and not where['slice'] else candidates).append(copy)

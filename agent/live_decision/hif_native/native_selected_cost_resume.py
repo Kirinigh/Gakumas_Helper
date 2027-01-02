@@ -113,7 +113,7 @@ def require_repaired_selected_cost(checkpoint):
 
     row, policy = checkpoint['row'], checkpoint['policy']
     if (not selected_cost_confidence_stop(row) or checkpoint.get('selected') is not True
-            or checkpoint.get('pending') or phase(policy) != 'pending_intent' or policy._pending is None):
+            or checkpoint.get('pending') or phase(policy) != 'pending_intent'):
         raise ValueError('HIF cost recovery lacks its original held selection')
     action = row['live_events'][-1]['authoritative_refresh_events'][0]['proposal']['candidate_traces']['high_score']['action']
     state = checkpoint['state']

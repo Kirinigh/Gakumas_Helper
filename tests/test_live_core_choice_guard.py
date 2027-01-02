@@ -7,10 +7,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from agent.live_decision import hiro_maa_exam as exam
 from agent.live_decision import idol_road_choice as choice
 from agent.production.vision import card_move
 from agent.production.runtime import guard
+from agent.live_decision.live_core import maa_exam as exam
 from agent.live_decision.live_core.rules import NativeChoice
 from agent.live_decision.live_core.session import TargetChanged
 from agent.live_decision.high_score.contracts import CardRef, ActionKind

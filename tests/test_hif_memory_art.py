@@ -9,6 +9,7 @@ from agent.route import hif_memory_art as art
 from agent.route import hif_memory_icons as reader
 from agent.production.vision import memory_icons as icons
 from agent.production.vision import card_icon_render as render
+from agent.production.produce import formation_steps
 
 
 def pictures():
@@ -57,6 +58,31 @@ def test_two_regions_disambiguate_a_pale_portrait_on_the_same_frame(monkeypatch,
     assert got['asset'] == 'one-0'
     assert np.array_equal(frame, frozen)
     assert icons.read_step3_icons(frame)[3] == raw
+
+
+@pytest.mark.parametrize('case', ['same', 'shifted', 'not_in_plan', 'ambiguous', 'wrong_top', 'other_mode', 'red', 'duplicate'])
+def test_auto_qualifier_only_confirms_an_independently_identified_planned_icon(monkeypatch, case):
+    monkeypatch.setenv('GKH_MEMORY_CARD_CHECK', 'block')
+    bank = pictures()
+    if case == 'ambiguous':
+        bank[1] = bank[0]
+    mount(monkeypatch, ['men-2_012', 'men-2_075', 'act-2_001'], bank)
+    dx, dy = {'shifted': (-1, 0), 'wrong_top': (3, -2)}.get(case, (0, 0))
+    image = slot(bank[0], dx, dy)
+    if case == 'red':
+        image[835:871, 577:694] = (0, 0, 255)
+    if case == 'duplicate':
+        image[744:831, 261:348] = image[875:962, 587:674]
+    plan = dict(mode='produce-001' if case == 'other_mode' else 'produce-007',
+                memory=dict(set=18, cards=['p_card-00-men-2_075' if case == 'not_in_plan' else 'p_card-00-men-2_012']))
+    before = icons.read_step3_icons(image)[3]
+    assert not before['known']
+    errors, warnings = formation_steps.memory_card_problems(image, plan)
+    if case in ('same', 'shifted'):
+        assert not errors and len(warnings) == 3 and not any('第 4 格' in why for why in warnings)
+    else:
+        assert errors and any('第 4 格' in why for why in warnings)
+    assert icons.read_step3_icons(image)[3] == before
 
 
 def test_removed_skill_cannot_make_its_neighbour_true_by_inflating_the_gap(monkeypatch):

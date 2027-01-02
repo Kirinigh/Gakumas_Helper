@@ -102,8 +102,8 @@ def _read_gui(instance, pid):
 
 def require_idle_maa():
     """Re-read real task activity; no saved input permission or GUI operation."""
-    from route.bootstrap import _process_instance
-    from utils.maa_input import _process_entries
+    from agent.route.bootstrap import _process_instance
+    from agent.utils.maa_input import _process_entries
 
     processes = _process_entries()
     if processes.get(4, (None, ''))[1].lower() != 'system':

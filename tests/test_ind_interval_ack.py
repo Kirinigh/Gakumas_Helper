@@ -9,8 +9,8 @@ from agent.production.produce import shop, interval
 from agent.production.runtime import guard
 from agent.production.contracts import Action, ActionKind
 from agent.production.vision.ocr import Box, Text
+from agent.route.cultivation_run import _interval_execution
 from agent.production.loop.errors import ResumeBlocked
-from agent.route.hiro_cultivation import _hiro_interval_execution
 from agent.production.devices.base import DeviceError
 from agent.production.runtime.loop import Runtime
 from agent.production.runtime.frame import Frame
@@ -76,7 +76,7 @@ class Interval:
 
     def leave(self):
         self.started = self.now
-        run = _hiro_interval_execution(self.rt, self.execute)
+        run = _interval_execution(self.rt, self.execute)
         return run(Action(ActionKind.INTERVAL_END), {})
 
 

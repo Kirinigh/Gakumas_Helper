@@ -64,6 +64,13 @@ def _in_session(rt, frame, rows):
         label = rt.classify(frame.img).name
         if label.startswith('NIA_') or label == 'HIF_EXAM_BRIEFING':
             return True
+        if label == 'TRANSITION':
+            # Resume on the same dual-template result as the normal HIF
+            # loop. A generic tap prompt alone is not a saved cultivation.
+            from agent.production.vision.quick import qualifier_evaluation
+
+            if qualifier_evaluation(frame.img):
+                return True
     return all(any(key in line for line in rows) for key in ('審査基準', '合格条件'))
 
 

@@ -305,7 +305,7 @@ class DrinkChoices:
             return self._drink_overflow_multi(state, ps, held, multiple, warnings)
         if held and not any(row.get('drink_id') for row in held):
             return Decision(Action.ui(ActionKind.WAIT, why='持有饮料全都没认出'),
-                            '持有饮料全都没认出：不丢（丢错会让执行找不到那一行、KAA 默认「残す」），等滚动重读',
+                            '持有的饮料都没认出，先保留，滚动后重读',
                             'rule', 0.3, warnings=warnings, decider='drink_overflow')
         incoming = fields.get('incoming') or {}
         if not held or not incoming.get('drink_id'):

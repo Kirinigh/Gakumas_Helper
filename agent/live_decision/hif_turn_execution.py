@@ -127,7 +127,7 @@ def execute_empty_hand_turn(context, baseline, *, capture_frames, checkpoint, ob
         if not _skip_core_matches(bundle,baseline,current,event):
             raise ValueError('HIF bound hand or resources changed before SKIP')
         event.update(readings=readings,core={key:current[key] for key in ('fields','families','frame_ids')})
-        from utils.maa_input import verify_maa_input_endpoints
+        from agent.utils.maa_input import verify_maa_input_endpoints
         controller=context.tasker.controller
         endpoint_started=time.perf_counter()
         endpoints=verify_maa_input_endpoints(controller.info,

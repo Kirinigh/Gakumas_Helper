@@ -49,7 +49,7 @@ def recover_battle_date(runtime, request, outcome=None):
     An existing child has no such fallback: its original pending is preserved
     and any failure ends the current invocation rather than entering battle.
     """
-    from live_decision.hif_battle_entry import load_battle_navigation_source
+    from agent.live_decision.hif_battle_entry import load_battle_navigation_source
 
     record = runtime._read()
     business = _business_scope(record)

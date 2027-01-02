@@ -12,8 +12,8 @@ from pathlib import Path
 from collections import Counter
 from dataclasses import replace, dataclass
 
-from route.engine import has_single_frame_id
-from utils.effect_text import normalize_score_effect_text
+from agent.route.engine import has_single_frame_id
+from agent.utils.effect_text import normalize_score_effect_text
 
 from .hif import HifSenseKernel, compile_observed_hif_memories
 from .kernel import EffectKind, EffectSpec, ConditionKind, DrinkDefinition, EffectCondition

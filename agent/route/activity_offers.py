@@ -7,12 +7,13 @@ from functools import lru_cache
 from itertools import product
 
 import cv2
-from utils.runtime_paths import resolve_runtime_path
+
+from agent.utils.runtime_paths import resolve_runtime_path
 
 
 @lru_cache(maxsize=1)
 def load_offer_drink_reader(ids):
-    from live_decision.drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
+    from agent.live_decision.drink_icons import EVENT_GREEN_JUICE_ID, load_default_drink_icons
     data = resolve_runtime_path(Path('assets/data/p_drinks.csv'), Path('data/p_drinks.csv'))
     folder = data.with_name('hif_drink_icons')
     if not folder.is_dir():
@@ -21,7 +22,7 @@ def load_offer_drink_reader(ids):
 
 
 def _read_drink_offer_icon(reader, tile, ids):
-    from live_decision.drink_icons import ICON_SIZE, MIN_SCORE, MIN_MARGIN
+    from agent.live_decision.drink_icons import ICON_SIZE, MIN_SCORE, MIN_MARGIN
 
     # The 128px reward cell contains a centered 100px bottle image.
     height, width = tile.shape[:2]

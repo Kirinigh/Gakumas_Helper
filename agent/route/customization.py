@@ -17,7 +17,7 @@ from .nonbattle_observation import parse_customization_success
 try:
     from agent.arena_winrate.catalog import ArenaEntityCatalog
 except ModuleNotFoundError:
-    from arena_winrate.catalog import ArenaEntityCatalog
+    from agent.arena_winrate.catalog import ArenaEntityCatalog
 
 
 @dataclass(frozen=True)

@@ -3,7 +3,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 import pytest
-from p_item_recognition import (
+
+from agent.p_item_recognition import (
     PItemReferenceRuntime,
     PItemRenderedReferenceGallery,
     PItemReferenceAccelerationProfile,
@@ -70,7 +71,7 @@ def test_accepted_scale_review_needs_a_qualified_smaller_winner(
 ):
     from dataclasses import replace
 
-    from p_item_recognition.reference import PItemReferenceHit, _PItemCoarseFineResult
+    from agent.p_item_recognition.reference import PItemReferenceHit, _PItemCoarseFineResult
 
     gallery = _gallery()
     gallery.runtime = replace(
